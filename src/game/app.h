@@ -13,6 +13,9 @@ struct Options {
     std::string scene;            // optional starting point: far, disk, system, orbit, surface
     bool hasPosition = false;     // start at these galactic coordinates (light-years)
     double posX = 0, posY = 0, posZ = 0;
+    bool hasJump = false;         // start with a hyperspace jump to these galactic coordinates
+    double jumpX = 0, jumpY = 0, jumpZ = 0;
+    double screenshotAt = 0;      // take the screenshot after this many seconds instead of when loaded
     std::string screenshot;       // write a PPM image once everything is loaded, then quit
     double mouseX = -1, mouseY = -1;   // pretend the cursor is here (screenshots of the info bubble)
 };

@@ -34,6 +34,8 @@ constexpr double kEyeHeightKm = 0.0018;
 constexpr double kSolarRadiusKm = 695700.0;
 constexpr double kLightSpeedKmS = 299792.458;
 constexpr double kHoverPixels = 14.0;
+constexpr double kLightSpeedLyS = kLightSpeedKmS / kLyKm;
+constexpr double kChargeSeconds = 1.5;
 
 const char* kBlitVs = R"(#version 450 core
 out vec2 vUv;
@@ -45,9 +47,18 @@ void main() {
 const char* kTonemapFs = R"(#version 450 core
 in vec2 vUv;
 uniform sampler2D uHdr;
+uniform float uHyper;     // 0 in normal space, up to 1 in the middle of a hyperspace jump
 out vec4 oCol;
 void main() {
     vec3 c = texture(uHdr, vUv).rgb;
+    if (uHyper > 0.0) {
+        // Hyperspace: every light is stretched away from the centre of the screen, with a blue rim.
+        vec2 d = vUv - 0.5;
+        vec3 streak = vec3(0.0);
+        for (int i = 0; i < 24; ++i) streak += texture(uHdr, 0.5 + d * (1.0 - uHyper * 0.45 * float(i) / 24.0)).rgb;
+        c = mix(c, streak / 24.0 * (1.0 + 2.5 * uHyper), min(uHyper * 1.5, 1.0));
+        c += vec3(0.15, 0.35, 1.0) * uHyper * pow(length(d) * 1.7, 3.0) * 0.35;
+    }
     c = 1.0 - exp(-c * 1.15);
     oCol = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
 })";
@@ -96,6 +107,8 @@ private:
     void handleInput(double dt);
     void updateShip(double dt);
     void moveBy(const dvec3& ly);
+    void startJump();
+    void startJumpBy(const dvec3& vectorLy, const std::string& label);
     double referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const;
     dvec3 cursorRay() const;
     void updateHover();
@@ -137,7 +150,14 @@ private:
     double speedKmS_ = 0;
     std::optional<StarHit> nearestStar_;
     std::optional<Target> target_;
-    bool autopilot_ = false;
+    // Hyperdrive. Normal engines never exceed the speed of light; a jump moves the ship along a
+    // fixed vector, slowly at both ends and enormously fast in the middle.
+    enum class Drive { Normal, Charging, Hyper };
+    Drive drive_ = Drive::Normal;
+    double driveTime_ = 0, hyperDuration_ = 0, hyperDone_ = 0;
+    dvec3 hyperVector_;                 // light-years, from the ship's position when the jump was armed
+    std::string hyperLabel_;
+    double freeJumpLy_ = 100.0;
 
     // Input
     bool looking_ = false, showHelp_ = true;
@@ -192,6 +212,7 @@ Game::Game(const Options& options) : opt_(options), galaxy_(options.seed) {
     rot_ = quatLookAt(dvec3(-1, 0, 0), dvec3(0, 1, 0));
     if (opt_.hasPosition) gal_ = {opt_.posX, opt_.posY, opt_.posZ};
     if (!opt_.scene.empty()) placeScene(opt_.scene);
+    if (opt_.hasJump) startJumpBy(dvec3(opt_.jumpX, opt_.jumpY, opt_.jumpZ) - gal_, fmt("%.0f  %.0f  %.0f", opt_.jumpX, opt_.jumpY, opt_.jumpZ));
     if (opt_.mouseX >= 0) { cursorX_ = opt_.mouseX; cursorY_ = opt_.mouseY; }
     else if (!opt_.screenshot.empty()) { opt_.mouseX = opt_.mouseY = 1e9; cursorX_ = cursorY_ = 1e9; }   // no info bubble
 }
@@ -218,8 +239,10 @@ void Game::createTargets(int w, int h) {
         glGenTextures(1, &t);
         glBindTexture(GL_TEXTURE_2D, t);
         glTexStorage2D(GL_TEXTURE_2D, 1, internal, w, h);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         return t;
     };
     hdrColor_ = makeTexture(GL_RGBA16F);
@@ -316,7 +339,7 @@ void Game::leaveSystem() {
     inSystem_ = false;
     nearPlanet_ = -1;
     planets_->setSystem(nullptr);
-    if (target_ && target_->planet) { target_.reset(); autopilot_ = false; }
+    if (target_ && target_->planet) target_.reset();
     hoverPlanet_ = -1;
 }
 
@@ -327,6 +350,44 @@ void Game::moveBy(const dvec3& ly) {
     } else {
         gal_ += ly;
     }
+}
+
+void Game::startJumpBy(const dvec3& vectorLy, const std::string& label) {
+    if (drive_ != Drive::Normal || length(vectorLy) <= 0) return;
+    hyperVector_ = vectorLy;
+    hyperLabel_ = label;
+    hyperDone_ = 0;
+    driveTime_ = 0;
+    // Longer jumps last longer, but only a little: 2.5 s inside a system, about 9 s across the galaxy.
+    hyperDuration_ = clampd(2.0 + 1.4 * std::log10(1.0 + length(vectorLy)), 2.5, 9.0);
+    drive_ = Drive::Charging;
+}
+
+// Arms a jump to the target, or straight ahead by the free-jump distance when there is none.
+void Game::startJump() {
+    if (drive_ != Drive::Normal) return;
+    if (!target_) {
+        startJumpBy(basisFromQuat(rot_).fwd * freeJumpLy_, formatDistanceKm(freeJumpLy_ * kLyKm) + " ahead");
+        return;
+    }
+    dvec3 to;       // light-years
+    double stop;    // light-years short of the target's centre
+    if (target_->planet) {
+        const Planet& p = system_.planets[size_t(target_->planetIndex)];
+        to = (p.posKm - sysKm_) / kLyKm;
+        stop = p.radiusKm * 3.0 / kLyKm;
+    } else {
+        const bool here = inSystem_ && system_.id == target_->star.id;
+        to = here ? -sysKm_ / kLyKm : target_->star.pos - gal_;
+        // Arrive just outside the outermost planet, so the whole system is in view.
+        StarSystem sys = generateSystem(galaxy_, target_->star.id, target_->star.star);
+        double arriveKm = std::max(2.0 * kAuKm, sys.star.radius * kSolarRadiusKm * 30.0);
+        if (!sys.planets.empty()) arriveKm = std::max(arriveKm, 1.25 * sys.planets.back().orbitAu * kAuKm);
+        stop = arriveKm / kLyKm;
+    }
+    double dist = length(to);
+    if (dist <= stop * 1.05) return;
+    startJumpBy(to / dist * (dist - stop), target_->name);
 }
 
 // Distance to the nearest thing the ship could run into. Speed is proportional to it, so the ship
@@ -356,7 +417,7 @@ double Game::referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const {
 
 void Game::onScroll(GLFWwindow* w, double, double dy) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
-    g->throttle_ = clampd(g->throttle_ * std::pow(1.3, dy), 0.02, 20000.0);
+    g->throttle_ = clampd(g->throttle_ * std::pow(1.3, dy), 0.02, 50.0);
 }
 
 void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
@@ -376,8 +437,13 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
     switch (key) {
         case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(w, GLFW_TRUE); break;
         case GLFW_KEY_F1: g->showHelp_ = !g->showHelp_; break;
-        case GLFW_KEY_G: g->autopilot_ = g->target_.has_value() && !g->autopilot_; break;
-        case GLFW_KEY_X: g->autopilot_ = false; g->target_.reset(); break;
+        case GLFW_KEY_J: g->startJump(); break;
+        case GLFW_KEY_X:
+            if (g->drive_ != Drive::Normal) g->drive_ = Drive::Normal;   // drop out of hyperspace here
+            else g->target_.reset();
+            break;
+        case GLFW_KEY_PAGE_UP: g->freeJumpLy_ = std::min(g->freeJumpLy_ * 10.0, 100000.0); break;
+        case GLFW_KEY_PAGE_DOWN: g->freeJumpLy_ = std::max(g->freeJumpLy_ / 10.0, 0.001); break;
         case GLFW_KEY_LEFT_BRACKET: g->exposureGain_ = std::max(g->exposureGain_ / 1.5, 0.01); break;
         case GLFW_KEY_RIGHT_BRACKET: g->exposureGain_ = std::min(g->exposureGain_ * 1.5, 1000.0); break;
         case GLFW_KEY_H:
@@ -426,8 +492,8 @@ void Game::updateShip(double dt) {
     if (inSystem_) {
         if (length(sysKm_) / kLyKm > kLeaveSystemLy) leaveSystem();
     }
-    // On autopilot towards another star, the systems crossed on the way are not entered.
-    const bool passingBy = autopilot_ && target_ && !target_->planet && nearestStar_ && !(target_->star.id == nearestStar_->id);
+    // In hyperspace, the systems crossed on the way are not entered.
+    const bool passingBy = drive_ == Drive::Hyper;
     if (!inSystem_ && !passingBy && nearestStar_ && nearestStar_->distance < kEnterSystemLy) enterSystem(*nearestStar_);
 
     const dvec3 before = inSystem_ ? sysKm_ : gal_ * kLyKm;
@@ -443,37 +509,29 @@ void Game::updateShip(double dt) {
     if (down(GLFW_KEY_R) || down(GLFW_KEY_SPACE)) dir += b.up;
     if (down(GLFW_KEY_F) || down(GLFW_KEY_LEFT_CONTROL)) dir -= b.up;
 
-    if (length(dir) > 0) {
-        autopilot_ = false;
-        double boost = down(GLFW_KEY_LEFT_SHIFT) ? 10.0 : 1.0;
-        // Inside a system the step is capped so the ship can never jump through a planet.
-        double step = throttle_ * boost * ref * dt;
-        if (inSystem_) step = std::min(step, 0.5 * ref);
-        moveBy(normalize(dir) * step);
-    } else if (autopilot_ && target_) {
-        dvec3 to;       // light-years
-        double stop;    // light-years
-        if (target_->planet) {
-            const Planet& p = system_.planets[size_t(target_->planetIndex)];
-            to = (p.posKm - sysKm_) / kLyKm;
-            stop = p.radiusKm * 3.0 / kLyKm;
-        } else {
-            const bool here = inSystem_ && system_.id == target_->star.id;
-            to = here ? -sysKm_ / kLyKm : target_->star.pos - gal_;
-            stop = std::max(30.0 * kAuKm, describeStar(target_->star.id.cell.level, target_->star.star.seed).radius * kSolarRadiusKm * 30.0) / kLyKm;
-        }
-        double dist = length(to);
-        dvec3 toDir = to / std::max(dist, 1e-30);
-        // Turn the nose towards the target, then close most of the remaining gap every second.
-        dvec3 fwd = normalize(b.fwd + (toDir - b.fwd) * std::min(1.0, 4.0 * dt));
+    if (drive_ == Drive::Hyper) {
+        driveTime_ += dt;
+        double u = std::min(driveTime_ / hyperDuration_, 1.0);
+        double eased = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+        moveBy(hyperVector_ * (eased - hyperDone_));
+        hyperDone_ = eased;
+        if (u >= 1.0) drive_ = Drive::Normal;
+    } else if (drive_ == Drive::Charging && length(dir) > 0) {
+        drive_ = Drive::Normal;   // touching the controls cancels the jump
+    } else if (drive_ == Drive::Charging) {
+        driveTime_ += dt;
+        dvec3 fwd = normalize(b.fwd + (normalize(hyperVector_) - b.fwd) * std::min(1.0, 5.0 * dt));
         rot_ = quatLookAt(fwd, b.up);
-        if (dist <= stop * 1.02) {
-            autopilot_ = false;
-        } else {
-            double step = (dist - stop) * (1.0 - std::exp(-1.6 * dt));
-            if (inSystem_) step = std::min(step, 0.5 * ref);
-            moveBy(toDir * step);
+        if (driveTime_ >= kChargeSeconds) {
+            drive_ = Drive::Hyper;
+            driveTime_ = 0;
         }
+    } else if (length(dir) > 0) {
+        // Normal engines: the speed follows the distance to the nearest body and never exceeds light.
+        double boost = down(GLFW_KEY_LEFT_SHIFT) ? 10.0 : 1.0;
+        double step = std::min(throttle_ * boost * ref, kLightSpeedLyS) * dt;
+        if (inSystem_) step = std::min(step, 0.5 * ref);   // never jump through a planet
+        moveBy(normalize(dir) * step);
     }
 
     // Stay out of the star and above the ground.
@@ -674,7 +732,12 @@ void Game::drawHud() {
     status.push_back("Speed      " + formatSpeedKmS(speedKmS_) + fmt("   (throttle x%.2f)", throttle_));
     if (nearestStar_ && !inSystem_)
         status.push_back("Nearest    " + starName(galaxy_.seed(), nearestStar_->id) + "  " + formatDistanceKm(nearestStar_->distance * kLyKm));
-    if (target_) status.push_back("Target     " + target_->name + (autopilot_ ? "  [autopilot]" : "  [G to go]"));
+    if (drive_ == Drive::Normal) {
+        status.push_back(target_ ? "Hyperdrive ready - J jumps to " + target_->name
+                                 : "Hyperdrive ready - J jumps " + formatDistanceKm(freeJumpLy_ * kLyKm) + " ahead (PgUp/PgDn)");
+    } else {
+        status.push_back(std::string("Hyperdrive ") + (drive_ == Drive::Charging ? "charging" : "IN HYPERSPACE") + " - " + hyperLabel_ + "  (X aborts)");
+    }
     status.push_back(fmt("Loaded     %zu stars around the ship", stars_->loadedStars()));
     t.panel(12, 12, status, white, fbW_, fbH_);
 
@@ -684,14 +747,17 @@ void Game::drawHud() {
                                   "Right mouse or arrows: look    Q/E roll    H level horizon",
                                   "Mouse wheel: throttle    Shift: x10",
                                   "Hover a star or planet for details, click to target",
-                                  "G autopilot to target    X clear target    [ ] exposure",
+                                  "J hyperspace jump to the target, or straight ahead (PgUp/PgDn distance)",
+                                  "X abort the jump or clear the target    [ ] exposure",
                                   "Esc quit"},
                 dim, fbW_, fbH_);
     }
 
     // Centre messages.
     std::string message;
-    if (landed_) message = "LANDED";
+    if (drive_ == Drive::Charging) message = "HYPERDRIVE CHARGING";
+    else if (drive_ == Drive::Hyper) message = "HYPERSPACE";
+    else if (landed_) message = "LANDED";
     else if (giantFloor_) message = "GAS GIANT - NO SOLID SURFACE TO LAND ON";
     if (!message.empty()) {
         float w = float(t.textWidth(message));
@@ -747,6 +813,10 @@ void Game::render() {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, hdrColor_);
     setInt(tonemapProgram_, "uHdr", 0);
+    double hyper = 0.0;
+    if (drive_ == Drive::Charging) hyper = 0.25 * driveTime_ / kChargeSeconds;
+    else if (drive_ == Drive::Hyper) hyper = 0.25 + 0.75 * std::sin(kPi * std::min(driveTime_ / hyperDuration_, 1.0));
+    setFloat(tonemapProgram_, "uHyper", hyper);
     glBindVertexArray(emptyVao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     drawHud();
@@ -800,7 +870,8 @@ int Game::run() {
             const bool idle = stars_->idle() && planets_->idle() && jobs_->pending() == 0;
             settled = idle ? settled + 1 : 0;
             double elapsed = std::chrono::duration<double>(now - start).count();
-            if (settled > 12 || elapsed > 60.0) {
+            const bool due = opt_.screenshotAt > 0 ? elapsed >= opt_.screenshotAt : (settled > 12 && drive_ == Drive::Normal);
+            if (due || elapsed > 60.0) {
                 saveScreenshot(opt_.screenshot);
                 std::printf("screenshot written to %s after %.1f s (%llu frames)\n", opt_.screenshot.c_str(), elapsed,
                             static_cast<unsigned long long>(frame_));

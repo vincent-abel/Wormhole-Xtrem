@@ -1,7 +1,8 @@
 # Wormhole-Xtrem
 
-A 3D space game in OpenGL: one procedural galaxy of about 90 billion stars that you can cross with your
-ship, from the view of the whole spiral down to the ground of a planet, without any loading screen.
+A 3D space game in OpenGL: one procedural galaxy the size of the Milky Way (120,000 light-years across,
+about 90 billion stars) that you can cross with your ship, from the view of the whole spiral down to
+the ground of a planet, without any loading screen.
 
 Everything is generated from a seed. The same seed always gives the same galaxy: the same stars at the
 same coordinates, with the same planets and the same terrain.
@@ -9,6 +10,8 @@ same coordinates, with the same planets and the same terrain.
 ## What you can do
 
 - See the whole galaxy from outside, then fly into it.
+- Fly at realistic speeds: the engines never exceed the speed of light. To cross the distances between
+  planets, stars or arms of the galaxy, jump through hyperspace.
 - Hover any star to open an info bubble: name, coordinates, spectral class, temperature, mass, radius,
   luminosity and the list of its planets.
 - Fly close to a star (half a light-year) to enter its system. Its planets appear with their labels,
@@ -52,6 +55,7 @@ ctest --test-dir build --output-on-failure
 |---|---|
 | `--seed N` | Galaxy seed (default 42). |
 | `--pos X,Y,Z` | Start at these galactic coordinates, in light-years. |
+| `--jump X,Y,Z` | Start with a hyperspace jump to these galactic coordinates. |
 | `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit` or `surface`. |
 | `--size WxH` | Window size (default 1600x900). |
 | `--fullscreen` | Use the whole primary monitor. |
@@ -66,20 +70,28 @@ ctest --test-dir build --output-on-failure
 | `R` / `F` (or `Space` / `Ctrl`) | Up / down |
 | Right mouse button held, or arrow keys | Look around |
 | `Q` / `E` | Roll |
-| Mouse wheel | Throttle, from x0.02 to x20000 |
+| Mouse wheel | Throttle, from x0.02 to x50 (never faster than light) |
 | `Shift` | Ten times faster |
 | Mouse over a star or a planet | Info bubble |
 | Left click | Set the hovered star or planet as the target |
-| `G` | Autopilot to the target (any movement key cancels it) |
-| `X` | Clear the target |
+| `J` | Hyperspace jump to the target; with no target, straight ahead |
+| `PgUp` / `PgDn` | Distance of a jump straight ahead, from 0.001 to 100,000 light-years |
+| `X` | Abort the jump (the ship drops out where it is), or clear the target |
 | `H` | Level the ship with the horizon of the nearest planet |
 | `[` / `]` | Darker / brighter stars |
 | `F1` | Show or hide the controls |
 | `Esc` | Quit |
 
-The ship's speed follows the distance to the nearest star, planet or ground: it moves light-years per
-second between the stars and slows down by itself to a few metres per second near the ground. The
-throttle multiplies that speed.
+The ship's speed follows the distance to the nearest star, planet or ground, up to the speed of light:
+it slows down by itself to a few metres per second near the ground. The throttle multiplies that speed.
+
+### Hyperspace
+
+At light speed the nearest star is years away, so long trips go through hyperspace. Click a star or a
+planet to target it, then press `J`: the drive charges for a second and a half, the ship turns to its
+target and jumps. A jump lasts from 2.5 seconds inside a system to about 9 seconds across the galaxy.
+A jump to a star ends just outside its outermost planet; a jump to a planet ends three radii from its
+centre. Moving during the charge cancels the jump.
 
 ## How it works
 

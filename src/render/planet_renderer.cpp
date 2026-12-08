@@ -1,0 +1,526 @@
+#include "render/planet_renderer.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <iterator>
+#include <string>
+
+#include "core/hash.h"
+#include "render/gl_util.h"
+
+namespace wx {
+
+namespace {
+
+constexpr double kSolarRadiusKm = 695700.0;
+constexpr size_t kMaxPendingChunks = 48;
+constexpr size_t kMaxUploadsPerFrame = 24;
+constexpr size_t kChunkCacheSize = 3000;
+constexpr double kSplitFactor = 8.0;        // split a chunk when closer than this many bounding radii
+constexpr double kTerrainRelief = 14.0;     // km: bound of the terrain height above or below the radius
+
+// Atmosphere maths shared by the sky and the terrain shaders. The camera sits at distance uCamR from
+// the planet centre; a view ray is described by mu, the cosine of its angle with the local vertical.
+// uCAtm = uCamR^2 - Ratm^2 and uCGround = uCamR^2 - Rground^2 are computed in double precision on the
+// CPU, and the roots are written in their cancellation-free form, so this stays exact at ground level.
+const char* kAtmosphereGlsl = R"(
+uniform vec3 uPlanetUp;      // unit vector from the planet centre to the camera
+uniform vec3 uSunDir;
+uniform vec3 uAtmColor;
+uniform float uCamR, uCAtm, uCGround, uAlt, uPlanetR, uShell, uAtmStrength;
+// Returns the distances at which a ray enters and leaves the atmosphere shell, or x > y if it misses.
+vec2 shellRange(float mu) {
+    float b = uCamR * mu;
+    float disc = b * b - uCAtm;
+    if (disc < 0.0) return vec2(1.0, 0.0);
+    float s = sqrt(disc);
+    if (uCAtm > 0.0) {                     // camera above the atmosphere
+        if (b > 0.0) return vec2(1.0, 0.0);
+        return vec2(uCAtm / (s - b), s - b);
+    }
+    return vec2(0.0, b > 0.0 ? -uCAtm / (b + s) : s - b);
+}
+// Density weight of a ray: thin air when it only grazes the upper atmosphere.
+float airWeight(float mu) {
+    float h = uAlt;
+    if (mu < 0.0) h = max(uCamR * sqrt(max(1.0 - mu * mu, 0.0)) - uPlanetR, 0.0);
+    return exp(-min(h, uAlt) * 3.0 / uShell);
+}
+vec3 skyColor(vec3 point) {
+    float sun = dot(normalize(point), uSunDir);
+    float day = smoothstep(-0.25, 0.3, sun);
+    vec3 dusk = mix(vec3(1.0, 0.45, 0.2), uAtmColor, smoothstep(-0.05, 0.4, sun));
+    return dusk * day;
+}
+)";
+
+const char* kTerrainVs = R"(#version 450 core
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(location=2) in vec4 aCol;
+uniform mat4 uViewProj;
+uniform vec3 uOffset;
+out vec3 vRel; out vec3 vNormal; out vec4 vCol;
+void main() {
+    vRel = aPos + uOffset;
+    vNormal = aNormal;
+    vCol = aCol;
+    gl_Position = uViewProj * vec4(vRel, 1.0);
+})";
+const char* kTerrainFsHead = R"(#version 450 core
+in vec3 vRel; in vec3 vNormal; in vec4 vCol;
+uniform vec3 uSunColor;
+uniform float uEmissive;
+out vec4 oCol;
+)";
+const char* kTerrainFsBody = R"(
+void main() {
+    vec3 n = normalize(vNormal);
+    float dist = length(vRel);
+    vec3 view = vRel / dist;
+    float diffuse = max(dot(n, uSunDir), 0.0);
+    vec3 col = vCol.rgb * (diffuse * uSunColor + 0.015);
+    if (vCol.a > 0.5) {
+        vec3 h = normalize(uSunDir - view);
+        col += uSunColor * pow(max(dot(n, h), 0.0), 80.0) * 0.5 * (1.0 - uEmissive);
+        col += vCol.rgb * uEmissive * 1.5;
+    }
+    if (uAtmStrength > 0.0) {
+        vec2 range = shellRange(dot(view, uPlanetUp));
+        float path = max(min(range.y, dist) - range.x, 0.0);
+        float weight = max(exp(-uAlt * 3.0 / uShell), 0.1);
+        float fog = 1.0 - exp(-path * weight * uAtmStrength * 0.22 / uShell);
+        vec3 point = uPlanetUp * uCamR + vRel;
+        col = mix(col, skyColor(point), fog);
+    }
+    oCol = vec4(col, 1.0);
+})";
+
+const char* kSkyVs = R"(#version 450 core
+out vec2 vNdc;
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0;
+    vNdc = p;
+    gl_Position = vec4(p, 0.0, 1.0);
+})";
+const char* kSkyFsHead = R"(#version 450 core
+in vec2 vNdc;
+uniform vec3 uRight, uUp, uFwd;
+uniform vec2 uTan;
+out vec4 oCol;
+)";
+const char* kSkyFsBody = R"(
+void main() {
+    vec3 dir = normalize(uRight * (vNdc.x * uTan.x) + uUp * (vNdc.y * uTan.y) + uFwd);
+    float mu = dot(dir, uPlanetUp);
+    vec2 range = shellRange(mu);
+    if (range.x >= range.y) discard;
+    float b = uCamR * mu;
+    float discG = b * b - uCGround;
+    if (b < 0.0 && discG >= 0.0) range.y = min(range.y, uCGround / (sqrt(discG) - b));
+    float path = max(range.y - range.x, 0.0);
+    float alpha = 1.0 - exp(-path * airWeight(mu) * uAtmStrength * 3.0 / uShell);
+    vec3 point = uPlanetUp * uCamR + dir * (range.x + range.y) * 0.5;
+    vec3 col = skyColor(point);
+    float lit = max(max(col.r, col.g), col.b);
+    oCol = vec4(col, alpha * smoothstep(0.0, 0.25, lit));
+})";
+
+const char* kSphereVs = R"(#version 450 core
+layout(location=0) in vec3 aPos;
+uniform mat4 uViewProj;
+uniform vec3 uCenter;
+uniform float uRadius;
+out vec3 vNormal; out vec3 vRel;
+void main() {
+    vNormal = aPos;
+    vRel = aPos * uRadius + uCenter;
+    gl_Position = uViewProj * vec4(vRel, 1.0);
+})";
+const char* kSphereFs = R"(#version 450 core
+in vec3 vNormal; in vec3 vRel;
+uniform vec3 uColor;
+out vec4 oCol;
+void main() {
+    float mu = max(dot(normalize(vNormal), -normalize(vRel)), 0.0);
+    oCol = vec4(uColor * (0.45 + 0.55 * mu), 1.0);
+})";
+
+const char* kDotVs = R"(#version 450 core
+uniform mat4 uViewProj;
+uniform vec3 uPos;
+uniform float uSize;
+void main() {
+    gl_Position = uViewProj * vec4(uPos, 1.0);
+    gl_PointSize = uSize;
+})";
+const char* kDotFs = R"(#version 450 core
+uniform vec3 uColor;
+out vec4 oCol;
+void main() {
+    vec2 p = gl_PointCoord * 2.0 - 1.0;
+    float r2 = dot(p, p);
+    if (r2 > 1.0) discard;
+    oCol = vec4(uColor * (1.0 - r2), 1.0);
+})";
+
+struct Atmosphere {
+    float color[3];
+    float strength;
+};
+Atmosphere atmosphereOf(const Planet& p) {
+    if (!p.atmosphere) return {{0, 0, 0}, 0.0f};
+    switch (p.type) {
+        case PlanetType::Terran:
+        case PlanetType::Ocean: return {{0.30f, 0.52f, 1.0f}, 1.0f};
+        case PlanetType::Desert: return {{0.85f, 0.60f, 0.42f}, 0.6f};
+        case PlanetType::Lava: return {{0.62f, 0.30f, 0.20f}, 0.7f};
+        case PlanetType::Ice: return {{0.60f, 0.76f, 0.96f}, 0.5f};
+        case PlanetType::GasGiant: return {{0.85f, 0.72f, 0.55f}, 0.8f};
+        case PlanetType::IceGiant: return {{0.50f, 0.76f, 0.96f}, 0.8f};
+        default: return {{0, 0, 0}, 0.0f};
+    }
+}
+void planetDotColor(PlanetType t, float rgb[3]) {
+    static const float colors[8][3] = {{1.0f, 0.45f, 0.2f}, {0.6f, 0.6f, 0.6f}, {0.9f, 0.7f, 0.45f}, {0.4f, 0.75f, 1.0f},
+                                       {0.3f, 0.55f, 1.0f}, {0.85f, 0.93f, 1.0f}, {0.95f, 0.8f, 0.6f}, {0.55f, 0.85f, 1.0f}};
+    for (int i = 0; i < 3; ++i) rgb[i] = colors[int(t)][i];
+}
+
+}  // namespace
+
+size_t PlanetRenderer::ChunkKeyHash::operator()(const ChunkKey& k) const {
+    return size_t(hashCombine(uint64_t(k.planet), uint64_t(k.face), uint64_t(k.level), uint64_t(k.i), uint64_t(k.j)));
+}
+
+PlanetRenderer::PlanetRenderer(JobSystem& jobs) : jobs_(jobs) {
+    const std::string terrainFs = std::string(kTerrainFsHead) + kAtmosphereGlsl + kTerrainFsBody;
+    const std::string skyFs = std::string(kSkyFsHead) + kAtmosphereGlsl + kSkyFsBody;
+    terrainProgram_ = makeProgram("terrain", kTerrainVs, terrainFs.c_str());
+    skyProgram_ = makeProgram("sky", kSkyVs, skyFs.c_str());
+    sphereProgram_ = makeProgram("sphere", kSphereVs, kSphereFs);
+    dotProgram_ = makeProgram("dot", kDotVs, kDotFs);
+
+    std::vector<uint32_t> idx = chunkIndices();
+    chunkIndexCount_ = GLsizei(idx.size());
+    glGenBuffers(1, &chunkIbo_);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, chunkIbo_);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(idx.size() * sizeof(uint32_t)), idx.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    glGenVertexArrays(1, &emptyVao_);
+
+    // Unit sphere for the star.
+    const int rings = 32, segments = 64;
+    std::vector<float> verts;
+    std::vector<uint32_t> sidx;
+    for (int r = 0; r <= rings; ++r) {
+        double phi = kPi * r / rings;
+        for (int s = 0; s <= segments; ++s) {
+            double theta = 2.0 * kPi * s / segments;
+            verts.insert(verts.end(), {float(std::sin(phi) * std::cos(theta)), float(std::cos(phi)), float(std::sin(phi) * std::sin(theta))});
+        }
+    }
+    for (int r = 0; r < rings; ++r)
+        for (int s = 0; s < segments; ++s) {
+            uint32_t a = uint32_t(r * (segments + 1) + s), b = a + uint32_t(segments + 1);
+            sidx.insert(sidx.end(), {a, b, a + 1, a + 1, b, b + 1});
+        }
+    sphereIndexCount_ = GLsizei(sidx.size());
+    glGenVertexArrays(1, &sphereVao_);
+    glGenBuffers(1, &sphereVbo_);
+    glGenBuffers(1, &sphereIbo_);
+    glBindVertexArray(sphereVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, sphereVbo_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(verts.size() * sizeof(float)), verts.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, sphereIbo_);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(sidx.size() * sizeof(uint32_t)), sidx.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+    glBindVertexArray(0);
+}
+
+PlanetRenderer::~PlanetRenderer() {
+    clearChunks();
+    glDeleteBuffers(1, &chunkIbo_);
+    glDeleteBuffers(1, &sphereVbo_);
+    glDeleteBuffers(1, &sphereIbo_);
+    glDeleteVertexArrays(1, &sphereVao_);
+    glDeleteVertexArrays(1, &emptyVao_);
+    glDeleteProgram(terrainProgram_);
+    glDeleteProgram(skyProgram_);
+    glDeleteProgram(sphereProgram_);
+    glDeleteProgram(dotProgram_);
+}
+
+void PlanetRenderer::clearChunks() {
+    for (auto& [key, chunk] : chunks_) {
+        glDeleteBuffers(1, &chunk.vbo);
+        glDeleteVertexArrays(1, &chunk.vao);
+    }
+    chunks_.clear();
+    pending_.clear();
+}
+
+void PlanetRenderer::setSystem(const StarSystem* system) {
+    clearChunks();
+    ++generation_;   // results of jobs still running for the old system are ignored
+    terrains_.clear();
+    hasSystem_ = system != nullptr;
+    if (!system) return;
+    system_ = *system;
+    for (const Planet& p : system_.planets) terrains_.push_back(std::make_shared<Terrain>(p));
+}
+
+const Terrain* PlanetRenderer::terrain(int planet) const {
+    return hasSystem_ && planet >= 0 && size_t(planet) < terrains_.size() ? terrains_[size_t(planet)].get() : nullptr;
+}
+
+double PlanetRenderer::altitude(int planet, const dvec3& posKm) const {
+    const Terrain* t = terrain(planet);
+    if (!t) return 1e30;
+    dvec3 rel = posKm - system_.planets[size_t(planet)].posKm;
+    double r = length(rel);
+    if (r > t->radiusKm() + 200.0) return r - t->radiusKm();
+    return r - (t->radiusKm() + t->surfaceHeight(rel / r));
+}
+
+bool PlanetRenderer::idle() const {
+    if (!pending_.empty()) return false;
+    std::lock_guard<std::mutex> lock(shared_->mutex);
+    return shared_->done.empty();
+}
+
+PlanetRenderer::Chunk* PlanetRenderer::lookup(const ChunkKey& key) {
+    auto it = chunks_.find(key);
+    if (it == chunks_.end()) return nullptr;
+    it->second.lastUsed = frame_;
+    return &it->second;
+}
+
+void PlanetRenderer::request(const ChunkKey& key) {
+    if (pending_.count(key) || pending_.size() >= kMaxPendingChunks) return;
+    pending_.insert(key);
+    jobs_.submit([shared = shared_, terrain = terrains_[size_t(key.planet)], key, generation = generation_] {
+        Result r{generation, key, buildChunk(*terrain, key.face, key.level, key.i, key.j)};
+        std::lock_guard<std::mutex> lock(shared->mutex);
+        shared->done.push_back(std::move(r));
+    });
+}
+
+void PlanetRenderer::collectResults() {
+    std::vector<Result> done;
+    {
+        std::lock_guard<std::mutex> lock(shared_->mutex);
+        if (shared_->done.size() <= kMaxUploadsPerFrame) {
+            done.swap(shared_->done);
+        } else {
+            done.assign(std::make_move_iterator(shared_->done.begin()),
+                        std::make_move_iterator(shared_->done.begin() + kMaxUploadsPerFrame));
+            shared_->done.erase(shared_->done.begin(), shared_->done.begin() + kMaxUploadsPerFrame);
+        }
+    }
+    for (Result& r : done) {
+        if (r.generation != generation_) continue;
+        pending_.erase(r.key);
+        Chunk c;
+        c.center = r.mesh.center;
+        c.radius = r.mesh.radius;
+        c.lastUsed = frame_;
+        glGenVertexArrays(1, &c.vao);
+        glGenBuffers(1, &c.vbo);
+        glBindVertexArray(c.vao);
+        glBindBuffer(GL_ARRAY_BUFFER, c.vbo);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(r.mesh.vertices.size() * sizeof(ChunkVertex)), r.mesh.vertices.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, chunkIbo_);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, px)));
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, nx)));
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, r)));
+        glBindVertexArray(0);
+        chunks_.emplace(r.key, c);
+    }
+}
+
+void PlanetRenderer::evict() {
+    if (chunks_.size() <= kChunkCacheSize) return;
+    for (auto it = chunks_.begin(); it != chunks_.end();) {
+        if (it->second.lastUsed + 240 < frame_) {
+            glDeleteBuffers(1, &it->second.vbo);
+            glDeleteVertexArrays(1, &it->second.vao);
+            it = chunks_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+// Returns false when this chunk is not available yet, so the caller must draw its own mesh instead.
+bool PlanetRenderer::select(const ChunkKey& key, const Terrain& terrain, const dvec3& camRel, const FrameView& view,
+                            double horizonAngle, std::vector<const Chunk*>& out) {
+    Chunk* chunk = lookup(key);
+    if (!chunk) {
+        request(key);
+        return false;
+    }
+    const dvec3 rel = chunk->center - camRel;
+    const double dist = length(rel);
+
+    if (key.level >= 1) {
+        // Hidden behind the horizon?
+        double cosAngle = dot(normalize(chunk->center), normalize(camRel));
+        double angle = std::acos(clampd(cosAngle, -1.0, 1.0));
+        if (angle > horizonAngle + chunk->radius / terrain.radiusKm()) return true;
+        // Outside the view frustum?
+        double z = dot(rel, view.basis.fwd), x = dot(rel, view.basis.right), y = dot(rel, view.basis.up);
+        double tx = view.tanHalfFovY * view.aspect, ty = view.tanHalfFovY;
+        if (z < -chunk->radius) return true;
+        if (std::fabs(x) - z * tx > chunk->radius * std::sqrt(1 + tx * tx)) return true;
+        if (std::fabs(y) - z * ty > chunk->radius * std::sqrt(1 + ty * ty)) return true;
+    }
+
+    if (key.level < terrain.maxLevel() && dist < chunk->radius * kSplitFactor) {
+        ChunkKey kids[4];
+        bool ready = true;
+        for (int n = 0; n < 4; ++n) {
+            kids[n] = {key.planet, key.face, key.level + 1, key.i * 2 + (n & 1), key.j * 2 + (n >> 1)};
+            if (!lookup(kids[n])) {
+                request(kids[n]);
+                ready = false;
+            }
+        }
+        if (ready) {
+            for (const ChunkKey& kid : kids) select(kid, terrain, camRel, view, horizonAngle, out);
+            return true;
+        }
+    }
+    out.push_back(chunk);
+    return true;
+}
+
+void PlanetRenderer::drawPlanet(int index, const FrameView& view) {
+    const Planet& planet = system_.planets[size_t(index)];
+    const Terrain& terrain = *terrains_[size_t(index)];
+    const dvec3 center = planet.posKm - view.camKm;      // planet centre relative to the camera
+    const dvec3 camRel = -center;                        // camera relative to the planet centre
+    const double camR = length(camRel);
+    const double radius = planet.radiusKm;
+    const double pixels = radius / camR * view.pixelsPerRadian;
+
+    if (pixels < 1.5) {
+        float rgb[3];
+        planetDotColor(planet.type, rgb);
+        glDisable(GL_DEPTH_TEST);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        glUseProgram(dotProgram_);
+        setMat4(dotProgram_, "uViewProj", view.viewProj);
+        setVec3(dotProgram_, "uPos", center);
+        setFloat(dotProgram_, "uSize", 3.5);
+        glUniform3f(glGetUniformLocation(dotProgram_, "uColor"), rgb[0] * 0.7f, rgb[1] * 0.7f, rgb[2] * 0.7f);
+        glBindVertexArray(emptyVao_);
+        glDrawArrays(GL_POINTS, 0, 1);
+        return;
+    }
+
+    const Atmosphere atm = atmosphereOf(planet);
+    const double shell = radius * 0.014;
+    const double ground = terrain.solid() ? radius - 8.0 : radius;
+    const double atmR = radius + shell;
+    const dvec3 up = camRel / camR;
+    const dvec3 sunDir = normalize(-planet.posKm);
+    float sunRgb[3];
+    temperatureToRgb(system_.star.temp, sunRgb);
+    auto setAtmosphere = [&](GLuint prog) {
+        setVec3(prog, "uPlanetUp", up);
+        setVec3(prog, "uSunDir", sunDir);
+        glUniform3f(glGetUniformLocation(prog, "uAtmColor"), atm.color[0], atm.color[1], atm.color[2]);
+        setFloat(prog, "uCamR", camR);
+        setFloat(prog, "uCAtm", (camR - atmR) * (camR + atmR));
+        setFloat(prog, "uCGround", std::max((camR - ground) * (camR + ground), 1e-6));
+        setFloat(prog, "uAlt", std::max(camR - radius, 0.0));
+        setFloat(prog, "uPlanetR", radius);
+        setFloat(prog, "uShell", shell);
+        setFloat(prog, "uAtmStrength", atm.strength);
+    };
+
+    if (atm.strength > 0.0f) {
+        glDisable(GL_DEPTH_TEST);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glUseProgram(skyProgram_);
+        setAtmosphere(skyProgram_);
+        setVec3(skyProgram_, "uRight", view.basis.right);
+        setVec3(skyProgram_, "uUp", view.basis.up);
+        setVec3(skyProgram_, "uFwd", view.basis.fwd);
+        glUniform2f(glGetUniformLocation(skyProgram_, "uTan"), float(view.tanHalfFovY * view.aspect), float(view.tanHalfFovY));
+        glBindVertexArray(emptyVao_);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+
+    // Horizon: how far around the planet the camera can see, mountains included.
+    const double low = radius - kTerrainRelief;
+    const double horizon = std::acos(clampd(low / std::max(camR, low), -1.0, 1.0)) + std::acos(low / (radius + kTerrainRelief));
+    std::vector<const Chunk*> visible;
+    for (int face = 0; face < 6; ++face) select({index, face, 0, 0, 0}, terrain, camRel, view, horizon, visible);
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_GREATER);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glUseProgram(terrainProgram_);
+    setMat4(terrainProgram_, "uViewProj", view.viewProj);
+    setAtmosphere(terrainProgram_);
+    glUniform3f(glGetUniformLocation(terrainProgram_, "uSunColor"), 0.6f + 0.4f * sunRgb[0], 0.6f + 0.4f * sunRgb[1], 0.6f + 0.4f * sunRgb[2]);
+    setFloat(terrainProgram_, "uEmissive", planet.type == PlanetType::Lava ? 1.0 : 0.0);
+    const GLint offsetLoc = glGetUniformLocation(terrainProgram_, "uOffset");
+    for (const Chunk* c : visible) {
+        dvec3 off = center + c->center;
+        glUniform3f(offsetLoc, float(off.x), float(off.y), float(off.z));
+        glBindVertexArray(c->vao);
+        glDrawElements(GL_TRIANGLES, chunkIndexCount_, GL_UNSIGNED_INT, nullptr);
+    }
+    glBindVertexArray(0);
+}
+
+void PlanetRenderer::drawStar(const FrameView& view) {
+    const double radius = system_.star.radius * kSolarRadiusKm;
+    const dvec3 center = -view.camKm;
+    if (radius / length(center) * view.pixelsPerRadian < 0.7) return;
+    float rgb[3];
+    temperatureToRgb(system_.star.temp, rgb);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_GREATER);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glUseProgram(sphereProgram_);
+    setMat4(sphereProgram_, "uViewProj", view.viewProj);
+    setVec3(sphereProgram_, "uCenter", center);
+    setFloat(sphereProgram_, "uRadius", radius);
+    glUniform3f(glGetUniformLocation(sphereProgram_, "uColor"), (0.5f + 0.5f * rgb[0]) * 9.0f, (0.5f + 0.5f * rgb[1]) * 9.0f, (0.5f + 0.5f * rgb[2]) * 9.0f);
+    glBindVertexArray(sphereVao_);
+    glDrawElements(GL_TRIANGLES, sphereIndexCount_, GL_UNSIGNED_INT, nullptr);
+    glBindVertexArray(0);
+}
+
+void PlanetRenderer::draw(const FrameView& view) {
+    if (!hasSystem_) return;
+    ++frame_;
+    collectResults();
+    glEnable(GL_PROGRAM_POINT_SIZE);
+
+    // Far to near, so the atmosphere of a near planet blends over what lies behind it.
+    std::vector<int> order(system_.planets.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = int(i);
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+        return length(system_.planets[size_t(a)].posKm - view.camKm) > length(system_.planets[size_t(b)].posKm - view.camKm);
+    });
+    for (int index : order) drawPlanet(index, view);
+    drawStar(view);
+    evict();
+    glDisable(GL_DEPTH_TEST);
+}
+
+}  // namespace wx

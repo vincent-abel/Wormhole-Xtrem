@@ -1,0 +1,18 @@
+# AI Session Memory & Local Specs
+claude.md
+CLAUDE.md
+.claude/
+.session-state.md
+specs/
+
+# Environment & Secrets
+.env
+*.local
+*.local.*
+
+# System & Tooling
+node_modules/
+.DS_Store
+dist/
+build/
+*.ppm

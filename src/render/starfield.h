@@ -1,0 +1,76 @@
+// Streams the galaxy's stars around the ship and draws them as point sprites.
+// The brightest level is generated once for the whole galaxy; the three fainter levels are generated
+// on worker threads for the cells near the ship and dropped when it moves away.
+#pragma once
+#include <epoxy/gl.h>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "core/jobs.h"
+#include "galaxy/galaxy.h"
+
+namespace wx {
+
+struct StarHit {
+    StarId id;
+    Star star;
+    dvec3 pos;          // galactic position, light-years
+    double distance;    // light-years from the ship
+};
+
+class Starfield {
+public:
+    Starfield(const Galaxy& galaxy, JobSystem& jobs);
+    ~Starfield();
+    Starfield(const Starfield&) = delete;
+    Starfield& operator=(const Starfield&) = delete;
+
+    // Requests the cells around the ship, uploads the finished ones and drops the far ones.
+    void update(const dvec3& cam);
+    // `pixelsPerRadian` is the screen height divided by the vertical field of view.
+    void draw(const dvec3& cam, const Mat4& viewProj, double exposure, double pixelsPerRadian, const StarId* hidden);
+    // Draws the glare of one star at a position given in km relative to the camera (the star of the
+    // current system). Tested against the depth buffer.
+    void drawSingle(const dvec3& relativeKm, double lum, double temp, const Mat4& viewProj, double exposure);
+
+    // Brightest visible star within a few pixels of a ray from the ship.
+    bool pick(const dvec3& cam, const dvec3& ray, double pixelsPerRadian, double exposure, StarHit& out) const;
+    bool nearest(const dvec3& cam, StarHit& out) const;
+    bool find(const StarId& id, Star& out) const;
+
+    bool idle() const;
+    size_t loadedStars() const { return loadedStars_ + brightCount_; }
+    size_t brightStars() const { return brightCount_; }
+
+private:
+    struct Cell {
+        std::vector<Star> stars;
+        GLuint vao = 0, vbo = 0;
+    };
+    struct Shared {
+        std::mutex mutex;
+        std::vector<std::pair<CellKey, std::vector<Star>>> done;
+    };
+    using CellMap = std::unordered_map<CellKey, Cell, CellKeyHash>;
+
+    void buildBrightLevel();
+    void buildGlow();
+    const std::vector<Star>* cellStars(const CellKey& key) const;
+    static void releaseCell(Cell& cell);
+
+    const Galaxy& galaxy_;
+    JobSystem& jobs_;
+    std::shared_ptr<Shared> shared_ = std::make_shared<Shared>();
+    CellMap cells_;
+    std::unordered_set<CellKey, CellKeyHash> pending_;
+    std::unordered_map<CellKey, std::vector<Star>, CellKeyHash> bright_;
+    std::vector<std::vector<CellKey>> offsets_;   // per level, nearest first
+    size_t loadedStars_ = 0, brightCount_ = 0, glowCount_ = 0;
+    GLuint starProgram_ = 0, glowProgram_ = 0;
+    GLuint brightVao_ = 0, brightVbo_ = 0, glowVao_ = 0, glowVbo_ = 0, singleVao_ = 0, singleVbo_ = 0;
+};
+
+}  // namespace wx

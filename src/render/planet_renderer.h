@@ -1,0 +1,92 @@
+// Draws the star and planets of the current stellar system.
+// Planets are cube-spheres split into a quadtree of terrain chunks, generated on worker threads and
+// refined around the ship, so the same code serves from orbit down to the ground.
+#pragma once
+#include <epoxy/gl.h>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "core/jobs.h"
+#include "galaxy/system.h"
+#include "planet/terrain.h"
+
+namespace wx {
+
+struct FrameView {
+    dvec3 camKm;            // camera position relative to the star, km
+    Basis basis;
+    Mat4 viewProj;
+    double tanHalfFovY;
+    double aspect;
+    double pixelsPerRadian;
+};
+
+class PlanetRenderer {
+public:
+    explicit PlanetRenderer(JobSystem& jobs);
+    ~PlanetRenderer();
+    PlanetRenderer(const PlanetRenderer&) = delete;
+    PlanetRenderer& operator=(const PlanetRenderer&) = delete;
+
+    // Switches to another system (or to none), dropping every chunk of the previous one.
+    void setSystem(const StarSystem* system);
+    void draw(const FrameView& view);
+    bool idle() const;
+
+    // Height of a point above the ground (or the cloud tops of a giant), in km.
+    double altitude(int planet, const dvec3& posKm) const;
+    const Terrain* terrain(int planet) const;
+
+private:
+    struct ChunkKey {
+        int planet, face, level, i, j;
+        bool operator==(const ChunkKey& o) const {
+            return planet == o.planet && face == o.face && level == o.level && i == o.i && j == o.j;
+        }
+    };
+    struct ChunkKeyHash {
+        size_t operator()(const ChunkKey& k) const;
+    };
+    struct Chunk {
+        dvec3 center;
+        double radius = 0;
+        GLuint vao = 0, vbo = 0;
+        uint64_t lastUsed = 0;
+    };
+    struct Result {
+        uint64_t generation;
+        ChunkKey key;
+        ChunkMesh mesh;
+    };
+    struct Shared {
+        std::mutex mutex;
+        std::vector<Result> done;
+    };
+
+    Chunk* lookup(const ChunkKey& key);
+    void request(const ChunkKey& key);
+    void collectResults();
+    void evict();
+    void clearChunks();
+    bool select(const ChunkKey& key, const Terrain& terrain, const dvec3& camRel, const FrameView& view,
+                double horizonAngle, std::vector<const Chunk*>& out);
+    void drawPlanet(int index, const FrameView& view);
+    void drawStar(const FrameView& view);
+
+    JobSystem& jobs_;
+    std::shared_ptr<Shared> shared_ = std::make_shared<Shared>();
+    bool hasSystem_ = false;
+    StarSystem system_;
+    std::vector<std::shared_ptr<Terrain>> terrains_;
+    std::unordered_map<ChunkKey, Chunk, ChunkKeyHash> chunks_;
+    std::unordered_set<ChunkKey, ChunkKeyHash> pending_;
+    uint64_t generation_ = 0, frame_ = 0;
+    GLuint terrainProgram_ = 0, skyProgram_ = 0, sphereProgram_ = 0, dotProgram_ = 0;
+    GLuint chunkIbo_ = 0, emptyVao_ = 0, sphereVao_ = 0, sphereVbo_ = 0, sphereIbo_ = 0;
+    GLsizei chunkIndexCount_ = 0, sphereIndexCount_ = 0;
+};
+
+}  // namespace wx

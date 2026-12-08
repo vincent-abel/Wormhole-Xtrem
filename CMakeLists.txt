@@ -1,0 +1,40 @@
+cmake_minimum_required(VERSION 3.20)
+project(WormholeXtrem LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+option(WX_BUILD_GAME "Build the game executable (needs GLFW and libepoxy)" ON)
+
+add_compile_options(-Wall -Wextra -Wpedantic)
+
+# Procedural generation: no graphics dependency, so it can be tested anywhere.
+add_library(wx_core STATIC
+  src/galaxy/galaxy.cpp
+  src/galaxy/system.cpp
+  src/planet/terrain.cpp)
+target_include_directories(wx_core PUBLIC src)
+
+if(WX_BUILD_GAME)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(GLFW REQUIRED IMPORTED_TARGET glfw3)
+  pkg_check_modules(EPOXY REQUIRED IMPORTED_TARGET epoxy)
+  find_package(Threads REQUIRED)
+  add_executable(wormhole
+    src/render/gl_util.cpp
+    src/render/text.cpp
+    src/render/starfield.cpp
+    src/render/planet_renderer.cpp
+    src/game/app.cpp
+    src/game/main.cpp)
+  target_link_libraries(wormhole PRIVATE wx_core PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads)
+endif()
+
+enable_testing()
+add_executable(test_generation tests/test_generation.cpp)
+target_link_libraries(test_generation PRIVATE wx_core)
+add_test(NAME generation COMMAND test_generation)

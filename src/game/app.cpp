@@ -1,0 +1,821 @@
+#include "game/app.h"
+
+#include <epoxy/gl.h>
+#include <GLFW/glfw3.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <fstream>
+#include <optional>
+#include <stdexcept>
+#include <thread>
+#include <vector>
+
+#include "core/jobs.h"
+#include "galaxy/galaxy.h"
+#include "galaxy/system.h"
+#include "render/gl_util.h"
+#include "render/planet_renderer.h"
+#include "render/starfield.h"
+#include "render/text.h"
+
+namespace wx {
+
+namespace {
+
+constexpr double kFovY = 60.0 * kPi / 180.0;
+constexpr double kNearKm = 0.0005;
+constexpr double kEnterSystemLy = 0.5;        // a system becomes "current" inside this distance
+constexpr double kLeaveSystemLy = 0.6;
+constexpr double kEyeHeightKm = 0.0018;
+constexpr double kSolarRadiusKm = 695700.0;
+constexpr double kLightSpeedKmS = 299792.458;
+constexpr double kHoverPixels = 14.0;
+
+const char* kBlitVs = R"(#version 450 core
+out vec2 vUv;
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    vUv = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+})";
+const char* kTonemapFs = R"(#version 450 core
+in vec2 vUv;
+uniform sampler2D uHdr;
+out vec4 oCol;
+void main() {
+    vec3 c = texture(uHdr, vUv).rgb;
+    c = 1.0 - exp(-c * 1.15);
+    oCol = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
+})";
+
+std::string fmt(const char* format, ...) {
+    char buf[512];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buf, sizeof buf, format, args);
+    va_end(args);
+    return buf;
+}
+
+std::string formatDistanceKm(double km) {
+    if (km < 1.0) return fmt("%.1f m", km * 1000.0);
+    if (km < 1.0e6) return fmt("%.0f km", km);
+    if (km < 0.01 * kLyKm) return fmt("%.3f AU", km / kAuKm);
+    return fmt("%.2f ly", km / kLyKm);
+}
+std::string formatSpeedKmS(double kmS) {
+    if (kmS < 1.0) return fmt("%.1f m/s", kmS * 1000.0);
+    if (kmS < kLightSpeedKmS) return fmt("%.0f km/s", kmS);
+    if (kmS < 0.01 * kLyKm) return fmt("%.1f c", kmS / kLightSpeedKmS);
+    return fmt("%.2f ly/s", kmS / kLyKm);
+}
+
+struct Target {
+    bool planet = false;
+    StarHit star;        // when !planet
+    int planetIndex = 0; // when planet (of the current system)
+    std::string name;
+};
+
+class Game {
+public:
+    explicit Game(const Options& options);
+    ~Game();
+    int run();
+
+private:
+    void createTargets(int w, int h);
+    void placeScene(const std::string& scene);
+    bool findDemoSystem(StarHit& hit, int& planetIndex) const;
+    void enterSystem(const StarHit& hit);
+    void leaveSystem();
+    void handleInput(double dt);
+    void updateShip(double dt);
+    void moveBy(const dvec3& ly);
+    double referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const;
+    dvec3 cursorRay() const;
+    void updateHover();
+    void render();
+    void drawHud();
+    bool project(const dvec3& rel, float& x, float& y) const;
+    std::vector<std::string> starLines(const StarHit& hit) const;
+    std::vector<std::string> planetLines(const Planet& p, double distKm) const;
+    void saveScreenshot(const std::string& path) const;
+
+    static void onScroll(GLFWwindow* w, double, double dy);
+    static void onMouseButton(GLFWwindow* w, int button, int action, int);
+    static void onKey(GLFWwindow* w, int key, int, int action, int);
+
+    Options opt_;
+    GLFWwindow* window_ = nullptr;
+    int fbW_ = 0, fbH_ = 0;
+    GLuint hdrFbo_ = 0, hdrColor_ = 0, hdrDepth_ = 0, ldrFbo_ = 0, ldrColor_ = 0;
+    GLuint tonemapProgram_ = 0, emptyVao_ = 0;
+
+    Galaxy galaxy_;
+    double totalStars_ = 0;
+    std::unique_ptr<JobSystem> jobs_;
+    std::unique_ptr<Starfield> stars_;
+    std::unique_ptr<PlanetRenderer> planets_;
+    std::unique_ptr<TextRenderer> text_;
+
+    // Ship
+    dvec3 gal_{26000.0, 20.0, 300.0};   // galactic position, light-years
+    Quat rot_;
+    double throttle_ = 1.0;
+    double exposureGain_ = 1.0;
+    bool inSystem_ = false;
+    StarSystem system_;
+    dvec3 sysKm_;                       // position relative to the current star, km (authoritative in a system)
+    int nearPlanet_ = -1;
+    double altitudeKm_ = 1e30;
+    bool landed_ = false, giantFloor_ = false;
+    double speedKmS_ = 0;
+    std::optional<StarHit> nearestStar_;
+    std::optional<Target> target_;
+    bool autopilot_ = false;
+
+    // Input
+    bool looking_ = false, showHelp_ = true;
+    double lastX_ = 0, lastY_ = 0, cursorX_ = 0, cursorY_ = 0;
+    bool clickPending_ = false;
+    std::optional<StarHit> hoverStar_;
+    int hoverPlanet_ = -1;
+    uint64_t frame_ = 0;
+};
+
+Game::Game(const Options& options) : opt_(options), galaxy_(options.seed) {
+    if (!glfwInit()) throw std::runtime_error("could not initialise GLFW (is a display available?)");
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 5);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    glfwWindowHint(GLFW_VISIBLE, opt_.hidden ? GLFW_FALSE : GLFW_TRUE);
+    GLFWmonitor* monitor = nullptr;
+    if (opt_.fullscreen) {
+        monitor = glfwGetPrimaryMonitor();
+        const GLFWvidmode* mode = glfwGetVideoMode(monitor);
+        opt_.width = mode->width;
+        opt_.height = mode->height;
+    }
+    window_ = glfwCreateWindow(opt_.width, opt_.height, "Wormhole Xtrem", monitor, nullptr);
+    if (!window_) {
+        glfwTerminate();
+        throw std::runtime_error("could not create an OpenGL 4.5 window");
+    }
+    glfwMakeContextCurrent(window_);
+    glfwSwapInterval(opt_.screenshot.empty() ? 1 : 0);
+    glfwSetWindowUserPointer(window_, this);
+    glfwSetScrollCallback(window_, onScroll);
+    glfwSetMouseButtonCallback(window_, onMouseButton);
+    glfwSetKeyCallback(window_, onKey);
+
+    // Reversed depth (1 at the near plane, 0 at infinity) keeps precision from one metre to light-years.
+    glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
+    glClearDepth(0.0);
+    glDepthFunc(GL_GREATER);
+
+    tonemapProgram_ = makeProgram("tonemap", kBlitVs, kTonemapFs);
+    glGenVertexArrays(1, &emptyVao_);
+    glfwGetFramebufferSize(window_, &fbW_, &fbH_);
+    createTargets(fbW_, fbH_);
+
+    jobs_ = std::make_unique<JobSystem>(std::max(2u, std::thread::hardware_concurrency() - 1));
+    text_ = std::make_unique<TextRenderer>();
+    stars_ = std::make_unique<Starfield>(galaxy_, *jobs_);
+    planets_ = std::make_unique<PlanetRenderer>(*jobs_);
+    totalStars_ = galaxy_.estimateTotalStars();
+
+    rot_ = quatLookAt(dvec3(-1, 0, 0), dvec3(0, 1, 0));
+    if (opt_.hasPosition) gal_ = {opt_.posX, opt_.posY, opt_.posZ};
+    if (!opt_.scene.empty()) placeScene(opt_.scene);
+    if (opt_.mouseX >= 0) { cursorX_ = opt_.mouseX; cursorY_ = opt_.mouseY; }
+    else if (!opt_.screenshot.empty()) { opt_.mouseX = opt_.mouseY = 1e9; cursorX_ = cursorY_ = 1e9; }   // no info bubble
+}
+
+Game::~Game() {
+    planets_.reset();
+    stars_.reset();
+    text_.reset();
+    jobs_.reset();
+    glfwDestroyWindow(window_);
+    glfwTerminate();
+}
+
+void Game::createTargets(int w, int h) {
+    if (hdrFbo_) {
+        glDeleteFramebuffers(1, &hdrFbo_);
+        glDeleteFramebuffers(1, &ldrFbo_);
+        glDeleteTextures(1, &hdrColor_);
+        glDeleteTextures(1, &hdrDepth_);
+        glDeleteTextures(1, &ldrColor_);
+    }
+    auto makeTexture = [&](GLenum internal) {
+        GLuint t;
+        glGenTextures(1, &t);
+        glBindTexture(GL_TEXTURE_2D, t);
+        glTexStorage2D(GL_TEXTURE_2D, 1, internal, w, h);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        return t;
+    };
+    hdrColor_ = makeTexture(GL_RGBA16F);
+    hdrDepth_ = makeTexture(GL_DEPTH_COMPONENT32F);
+    ldrColor_ = makeTexture(GL_RGBA8);
+    glGenFramebuffers(1, &hdrFbo_);
+    glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, hdrColor_, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, hdrDepth_, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("HDR framebuffer is incomplete");
+    glGenFramebuffers(1, &ldrFbo_);
+    glBindFramebuffer(GL_FRAMEBUFFER, ldrFbo_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ldrColor_, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("output framebuffer is incomplete");
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+// Finds, near the default starting point, a star that has a landable planet with an atmosphere.
+bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
+    const CellKey center = Galaxy::cellAt(1, {26000.0, 20.0, 300.0});
+    int bestRank = 0;
+    for (int dx = -1; dx <= 1; ++dx)
+        for (int dz = -1; dz <= 1; ++dz) {
+            CellKey key{1, center.x + dx, center.y, center.z + dz};
+            auto cell = galaxy_.generateCell(key);
+            for (uint32_t i = 0; i < cell.size(); ++i) {
+                StarSystem sys = generateSystem(galaxy_, {key, i}, cell[i]);
+                for (const Planet& p : sys.planets) {
+                    int rank = p.type == PlanetType::Terran ? 3 : (isLandable(p.type) && p.atmosphere ? 2 : (isLandable(p.type) ? 1 : 0));
+                    if (rank > bestRank) {
+                        bestRank = rank;
+                        hit = {{key, i}, cell[i], sys.starPos, 0.0};
+                        planetIndex = p.index;
+                    }
+                }
+                if (bestRank == 3) return true;
+            }
+        }
+    return bestRank > 0;
+}
+
+void Game::placeScene(const std::string& scene) {
+    if (scene == "far") {
+        gal_ = {0.0, 45000.0, 95000.0};
+        rot_ = quatLookAt(-gal_, dvec3(0, 1, 0));
+        return;
+    }
+    if (scene == "disk") {
+        gal_ = {26000.0, 20.0, 300.0};
+        rot_ = quatLookAt(dvec3(-1, 0.05, 0.2), dvec3(0, 1, 0));
+        return;
+    }
+    if (scene != "system" && scene != "orbit" && scene != "surface")
+        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, orbit or surface)");
+    StarHit hit;
+    int planetIndex = 0;
+    if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no landable planet found near the starting point for this seed");
+    enterSystem(hit);
+    const Planet& p = system_.planets[size_t(planetIndex)];
+    const dvec3 sunDir = normalize(-p.posKm);
+    const dvec3 side = normalize(cross(sunDir, dvec3(0, 1, 0)));
+    if (scene == "system") {
+        double reach = length(system_.planets.back().posKm);
+        sysKm_ = dvec3(0, 0.7, 1.1) * reach;
+        rot_ = quatLookAt(-sysKm_, dvec3(0, 1, 0));
+    } else if (scene == "orbit") {
+        sysKm_ = p.posKm + (sunDir * 2.6 + side * 1.6 + dvec3(0, 0.9, 0)) * p.radiusKm;
+        rot_ = quatLookAt(p.posKm - sysKm_, dvec3(0, 1, 0));
+    } else {
+        // Sunlit ground, sun about 40 degrees up: walk around the planet until dry land is found.
+        const Terrain* terrain = planets_->terrain(planetIndex);
+        dvec3 dir = normalize(sunDir + side * 1.2);
+        for (int i = 0; i < 400 && terrain->rawHeight(dir, kMaxOctaves) < 0.05; ++i)
+            dir = normalize(sunDir + side * (1.2 * std::cos(i * 0.3)) + dvec3(0, 1, 0) * (1.2 * std::sin(i * 0.3)) + side * (i * 0.004));
+        sysKm_ = p.posKm + dir * (p.radiusKm + terrain->surfaceHeight(dir) + kEyeHeightKm);
+        // Look along the ground, the sun off to one side.
+        dvec3 toSun = normalize(sunDir - dir * dot(sunDir, dir));
+        dvec3 east = normalize(cross(dir, toSun));
+        rot_ = quatLookAt(normalize(toSun * 0.75 + east * 0.66 - dir * 0.04), dir);
+    }
+    gal_ = system_.starPos + sysKm_ / kLyKm;
+}
+
+void Game::enterSystem(const StarHit& hit) {
+    system_ = generateSystem(galaxy_, hit.id, hit.star);
+    sysKm_ = (gal_ - system_.starPos) * kLyKm;
+    inSystem_ = true;
+    planets_->setSystem(&system_);
+    if (target_ && target_->planet) target_.reset();
+}
+
+void Game::leaveSystem() {
+    gal_ = system_.starPos + sysKm_ / kLyKm;
+    inSystem_ = false;
+    nearPlanet_ = -1;
+    planets_->setSystem(nullptr);
+    if (target_ && target_->planet) { target_.reset(); autopilot_ = false; }
+    hoverPlanet_ = -1;
+}
+
+void Game::moveBy(const dvec3& ly) {
+    if (inSystem_) {
+        sysKm_ += ly * kLyKm;
+        gal_ = system_.starPos + sysKm_ / kLyKm;
+    } else {
+        gal_ += ly;
+    }
+}
+
+// Distance to the nearest thing the ship could run into. Speed is proportional to it, so the ship
+// slows down by itself when it gets close to a star, a planet or the ground.
+double Game::referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const {
+    if (nearestPlanet) *nearestPlanet = -1;
+    if (altitudeKm) *altitudeKm = 1e30;
+    if (inSystem_) {
+        double best = std::max(length(sysKm_) - system_.star.radius * kSolarRadiusKm, 1.0);
+        for (const Planet& p : system_.planets) {
+            double rough = length(sysKm_ - p.posKm) - p.radiusKm;
+            if (rough > best) continue;
+            double alt = planets_->altitude(p.index, sysKm_);
+            if (alt < best) {
+                best = alt;
+                if (nearestPlanet) *nearestPlanet = p.index;
+                if (altitudeKm) *altitudeKm = alt;
+            }
+        }
+        return std::max(best, 0.002) / kLyKm;
+    }
+    if (nearestStar_) return std::max(nearestStar_->distance, 1e-4);
+    double radius = std::sqrt(gal_.x * gal_.x + gal_.z * gal_.z);
+    double outside = std::hypot(std::max(0.0, radius - 50000.0), std::max(0.0, std::fabs(gal_.y) - 2000.0));
+    return std::max(3000.0, 0.5 * outside);
+}
+
+void Game::onScroll(GLFWwindow* w, double, double dy) {
+    auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
+    g->throttle_ = clampd(g->throttle_ * std::pow(1.3, dy), 0.02, 20000.0);
+}
+
+void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
+    auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
+    if (button == GLFW_MOUSE_BUTTON_RIGHT) {
+        g->looking_ = action == GLFW_PRESS;
+        glfwSetInputMode(w, GLFW_CURSOR, g->looking_ ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+        glfwGetCursorPos(w, &g->lastX_, &g->lastY_);
+    } else if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) {
+        g->clickPending_ = true;
+    }
+}
+
+void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
+    if (action != GLFW_PRESS) return;
+    auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
+    switch (key) {
+        case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(w, GLFW_TRUE); break;
+        case GLFW_KEY_F1: g->showHelp_ = !g->showHelp_; break;
+        case GLFW_KEY_G: g->autopilot_ = g->target_.has_value() && !g->autopilot_; break;
+        case GLFW_KEY_X: g->autopilot_ = false; g->target_.reset(); break;
+        case GLFW_KEY_LEFT_BRACKET: g->exposureGain_ = std::max(g->exposureGain_ / 1.5, 0.01); break;
+        case GLFW_KEY_RIGHT_BRACKET: g->exposureGain_ = std::min(g->exposureGain_ * 1.5, 1000.0); break;
+        case GLFW_KEY_H:
+            if (g->inSystem_ && g->nearPlanet_ >= 0) {
+                dvec3 up = normalize(g->sysKm_ - g->system_.planets[size_t(g->nearPlanet_)].posKm);
+                dvec3 fwd = basisFromQuat(g->rot_).fwd;
+                dvec3 flat = fwd - up * dot(fwd, up);
+                if (length(flat) > 1e-6) g->rot_ = quatLookAt(flat, up);
+            }
+            break;
+        default: break;
+    }
+}
+
+void Game::handleInput(double dt) {
+    double x, y;
+    glfwGetCursorPos(window_, &x, &y);
+    double yaw = 0, pitch = 0, roll = 0;
+    if (looking_) {
+        yaw -= (x - lastX_) * 0.0022;
+        pitch -= (y - lastY_) * 0.0022;
+    } else if (opt_.mouseX < 0) {
+        int winW, winH;
+        glfwGetWindowSize(window_, &winW, &winH);
+        cursorX_ = x * fbW_ / std::max(winW, 1);
+        cursorY_ = y * fbH_ / std::max(winH, 1);
+    }
+    lastX_ = x;
+    lastY_ = y;
+    auto down = [&](int key) { return glfwGetKey(window_, key) == GLFW_PRESS; };
+    const double turn = 1.2 * dt;
+    if (down(GLFW_KEY_LEFT)) yaw += turn;
+    if (down(GLFW_KEY_RIGHT)) yaw -= turn;
+    if (down(GLFW_KEY_UP)) pitch += turn;
+    if (down(GLFW_KEY_DOWN)) pitch -= turn;
+    if (down(GLFW_KEY_Q)) roll += turn;
+    if (down(GLFW_KEY_E)) roll -= turn;
+    rot_ = (rot_ * Quat::axisAngle({0, 1, 0}, yaw) * Quat::axisAngle({1, 0, 0}, pitch) * Quat::axisAngle({0, 0, 1}, roll)).normalized();
+}
+
+void Game::updateShip(double dt) {
+    // Which system are we in?
+    StarHit near;
+    nearestStar_.reset();
+    if (stars_->nearest(gal_, near)) nearestStar_ = near;
+    if (inSystem_) {
+        if (length(sysKm_) / kLyKm > kLeaveSystemLy) leaveSystem();
+    }
+    // On autopilot towards another star, the systems crossed on the way are not entered.
+    const bool passingBy = autopilot_ && target_ && !target_->planet && nearestStar_ && !(target_->star.id == nearestStar_->id);
+    if (!inSystem_ && !passingBy && nearestStar_ && nearestStar_->distance < kEnterSystemLy) enterSystem(*nearestStar_);
+
+    const dvec3 before = inSystem_ ? sysKm_ : gal_ * kLyKm;
+    const bool wasInSystem = inSystem_;
+    const double ref = referenceDistanceLy(nullptr, nullptr);
+    const Basis b = basisFromQuat(rot_);
+    auto down = [&](int key) { return glfwGetKey(window_, key) == GLFW_PRESS; };
+    dvec3 dir;
+    if (down(GLFW_KEY_W)) dir += b.fwd;
+    if (down(GLFW_KEY_S)) dir -= b.fwd;
+    if (down(GLFW_KEY_D)) dir += b.right;
+    if (down(GLFW_KEY_A)) dir -= b.right;
+    if (down(GLFW_KEY_R) || down(GLFW_KEY_SPACE)) dir += b.up;
+    if (down(GLFW_KEY_F) || down(GLFW_KEY_LEFT_CONTROL)) dir -= b.up;
+
+    if (length(dir) > 0) {
+        autopilot_ = false;
+        double boost = down(GLFW_KEY_LEFT_SHIFT) ? 10.0 : 1.0;
+        // Inside a system the step is capped so the ship can never jump through a planet.
+        double step = throttle_ * boost * ref * dt;
+        if (inSystem_) step = std::min(step, 0.5 * ref);
+        moveBy(normalize(dir) * step);
+    } else if (autopilot_ && target_) {
+        dvec3 to;       // light-years
+        double stop;    // light-years
+        if (target_->planet) {
+            const Planet& p = system_.planets[size_t(target_->planetIndex)];
+            to = (p.posKm - sysKm_) / kLyKm;
+            stop = p.radiusKm * 3.0 / kLyKm;
+        } else {
+            const bool here = inSystem_ && system_.id == target_->star.id;
+            to = here ? -sysKm_ / kLyKm : target_->star.pos - gal_;
+            stop = std::max(30.0 * kAuKm, describeStar(target_->star.id.cell.level, target_->star.star.seed).radius * kSolarRadiusKm * 30.0) / kLyKm;
+        }
+        double dist = length(to);
+        dvec3 toDir = to / std::max(dist, 1e-30);
+        // Turn the nose towards the target, then close most of the remaining gap every second.
+        dvec3 fwd = normalize(b.fwd + (toDir - b.fwd) * std::min(1.0, 4.0 * dt));
+        rot_ = quatLookAt(fwd, b.up);
+        if (dist <= stop * 1.02) {
+            autopilot_ = false;
+        } else {
+            double step = (dist - stop) * (1.0 - std::exp(-1.6 * dt));
+            if (inSystem_) step = std::min(step, 0.5 * ref);
+            moveBy(toDir * step);
+        }
+    }
+
+    // Stay out of the star and above the ground.
+    landed_ = giantFloor_ = false;
+    nearPlanet_ = -1;
+    altitudeKm_ = 1e30;
+    if (inSystem_) {
+        double starFloor = system_.star.radius * kSolarRadiusKm * 1.03;
+        if (length(sysKm_) < starFloor) sysKm_ = normalize(sysKm_) * starFloor;
+        referenceDistanceLy(&nearPlanet_, &altitudeKm_);
+        if (nearPlanet_ >= 0) {
+            const Planet& p = system_.planets[size_t(nearPlanet_)];
+            const bool solid = isLandable(p.type);
+            const double floor = solid ? kEyeHeightKm : p.radiusKm * 0.02;
+            if (altitudeKm_ < floor) {
+                sysKm_ += normalize(sysKm_ - p.posKm) * (floor - altitudeKm_);
+                altitudeKm_ = floor;
+            }
+            landed_ = solid && altitudeKm_ < kEyeHeightKm * 2.0;
+            giantFloor_ = !solid && altitudeKm_ < floor * 1.5;
+        }
+        gal_ = system_.starPos + sysKm_ / kLyKm;
+    }
+    if (wasInSystem == inSystem_ && dt > 0) {
+        const dvec3 after = inSystem_ ? sysKm_ : gal_ * kLyKm;
+        speedKmS_ = length(after - before) / dt;
+    }
+}
+
+dvec3 Game::cursorRay() const {
+    const Basis b = basisFromQuat(rot_);
+    const double tanY = std::tan(kFovY * 0.5), tanX = tanY * fbW_ / fbH_;
+    double nx = cursorX_ / fbW_ * 2.0 - 1.0, ny = 1.0 - cursorY_ / fbH_ * 2.0;
+    return normalize(b.right * (nx * tanX) + b.up * (ny * tanY) + b.fwd);
+}
+
+void Game::updateHover() {
+    if (looking_ || cursorX_ < 0 || cursorY_ < 0 || cursorX_ >= fbW_ || cursorY_ >= fbH_) {
+        hoverStar_.reset();
+        hoverPlanet_ = -1;
+        clickPending_ = false;
+        return;
+    }
+    const dvec3 ray = cursorRay();
+    const double pixelsPerRadian = fbH_ / (2.0 * std::tan(kFovY * 0.5));
+    const double exposure = 100.0 * exposureGain_;
+    hoverPlanet_ = -1;
+    bool overOwnStar = false;
+    if (inSystem_) {
+        double best = 1e300;
+        auto angleTo = [&](const dvec3& rel, double radius, double& dist) {
+            dist = length(rel);
+            double angle = std::acos(clampd(dot(rel / dist, ray), -1.0, 1.0));
+            return angle - std::max(std::asin(clampd(radius / dist, 0.0, 1.0)), kHoverPixels / pixelsPerRadian);
+        };
+        for (const Planet& p : system_.planets) {
+            double dist;
+            if (angleTo(p.posKm - sysKm_, p.radiusKm, dist) < 0 && dist < best) {
+                best = dist;
+                hoverPlanet_ = p.index;
+            }
+        }
+        double dist;
+        if (hoverPlanet_ < 0 && angleTo(-sysKm_, system_.star.radius * kSolarRadiusKm, dist) < 0) overOwnStar = true;
+        // Standing on a planet, the ground hides everything below the horizon.
+        if (nearPlanet_ >= 0 && altitudeKm_ < 50.0) {
+            dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
+            if (dot(ray, up) < -0.02) { hoverPlanet_ = -1; overOwnStar = false; hoverStar_.reset(); return; }
+        }
+    }
+    if (hoverPlanet_ >= 0) {
+        hoverStar_.reset();
+    } else if (overOwnStar) {
+        Star s{};
+        if (stars_->find(system_.id, s)) hoverStar_ = StarHit{system_.id, s, system_.starPos, length(sysKm_) / kLyKm};
+    } else if (frame_ % 2 == 0) {
+        StarHit hit;
+        double radius = std::sqrt(gal_.x * gal_.x + gal_.z * gal_.z);
+        double outside = std::hypot(std::max(0.0, radius - 50000.0), std::max(0.0, std::fabs(gal_.y) - 2000.0));
+        double e = exposure * (1.0 + (outside / 6000.0) * (outside / 6000.0));
+        if (stars_->pick(gal_, ray, pixelsPerRadian, e, hit) && !(inSystem_ && hit.id == system_.id)) hoverStar_ = hit;
+        else hoverStar_.reset();
+    }
+
+    if (clickPending_) {
+        if (hoverPlanet_ >= 0) target_ = Target{true, {}, hoverPlanet_, system_.planets[size_t(hoverPlanet_)].name};
+        else if (hoverStar_) target_ = Target{false, *hoverStar_, 0, starName(galaxy_.seed(), hoverStar_->id)};
+    }
+    clickPending_ = false;
+}
+
+std::vector<std::string> Game::starLines(const StarHit& hit) const {
+    StarSystem sys = generateSystem(galaxy_, hit.id, hit.star);
+    int landable = 0, giants = 0;
+    for (const Planet& p : sys.planets) (isLandable(p.type) ? landable : giants)++;
+    std::vector<std::string> lines;
+    lines.push_back(sys.name);
+    lines.push_back(fmt("Class        %s  (%s)", sys.star.spectral.c_str(), sys.star.description.c_str()));
+    lines.push_back(fmt("Coordinates  %.2f  %.2f  %.2f ly", hit.pos.x, hit.pos.y, hit.pos.z));
+    lines.push_back("Distance     " + formatDistanceKm(length(hit.pos - gal_) * kLyKm));
+    lines.push_back(fmt("Temperature  %.0f K", sys.star.temp));
+    lines.push_back(fmt("Luminosity   %.4g Lsun", sys.star.lum));
+    lines.push_back(fmt("Mass         %.2f Msun    Radius %.3g Rsun", sys.star.mass, sys.star.radius));
+    if (sys.planets.empty()) {
+        lines.push_back("Planets      none");
+    } else {
+        lines.push_back(fmt("Planets      %zu  (%d landable, %d giant%s)", sys.planets.size(), landable, giants, giants == 1 ? "" : "s"));
+        for (const Planet& p : sys.planets)
+            lines.push_back(fmt("  %c  %-13s %7.2f AU  %6.0f km", 'b' + p.index, planetTypeName(p.type), p.orbitAu, p.radiusKm));
+    }
+    return lines;
+}
+
+std::vector<std::string> Game::planetLines(const Planet& p, double distKm) const {
+    return {
+        p.name,
+        fmt("Type         %s", planetTypeName(p.type)),
+        fmt("Landing      %s", isLandable(p.type) ? "possible" : "impossible (no solid surface)"),
+        "Distance     " + formatDistanceKm(distKm),
+        fmt("Orbit        %.3f AU    Year %.1f days", p.orbitAu, p.periodDays),
+        fmt("Radius       %.0f km    Mass %.3g Earth", p.radiusKm, p.massEarth),
+        fmt("Gravity      %.2f g     Day %.1f h", p.gravity, p.dayHours),
+        fmt("Temperature  %.0f K", p.tempK),
+        fmt("Atmosphere   %s        Moons %d", p.atmosphere ? "yes" : "no ", p.moons),
+    };
+}
+
+bool Game::project(const dvec3& rel, float& x, float& y) const {
+    const Basis b = basisFromQuat(rot_);
+    double z = dot(rel, b.fwd);
+    if (z <= 0) return false;
+    const double tanY = std::tan(kFovY * 0.5), tanX = tanY * fbW_ / fbH_;
+    x = float((dot(rel, b.right) / (z * tanX) * 0.5 + 0.5) * fbW_);
+    y = float((0.5 - dot(rel, b.up) / (z * tanY) * 0.5) * fbH_);
+    return x > -200 && x < fbW_ + 200 && y > -200 && y < fbH_ + 200;
+}
+
+void Game::drawHud() {
+    TextRenderer& t = *text_;
+    const Rgba white{0.86f, 0.92f, 1.0f, 1.0f}, dim{0.55f, 0.68f, 0.82f, 1.0f}, amber{1.0f, 0.85f, 0.45f, 1.0f};
+    const float lh = float(t.lineHeight());
+
+    // Labels of the bodies of the current system, nearest first; a label that would overlap one already
+    // placed is skipped.
+    if (inSystem_) {
+        struct Box { float x, y, w, h; };
+        std::vector<Box> placed;
+        auto place = [&](float x, float y, const std::string& label, Rgba color) {
+            Box box{x, y, float(t.textWidth(label)), lh};
+            for (const Box& o : placed)
+                if (box.x < o.x + o.w + 6 && o.x < box.x + box.w + 6 && box.y < o.y + o.h && o.y < box.y + box.h) return;
+            placed.push_back(box);
+            t.text(x, y, label, color);
+        };
+        std::vector<const Planet*> order;
+        for (const Planet& p : system_.planets) order.push_back(&p);
+        std::sort(order.begin(), order.end(), [&](const Planet* a, const Planet* b) {
+            return length(a->posKm - sysKm_) < length(b->posKm - sysKm_);
+        });
+        float x, y;
+        for (const Planet* p : order) {
+            dvec3 rel = p->posKm - sysKm_;
+            double dist = length(rel);
+            if (!project(rel, x, y)) continue;
+            double pixels = p->radiusKm / dist * fbH_ / (2.0 * std::tan(kFovY * 0.5));
+            if (pixels > fbH_ * 0.2) continue;
+            std::string label = std::string(1, char('b' + p->index)) + "  " + formatDistanceKm(dist);
+            place(x - float(t.textWidth(label)) / 2, y - float(pixels) - lh - 10, label, isLandable(p->type) ? white : dim);
+        }
+        if (project(-sysKm_, x, y)) place(x + 14, y + 10, system_.name, dim);
+    }
+
+    // Target marker.
+    if (target_) {
+        dvec3 rel = target_->planet ? system_.planets[size_t(target_->planetIndex)].posKm - sysKm_ : (target_->star.pos - gal_) * kLyKm;
+        if (!target_->planet && inSystem_ && system_.id == target_->star.id) rel = -sysKm_;
+        float x, y;
+        if (project(rel, x, y)) {
+            const Rgba c{1.0f, 0.75f, 0.3f, 0.9f};
+            t.rect(x - 14, y - 14, 8, 1, c); t.rect(x - 14, y - 14, 1, 8, c);
+            t.rect(x + 6, y - 14, 8, 1, c);  t.rect(x + 13, y - 14, 1, 8, c);
+            t.rect(x - 14, y + 13, 8, 1, c); t.rect(x - 14, y + 6, 1, 8, c);
+            t.rect(x + 6, y + 13, 8, 1, c);  t.rect(x + 13, y + 6, 1, 8, c);
+            t.text(x + 18, y - lh / 2, target_->name + "  " + formatDistanceKm(length(rel)), amber);
+        }
+    }
+
+    // Status panel.
+    std::vector<std::string> status;
+    status.push_back(fmt("WORMHOLE XTREM   seed %llu", static_cast<unsigned long long>(galaxy_.seed())));
+    status.push_back(fmt("Galaxy     %.1f billion stars", totalStars_ / 1e9));
+    status.push_back(fmt("Position   %.3f  %.3f  %.3f ly", gal_.x, gal_.y, gal_.z));
+    if (landed_) status.push_back("Location   LANDED on " + system_.planets[size_t(nearPlanet_)].name);
+    else if (inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 4.0)
+        status.push_back("Location   " + system_.planets[size_t(nearPlanet_)].name + ", altitude " + formatDistanceKm(altitudeKm_));
+    else if (inSystem_) status.push_back("Location   " + system_.name + " system, " + formatDistanceKm(length(sysKm_)) + " from the star");
+    else status.push_back("Location   interstellar space");
+    status.push_back("Speed      " + formatSpeedKmS(speedKmS_) + fmt("   (throttle x%.2f)", throttle_));
+    if (nearestStar_ && !inSystem_)
+        status.push_back("Nearest    " + starName(galaxy_.seed(), nearestStar_->id) + "  " + formatDistanceKm(nearestStar_->distance * kLyKm));
+    if (target_) status.push_back("Target     " + target_->name + (autopilot_ ? "  [autopilot]" : "  [G to go]"));
+    status.push_back(fmt("Loaded     %zu stars around the ship", stars_->loadedStars()));
+    t.panel(12, 12, status, white, fbW_, fbH_);
+
+    if (showHelp_) {
+        t.panel(12, float(fbH_), {"Controls  (F1 hides this)",
+                                  "W/S forward, back    A/D left, right    R/F up, down",
+                                  "Right mouse or arrows: look    Q/E roll    H level horizon",
+                                  "Mouse wheel: throttle    Shift: x10",
+                                  "Hover a star or planet for details, click to target",
+                                  "G autopilot to target    X clear target    [ ] exposure",
+                                  "Esc quit"},
+                dim, fbW_, fbH_);
+    }
+
+    // Centre messages.
+    std::string message;
+    if (landed_) message = "LANDED";
+    else if (giantFloor_) message = "GAS GIANT - NO SOLID SURFACE TO LAND ON";
+    if (!message.empty()) {
+        float w = float(t.textWidth(message));
+        t.rect((float(fbW_) - w) / 2 - 12, float(fbH_) * 0.82f - 6, w + 24, lh + 12, {0.02f, 0.05f, 0.1f, 0.75f});
+        t.text((float(fbW_) - w) / 2, float(fbH_) * 0.82f, message, amber);
+    }
+
+    // Crosshair.
+    const Rgba cross{0.7f, 0.85f, 1.0f, 0.45f};
+    t.rect(fbW_ / 2.0f - 8, fbH_ / 2.0f, 6, 1, cross);
+    t.rect(fbW_ / 2.0f + 3, fbH_ / 2.0f, 6, 1, cross);
+    t.rect(fbW_ / 2.0f, fbH_ / 2.0f - 8, 1, 6, cross);
+    t.rect(fbW_ / 2.0f, fbH_ / 2.0f + 3, 1, 6, cross);
+
+    // Info bubble under the cursor.
+    if (hoverPlanet_ >= 0 && inSystem_) {
+        const Planet& p = system_.planets[size_t(hoverPlanet_)];
+        t.panel(float(cursorX_) + 18, float(cursorY_) + 18, planetLines(p, length(p.posKm - sysKm_)), white, fbW_, fbH_);
+    } else if (hoverStar_) {
+        t.panel(float(cursorX_) + 18, float(cursorY_) + 18, starLines(*hoverStar_), white, fbW_, fbH_);
+    }
+    t.flush(fbW_, fbH_);
+}
+
+void Game::render() {
+    const Basis basis = basisFromQuat(rot_);
+    const double aspect = double(fbW_) / fbH_;
+    const double tanHalf = std::tan(kFovY * 0.5);
+    const double pixelsPerRadian = fbH_ / (2.0 * tanHalf);
+    const Mat4 viewProj = viewProjection(basis, kFovY, aspect, kNearKm);
+
+    // Outside the galaxy the exposure rises, so the whole disk stays visible from far away.
+    double radius = std::sqrt(gal_.x * gal_.x + gal_.z * gal_.z);
+    double outside = std::hypot(std::max(0.0, radius - 50000.0), std::max(0.0, std::fabs(gal_.y) - 2000.0));
+    double exposure = 100.0 * exposureGain_ * (1.0 + (outside / 6000.0) * (outside / 6000.0));
+
+    glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
+    glViewport(0, 0, fbW_, fbH_);
+    glDepthMask(GL_TRUE);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    stars_->draw(gal_, viewProj, exposure, pixelsPerRadian, inSystem_ ? &system_.id : nullptr);
+    if (inSystem_) {
+        FrameView view{sysKm_, basis, viewProj, tanHalf, aspect, pixelsPerRadian};
+        planets_->draw(view);
+        stars_->drawSingle(-sysKm_, system_.star.lum, system_.star.temp, viewProj, 100.0 * exposureGain_);
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, ldrFbo_);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glUseProgram(tonemapProgram_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, hdrColor_);
+    setInt(tonemapProgram_, "uHdr", 0);
+    glBindVertexArray(emptyVao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    drawHud();
+
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, ldrFbo_);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+void Game::saveScreenshot(const std::string& path) const {
+    std::vector<unsigned char> pixels(size_t(fbW_) * size_t(fbH_) * 3);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, ldrFbo_);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, fbW_, fbH_, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    std::ofstream out(path, std::ios::binary);
+    if (!out) throw std::runtime_error("cannot write screenshot to '" + path + "'");
+    out << "P6\n" << fbW_ << " " << fbH_ << "\n255\n";
+    for (int y = fbH_ - 1; y >= 0; --y) out.write(reinterpret_cast<const char*>(&pixels[size_t(y) * size_t(fbW_) * 3]), fbW_ * 3);
+}
+
+int Game::run() {
+    auto last = std::chrono::steady_clock::now();
+    const auto start = last;
+    int settled = 0;
+    while (!glfwWindowShouldClose(window_)) {
+        glfwPollEvents();
+        int w, h;
+        glfwGetFramebufferSize(window_, &w, &h);
+        if (w <= 0 || h <= 0) continue;
+        if (w != fbW_ || h != fbH_) {
+            fbW_ = w;
+            fbH_ = h;
+            createTargets(w, h);
+        }
+        auto now = std::chrono::steady_clock::now();
+        double dt = std::min(std::chrono::duration<double>(now - last).count(), 0.1);
+        last = now;
+
+        handleInput(dt);
+        updateShip(dt);
+        stars_->update(gal_);
+        updateHover();
+        render();
+        glfwSwapBuffers(window_);
+        ++frame_;
+
+        if (!opt_.screenshot.empty()) {
+            // Wait until nothing is loading any more, then a few frames for the picture to settle.
+            const bool idle = stars_->idle() && planets_->idle() && jobs_->pending() == 0;
+            settled = idle ? settled + 1 : 0;
+            double elapsed = std::chrono::duration<double>(now - start).count();
+            if (settled > 12 || elapsed > 60.0) {
+                saveScreenshot(opt_.screenshot);
+                std::printf("screenshot written to %s after %.1f s (%llu frames)\n", opt_.screenshot.c_str(), elapsed,
+                            static_cast<unsigned long long>(frame_));
+                return 0;
+            }
+        }
+    }
+    return 0;
+}
+
+}  // namespace
+
+int runGame(const Options& options) {
+    Game game(options);
+    return game.run();
+}
+
+}  // namespace wx

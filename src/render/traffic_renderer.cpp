@@ -346,6 +346,10 @@ TrafficRenderer::~TrafficRenderer() {
 
 void TrafficRenderer::setSite(const Site& site) {
     routes_.clear();
+    clock_.clear();
+    pace_.clear();
+    waited_.clear();
+    lastTime_ = -1;
     if (!site.city) return;
     const double reach = 0.70 * kCityRadiusM;
     auto paint = [](Rng& rng, Route& r) {
@@ -378,12 +382,15 @@ void TrafficRenderer::setSite(const Site& site) {
     std::vector<const Building*> roofs;
     for (const Building& b : site.buildings)
         if (b.height < 60.0f && std::min(b.halfW, b.halfD) >= 15.0f && std::hypot(double(b.x), double(b.z)) < reach) roofs.push_back(&b);
+    std::vector<bool> taken(roofs.size(), false);       // a roof is the pad of one taxi only
     for (int i = 0; i < kTaxis && roofs.size() >= 2; ++i) {
         Rng rng(hashCombine(site.seed, uint64_t(i), 0x54415849ull));
-        const Building& a = *roofs[size_t(rng.rangeInt(0, int(roofs.size()) - 1))];
-        const Building& b = *roofs[size_t(rng.rangeInt(0, int(roofs.size()) - 1))];
+        const size_t ia = size_t(rng.rangeInt(0, int(roofs.size()) - 1)), ib = size_t(rng.rangeInt(0, int(roofs.size()) - 1));
+        const Building& a = *roofs[ia];
+        const Building& b = *roofs[ib];
         const double span = std::hypot(double(a.x - b.x), double(a.z - b.z));
-        if (span < 150.0 || span > 520.0) continue;
+        if (span < 150.0 || span > 520.0 || taken[ia] || taken[ib]) continue;
+        taken[ia] = taken[ib] = true;
         const double h = std::max(double(std::max(a.height, b.height)) + 12.0 + 4.0 * (i % 3), 38.0);
         const double cruise = rng.range(20.0, 28.0);
         std::vector<Leg> legs;
@@ -420,13 +427,86 @@ void TrafficRenderer::setSite(const Site& site) {
         route.paint[0] = 0.85f; route.paint[1] = 0.66f; route.paint[2] = 0.10f;       // taxis are yellow
         routes_.push_back(std::move(route));
     }
+    // No two cars start on top of each other: a car that would is set back along its route until it
+    // has room.
+    for (size_t i = 1; i < routes_.size(); ++i)
+        for (int tries = 0; tries < 400; ++tries) {
+            const Sample mine = at(routes_[i], 0.0);
+            bool crowded = false;
+            for (size_t j = 0; j < i && !crowded; ++j) {
+                const Sample other = at(routes_[j], 0.0);
+                crowded = std::fabs(mine.y - other.y) < 3.5 && std::hypot(double(mine.x - other.x), double(mine.z - other.z)) < 14.0;
+            }
+            if (!crowded) break;
+            routes_[i].offset = std::fmod(routes_[i].offset + 1.3, routes_[i].period);
+        }
+}
+
+// Cars keep clear of each other. Each one looks where it and the others will be in the next seconds.
+// Behind a car that goes its way, or that stands in its way, it keeps its distance. Where its path
+// crosses another's, one of the two stops short of the crossing and lets the other through: the one
+// that is not yet seen by the other, or else the one with the higher number. A car that has waited
+// too long goes first for a moment, so that nobody waits for ever.
+void TrafficRenderer::advance(double dt, bool yield) {
+    const size_t n = routes_.size();
+    if (clock_.size() != n) {
+        clock_.assign(n, 0.0);
+        pace_.assign(n, 1.0);
+        waited_.assign(n, 0.0);
+    }
+    constexpr double kTouch = 4.6;       // metres between two cars' centres at which they would touch
+    constexpr double kGap = 9.0;         // the distance a car keeps behind the one it follows
+    constexpr double kLevels = 3.5;      // cars further apart in height than this cannot touch
+    constexpr double kAhead = 3.0;       // seconds looked ahead
+    struct State { dvec3 pos, vel; };
+    std::vector<State> state(n);
+    for (size_t i = 0; i < n; ++i) {
+        const Sample a = at(routes_[i], clock_[i]), b = at(routes_[i], clock_[i] + 0.25);
+        state[i].pos = {a.x, a.y, a.z};
+        state[i].vel = (dvec3(b.x, b.y, b.z) - state[i].pos) / 0.25;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        double wanted = 1.0;
+        const bool pushing = waited_[i] > 4.0;          // it has waited long enough: it goes first
+        for (size_t j = 0; yield && j < n; ++j) {
+            if (j == i) continue;
+            const dvec3 d = state[j].pos - state[i].pos;
+            if (std::fabs(d.y) > kLevels || std::fabs(d.x) > 110.0 || std::fabs(d.z) > 110.0) continue;
+            // The other car as it really moves now (it may itself be slowed), this one at full speed.
+            const dvec3 rel = state[j].vel * pace_[j] - state[i].vel;
+            const double speed2 = dot(rel, rel);
+            const double when = speed2 > 1e-6 ? clampd(-dot(d, rel) / speed2, 0.0, kAhead) : 0.0;
+            if (length(d + rel * when) > kTouch) continue;
+            if (dot(d, state[i].vel) <= 0.0) continue;                 // it is behind: its business
+            const double gap = length(d);
+            const bool seen = dot(d, state[j].vel) < 0.0;              // this car is ahead of the other, too
+            const bool sameWay = dot(state[i].vel, state[j].vel) > 0.6 * length(state[i].vel) * length(state[j].vel);
+            if ((sameWay && !seen) || pace_[j] < 0.3) {
+                // Following, or coming up on a car that stands there: keep the gap.
+                wanted = std::min(wanted, clampd((gap - kGap) / (2.0 * kGap), 0.0, 1.0));
+            } else if (!pushing && (!seen || j < i || waited_[j] > 4.0) && gap > 6.0) {
+                // Crossing: stop short and let it through. (Too close to stop, it goes on and clears the way.)
+                wanted = 0.0;
+            }
+        }
+        pace_[i] += clampd(wanted - pace_[i], -2.4 * dt, 0.7 * dt);
+        waited_[i] = pace_[i] < 0.1 ? waited_[i] + dt : (waited_[i] > 4.0 && waited_[i] < 7.0 ? waited_[i] + dt : 0.0);
+        clock_[i] += dt * pace_[i];
+    }
 }
 
 void TrafficRenderer::draw(const SiteView& view, bool shadows) {
     if (routes_.empty()) return;
+    // Time passes once a frame, whichever of the two passes comes first; a jump in time (a saved
+    // position loaded, a new site) is not played through.
+    if (view.time != lastTime_) {
+        const double step = view.time - lastTime_;
+        advance(lastTime_ < 0 || step < 0 || step > 0.5 ? 0.0 : step);
+        lastTime_ = view.time;
+    }
     std::vector<float> instances[2];
     for (size_t i = 0; i < routes_.size(); ++i) {
-        const Sample s = at(routes_[i], view.time);
+        const Sample s = at(routes_[i], clock_[i]);
         const double ground = -(double(s.x) * s.x + double(s.z) * s.z) / (2.0 * view.planetRadiusM);
         const double dist = length(dvec3(s.x, s.y + ground, s.z) - view.cameraM);
         if (shadows && s.y > 70.0) continue;                                           // too high for its shadow to be seen as its own

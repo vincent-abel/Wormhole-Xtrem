@@ -39,7 +39,15 @@ public:
     static Sample at(const Route& route, double time);
 
 private:
+    // Moves every car along its route for `dt` seconds. A car that would come too close to another
+    // one slows down and lets it pass, or follows it; `yield` false makes them ignore each other.
+    void advance(double dt, bool yield = true);
+
     std::vector<Route> routes_;
+    std::vector<double> clock_;     // each car's own time along its route
+    std::vector<double> pace_;      // 0..1, how fast that time runs: 1 unless the car is giving way
+    std::vector<double> waited_;    // seconds it has stood still giving way
+    double lastTime_ = -1;          // the site's time at the last advance
     GLuint program_ = 0, noise_ = 0;
     GLuint vao_[2] = {0, 0}, vbo_[2] = {0, 0}, instanceVbo_[2] = {0, 0};
     GLsizei count_[2] = {0, 0};

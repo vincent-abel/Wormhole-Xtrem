@@ -595,13 +595,16 @@ std::vector<ShipVertex> buildShip(bool fine, std::vector<Lamp>* lamps, size_t* c
             return trapeze(z, 0.5 * (top + bottom), halfTop, halfBottom, 0.5 * (top - bottom), radius);
         };
         std::vector<Ring> rings;
-        // Out of the hull ahead of the windscreen, up to its sill, then under the glass.
+        // Out of the hull ahead of the windscreen, up to its sill, then under the glass. Ahead of the
+        // sill its top stays under the line from the eyes over the sill, so that the pilot sees the
+        // nose beyond it rather than its back.
         auto sill = [&](double z) { return ey + glassFoot(z - ez) + 0.02; };
-        const double deep = ey - 1.05;
+        const double deep = ey - 1.05, front = ez + kCanopy[0][0];
+        auto sight = [&](double z) { return ey + (sill(front) - ey) * (ez - z) / (ez - front) - 0.02; };
         const int ramp = fine ? 6 : 2;
         for (int k = 0; k < ramp; ++k) {
-            const double t = double(k) / ramp, z = lerp(kCanopyZ0, ez + kCanopy[0][0], t), rise = std::sin(0.5 * kPi * t);
-            rings.push_back(span(z, lerp(hullTop(0, z) - 0.06, sill(ez + kCanopy[0][0]), rise), deep, lerp(0.20, kCanopy[0][1], std::sqrt(rise)), lerp(0.40, 0.85 * kCanopy[0][1], rise), 0.08));
+            const double t = double(k) / ramp, z = lerp(kCanopyZ0, front, t), rise = std::sin(0.5 * kPi * t);
+            rings.push_back(span(z, std::max(hullTop(0, z) - 0.06, std::min(sight(z), lerp(hullTop(0, z) - 0.06, sill(front), rise))), deep, lerp(0.20, kCanopy[0][1], std::sqrt(rise)), lerp(0.40, 0.85 * kCanopy[0][1], rise), 0.08));
         }
         for (const auto& c : kCanopy) rings.push_back(span(ez + c[0], sill(ez + c[0]), deep, c[1], 0.85 * c[1], 0.08));
         m.extraAt = nullptr;

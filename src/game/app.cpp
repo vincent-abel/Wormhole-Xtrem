@@ -55,6 +55,7 @@
 #include "render/site_renderer.h"
 #include "render/starfield.h"
 #include "render/text.h"
+#include "ui/hud_style.h"
 #include "world/address.h"
 #include "world/types.h"
 
@@ -527,6 +528,8 @@ private:
     bool wasLanded_ = false;
     double warningTime_ = 0;
     std::unique_ptr<TextRenderer> text_;
+    std::unique_ptr<ui::Canvas> ui_;   // the styled widgets of the HUD and the menus, drawn through text_
+    double uiClock_ = 0;               // the time their animations follow
 
     // A galaxy being generated on worker threads, usually the destination of the jump in progress.
     struct Loading {
@@ -837,6 +840,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
 
     jobs_ = std::make_unique<JobSystem>(std::max(2u, std::thread::hardware_concurrency() - 1));
     text_ = std::make_unique<TextRenderer>();
+    ui_ = std::make_unique<ui::Canvas>(*text_);
     synth_ = std::make_unique<Synth>(opt_.seed);
     if (!opt_.hidden && !opt_.mute) audio_ = std::make_unique<AudioOutput>(*synth_);
     // The player's settings; scripted runs keep the defaults unless a file is named.
@@ -873,6 +877,24 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
         openMenu(Menu::Tutorial);
     } else if (!opt_.menu.empty() && opt_.menu != "title")
         throw std::runtime_error("unknown menu '" + opt_.menu + "' (expected title, main, audio, keys, galaxy, multiplayer, bookmarks, hud-bookmarks or tutorial[:page])");
+    // For scripted checks: panels that a key would open, shown from the start.
+    showHelp_ = opt_.panels.find("help") != std::string::npos;
+    showDetails_ = opt_.panels.find("details") != std::string::npos;
+    showDirectory_ = opt_.panels.find("directory") != std::string::npos;
+    if (opt_.panels.find("chat") != std::string::npos) {
+        ChatMessage nearby, everyone;
+        nearby.senderName = "Ada";
+        nearby.text = "Anyone near the gate?";
+        everyone.senderName = "Tycho";
+        everyone.text = "On my way, two jumps out";
+        everyone.global = true;
+        chatLog_ = {nearby, everyone};
+    }
+    if (opt_.panels.find("console") != std::string::npos && onFoot_ && !addressBook_.empty()) {
+        // The dialling console, three symbols typed.
+        dialUi_ = true;
+        dialled_.assign(addressBook_[0].address.symbol.begin(), addressBook_[0].address.symbol.begin() + 3);
+    }
     if (opt_.mouseX >= 0) { cursorX_ = opt_.mouseX; cursorY_ = opt_.mouseY; }
     else if (!opt_.screenshot.empty() || !opt_.record.empty()) { opt_.mouseX = opt_.mouseY = 1e9; cursorX_ = cursorY_ = 1e9; }   // no info bubble
     chaseView_ = !opt_.cockpit;
@@ -3600,10 +3622,10 @@ std::vector<Game::TutorialPage> Game::tutorialPages() const {
 }
 
 float Game::tutorialBodyHeight() const {
-    const float lh = float(text_->lineHeight());
+    const ui::Canvas& ui = *ui_;
     size_t most = 0;
     for (const TutorialPage& page : tutorialPages()) most = std::max(most, page.lines.size());
-    return lh + 10 + float(most) * (lh + 4) + 18;
+    return ui.lineHeight(ui::Type::Title) + ui.px(12) + float(most) * (ui.lineHeight() + ui.px(4)) + ui.px(20);
 }
 
 std::string Game::sharedWith(int action) const {
@@ -3672,17 +3694,21 @@ std::vector<Game::MenuRow> Game::menuRows() const {
     }
 }
 
-// Where a row of the open menu is drawn: one column, or two for the long list of keys.
+// Where a row of the open menu is drawn: one column, or two for the long list of keys. The sizes
+// follow the scale of the interface, as everything drawn does.
 Game::MenuBox Game::menuBox(int row, int count) const {
-    const float lh = float(text_->lineHeight()), rowH = lh + 14.0f;
+    const ui::Canvas& ui = *ui_;
     const bool two = twoColumns(count);
+    const float rowH = ui.px(two ? 36 : 40);
     const int perColumn = two ? (count + 1) / 2 : count;
-    const float width = two ? 430.0f : 470.0f, gap = 16.0f;
+    const float width = ui.px(two ? 470 : 540), gap = ui.px(18);
     const int columns = two ? 2 : 1;
     const float body = menu_ == Menu::Tutorial ? tutorialBodyHeight() : 0.0f;
-    const float left = (float(fbW_) - (width * columns + gap * (columns - 1))) / 2,
-                top = (float(fbH_) - rowH * perColumn - body) / 2 + 18.0f + body;
-    return {left + float(row / perColumn) * (width + gap), top + float(row % perColumn) * rowH, width, rowH - 4.0f};
+    // The title menu has the name of the game above its panel: its rows start lower.
+    const float lower = menu_ == Menu::Main && !inWorld_ ? ui.px(64) : 0.0f;
+    const float left = std::round((float(fbW_) - (width * columns + gap * (columns - 1))) / 2),
+                top = std::round((float(fbH_) - rowH * perColumn - body) / 2 + ui.px(18) + body + lower);
+    return {left + float(row / perColumn) * (width + gap), top + float(row % perColumn) * rowH, width, rowH - ui.px(5)};
 }
 
 int Game::menuRowAt(double x, double y) const {
@@ -3883,14 +3909,17 @@ void Game::menuPointer() {
 
 void Game::drawMenu() {
     TextRenderer& t = *text_;
-    const Rgba white{0.92f, 0.96f, 1.0f, 1.0f}, dim{0.60f, 0.72f, 0.82f, 0.95f}, cyan{0.45f, 0.92f, 1.0f, 1.0f}, amber{1.0f, 0.78f, 0.35f, 1.0f};
-    const float W = float(fbW_), H = float(fbH_), lh = float(t.lineHeight());
-    t.rect(0, 0, W, H, {0.0f, 0.02f, 0.05f, 0.62f});
+    ui::Canvas& ui = *ui_;
+    using ui::Align;
+    using ui::Tone;
+    using ui::Type;
+    const float W = float(fbW_), H = float(fbH_), lh = ui.lineHeight();
+    const bool titleMenu = menu_ == Menu::Main && !inWorld_;
     const std::vector<MenuRow> rows = menuRows();
     const int count = int(rows.size());
     const MenuBox first = menuBox(0, count), last = menuBox(count - 1, count);
     const char* titles[] = {"", "WORMHOLE XTREM  -  PAUSED", "AUDIO", "KEY BINDINGS", "NEW GALAXY", "MULTIPLAYER", "TUTORIAL", "BOOKMARKS"};
-    const std::string title = menu_ == Menu::Main && !inWorld_ ? "WORMHOLE XTREM" : titles[int(menu_)];
+    const std::string title = titleMenu ? "WORMHOLE XTREM" : titles[int(menu_)];
     std::string hint = "Arrows or mouse: choose    Enter or click: select    Esc: back";
     if (menu_ == Menu::Audio) hint = "Left / Right or click on the bar: change the level    Esc: back";
     if (menu_ == Menu::Keys) {
@@ -3903,52 +3932,80 @@ void Game::drawMenu() {
     }
     if (menu_ == Menu::NewGalaxy) hint = "Type the digits of a seed    Enter: start    Esc: back";
     if (menu_ == Menu::Multiplayer) hint = "Type in the fields    Tab: next    Enter: connect    Esc: back";
-    if (menu_ == Menu::Main && !inWorld_) hint = "Arrows or mouse: choose    Enter or click: select";
+    if (titleMenu) hint = "Arrows or mouse: choose    Enter or click: select";
     if (menu_ == Menu::Tutorial) hint = "Left / Right: turn the page    Enter or click: select    Esc: back";
     if (menu_ == Menu::Bookmarks) hint = "Enter or click: target it    Delete: remove it    Esc: back";
-    float panelW = std::max(last.x + last.w + 22 - (first.x - 22), float(t.textWidth(hint)) + 44.0f);
+
+    // The panel holds the rows, the page of the tutorial above them and the hint under them.
+    const float pad = ui.px(26);
+    float panelW = std::max(last.x + last.w + pad - (first.x - pad), ui.hintsWidth(hint) + 2 * pad);
     const float body = menu_ == Menu::Tutorial ? tutorialBodyHeight() : 0.0f;
     std::vector<TutorialPage> pages;
     if (menu_ == Menu::Tutorial) {
         pages = tutorialPages();
-        for (const std::string& line : pages[size_t(tutorialPage_)].lines) panelW = std::max(panelW, float(t.textWidth(line)) + 60.0f);
+        for (const std::string& line : pages[size_t(tutorialPage_)].lines) panelW = std::max(panelW, ui.textWidth(line) + 2 * pad + ui.px(12));
     }
-    const float panelX = (W - panelW) / 2;
+    const float panelX = std::round((W - panelW) / 2);
     float bottom = first.y;
     for (int i = 0; i < count; ++i) bottom = std::max(bottom, menuBox(i, count).y + menuBox(i, count).h);
-    const float panelY = first.y - body - lh - 34;
-    t.rect(panelX, panelY, panelW, bottom + 22 + lh + 12 - panelY, {0.02f, 0.06f, 0.10f, 0.90f});
-    t.rect(panelX, panelY, panelW, 2, cyan);
-    t.text((W - float(t.textWidth(title))) / 2, panelY + 14, title, cyan);
+    const float head = titleMenu ? ui.px(22) : ui.windowHeader() + ui.px(16);
+    const float panelY = first.y - body - head;
+    const ui::Rect panel{panelX, panelY, panelW, bottom + ui.px(18) + ui.lineHeight(Type::Small) + ui.px(20) - panelY};
+
+    if (inWorld_) {
+        ui.scrim(0.62f);
+    } else {
+        // Nothing of the galaxy exists yet: a great faint ring turns slowly behind the menu.
+        const float cx = W / 2, cy = H / 2, radius = H * 0.44f, turn = float(std::fmod(uiClock_ * 0.03, 6.2831853));
+        t.circle(cx, cy, radius, ui.px(30), ui.tone(Tone::Accent, 0.030f));
+        t.circle(cx, cy, radius + ui.px(17), std::max(1.25f, 1.5f * ui.scale()), ui.tone(Tone::Accent, 0.16f));
+        t.circle(cx, cy, radius - ui.px(17), std::max(1.25f, 1.5f * ui.scale()), ui.tone(Tone::Accent, 0.10f));
+        for (int i = 0; i < 36; ++i) {
+            const float a = turn + float(i) * 6.2831853f / 36.0f;
+            t.arc(cx, cy, radius, a, a + 0.085f, ui.px(10), ui.tone(Tone::Accent, i % 4 == 0 ? 0.16f : 0.06f));
+        }
+    }
+    if (titleMenu) {
+        // The name of the game, with the ring that gives it, above the panel.
+        const float nameY = panelY - ui.px(26) - ui.lineHeight(Type::Display), mark = ui.px(58);
+        ui.icon(ui::Icon::Gate, W / 2, nameY - ui.px(18) - mark * 0.5f, mark, ui.tone(Tone::Accent));
+        ui.text(W / 2, nameY, title, Type::Display, ui.tone(Tone::Text), Align::Centre);
+        ui.panel(panel, 0.90f, true);
+    } else {
+        // "NAME  -  STATE" gives the panel its title and a note at the right of its bar.
+        const size_t dash = title.find("  -  ");
+        ui.window(panel, title.substr(0, dash), dash == std::string::npos ? std::string() : title.substr(dash + 5));
+    }
     if (menu_ == Menu::Tutorial) {
         // The page: its heading, then its lines, left-aligned in the panel.
         const TutorialPage& page = pages[size_t(tutorialPage_)];
-        float y = panelY + 14 + lh + 14;
-        t.text(panelX + 30, y, page.heading, amber);
-        y += lh + 10;
+        float y = panelY + head;
+        ui.text(panelX + pad, y, page.heading, Type::Title, ui.tone(Tone::Text));
+        y += ui.lineHeight(Type::Title) + ui.px(12);
         for (const std::string& line : page.lines) {
-            t.text(panelX + 30, y, line, line.empty() ? dim : white);
-            y += lh + 4;
+            ui.text(panelX + pad, y, line, Type::Body, ui.tone(Tone::Text, 0.86f));
+            y += lh + ui.px(4);
         }
     }
     for (int i = 0; i < count; ++i) {
         const MenuBox b = menuBox(i, count);
         const MenuRow& row = rows[size_t(i)];
         const bool chosen = i == menuItem_;
-        t.rect(b.x, b.y, b.w, b.h, chosen ? Rgba{0.10f, 0.32f, 0.44f, 0.95f} : Rgba{0.05f, 0.11f, 0.16f, 0.85f});
-        if (chosen) t.rect(b.x, b.y, 3, b.h, cyan);
-        const float ty = b.y + (b.h - lh) / 2;
-        t.text(b.x + 14, ty, row.label, chosen ? white : dim);
-        if (row.kind == RowKind::Slider) {
-            const float sx = b.x + b.w * 0.42f, sw = b.w * 0.38f;
-            t.rect(sx, b.y + b.h / 2 - 2, sw, 4, {0.20f, 0.30f, 0.38f, 1.0f});
-            t.rect(sx, b.y + b.h / 2 - 2, sw * float(row.fraction), 4, cyan);
-            t.rect(sx + sw * float(row.fraction) - 4, b.y + b.h / 2 - 8, 8, 16, white);
+        const ui::Rect r{b.x, b.y, b.w, b.h};
+        if (row.kind == RowKind::Text) {
+            // A field to type in: its text starts at the left of a darker box, so the cursor does not make it jump.
+            ui.button(r, row.label, "", chosen);
+            const float fx = std::round(b.x + b.w * 0.44f), fy = b.y + ui.px(4), fw = b.x + b.w - ui.px(8) - fx, fh = b.h - 2 * ui.px(4);
+            t.box(fx, fy, fw, fh, {ui.px(2), 0}, {0.0f, 0.02f, 0.04f, 0.60f}, {0.0f, 0.02f, 0.04f, 0.60f});
+            t.boxOutline(fx, fy, fw, fh, {ui.px(2), 0}, 1.0f, ui.tone(Tone::Accent, chosen ? 0.70f : 0.22f));
+            ui.text(fx + ui.px(10), b.y + std::round((b.h - lh) / 2), row.value, Type::Body, ui.tone(Tone::Text));
+            continue;
         }
-        if (!row.value.empty())
-            t.text(b.x + b.w - 14 - float(t.textWidth(row.value)), ty, row.value, menu_ == Menu::Keys && (rebind_ == i || (i < kActionCount && !sharedWith(i).empty())) ? amber : (chosen ? white : cyan));
+        const bool alert = menu_ == Menu::Keys && (rebind_ == i || (i < kActionCount && !sharedWith(i).empty()));
+        ui.button(r, row.label, row.value, chosen, alert ? Tone::Warn : Tone::Accent, row.kind == RowKind::Key);
+        if (row.kind == RowKind::Slider) ui.slider({b.x + b.w * 0.42f, b.y, b.w * 0.38f, b.h}, float(row.fraction), chosen);
     }
-    t.text((W - float(t.textWidth(hint))) / 2, bottom + 22, hint, dim);
+    ui.hints(W / 2, bottom + ui.px(18), hint, Align::Centre);
     t.flush(fbW_, fbH_);
 }
 
@@ -4543,79 +4600,133 @@ bool Game::project(const dvec3& rel, float& x, float& y) const {
 
 // A symbol of the gates: strokes between the points of a 3x3 grid.
 void Game::drawGlyph(int symbol, float x, float y, float size, Rgba color) {
+    const float width = std::max(1.5f, 2.0f * ui_->scale());
     for (const GlyphStroke& stroke : gateGlyph(symbol)) {
         const float step = size / 2;
         text_->line(x + float(stroke.from % 3) * step, y + float(stroke.from / 3) * step, x + float(stroke.to % 3) * step,
-                    y + float(stroke.to / 3) * step, 2.0f, color);
+                    y + float(stroke.to / 3) * step, width, color);
     }
 }
 
 namespace {
 // Layout of the dialling console on screen, shared by drawing and clicking.
 struct DialLayout {
-    float x, y, cell;          // top-left of the 6x6 grid of symbols, and the size of a key
-    float bookX, bookY, bookW, bookRow;
+    float x, y, cell, key;     // top-left of the 6x6 grid of symbols, the pitch of its keys and their size
+    float slot;                // the pitch of the seven slots of the address, above the grid
+    float bookX, bookY, bookW, bookRow, bookH;   // the list of known gates: its rows' pitch and height
+    ui::Rect window;           // the panel round it all
 };
-DialLayout dialLayout(int width, int height) {
-    const float cell = 62;
-    return {float(width) / 2 - 3 * cell - 150, float(height) / 2 - 3 * cell + 30, cell, float(width) / 2 + 3 * cell - 110, float(height) / 2 - 3 * cell + 30,
-            330, 30};
+DialLayout dialLayout(const ui::Canvas& ui, int width, int height, size_t entries) {
+    DialLayout l;
+    const float gap = ui.px(36), pad = ui.px(28);
+    l.cell = ui.px(62);
+    l.key = l.cell - ui.px(6);
+    l.slot = std::floor(6 * l.cell / 7);
+    l.bookW = ui.px(340);
+    // The list is as tall as the grid: seven gates fit, more make the rows a little lower.
+    l.bookRow = std::clamp(std::floor(6 * l.cell / float(std::max<size_t>(entries, 1))), ui.px(48), ui.px(60));
+    l.bookH = l.bookRow - ui.px(6);
+    const float total = 6 * l.cell + gap + l.bookW;
+    l.x = std::round((float(width) - total) / 2);
+    l.y = std::round(float(height) / 2 - 3 * l.cell + ui.px(56));
+    l.bookX = l.x + 6 * l.cell + gap;
+    l.bookY = l.y;
+    l.window = {l.x - pad, l.y - ui.px(104) - ui.windowHeader(), total + 2 * pad, ui.windowHeader() + ui.px(104) + 6 * l.cell + ui.px(58)};
+    return l;
+}
+
+// The tone of a notice, from what it says: a refusal or a failure is a warning.
+ui::Tone noticeTone(const std::string& text) {
+    for (const char* word : {"Cannot", "cannot", "failed", "not saved", "No ", "Not ", "refused", "denied", "lost"})
+        if (text.find(word) != std::string::npos) return ui::Tone::Warn;
+    return ui::Tone::Accent;
+}
+
+// How visible a notice is, from its age: it fades and slides in, stays, then fades out.
+float noticeVisible(double age, double life) {
+    if (age < 0 || age >= life) return 0.0f;
+    const double in = saturate(age / 0.22), out = saturate((life - age) / 0.45);
+    return float(std::min(in * in * (3.0 - 2.0 * in), out));
 }
 }  // namespace
 
 void Game::drawDialUi() {
     TextRenderer& t = *text_;
-    const DialLayout l = dialLayout(fbW_, fbH_);
-    const Rgba cyan{0.45f, 0.92f, 1.0f, 0.95f}, amber{1.0f, 0.85f, 0.45f, 1.0f}, dim{0.62f, 0.90f, 1.0f, 0.75f}, glass{0.02f, 0.05f, 0.09f, 0.88f};
-    const float lh = float(t.lineHeight());
-    t.rect(l.x - 24, l.y - 130, l.bookX + l.bookW - l.x + 48, 6 * l.cell + 170, glass);
-    t.rect(l.x - 24, l.y - 130, l.bookX + l.bookW - l.x + 48, 1, cyan);
-    t.text(l.x, l.y - 118, "GATE CONSOLE  -  dial seven symbols", cyan);
+    ui::Canvas& ui = *ui_;
+    using ui::Tone;
+    using ui::Type;
+    const DialLayout l = dialLayout(ui, fbW_, fbH_, addressBook_.size());
+    const float lh = ui.lineHeight(), lhSmall = ui.lineHeight(Type::Small);
+    ui.window(l.window, "Gate console", "dial seven symbols");
 
-    // The seven slots of the address being dialled.
+    // The seven slots of the address being dialled; the next one to fill breathes.
+    const float slotW = l.slot - ui.px(6), slotH = ui.px(66), slotY = l.y - ui.px(88);
     for (int i = 0; i < kGateLength; ++i) {
-        const float sx = l.x + float(i) * 54;
-        t.rect(sx, l.y - 88, 46, 64, {0.10f, 0.20f, 0.28f, 0.8f});
-        if (i < int(dialled_.size())) {
-            drawGlyph(dialled_[size_t(i)], sx + 9, l.y - 82, 28, amber);
-            t.text(sx + 18, l.y - 46, std::string(1, gateSymbolChar(dialled_[size_t(i)])), amber);
+        const float sx = l.x + float(i) * l.slot;
+        const bool filled = i < int(dialled_.size()), next = i == int(dialled_.size());
+        const float pulse = next ? 0.35f + 0.25f * float(std::sin(uiClock_ * 4.0)) : 0.0f;
+        const Corners corners{ui.px(2), ui.px(7)};
+        if (filled) t.boxGlow(sx, slotY, slotW, slotH, corners, ui.px(10), ui.tone(Tone::Accent, 0.16f));
+        t.box(sx, slotY, slotW, slotH, corners, filled ? Rgba{0.08f, 0.26f, 0.35f, 0.92f} : Rgba{0.03f, 0.07f, 0.11f, 0.85f},
+              filled ? Rgba{0.05f, 0.17f, 0.25f, 0.92f} : Rgba{0.02f, 0.05f, 0.08f, 0.85f});
+        t.boxOutline(sx, slotY, slotW, slotH, corners, 1.0f, ui.tone(Tone::Accent, filled ? 0.80f : 0.18f + pulse));
+        if (filled) {
+            const float g = std::round(slotW * 0.56f);
+            drawGlyph(dialled_[size_t(i)], sx + std::round((slotW - g) / 2), slotY + ui.px(8), g, ui.tone(Tone::Text));
+            ui.text(sx + slotW / 2, slotY + slotH - lhSmall - ui.px(3), std::string(1, gateSymbolChar(dialled_[size_t(i)])), Type::Small,
+                    ui.tone(Tone::Accent), ui::Align::Centre);
+        } else {
+            ui.text(sx + slotW / 2, slotY + std::round((slotH - lhSmall) / 2), std::to_string(i + 1), Type::Small, ui.tone(Tone::Dim, 0.45f),
+                    ui::Align::Centre);
         }
     }
     // The 36 symbols, each with the key that types it.
     for (int s = 0; s < kGateSymbols; ++s) {
-        const float kx = l.x + float(s % 6) * l.cell, ky = l.y + float(s / 6) * l.cell;
-        const bool hot = cursorX_ >= kx && cursorX_ < kx + l.cell - 6 && cursorY_ >= ky && cursorY_ < ky + l.cell - 6;
-        t.rect(kx, ky, l.cell - 6, l.cell - 6, hot ? Rgba{0.16f, 0.36f, 0.48f, 0.95f} : Rgba{0.07f, 0.15f, 0.21f, 0.9f});
-        drawGlyph(s, kx + 12, ky + 8, 30, cyan);
-        t.text(kx + l.cell - 22, ky + l.cell - 6 - lh, std::string(1, gateSymbolChar(s)), dim);
+        const ui::Rect key{l.x + float(s % 6) * l.cell, l.y + float(s / 6) * l.cell, l.key, l.key};
+        const bool hot = key.contains(cursorX_, cursorY_);
+        ui.button(key, "", "", hot);
+        const float g = std::round(l.key * 0.52f);
+        drawGlyph(s, key.x + std::round((l.key - g) / 2) - ui.px(3), key.y + ui.px(9), g, ui.tone(hot ? Tone::Text : Tone::Accent));
+        ui.text(key.x + l.key - ui.px(7), key.y + l.key - lhSmall - ui.px(2), std::string(1, gateSymbolChar(s)), Type::Small,
+                ui.tone(Tone::Dim, hot ? 1.0f : 0.85f), ui::Align::Right);
     }
     // Known addresses: click one to dial it.
-    t.text(l.bookX, l.bookY - 30, "Gates nearby (click to dial)", cyan);
+    ui.text(l.bookX, l.bookY - ui.px(84), "Gates nearby", Type::Label, ui.tone(Tone::Accent, 0.9f));
+    ui.text(l.bookX, l.bookY - ui.px(84) + ui.lineHeight(Type::Label) + ui.px(4), "click one to dial it", Type::Small, ui.tone(Tone::Dim));
     for (size_t i = 0; i < addressBook_.size(); ++i) {
-        const float by = l.bookY + float(i) * l.bookRow * 2;
-        const bool hot = cursorX_ >= l.bookX && cursorX_ < l.bookX + l.bookW && cursorY_ >= by && cursorY_ < by + l.bookRow * 2 - 6;
-        t.rect(l.bookX, by, l.bookW, l.bookRow * 2 - 6, hot ? Rgba{0.16f, 0.36f, 0.48f, 0.95f} : Rgba{0.07f, 0.15f, 0.21f, 0.9f});
-        t.text(l.bookX + 8, by + 4, addressBook_[i].name, dim);
-        t.text(l.bookX + 8, by + 4 + lh, gateAddressText(addressBook_[i].address), amber);
-        for (int k = 0; k < kGateLength; ++k) drawGlyph(addressBook_[i].address.symbol[size_t(k)], l.bookX + 110 + float(k) * 30, by + 8 + lh, 14, cyan);
+        const ui::Rect row{l.bookX, l.bookY + float(i) * l.bookRow, l.bookW, l.bookH};
+        const bool hot = row.contains(cursorX_, cursorY_);
+        ui.button(row, "", "", hot);
+        const float top = row.y + std::round((row.h - lh - lhSmall) / 2);
+        ui.text(row.x + ui.px(14), top, addressBook_[i].name, Type::Body, ui.tone(Tone::Text, hot ? 1.0f : 0.88f));
+        const float ay = top + lh;
+        const std::string code = gateAddressText(addressBook_[i].address);
+        ui.text(row.x + ui.px(14), ay, code, Type::Small, ui.tone(Tone::Accent));
+        const float g = ui.px(13), gx = row.x + row.w - ui.px(14) - 7 * (g + ui.px(8)) + ui.px(8);
+        for (int k = 0; k < kGateLength; ++k)
+            drawGlyph(addressBook_[i].address.symbol[size_t(k)], gx + float(k) * (g + ui.px(8)), ay + std::round((lhSmall - g) / 2), g, ui.tone(Tone::Accent, 0.85f));
     }
     GateAddress own;
-    if (encodeGateAddress(system_.id.cell, own)) t.text(l.x, l.y + 6 * l.cell + 8, "This gate: " + gateAddressText(own), dim);
+    if (encodeGateAddress(system_.id.cell, own)) {
+        const float fy = l.y + 6 * l.cell + ui.px(10);
+        ui.text(l.x, fy + std::round(0.975f * (ui.style(Type::Body).size - ui.style(Type::Label).size)), "This gate", Type::Label, ui.tone(Tone::Dim));
+        ui.text(l.x + ui.textWidth("THIS GATE", Type::Label) + ui.px(12), fy, gateAddressText(own), Type::Body, ui.tone(Tone::Text));
+    }
 }
 
 // A click while the console is open: a symbol key or an entry of the address list.
 bool Game::dialUiClick() {
-    const DialLayout l = dialLayout(fbW_, fbH_);
+    const DialLayout l = dialLayout(*ui_, fbW_, fbH_, addressBook_.size());
     for (int s = 0; s < kGateSymbols; ++s) {
-        const float kx = l.x + float(s % 6) * l.cell, ky = l.y + float(s / 6) * l.cell;
-        if (cursorX_ >= kx && cursorX_ < kx + l.cell - 6 && cursorY_ >= ky && cursorY_ < ky + l.cell - 6) {
+        const ui::Rect key{l.x + float(s % 6) * l.cell, l.y + float(s / 6) * l.cell, l.key, l.key};
+        if (key.contains(cursorX_, cursorY_)) {
             dialSymbol(s);
             return true;
         }
     }
     for (size_t i = 0; i < addressBook_.size(); ++i) {
-        const float by = l.bookY + float(i) * l.bookRow * 2;
-        if (cursorX_ >= l.bookX && cursorX_ < l.bookX + l.bookW && cursorY_ >= by && cursorY_ < by + l.bookRow * 2 - 6) {
+        const ui::Rect row{l.bookX, l.bookY + float(i) * l.bookRow, l.bookW, l.bookH};
+        if (row.contains(cursorX_, cursorY_)) {
             dialled_.clear();
             for (uint8_t symbol : addressBook_[i].address.symbol) dialSymbol(symbol);
             return true;
@@ -4626,20 +4737,27 @@ bool Game::dialUiClick() {
 
 void Game::drawHud() {
     TextRenderer& t = *text_;
-    const Rgba white{0.86f, 0.92f, 1.0f, 1.0f}, dim{0.55f, 0.68f, 0.82f, 1.0f}, amber{1.0f, 0.85f, 0.45f, 1.0f};
-    const float lh = float(t.lineHeight());
+    ui::Canvas& ui = *ui_;
+    using ui::Align;
+    using ui::Icon;
+    using ui::Tone;
+    using ui::Type;
+    const float lh = ui.lineHeight(), lhSmall = ui.lineHeight(Type::Small);
 
     // Labels of the bodies of the current system, nearest first; a label that would overlap one already
-    // placed is skipped.
+    // placed is skipped. The digit that targets a body is shown as its key.
     if (inSystem_) {
         struct Box { float x, y, w, h; };
         std::vector<Box> placed;
-        auto place = [&](float x, float y, const std::string& label, Rgba color) {
-            Box box{x, y, float(t.textWidth(label)), lh};
+        auto place = [&](float x, float y, bool centred, const std::string& key, const std::string& name, const std::string& detail, Tone tone) {
+            const float keyW = key.empty() ? 0.0f : ui.keycapWidth(key) + ui.px(7);
+            Box box{x, y, keyW + ui.tagWidth(name, detail), lh};
+            if (centred) box.x = std::round(x - box.w / 2);
             for (const Box& o : placed)
-                if (box.x < o.x + o.w + 6 && o.x < box.x + box.w + 6 && box.y < o.y + o.h && o.y < box.y + box.h) return;
+                if (box.x < o.x + o.w + ui.px(8) && o.x < box.x + box.w + ui.px(8) && box.y < o.y + o.h && o.y < box.y + box.h) return;
             placed.push_back(box);
-            t.text(x, y, label, color);
+            if (!key.empty()) ui.keycap(box.x, box.y + std::round((lh - lhSmall) / 2), key, 0.85f);
+            ui.tag(box.x + keyW, box.y, name, detail, tone);
         };
         std::vector<const Planet*> order;
         for (const Planet& p : system_.planets) order.push_back(&p);
@@ -4653,15 +4771,13 @@ void Game::drawHud() {
             if (!project(rel, x, y)) continue;
             double pixels = p->radiusKm / dist * fbH_ / (2.0 * std::tan(fovY() * 0.5));
             if (pixels > fbH_ * 0.2) continue;
-            std::string label = (p->index < 9 ? std::to_string(p->index + 1) + ":" : std::string()) + planetShortLabel(system_.name, *p) + "  " +
-                                formatDistanceKm(dist);
-            place(x - float(t.textWidth(label)) / 2, y - float(pixels) - lh - 10, label, isLandable(p->type) ? white : dim);
+            place(x, y - float(pixels) - lh - ui.px(10), true, p->index < 9 ? std::to_string(p->index + 1) : std::string(),
+                  planetShortLabel(system_.name, *p), formatDistanceKm(dist), isLandable(p->type) ? Tone::Text : Tone::Dim);
         }
-        if (project(-sysKm_, x, y)) place(x + 14, y + 10, "0:" + system_.name, dim);
+        if (project(-sysKm_, x, y)) place(x + ui.px(14), y + ui.px(10), false, "0", system_.name, "", Tone::Dim);
     }
 
-    const Rgba cyan{0.45f, 0.92f, 1.0f, 0.95f}, faint{0.45f, 0.92f, 1.0f, 0.40f}, label{0.62f, 0.90f, 1.0f, 0.80f}, glass{0.02f, 0.06f, 0.10f, 0.55f};
-    const float W = float(fbW_), H = float(fbH_), cx = W / 2, cy = H / 2;
+    const float W = float(fbW_), H = float(fbH_), cx = std::round(W / 2), cy = std::round(H / 2);
     const double pixelsPerRadian = fbH_ / (2.0 * std::tan(fovY() * 0.5));
     const Basis basis = viewBasis();     // the instruments show what the camera sees
 
@@ -4674,27 +4790,26 @@ void Game::drawHud() {
         std::string second = frame_.name + " (" + frame_.classLabel + ")";
         GateAddress own;
         if (p.gate && encodeGateAddress(system_.id.cell, own)) second += "   gate address " + gateAddressText(own);
-        const float w = float(std::max(t.textWidth(where), t.textWidth(second))) + 28;
-        t.rect(cx - w / 2, 10, w, 2 * lh + 12, glass);
-        t.rect(cx - w / 2, 10, w, 1, faint);
-        t.text(cx - float(t.textWidth(where)) / 2, 16, where, cyan);
-        t.text(cx - float(t.textWidth(second)) / 2, 16 + lh, second, label);
-        drawBookmarkHud(cx + w / 2, 10 + 2 * lh + 12, H * 0.40f - 8);
-        t.rect(cx - 1, cy - 1, 3, 3, cyan);
+        const ui::Rect head = ui.headline(cx, ui.px(14), Icon::Walker, where, second);
+        drawBookmarkHud(head.x + head.w, head.y + head.h, H * 0.40f - 8);
+        // What is aimed at: a dot in a faint ring.
+        t.circle(cx, cy, ui.px(5), std::max(1.0f, 1.25f * ui.scale()), {0.0f, 0.012f, 0.03f, 0.35f});
+        t.disc(cx, cy, std::max(1.5f, 2.0f * ui.scale()), ui.tone(Tone::Accent));
+        // What can be done here, at the bottom.
         const std::string prompt = footPrompt();
-        const float pw = float(t.textWidth(prompt)) + 28;
-        t.rect(cx - pw / 2, H - lh - 34, pw, lh + 14, glass);
-        t.text(cx - float(t.textWidth(prompt)) / 2, H - lh - 27, prompt, cyan);
-        if (time_ - gateMessageTime_ < 4.0) {
-            const float mw = float(t.textWidth(gateMessage_));
-            t.rect((W - mw) / 2 - 12, H * 0.16f - 6, mw + 24, lh + 12, {0.02f, 0.05f, 0.1f, 0.75f});
-            t.text((W - mw) / 2, H * 0.16f, gateMessage_, amber);
-        }
+        const float pw = ui.hintsWidth(prompt) + 2 * ui.px(24), ph = lhSmall + ui.px(20);
+        const ui::Rect bar{std::round(cx - pw / 2), H - ph - ui.px(18), pw, ph};
+        ui.panel(bar, 0.68f);
+        ui.hints(cx, bar.y + ui.px(10), prompt, Align::Centre);
+        ui.notice(cx, H * 0.16f, gateMessage_, noticeTone(gateMessage_), noticeVisible(time_ - gateMessageTime_, 4.0));
         // A marker over the parked ship.
         float x, y;
         if (shipIsHere() && gateTransit_ <= 0 && project(parked_.posKm - sysKm_, x, y) && x > 0 && x < W && y > 0 && y < H) {
-            const std::string tag = "ship  " + formatDistanceKm(length(parked_.posKm - sysKm_));
-            t.text(x - float(t.textWidth(tag)) / 2, y - 60, tag, label);
+            const std::string distance = formatDistanceKm(length(parked_.posKm - sysKm_));
+            const float size = ui.px(16), w = size + ui.px(7) + ui.tagWidth("ship", distance), left = std::round(x - w / 2), top = y - ui.px(60);
+            ui.icon(Icon::Ship, left + size / 2 + 1, top + lh / 2 + 1, size, {0.0f, 0.012f, 0.03f, 0.5f});
+            ui.icon(Icon::Ship, left + size / 2, top + lh / 2, size, ui.tone(Tone::Accent));
+            ui.tag(left + size + ui.px(7), top, "ship", distance, Tone::Accent);
         }
         drawMultiplayerOverlay();
         if (dialUi_) drawDialUi();
@@ -4704,28 +4819,18 @@ void Game::drawHud() {
 
     // A marker round a place (rel: from the eye, km), or an arrow on the edge of the view when the
     // place is not in sight.
-    auto marker = [&](const dvec3& rel, const std::string& name, Rgba c, Rgba textColor) {
+    auto marker = [&](const dvec3& rel, const std::string& name, Tone tone, float opacity) {
         float x, y;
-        const std::string label = name + "  " + formatDistanceKm(length(rel));
+        const std::string distance = formatDistanceKm(length(rel));
         if (project(rel, x, y) && x > 0 && x < W && y > 0 && y < H) {
-            t.rect(x - 14, y - 14, 8, 1, c); t.rect(x - 14, y - 14, 1, 8, c);
-            t.rect(x + 6, y - 14, 8, 1, c);  t.rect(x + 13, y - 14, 1, 8, c);
-            t.rect(x - 14, y + 13, 8, 1, c); t.rect(x - 14, y + 6, 1, 8, c);
-            t.rect(x + 6, y + 13, 8, 1, c);  t.rect(x + 13, y + 6, 1, 8, c);
-            t.text(x + 18, y - lh / 2, label, textColor);
+            ui.marker(x, y, name, distance, tone, opacity);
             return;
         }
-        float dx = float(dot(rel, basis.right)), dy = float(-dot(rel, basis.up));
-        float len = std::sqrt(dx * dx + dy * dy);
-        if (len < 1e-9f) { dx = 0; dy = 1; len = 1; }
-        dx /= len; dy /= len;
-        const float r = std::min(W, H) * 0.40f, px = cx + dx * r, py = cy + dy * r;
-        t.shape(px + dx * 16, py + dy * 16, px - dy * 9, py + dx * 9, px - dx * 4, py - dy * 4, px + dy * 9, py - dx * 9, c);
-        t.text(px - dx * 26 - float(t.textWidth(label)) / 2, py - dy * 26 - lh / 2, label, textColor);
+        ui.edgeArrow(cx, cy, float(dot(rel, basis.right)), float(-dot(rel, basis.up)), std::min(W, H) * 0.40f, name, distance, tone, opacity);
     };
 
     // Target marker.
-    if (target_) marker(targetOffsetLy(*target_) * kLyKm, target_->name, {1.0f, 0.75f, 0.3f, 0.9f}, amber);
+    if (target_) marker(targetOffsetLy(*target_) * kLyKm, target_->name, Tone::Text, 1.0f);
 
     // The city of a gate world, once known, from its planet's neighbourhood until one is in it.
     if (const std::optional<dvec3> city = citySiteKm()) {
@@ -4734,17 +4839,11 @@ void Game::drawHud() {
         if (away < p.radiusKm * 40.0 && away > 3.0) {
             // Beyond the horizon it is still shown, fainter: the planet hides it.
             const bool inView = dot(sysKm_ - *city, normalize(*city - p.posKm)) > 0;
-            marker(*city - sysKm_, "City", inView ? Rgba{0.45f, 0.92f, 1.0f, 0.9f} : Rgba{0.45f, 0.92f, 1.0f, 0.4f},
-                   inView ? cyan : Rgba{0.45f, 0.92f, 1.0f, 0.55f});
+            marker(*city - sysKm_, "City", Tone::Accent, inView ? 1.0f : 0.5f);
         }
     }
 
-    // Reticle.
-    t.circle(cx, cy, 13, 1.5f, faint);
-    t.line(cx - 26, cy, cx - 15, cy, 1.5f, cyan);
-    t.line(cx + 15, cy, cx + 26, cy, 1.5f, cyan);
-    t.line(cx, cy - 26, cx, cy - 15, 1.5f, cyan);
-    t.rect(cx - 1, cy - 1, 2, 2, cyan);
+    ui.reticle(cx, cy);
 
     // Artificial horizon and pitch ladder, close to a planet.
     if (inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 0.5 && !falling_) {
@@ -4755,171 +4854,226 @@ void Game::drawHud() {
             const double roll = std::atan2(ux, uy);
             const float upX = float(std::sin(roll)), upY = float(-std::cos(roll));     // "up" on screen
             const float alongX = -upY, alongY = upX;
+            const float thin = std::max(1.25f, 1.5f * ui.scale());
             for (int mark = -60; mark <= 60; mark += 10) {
                 const float offset = float((mark * kPi / 180.0 - pitch) * pixelsPerRadian);
                 if (std::fabs(offset) > H * 0.30f) continue;
                 const float mx = cx + upX * offset, my = cy + upY * offset;
-                const float half = mark == 0 ? 190.0f : 60.0f, gap = mark == 0 ? 44.0f : 22.0f;
-                const Rgba color = mark == 0 ? cyan : faint;
-                t.line(mx - alongX * half, my - alongY * half, mx - alongX * gap, my - alongY * gap, mark == 0 ? 2.0f : 1.5f, color);
-                t.line(mx + alongX * gap, my + alongY * gap, mx + alongX * half, my + alongY * half, mark == 0 ? 2.0f : 1.5f, color);
-                if (mark != 0) t.text(mx + alongX * (half + 8), my + alongY * (half + 8) - lh / 2, fmt("%+d", mark), faint);
+                const float half = H * (mark == 0 ? 0.25f : 0.085f), gap = H * (mark == 0 ? 0.06f : 0.03f);
+                const Rgba color = ui.tone(Tone::Accent, mark == 0 ? 0.95f : 0.45f);
+                const float width = mark == 0 ? thin + 0.75f : thin;
+                for (float side : {-1.0f, 1.0f}) {
+                    const float x0 = mx + side * alongX * gap, y0 = my + side * alongY * gap, x1 = mx + side * alongX * half, y1 = my + side * alongY * half;
+                    t.line(x0 + 1, y0 + 1, x1 + 1, y1 + 1, width, {0.0f, 0.012f, 0.03f, 0.30f});
+                    t.line(x0, y0, x1, y1, width, color);
+                }
+                if (mark != 0)
+                    ui.text(mx + alongX * (half + ui.px(10)), my + alongY * (half + ui.px(10)) - lhSmall / 2, fmt("%+d", mark), Type::Small,
+                            ui.tone(Tone::Accent, 0.60f), Align::Left, true);
             }
         }
     }
 
-    // Vertical gauges on a logarithmic scale: speed on the left, range or altitude on the right.
-    auto gauge = [&](float x, bool leftSide, const std::string& title, double value, double lo, double hi, const std::string& readout,
-                     const std::vector<std::pair<double, const char*>>& ticks, bool alert) {
-        const float top = H * 0.30f, bottom = H * 0.70f, height = bottom - top;
-        const float dir = leftSide ? 1.0f : -1.0f;
-        auto place = [&](double v) { return bottom - height * float(saturate(std::log10(std::max(v, lo) / lo) / std::log10(hi / lo))); };
-        // A dark backing keeps the scale readable over a bright sky.
-        t.rect(leftSide ? x - 78 : x - 150, top - lh - 16, 228, height + lh + 30, {0.02f, 0.06f, 0.10f, 0.30f});
-        t.rect(x - 3, top - 4, 6, height + 8, glass);
-        t.line(x, top, x, bottom, 1.5f, faint);
-        for (const auto& [v, tickText] : ticks) {
-            const float y = place(v);
-            t.line(x, y, x + dir * 8, y, 1.5f, faint);
-            const std::string text = tickText;
-            t.text(leftSide ? x - 10 - float(t.textWidth(text)) : x + 10, y - lh / 2, text, label);
-        }
-        const float y = place(value);
-        const Rgba color = alert ? amber : cyan;
-        t.rect(x - 2, y, 4, bottom - y, {color.r, color.g, color.b, 0.55f});
-        t.shape(x + dir * 6, y, x + dir * 18, y - 7, x + dir * 18, y + 7, x + dir * 6, y, color);
-        t.text(leftSide ? x + 24 : x - 24 - float(t.textWidth(readout)), y - lh / 2, readout, color);
-        t.text(x - float(t.textWidth(title)) / 2, top - lh - 10, title, cyan);
-    };
-    gauge(W * 0.085f, true, "SPEED", speedKmS_, 1e-3, kLightSpeedKmS, formatSpeedKmS(speedKmS_),
-          {{1e-3, "1 m/s"}, {1.0, "1 km/s"}, {1e3, "1000"}, {kLightSpeedKmS, "c"}}, speedKmS_ > kLightSpeedKmS * 1.001);
-    t.text(W * 0.085f - float(t.textWidth(fmt("THR x%.2f", throttle_))) / 2, H * 0.70f + 12, fmt("THR x%.2f", throttle_), label);
+    // Two arcs round the centre, on a logarithmic scale: speed on the left, range or altitude on the right.
     {
+        auto along = [](double v, double lo, double hi) { return float(saturate(std::log10(std::max(v, lo) / lo) / std::log10(hi / lo))); };
+        const float radius = std::round(std::min(H * 0.37f, W * 0.30f));
+        ui::ArcGauge speed;
+        speed.left = true;
+        speed.title = "SPEED";
+        speed.readout = formatSpeedKmS(speedKmS_);
+        speed.note = fmt("THR x%.2f", throttle_);
+        speed.value = along(speedKmS_, 1e-3, kLightSpeedKmS);
+        speed.ticks = {{along(1e-3, 1e-3, kLightSpeedKmS), "1 m/s"}, {along(1.0, 1e-3, kLightSpeedKmS), "1 km/s"},
+                       {along(1e3, 1e-3, kLightSpeedKmS), "1000"}, {1.0f, "c"}};
+        if (speedKmS_ > kLightSpeedKmS * 1.001) speed.tone = Tone::Warn;
+        ui.arcGauge(cx, cy, radius, speed);
+
         const bool nearGround = inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 4.0;
-        double rangeKm = nearGround ? altitudeKm_ : inSystem_ ? length(sysKm_) : nearestStar_ ? nearestStar_->distance * kLyKm : kLyKm * 1e6;
-        gauge(W * 0.915f, false, nearGround ? "ALT" : "RANGE", rangeKm, 1e-3, kLyKm, formatDistanceKm(rangeKm),
-              {{1e-3, "1 m"}, {1.0, "1 km"}, {1e3, "1000 km"}, {kAuKm, "1 AU"}, {kLyKm, "1 ly"}}, nearGround && altitudeKm_ < 0.05 && !landed_);
+        const double rangeKm = nearGround ? altitudeKm_ : inSystem_ ? length(sysKm_) : nearestStar_ ? nearestStar_->distance * kLyKm : kLyKm * 1e6;
+        ui::ArcGauge range;
+        range.left = false;
+        range.title = nearGround ? "ALT" : "RANGE";
+        range.readout = formatDistanceKm(rangeKm);
+        range.value = along(rangeKm, 1e-3, kLyKm);
+        range.ticks = {{0.0f, "1 m"}, {along(1.0, 1e-3, kLyKm), "1 km"}, {along(1e3, 1e-3, kLyKm), "1000 km"}, {along(kAuKm, 1e-3, kLyKm), "1 AU"}, {1.0f, "1 ly"}};
+        if (nearGround && altitudeKm_ < 0.05 && !landed_) range.tone = Tone::Warn;
+        ui.arcGauge(cx, cy, radius, range);
     }
 
     // Top: where the ship is.
     {
         std::string where;
+        Icon icon = Icon::Galaxy;
         if (inSystem_ && nearPlanet_ >= 0 && (landed_ || altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 4.0)) {
             const Planet& p = system_.planets[size_t(nearPlanet_)];
             std::string pCode;
             encodePlanetCode({frame_.cell, system_.id, nearPlanet_}, frame_.cell, pCode);
             const std::string title = formatDisplayAddress(planetDisplayName(p), pCode);
             where = landed_ ? ("LANDED ON " + title) : (title + "  -  " + planetTypeName(p.type));
-        } else if (inSystem_) where = system_.name + " system  -  " + system_.star.spectral + " " + system_.star.description;
-        else if (galaxy_->distanceOutside(gal_) > 0) where = "Intergalactic space";
+            icon = Icon::Planet;
+        } else if (inSystem_) {
+            where = system_.name + " system  -  " + system_.star.spectral + " " + system_.star.description;
+            icon = Icon::Star;
+        } else if (galaxy_->distanceOutside(gal_) > 0) where = "Intergalactic space";
         else where = "Interstellar space";
         const std::string galaxyLine = frame_.name + " (" + frame_.classLabel + ")   " + fmt("%.2f  %.2f  %.2f ly", gal_.x, gal_.y, gal_.z);
-        const float w = float(std::max(t.textWidth(where), t.textWidth(galaxyLine))) + 28;
-        t.rect(cx - w / 2, 10, w, 2 * lh + 12, glass);
-        t.rect(cx - w / 2, 10, w, 1, faint);
-        t.text(cx - float(t.textWidth(where)) / 2, 16, where, cyan);
-        t.text(cx - float(t.textWidth(galaxyLine)) / 2, 16 + lh, galaxyLine, label);
+        const ui::Rect head = ui.headline(cx, ui.px(14), icon, where, galaxyLine);
         // The bookmarks, in the top right corner, above the range gauge.
-        drawBookmarkHud(cx + w / 2, 10 + 2 * lh + 12, H * 0.30f - lh - 22);
+        drawBookmarkHud(head.x + head.w, head.y + head.h, H * 0.30f - lh - 22);
     }
 
     // Bottom: the hyperdrive and the target.
     {
-        const float w = 520, h = 2 * lh + 26, x = cx - w / 2, y = H - h - 14;
-        t.rect(x, y, w, h, glass);
-        t.rect(x, y, w, 1, faint);
-        std::string driveLine;
+        std::string state, detail, hint;
         double progress = -1;
-        Rgba color = cyan;
-        if (falling_) { driveLine = "DRIVES OFFLINE"; color = amber; }
-        else if (drive_ == Drive::Charging) { driveLine = "HYPERDRIVE CHARGING  -  " + hyperLabel_; progress = driveTime_ / kChargeSeconds; color = amber; }
+        Tone tone = Tone::Accent;
+        if (falling_) { state = "DRIVES OFFLINE"; tone = Tone::Danger; }
+        else if (drive_ == Drive::Charging) { state = "HYPERDRIVE CHARGING"; detail = hyperLabel_; progress = driveTime_ / kChargeSeconds; tone = Tone::Warn; }
         else if (drive_ == Drive::Hyper) {
-            driveLine = std::string(hyperForced_ ? "WORMHOLE" : "HYPERSPACE") + "  -  " + hyperLabel_;
-            if (hyperGalaxy_ && !loadReady()) driveLine += "  (generating galaxy)";
+            state = hyperForced_ ? "WORMHOLE" : "HYPERSPACE";
+            detail = hyperLabel_;
+            if (hyperGalaxy_ && !loadReady()) detail += "  (generating galaxy)";
             progress = driveTime_ / hyperDuration_;
-            color = amber;
+            tone = Tone::Warn;
         } else {
-            driveLine = target_ ? "HYPERDRIVE READY  -  J: jump to target" : "HYPERDRIVE READY  -  J: jump " + formatDistanceKm(freeJumpLy_ * kLyKm) + " ahead";
+            state = "HYPERDRIVE READY";
+            hint = keyName(settings_.key[int(Action::Jump)]) + (target_ ? ": jump to target" : ": jump " + formatDistanceKm(freeJumpLy_ * kLyKm) + " ahead");
         }
-        t.text(x + 14, y + 8, driveLine, color);
-        const float barY = y + 8 + lh + 3;
-        t.rect(x + 14, barY, w - 28, 4, {0.3f, 0.5f, 0.6f, 0.35f});
-        if (progress >= 0) t.rect(x + 14, barY, (w - 28) * float(saturate(progress)), 4, amber);
-        const std::string targetLine = target_ ? "TARGET  " + target_->name + "   " + formatDistanceKm(length(targetOffsetLy(*target_)) * kLyKm)
-                                               : "NO TARGET  -  click a star, planet, nebula or galaxy";
-        t.text(x + 14, barY + 9, targetLine, target_ ? amber : label);
+        const std::string targetName = target_ ? target_->name : std::string();
+        const std::string targetDistance = target_ ? formatDistanceKm(length(targetOffsetLy(*target_)) * kLyKm) : std::string();
+        const float pad = ui.px(20), iconSize = ui.px(16), textX = pad + iconSize + ui.px(10);
+        const float stateW = ui.textWidth(state, Type::Label);
+        const float need1 = textX + stateW + ui.px(28) + std::max(ui.textWidth(detail), ui.hintsWidth(hint)) + pad;
+        const float need2 = textX + ui.textWidth("NO TARGET", Type::Label) + ui.px(14) + ui.textWidth(targetName) + ui.px(28) + ui.textWidth(targetDistance) + pad;
+        const float w = std::round(std::max({ui.px(580), need1, need2})), rowH = lh + ui.px(8);
+        const float h = ui.px(8) + rowH + ui.px(4) + rowH + ui.px(6);
+        const ui::Rect box{std::round(cx - w / 2), H - h - ui.px(16), w, h};
+        ui.panel(box, 0.68f);
+        const float y1 = box.y + ui.px(8), labelDrop = std::round(0.975f * (ui.style(Type::Body).size - ui.style(Type::Label).size));
+        ui.icon(Icon::Drive, box.x + pad + iconSize / 2, y1 + rowH / 2, iconSize, ui.tone(tone));
+        ui.text(box.x + textX, y1 + ui.px(4) + labelDrop, state, Type::Label, ui.tone(tone));
+        if (!hint.empty()) ui.hints(box.x + w - pad, y1 + ui.px(4) + std::round((lh - lhSmall) / 2), hint, Align::Right);
+        else ui.text(box.x + w - pad, y1 + ui.px(4), detail, Type::Body, ui.tone(Tone::Text), Align::Right);
+        ui.progress({box.x + pad, y1 + rowH, w - 2 * pad, ui.px(3)}, float(std::max(progress, 0.0)), Tone::Warn);
+        const float y2 = y1 + rowH + ui.px(4);
+        ui.icon(Icon::Target, box.x + pad + iconSize / 2, y2 + rowH / 2, iconSize, ui.tone(target_ ? Tone::Text : Tone::Dim, target_ ? 1.0f : 0.7f));
+        if (target_) {
+            ui.text(box.x + textX, y2 + ui.px(4) + labelDrop, "TARGET", Type::Label, ui.tone(Tone::Accent));
+            ui.text(box.x + textX + ui.textWidth("TARGET", Type::Label) + ui.px(14), y2 + ui.px(4), targetName, Type::Body, ui.tone(Tone::Text));
+            ui.text(box.x + w - pad, y2 + ui.px(4), targetDistance, Type::Body, ui.tone(Tone::Text), Align::Right);
+        } else {
+            ui.text(box.x + textX, y2 + ui.px(4) + labelDrop, "NO TARGET", Type::Label, ui.tone(Tone::Dim));
+            ui.text(box.x + w - pad, y2 + ui.px(4) + std::round((lh - lhSmall) / 2), "click a star, planet, nebula or galaxy", Type::Small,
+                    ui.tone(Tone::Dim), Align::Right);
+        }
     }
 
     // Top left: the game and the view.
+    const float lhLabel = ui.lineHeight(Type::Label);
+    ui::Rect status{ui.px(12), ui.px(14), 0, ui.px(9) + lhLabel + ui.px(8) + lhSmall + ui.px(10)};
     {
-        const std::string title = fmt("WORMHOLE XTREM   seed %llu", static_cast<unsigned long long>(universe_.seed()));
-        const std::string keys = std::string(chaseView_ ? "Chase view" : "Cockpit view") + " (V)   F1 controls   F2 details";
-        t.rect(8, 10, float(std::max(t.textWidth(title), t.textWidth(keys))) + 14, 2 * lh + 6, {0.02f, 0.06f, 0.10f, 0.30f});
-        t.text(14, 12, title, label);
-        t.text(14, 12 + lh, keys, label);
+        auto key = [&](Action a) { return keyName(settings_.key[int(a)]); };
+        const std::string seed = fmt("seed %llu", static_cast<unsigned long long>(universe_.seed()));
+        const std::string keys = key(Action::View) + (chaseView_ ? ": chase view    " : ": cockpit view    ") + key(Action::Help) + ": controls    " +
+                                 key(Action::Details) + ": details";
+        const float mark = ui.px(18), pad = ui.px(14), nameX = pad + mark + ui.px(8), nameW = ui.textWidth("WORMHOLE XTREM", Type::Label);
+        status.w = std::round(std::max(nameX + nameW + ui.px(14) + ui.textWidth(seed, Type::Label), pad + ui.hintsWidth(keys)) + pad);
+        ui.panel(status, 0.55f);
+        ui.icon(Icon::Gate, status.x + pad + mark / 2, status.y + ui.px(9) + lhLabel / 2, mark, ui.tone(Tone::Accent));
+        ui.text(status.x + nameX, status.y + ui.px(9), "WORMHOLE XTREM", Type::Label, ui.tone(Tone::Accent));
+        ui.text(status.x + nameX + nameW + ui.px(14), status.y + ui.px(9), seed, Type::Label, ui.tone(Tone::Dim));
+        ui.hints(status.x + pad, status.y + ui.px(9) + lhLabel + ui.px(8), keys);
     }
 
     // Details panel (F2).
     if (showDetails_) {
-        std::vector<std::string> status;
+        std::vector<std::string> details;
         const double starCount = galaxy_->totalStars();
-        status.push_back("Flight details");
-        status.push_back("Galaxy     " + frame_.name + " (" + frame_.classLabel + "), " +
+        details.push_back("Flight details");
+        details.push_back("Galaxy     " + frame_.name + " (" + frame_.classLabel + "), " +
                          (starCount >= 1e9 ? fmt("%.1f billion stars", starCount / 1e9) : fmt("%.0f million stars", starCount / 1e6)));
-        status.push_back(fmt("Position   %.3f  %.3f  %.3f ly", gal_.x, gal_.y, gal_.z));
-        if (inSystem_) status.push_back("System     " + system_.name + ", " + formatDistanceKm(length(sysKm_)) + " from the star");
+        details.push_back(fmt("Position   %.3f  %.3f  %.3f ly", gal_.x, gal_.y, gal_.z));
+        if (inSystem_) details.push_back("System     " + system_.name + ", " + formatDistanceKm(length(sysKm_)) + " from the star");
         if (nearestStar_ && !inSystem_)
-            status.push_back("Nearest    " + galaxy_->starName(nearestStar_->id) + "  " + formatDistanceKm(nearestStar_->distance * kLyKm));
-        status.push_back("Speed      " + formatSpeedKmS(speedKmS_) + fmt("   (throttle x%.2f)", throttle_));
-        status.push_back(fmt("Loaded     %zu stars around the ship", stars_->loadedStars()));
+            details.push_back("Nearest    " + galaxy_->starName(nearestStar_->id) + "  " + formatDistanceKm(nearestStar_->distance * kLyKm));
+        details.push_back("Speed      " + formatSpeedKmS(speedKmS_) + fmt("   (throttle x%.2f)", throttle_));
+        details.push_back(fmt("Loaded     %zu stars around the ship", stars_->loadedStars()));
         if (netClient_) {
             const char* st = netClient_->state() == net::ConnectionState::Connected    ? "Connected"
                            : netClient_->state() == net::ConnectionState::Connecting   ? "Connecting"
                            : netClient_->state() == net::ConnectionState::Handshaking  ? "Handshaking"
                            : netClient_->state() == net::ConnectionState::Failed       ? "Failed"
                                                                                        : "Disconnected";
-            status.push_back(fmt("Server     %s:%u (%s)", opt_.serverHost.c_str(), unsigned(opt_.serverPort), st));
+            details.push_back(fmt("Server     %s:%u (%s)", opt_.serverHost.c_str(), unsigned(opt_.serverPort), st));
         }
-        t.panel(12, 12 + 2 * lh + 10, status, white, fbW_, fbH_);
+        ui.infoPanel(status.x, status.y + status.h + ui.px(10), details);
     }
 
     if (showHelp_) {
         // The keys as they are bound now, two to a line, then what the mouse does.
-        std::vector<std::string> lines = {"Controls  (" + keyName(settings_.key[int(Action::Help)]) + " hides this, Esc opens the menu to change the keys)"};
-        for (int i = 0; i < kActionCount; i += 2) {
-            auto entry = [&](int k) { return fmt("%-27s %-11s", actionInfo(Action(k)).label, keyName(settings_.key[k]).c_str()); };
-            lines.push_back(entry(i) + (i + 1 < kActionCount ? "  " + entry(i + 1) : std::string()));
+        const std::vector<std::string> mouse = {
+            "Right drag or arrows: steer    Left drag: look round the ship    Ctrl + wheel: camera distance",
+            "Mouse wheel: throttle    Hover a star, planet, nebula or galaxy for details, click to target",
+            "In a system: 0 targets its star, 1-9 its planets; the jump key then goes there"};
+        const float pad = ui.px(26), colGap = ui.px(40), step = lhSmall + ui.px(11);
+        float colW = ui.px(360), wide = 0;
+        for (int i = 0; i < kActionCount; ++i)
+            colW = std::max(colW, ui.textWidth(actionInfo(Action(i)).label) + ui.px(24) + ui.keycapWidth(keyName(settings_.key[i])));
+        for (const std::string& line : mouse) wide = std::max(wide, ui.hintsWidth(line));
+        const int tableRows = (kActionCount + 1) / 2;
+        const float w = std::round(std::max(2 * colW + colGap, wide) + 2 * pad);
+        const float h = ui.windowHeader() + ui.px(16) + float(tableRows) * step + ui.px(12) + float(mouse.size()) * (lhSmall + ui.px(5)) + ui.px(18);
+        const ui::Rect inside = ui.window({std::round(cx - w / 2), std::round(std::max(ui.px(90), (H - h) / 2)), w, std::round(h)}, "Controls",
+                                          keyName(settings_.key[int(Action::Help)]) + " hides this  -  Esc opens the menu to change the keys");
+        const float tableW = 2 * colW + colGap, tableX = std::round(inside.x + (inside.w - tableW) / 2);
+        for (int i = 0; i < kActionCount; ++i) {
+            const float x = tableX + float(i % 2) * (colW + colGap), y = inside.y + float(i / 2) * step;
+            if (i % 2 == 0 && (i / 2) % 2 == 1) t.rect(tableX - ui.px(8), y - ui.px(5), tableW + 2 * ui.px(8), step, ui.tone(Tone::Accent, 0.035f));
+            const std::string name = keyName(settings_.key[i]);
+            ui.text(x, y + std::round((lhSmall - lh) / 2), actionInfo(Action(i)).label, Type::Body, ui.tone(Tone::Text, 0.88f));
+            ui.keycap(x + colW - ui.keycapWidth(name), y, name);
         }
-        lines.push_back("Right drag or arrows: steer    Left drag: look round the ship    Ctrl + wheel: camera distance");
-        lines.push_back("Mouse wheel: throttle    Hover a star, planet, nebula or galaxy for details, click to target");
-        lines.push_back("In a system: 0 targets its star, 1-9 its planets; the jump key then goes there");
-        t.panel(cx - 380, H * 0.40f, lines, dim, fbW_, fbH_);
+        float y = inside.y + float(tableRows) * step + ui.px(6);
+        t.rect(inside.x, y - ui.px(4), inside.w, 1, ui.tone(Tone::Accent, 0.20f));
+        y += ui.px(8);
+        for (const std::string& line : mouse) {
+            ui.hints(inside.x, y, line);
+            y += lhSmall + ui.px(5);
+        }
     }
 
-    // Centre messages.
-    std::string message;
-    if (time_ - noticeTime_ < 4.0) message = notice_;
-    else if (falling_) message = "CAPTURED BY THE BLACK HOLE";
-    else if (drive_ == Drive::Hyper && hyperForced_) message = "WORMHOLE";
-    else if (danger_) message = "DANGER - BLACK HOLE GRAVITY - FULL THRUST AWAY OR JUMP";
-    else if (landed_) message = "LANDED";
-    else if (giantFloor_) message = "GAS GIANT - NO SOLID SURFACE TO LAND ON";
-    if (!message.empty()) {
-        float w = float(t.textWidth(message));
-        t.rect((W - w) / 2 - 12, H * 0.16f - 6, w + 24, lh + 12, {0.02f, 0.05f, 0.1f, 0.75f});
-        t.text((W - w) / 2, H * 0.16f, message, amber);
+    // Centre messages: a notice fades in and out with its age, a state of the flight stays while it lasts.
+    {
+        std::string message;
+        Tone tone = Tone::Accent;
+        float visible = 1.0f;
+        if (time_ - noticeTime_ < 4.0) {
+            message = notice_;
+            tone = noticeTone(notice_);
+            visible = noticeVisible(time_ - noticeTime_, 4.0);
+        } else {
+            if (falling_) { message = "CAPTURED BY THE BLACK HOLE"; tone = Tone::Danger; }
+            else if (drive_ == Drive::Hyper && hyperForced_) message = "WORMHOLE";
+            else if (danger_) { message = "DANGER - BLACK HOLE GRAVITY - FULL THRUST AWAY OR JUMP"; tone = Tone::Danger; }
+            else if (landed_) message = "LANDED";
+            else if (giantFloor_) { message = "GAS GIANT - NO SOLID SURFACE TO LAND ON"; tone = Tone::Warn; }
+            visible = ui.appear("flight-state", message);
+        }
+        ui.notice(cx, H * 0.16f, message, tone, visible);
     }
 
     // Info bubble under the cursor.
+    const float bubbleX = float(cursorX_) + ui.px(20), bubbleY = float(cursorY_) + ui.px(20);
     if (hoverPlanet_ >= 0 && inSystem_) {
         const Planet& p = system_.planets[size_t(hoverPlanet_)];
-        t.panel(float(cursorX_) + 18, float(cursorY_) + 18, planetLines(p, length(p.posKm - sysKm_)), white, fbW_, fbH_);
+        ui.infoPanel(bubbleX, bubbleY, planetLines(p, length(p.posKm - sysKm_)));
     } else if (hoverStar_) {
-        t.panel(float(cursorX_) + 18, float(cursorY_) + 18, starLines(*hoverStar_), white, fbW_, fbH_);
+        ui.infoPanel(bubbleX, bubbleY, starLines(*hoverStar_));
     } else if (hoverNebula_) {
-        t.panel(float(cursorX_) + 18, float(cursorY_) + 18, nebulaLines(stars_->nebulae()[hoverNebula_->index]), white, fbW_, fbH_);
+        ui.infoPanel(bubbleX, bubbleY, nebulaLines(stars_->nebulae()[hoverNebula_->index]));
     } else if (hoverGalaxy_) {
-        t.panel(float(cursorX_) + 18, float(cursorY_) + 18, galaxyLines(*hoverGalaxy_), white, fbW_, fbH_);
+        ui.infoPanel(bubbleX, bubbleY, galaxyLines(*hoverGalaxy_));
     }
     drawMultiplayerOverlay();
     t.flush(fbW_, fbH_);
@@ -5826,6 +5980,8 @@ int Game::run() {
         double dt = std::min(pacer.step(std::chrono::duration<double>(now - last).count()), 0.1);
         last = now;
         if (!opt_.record.empty()) dt = 1.0 / kRecordFps;   // a recording advances by its own clock
+        uiClock_ += dt;
+        ui_->begin(fbW_, fbH_, uiClock_);                   // the scale of the interface, for drawing and for clicks
 
         if (!inWorld_) {
             // The title menu: nothing of the galaxy exists yet.
@@ -6096,10 +6252,10 @@ void Game::updateNetwork(double dt) {
 }
 
 void Game::drawMultiplayerOverlay() {
-    TextRenderer& t = *text_;
-    const float W = float(fbW_), H = float(fbH_), lh = float(t.lineHeight());
-    const Rgba cyan{0.45f, 0.92f, 1.0f, 0.95f}, dim{0.62f, 0.84f, 0.94f, 0.85f};
-    const Rgba green{0.45f, 0.96f, 0.65f, 0.95f}, glass{0.02f, 0.06f, 0.10f, 0.65f};
+    ui::Canvas& ui = *ui_;
+    using ui::Tone;
+    using ui::Type;
+    const float W = float(fbW_), H = float(fbH_), lh = ui.lineHeight();
 
     if (netClient_ && netClient_->state() == net::ConnectionState::Connected && inSystem_) {
         for (const RemotePlayerState& rp : netClient_->remotePlayers()) {
@@ -6113,8 +6269,11 @@ void Game::drawMultiplayerOverlay() {
             if (distKm > 50000.0) continue;
             float x = 0, y = 0;
             if (project(relKm, x, y) && x > 0 && x < W && y > 0 && y < H) {
-                const std::string tag = std::string(rp.name) + "  " + formatDistanceKm(distKm);
-                t.text(x - float(t.textWidth(tag)) / 2, y - 34, tag, green);
+                // The name of another player, over them, with a small figure in front.
+                const std::string distance = formatDistanceKm(distKm);
+                const float size = ui.px(15), w = size + ui.px(6) + ui.tagWidth(rp.name, distance), left = std::round(x - w / 2), top = y - ui.px(38);
+                ui.icon(ui::Icon::Walker, left + size / 2, top + lh / 2, size, ui.tone(Tone::Accent));
+                ui.tag(left + size + ui.px(6), top, rp.name, distance, Tone::Accent);
             }
         }
     }
@@ -6125,20 +6284,30 @@ void Game::drawMultiplayerOverlay() {
         const size_t first = chatLog_.size() > keep ? chatLog_.size() - keep : 0;
         const size_t rows = (chatLog_.size() - first) + (chatInput_ ? 1u : 0u);
         if (rows > 0) {
-            const float bw = 460.0f, bh = float(rows) * lh + 16.0f, bx = 12.0f, by = H - bh - 14.0f;
-            t.rect(bx, by, bw, bh, glass);
-            t.rect(bx, by, bw, 1.0f, cyan);
-            float cy = by + 8.0f;
+            const float pad = ui.px(14), bw = ui.px(500), bh = float(rows) * lh + ui.px(20), bx = ui.px(16),
+                        by = H - bh - ui.px(16) - (onFoot_ ? ui.lineHeight(Type::Small) + ui.px(30) : 0.0f);   // on foot, above the bar of prompts
+            ui.panel({bx, by, bw, bh}, chatInput_ ? 0.78f : 0.55f, chatInput_);
+            float y = by + ui.px(10);
             for (size_t i = first; i < chatLog_.size(); ++i) {
+                // Who speaks, then what is said; a message to everyone is marked [G] and in the accent colour.
                 const ChatMessage& m = chatLog_[i];
-                const std::string prefix = m.global ? "[G] " : "";
-                const std::string line = prefix + (m.senderName.empty() ? "" : m.senderName + ": ") + m.text;
-                t.text(bx + 10.0f, cy, line, m.global ? cyan : dim);
-                cy += lh;
+                const std::string who = std::string(m.global ? "[G] " : "") + (m.senderName.empty() ? "" : m.senderName + ":");
+                const TextStyle bold{FontFace::SemiBold, ui.style(Type::Body).size, 0, 0};
+                float x = bx + pad;
+                if (!who.empty()) {
+                    text_->text(x, y, who, ui.tone(m.global ? Tone::Accent : Tone::Dim), bold);
+                    x += text_->textWidth(who, bold) + ui.px(7);
+                }
+                ui.text(x, y, ui.fit(m.text, bx + bw - pad - x, Type::Body), Type::Body, ui.tone(Tone::Text, m.global ? 1.0f : 0.90f));
+                y += lh;
             }
             if (chatInput_) {
-                const std::string cursor = std::fmod(time_, 1.0) < 0.5 ? "_" : " ";
-                t.text(bx + 10.0f, cy, "> " + chatDraft_ + cursor, green);
+                // The line being typed, after a mark; the cursor blinks.
+                ui.text(bx + pad, y, ">", Type::Body, ui.tone(Tone::Accent));
+                const float x = bx + pad + ui.textWidth(">") + ui.px(8);
+                const std::string draft = ui.fit(chatDraft_, bx + bw - pad - x - ui.px(10), Type::Body, true);
+                ui.text(x, y, draft, Type::Body, ui.tone(Tone::Text));
+                if (std::fmod(time_, 1.0) < 0.5) text_->rect(x + ui.textWidth(draft) + ui.px(2), y + ui.px(2), ui.px(2), lh - ui.px(4), ui.tone(Tone::Accent));
             }
         }
     }
@@ -6165,7 +6334,7 @@ void Game::drawMultiplayerOverlay() {
                 lines.push_back("Current world: " + formatDisplayAddress(planetDisplayName(system_.planets[size_t(nearPlanet_)]), pcode));
             }
         }
-        t.panel(W - 560.0f, 70.0f, lines, dim, fbW_, fbH_);
+        ui.infoPanel(W - ui.px(600), ui.px(90), lines);
     }
 }
 

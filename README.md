@@ -10,8 +10,10 @@ black holes.
 
 ## What you can do
 
-- Fly your ship, seen from a chase camera or from the cockpit, with flight instruments: speed and
-  altitude gauges, an artificial horizon near planets, the hyperdrive panel and a target indicator.
+- Fly your ship, seen from a chase camera or from the cockpit, with flight instruments: two arc
+  gauges round the centre of the view (speed on the left, altitude or range on the right), an
+  artificial horizon near planets, the hyperdrive panel and a target indicator. The interface
+  scales with the window, so it reads the same at 720p and at 1440p.
   The chase camera lags a little behind the ship; drag with the left button to look round it,
   `Ctrl` + wheel to move it nearer or further, `B` to bring it back, `Tab` to capture the mouse.
   The cockpit (`V`) is a room built in 3D at the front of the bridge tower: a canopy of struts and
@@ -183,6 +185,7 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--gate-view E,N,YAW,PITCH` | In the scenes on foot, stand E metres east and N metres north of the gate, looking YAW degrees east of north and PITCH degrees up. |
 | `--settings-file PATH` | File where the sound levels and the keys are kept. Default: `wormhole-xtrem/settings.txt` in your configuration directory (`$XDG_CONFIG_HOME`, or `~/.config`). |
 | `--menu NAME` | For scripted checks: start with a menu open (`title`, `main`, `audio`, `keys`, `galaxy`, `multiplayer`, `bookmarks`, `tutorial` or `tutorial:N`; `hud-bookmarks` opens the bookmarks list of the HUD). |
+| `--panels LIST` | For scripted checks: start with these panels shown, separated by commas: `help` (the controls), `details` (the flight details), `directory` (the public beacons), `chat` (a sample conversation) and `console` (on foot: the dialling console). |
 | `--walk SPEED` | For scripted checks: on foot, walk straight ahead at SPEED metres per second. |
 | `--fly SPEED` | For scripted checks: the ship flies straight ahead at SPEED metres per second (for instance into a building, with `--scene surface --planet city`). |
 | `--record DIR` | Save every frame into `DIR` as PPM images, 30 per simulated second, each one taken once everything in view has loaded, with the soundtrack in `DIR/sound.wav`. `--record-seconds S` sets the length (default 40). |
@@ -370,8 +373,24 @@ on worker threads), then continues.
 - **Precision.** Positions are kept in light-years in the galaxy and in kilometres relative to the star
   inside a system, and everything is drawn relative to the camera with a reversed depth buffer.
 
-The generation code (`src/galaxy`, `src/planet`) has no graphics dependency. `tools/gen_font.py`
-rebuilds the embedded HUD font from the system's monospace font.
+The generation code (`src/galaxy`, `src/planet`) has no graphics dependency.
+
+### The interface
+
+The HUD and the menus are drawn by one small toolkit, `src/ui/hud_style.h`: a palette (one accent
+colour, amber for a warning, red for danger), a few text styles, and widgets such as panels of dark
+glass, buttons, sliders, keycaps, info panels, notices, arc gauges and markers. Its header lists
+them; a new panel should be built from them so that it looks like the rest. Under it,
+`src/render/text.h` draws text and antialiased shapes (lines, arcs, boxes with rounded or cut
+corners, glows) in one batch.
+
+The typeface is [Chakra Petch](https://github.com/m4rc1e/Chakra-Petch) (Medium and SemiBold),
+Copyright 2018 The Chakra Petch Project Authors, under the SIL Open Font License 1.1
+(`docs/licenses/ChakraPetch-OFL.txt`). Only the outlines of its ASCII glyphs are embedded, in
+`src/render/font_data.h`; the game rasterises them itself at the sizes the window needs, so there
+is no font file to ship and no font library to link. `tools/gen_font.py` rebuilds that header: it
+fetches the two font files into `assets/fonts-src/` (not part of this repository) and needs only
+Python 3.
 
 ### The figures of the crowd
 

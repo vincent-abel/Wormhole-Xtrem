@@ -398,16 +398,21 @@ Frame onFlank(double side, double z, double share) {
 // ---- What stands on the hull ----
 
 // The engines: {x, y, z of the mouth, radius of the mouth}. Two main ones aft, one in each wing's nacelle.
-constexpr double kEngines[4][4] = {{-2.35, 1.35, 19.4, 1.50}, {2.35, 1.35, 19.4, 1.50}, {-5.55, 1.30, 15.3, 0.82}, {5.55, 1.30, 15.3, 0.82}};
+// The main bells are a little narrower than the stern is tall, so that the hull, not its engines, gives the ship its outline from behind.
+constexpr double kEngines[4][4] = {{-kMainNozzleX, kMainNozzleY, kMainNozzleZ, kMainNozzleR}, {kMainNozzleX, kMainNozzleY, kMainNozzleZ, kMainNozzleR},
+                                   {-5.55, 1.30, 15.3, 0.82}, {5.55, 1.30, 15.3, 0.82}};
 constexpr double kNacelleX = 5.55, kNacelleY = 1.30, kNacelleZ0 = 2.3, kNacelleZ1 = 13.9, kNacelleR = 0.96;
 // The canopy over the pilot (kCockpitEye in render/ship_renderer.h): a bubble of glass round the
 // cockpit's room (render/cockpit_renderer.cpp), standing on a coaming that rises out of the hull
-// ahead of it; a fairing runs aft from it down into the spine. Its sections, in metres from the eyes
-// (z aft): {z, half width at the sill, height of the top, half width of the top, rounding}.
-constexpr double kCanopy[][5] = {{-1.86, 0.95, -0.40, 0.78, 0.0},  {-1.62, 1.07, 0.16, 0.34, 0.22}, {-1.25, 1.22, 0.68, 0.50, 0.34},
-                                 {-0.80, 1.32, 0.77, 0.66, 0.40},  {-0.10, 1.36, 0.80, 0.72, 0.42}, {0.62, 1.36, 0.78, 0.72, 0.42}};
-constexpr double kSillY = -0.44;      // the foot of the glass, from the eyes
-constexpr double kCanopyZ0 = kCockpitEyeZ - 3.3, kCanopyZ1 = kCockpitEyeZ + 6.6;
+// ahead of it; a fairing runs aft from it down into the spine. Its windscreen lies back along the
+// room's, a little outside it. Its sections, in metres from the eyes (z aft): {z, half width at the
+// sill, height of the top, half width of the top, rounding}; the foot of the glass is just under the
+// room's sill (canopy::sillAt), low at the windscreen.
+constexpr double kCanopy[][5] = {{-2.85, 1.00, -0.86, 0.94, 0.0},  {-2.55, 1.07, -0.58, 0.84, 0.18}, {-2.10, 1.17, -0.12, 0.74, 0.30},
+                                 {-1.60, 1.26, 0.40, 0.68, 0.36},  {-1.10, 1.33, 0.74, 0.68, 0.40},  {-0.40, 1.36, 0.80, 0.72, 0.42},
+                                 {0.62, 1.36, 0.78, 0.72, 0.42}};
+double glassFoot(double z) { return canopy::sillAt(z) - 0.02; }      // from the eyes, z from the eyes
+constexpr double kCanopyZ0 = kCockpitEyeZ - 3.9, kCanopyZ1 = kCockpitEyeZ + 6.6;
 // The fins: canted outwards, swept, on the hull's shoulders.
 constexpr double kFinX = 3.0, kFinRootY = 2.7, kFinSpan = 4.6, kFinCant = 0.31, kFinRootZ = 8.2, kFinRootChord = 8.0, kFinSweep = 5.2, kFinTipChord = 3.2;
 constexpr double kDishX = 0.0, kDishZ = 4.0;      // the vertical axis the sensor turns about
@@ -545,10 +550,39 @@ void buildLeg(MeshBuilder& m, const dvec3& top, double swing, bool fine) {
         m.rod(k + dvec3(-0.14, 0, 0), k + dvec3(0.14, 0, 0), 0.05, kChrome, kGearPart, 6);
         m.rod(top + dvec3(0.24, -0.1, swing * 0.05), top + dvec3(0.24, -knee, swing * 0.05), 0.022, kDarkSteel, kGearPart, 6);
     }
-    // The doors of the bay hang open on either side.
-    for (double side : {-1.0, 1.0})
-        m.box(Frame{top + dvec3(side * 0.98, -0.36, 0), {std::cos(0.2), side * std::sin(0.2), 0}, {-side * std::sin(0.2), std::cos(0.2), 0}, {0, 0, 1}}, {0.02, 0.36, 0.72}, 0.012,
-              kDarkSteel, kGearPart);
+    // The doors of the bay hang open on either side from their hinges, leaning out: a thick skin, and
+    // on its inner face a frame round the edge, ribs across it, the hinges' knuckles and brackets
+    // along the top, and the jack that opens it.
+    constexpr double kLean = 0.45, kHalfHeight = 0.37, kHalfLength = 0.72, kSkin = 0.03;
+    const int corners = m.corners;
+    m.corners = 1;
+    for (double side : {-1.0, 1.0}) {
+        const dvec3 hinge = top + dvec3(side * 0.60, 0.02, 0);
+        const dvec3 out(side * std::cos(kLean), std::sin(kLean), 0), hang(side * std::sin(kLean), -std::cos(kLean), 0), along(0, 0, 1);
+        // A box on the door: `across` metres down from the hinge, `off` metres out of the skin's middle (negative: inwards).
+        auto onDoor = [&](double across, double off, double z, const dvec3& half, double bevel, Color c) {
+            m.box(Frame{hinge + hang * across + out * off + along * z, out, hang, along}, half, bevel, c, kGearPart);
+        };
+        onDoor(0.04 + kHalfHeight, 0.0, 0.0, {kSkin, kHalfHeight, kHalfLength}, 0.02, kDarkSteel);
+        if (!fine) continue;
+        const double inner = -kSkin - 0.028;
+        onDoor(0.07, inner, 0.0, {0.028, 0.03, kHalfLength - 0.03}, 0.008, kSteel);
+        onDoor(0.04 + 2 * kHalfHeight - 0.04, inner, 0.0, {0.028, 0.03, kHalfLength - 0.03}, 0.008, kSteel);
+        for (double z : {-1.0, 1.0}) onDoor(0.04 + kHalfHeight, inner, z * (kHalfLength - 0.05), {0.028, kHalfHeight - 0.03, 0.025}, 0.008, kSteel);
+        for (double z : {-0.36, 0.0, 0.36}) onDoor(0.04 + kHalfHeight, -kSkin - 0.02, z, {0.02, kHalfHeight - 0.06, 0.014}, 0.006, kSteel);
+        onDoor(0.04 + kHalfHeight, -kSkin - 0.016, 0.0, {0.016, 0.016, kHalfLength - 0.06}, 0.005, kSteel);
+        for (double z : {-0.52, 0.0, 0.52}) {
+            m.rod(hinge + along * (z - 0.07), hinge + along * (z + 0.07), 0.034, kChrome, kGearPart, 8);
+            onDoor(0.07, -kSkin - 0.02, z, {0.02, 0.06, 0.045}, 0.006, kSteel);
+            m.box(Frame{hinge + dvec3(-side * 0.03, 0.05, z), {1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {0.05, 0.05, 0.045}, 0.0, kDarkSteel, kGearPart);
+        }
+        // The jack: a sleeve from the top of the bay to a cylinder rod on the door's middle.
+        const dvec3 base = top + dvec3(side * 0.30, -0.02, 0.0), end = hinge + hang * 0.42 - out * (kSkin + 0.05);
+        const dvec3 mid = base + (end - base) * 0.55;
+        m.rod(base, mid, 0.038, kSteel, kGearPart, 10);
+        m.rod(mid - (end - base) * 0.05, end, 0.020, kChrome, kGearPart, 8);
+    }
+    m.corners = corners;
 }
 
 // A block of three small thrusters that steer the ship in space. `f`: x out of the hull, z along the block.
@@ -592,14 +626,18 @@ std::vector<ShipVertex> buildShip(bool fine, std::vector<Lamp>* lamps, size_t* c
             return trapeze(z, 0.5 * (top + bottom), halfTop, halfBottom, 0.5 * (top - bottom), radius);
         };
         std::vector<Ring> rings;
-        // Out of the hull ahead of the windscreen, up to its sill, then under the glass.
-        const double sill = ey + kSillY + 0.02, deep = ey - 1.05;
+        // Out of the hull ahead of the windscreen, up to its sill, then under the glass. Ahead of the
+        // sill its top stays under the line from the eyes over the sill, so that the pilot sees the
+        // nose beyond it rather than its back.
+        auto sill = [&](double z) { return ey + glassFoot(z - ez) + 0.02; };
+        const double deep = ey - 1.05, front = ez + kCanopy[0][0];
+        auto sight = [&](double z) { return ey + (sill(front) - ey) * (ez - z) / (ez - front) - 0.02; };
         const int ramp = fine ? 6 : 2;
         for (int k = 0; k < ramp; ++k) {
-            const double t = double(k) / ramp, z = lerp(kCanopyZ0, ez + kCanopy[0][0], t), rise = std::sin(0.5 * kPi * t);
-            rings.push_back(span(z, lerp(hullTop(0, z) - 0.06, sill, rise), deep, lerp(0.20, kCanopy[0][1], std::sqrt(rise)), lerp(0.40, 0.85 * kCanopy[0][1], rise), 0.08));
+            const double t = double(k) / ramp, z = lerp(kCanopyZ0, front, t), rise = std::sin(0.5 * kPi * t);
+            rings.push_back(span(z, std::max(hullTop(0, z) - 0.06, std::min(sight(z), lerp(hullTop(0, z) - 0.06, sill(front), rise))), deep, lerp(0.20, kCanopy[0][1], std::sqrt(rise)), lerp(0.40, 0.85 * kCanopy[0][1], rise), 0.08));
         }
-        for (const auto& c : kCanopy) rings.push_back(span(ez + c[0], sill, deep, c[1], 0.85 * c[1], 0.08));
+        for (const auto& c : kCanopy) rings.push_back(span(ez + c[0], sill(ez + c[0]), deep, c[1], 0.85 * c[1], 0.08));
         m.extraAt = nullptr;
         m.extra = {0, 0, 0, kPlainZone};
         m.loft(rings, kPaint, Frame{}, kHullPart, true, true);
@@ -610,8 +648,8 @@ std::vector<ShipVertex> buildShip(bool fine, std::vector<Lamp>* lamps, size_t* c
         for (int k = 0; k <= steps; ++k) {
             const double t = double(k) / steps, z = lerp(ez + last[0], kCanopyZ1, t), fall = smoothstep(0.0, 1.0, std::pow(t, 0.7));
             const double top = lerp(ey + last[2], hullTop(0.5, z) + 0.30, fall), halfTop = lerp(last[3], 0.30, fall), halfBottom = lerp(last[1], 0.56, fall);
-            const double bottom = std::min(ey + kSillY, hullTop(halfBottom, z) - 0.2);
-            rings.push_back(span(z, top, bottom, halfTop, halfBottom + 0.5 * (ey + kSillY - bottom) * (halfBottom - halfTop) / std::max(top - ey - kSillY, 0.3),
+            const double foot = glassFoot(last[0]), bottom = std::min(ey + foot, hullTop(halfBottom, z) - 0.2);
+            rings.push_back(span(z, top, bottom, halfTop, halfBottom + 0.5 * (ey + foot - bottom) * (halfBottom - halfTop) / std::max(top - ey - foot, 0.3),
                                  lerp(last[4], 0.10, fall)));
         }
         m.loft(rings, kPaint, Frame{}, kHullPart, false, true);
@@ -836,8 +874,10 @@ std::vector<ShipVertex> buildShip(bool fine, std::vector<Lamp>* lamps, size_t* c
     if (canopyStart) *canopyStart = m.verts.size();
     {
         std::vector<Ring> rings;
-        for (const auto& c : kCanopy)
-            rings.push_back(trapeze(kCockpitEyeZ + c[0], kCockpitEyeY + 0.5 * (c[2] + kSillY), c[3], c[1], 0.5 * (c[2] - kSillY), c[4]));
+        for (const auto& c : kCanopy) {
+            const double foot = glassFoot(c[0]);
+            rings.push_back(trapeze(kCockpitEyeZ + c[0], kCockpitEyeY + 0.5 * (c[2] + foot), c[3], c[1], 0.5 * (c[2] - foot), c[4]));
+        }
         m.extraAt = nullptr;
         m.extra = {0, 0, 0, kPlainZone};
         const int corners = m.corners;
@@ -965,6 +1005,13 @@ float number(vec2 uv) {
     float w = fwidth(d) * 0.8 + 1e-4;
     return smoothstep(0.5 - w, 0.5 + w, d);
 }
+// How far (metres, across the glass at q) the line from the eyes to q passes from the strut between
+// a and b, all from the eyes.
+float strut(vec3 q, vec3 a, vec3 b) {
+    vec3 n = normalize(cross(a, b));
+    if (dot(cross(a, q), n) >= 0.0 && dot(cross(q, b), n) >= 0.0) return abs(dot(q, n));
+    return min(length(cross(q, normalize(a))), length(cross(q, normalize(b))));
+}
 const vec3 kWhitePaint = vec3(0.70, 0.71, 0.72), kAccentPaint = vec3(0.74, 0.17, 0.02), kGraphite = vec3(0.060, 0.064, 0.072);
 
 void main() {
@@ -1027,7 +1074,7 @@ void main() {
             }
             // The nose cone, and a matt black panel ahead of the canopy against the glare.
             float cone = 1.0 - above(-22.35, P.z);
-            float glare = (1.0 - above(0.46, abs(a))) * above(0.45, b) * above(-22.35, P.z) * (1.0 - above(CANOPY_Z0 + 2.2, P.z));
+            float glare = (1.0 - above(0.46, abs(a))) * above(0.45, b) * above(-22.35, P.z) * (1.0 - above(CANOPY_Z0 + 1.0, P.z));
             paint = mix(paint, kGraphite, max(cone, glare));
             sheen = mix(sheen, 0.85, glare);
             // Wings: dark leading edges, coloured tips over a thin line.
@@ -1095,24 +1142,27 @@ void main() {
         }
         if (accent) paint = kAccentPaint;
         if (glass) {
-            // The canopy: glass, and its frames where the cockpit's struts stand, from the eyes'
-            // place (render/cockpit_renderer.cpp): three pillars on either side, the sill, the bar
-            // over the windscreen, the roof's middle bar and the solid roof aft.
+            // The canopy: glass, and its frames where the eyes see the cockpit's struts
+            // (canopy:: in render/ship_renderer.h): three pillars on either side, the sills, the bars
+            // over and under the windscreen, the roof's bars and the solid roof aft.
             vec3 q = P - vec3(0.0, COCKPIT_EYE_Y, COCKPIT_EYE_Z);
-            float h = clamp((q.y + 0.42) / 1.06, 0.0, 1.0);
-            float d = min(abs(q.z - mix(-1.75, -1.25, h)), abs(q.z - mix(-0.55, -0.40, h)));
-            d = min(d, abs(q.z - 0.55));
-            d = min(d, q.y + 0.36);
-            d = min(d, max(abs(q.z + 1.25), 0.64 - q.y));
-            d = min(d, max(abs(q.x), abs(q.z + 0.82) - 0.43));
-            d = min(d, max(abs(abs(q.x) - mix(0.42, 0.668, clamp((q.z + 1.25) / 0.85, 0.0, 1.0))) - 0.0, q.y < 0.50 ? 1.0 : 0.0));
-            float roof = above(-0.42, q.z) * above(0.52, q.y);
-            float frame = max(1.0 - above(0.055, d), roof);
+            vec3 side = vec3(q.x < 0.0 ? -1.0 : 1.0, 1.0, 1.0), flip = vec3(-1.0, 1.0, 1.0);
+            vec3 fA = FOOT_A * side, hA = HEAD_A * side, fB = FOOT_B * side, hB = HEAD_B * side, fC = FOOT_C * side, hC = HEAD_C * side;
+            float d = min(strut(q, fA, hA), min(strut(q, fB, hB), strut(q, fC, hC)));
+            d = min(d, min(strut(q, fA, fB), strut(q, fB, fC)));
+            d = min(d, min(strut(q, hA, hB), strut(q, hB, hC)));
+            d = min(d, min(strut(q, FOOT_A * flip, FOOT_A), strut(q, HEAD_A * flip, HEAD_A)));
+            d = min(d, min(strut(q, HEAD_B * flip, HEAD_B), strut(q, HEAD_A * vec3(0.0, 1.0, 1.0), HEAD_B * vec3(0.0, 1.0, 1.0))));
+            // Aft of the roof's panes the room has a ceiling: seen from the eyes, the glass over it is solid.
+            vec3 onRoof = q * (HEAD_B.y / max(q.y, 1e-3));
+            float roof = step(0.05, q.y) * above(HEAD_B.z, onRoof.z) * (1.0 - above(HEAD_B.x, abs(onRoof.x)));
+            roof = max(roof, above(HEAD_C.z, q.z));        // and aft of the last pillars, walls
+            float frame = max(1.0 - above(0.05, d), roof);
             pane = 1.0 - frame;
             paint = kWhitePaint;
             joint = vec2(1.0, 0.5);
-            lines = stroke(d - 0.055, 0.008) * (1.0 - roof);
-            relief += 0.012 * (1.0 - smoothstep(0.035, 0.06, d));
+            lines = stroke(d - 0.05, 0.008) * (1.0 - roof);
+            relief += 0.012 * (1.0 - smoothstep(0.03, 0.055, d));
         }
         // Each plate has its own shade and its own gloss; the joints are fine dark grooves.
         float groove = stroke(joint.x, 0.007) * (glass ? 0.0 : 1.0);
@@ -1455,9 +1505,15 @@ std::string liveryDefinitions() {
         {"DOOR_SILL", kDoorSill},    {"DOOR_HEAD", kDoorHead},         {"BODY_ABOVE", bodyAt(doorZ).above}, {"BOW_NUMBER_Y", bow.chine + 0.45 * bow.above},
         {"FIN_SPAN", kFinSpan}, {"COCKPIT_EYE_Y", kCockpitEyeY}, {"COCKPIT_EYE_Z", kCockpitEyeZ}, {"FIN_NUMBER_Y", kFinRootY + 1.45}};
     std::string out;
-    char line[96];
+    char line[128];
     for (const auto& v : values) {
         std::snprintf(line, sizeof line, "#define %s (%.5f)\n", v.first, v.second);
+        out += line;
+    }
+    const std::pair<const char*, dvec3> points[] = {{"FOOT_A", canopy::footA(1)}, {"HEAD_A", canopy::headA(1)}, {"FOOT_B", canopy::footB(1)},
+                                                    {"HEAD_B", canopy::headB(1)}, {"FOOT_C", canopy::footC(1)}, {"HEAD_C", canopy::headC(1)}};
+    for (const auto& p : points) {
+        std::snprintf(line, sizeof line, "#define %s vec3(%.5f, %.5f, %.5f)\n", p.first, p.second.x, p.second.y, p.second.z);
         out += line;
     }
     return out;

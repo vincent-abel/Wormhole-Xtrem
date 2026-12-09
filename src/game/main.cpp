@@ -49,6 +49,9 @@ void usage() {
         "  --screenshot FILE   save a PPM image once loaded, then quit\n"
         "  --hidden            do not show the window (with --screenshot)\n"
         "  --mouse X,Y         pretend the cursor is at this pixel (with --screenshot)\n"
+        "  --server HOST[:PORT]  connect to a persistent multiplayer server (default port 7777)\n"
+        "  --name PSEUDO         player display name for multiplayer (default Pilot)\n"
+        "  --offline             stay offline (ignore --server)\n"
         "  --help              this text");
 }
 }  // namespace
@@ -96,6 +99,26 @@ int main(int argc, char** argv) {
         else if (a == "--screenshot-at") opt.screenshotAt = std::atof(value().c_str());
         else if (a == "--screenshot") opt.screenshot = value();
         else if (a == "--mouse") { if (std::sscanf(value().c_str(), "%lf,%lf", &opt.mouseX, &opt.mouseY) != 2) { usage(); return 2; } }
+        else if (a == "--server") {
+            const std::string v = value();
+            const size_t colon = v.rfind(':');
+            if (colon == std::string::npos) {
+                opt.serverHost = v;
+                opt.serverPort = 7777;
+            } else {
+                opt.serverHost = v.substr(0, colon);
+                const std::string portStr = v.substr(colon + 1);
+                char* end = nullptr;
+                const long port = std::strtol(portStr.c_str(), &end, 10);
+                if (opt.serverHost.empty() || portStr.empty() || !end || *end != '\0' || port < 1 || port > 65535) {
+                    usage();
+                    return 2;
+                }
+                opt.serverPort = uint16_t(port);
+            }
+        }
+        else if (a == "--name") opt.playerName = value();
+        else if (a == "--offline") opt.offline = true;
         else { std::fprintf(stderr, "unknown option %s\n\n", a.c_str()); usage(); return 2; }
     }
     if (listGalaxies) {

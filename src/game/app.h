@@ -41,6 +41,10 @@ struct Options {
     double screenshotAt = 0;      // take the screenshot after this many seconds instead of when loaded
     std::string screenshot;       // write a PPM image once everything is loaded, then quit
     double mouseX = -1, mouseY = -1;   // pretend the cursor is here (screenshots of the info bubble)
+    std::string serverHost;            // multiplayer server host (empty: offline solo)
+    uint16_t serverPort = 7777;        // multiplayer server port
+    std::string playerName = "Pilot";  // display name sent on handshake
+    bool offline = false;              // force offline mode even if --server is passed
 };
 
 // Runs the game until the window is closed. Returns a process exit code.

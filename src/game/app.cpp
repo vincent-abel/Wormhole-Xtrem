@@ -19,19 +19,28 @@
 
 #include "audio/output.h"
 #include "audio/synth.h"
+#include "build/parcel.h"
+#include "build/placement.h"
+#include "build/prefabs.h"
 #include "core/hash.h"
 #include "core/jobs.h"
 #include "galaxy/galaxy.h"
+#include "galaxy/real_stars.h"
 #include "galaxy/system.h"
 #include "galaxy/universe.h"
 #include "render/black_hole.h"
+#include "render/build_renderer.h"
 #include "render/far_galaxies.h"
 #include "render/figure_assets.h"
 #include "render/gl_util.h"
+#include "render/ground_textures.h"
 #include "render/nebula_renderer.h"
 #include "render/planet_renderer.h"
 #include "game/savegame.h"
 #include "game/settings.h"
+#include "net/client.h"
+#include "net/protocol.h"
+#include "planet/civilization.h"
 #include "planet/collision.h"
 #include "planet/site.h"
 #include "render/ship_renderer.h"
@@ -39,6 +48,8 @@
 #include "render/site_renderer.h"
 #include "render/starfield.h"
 #include "render/text.h"
+#include "world/address.h"
+#include "world/types.h"
 
 namespace wx {
 
@@ -181,6 +192,21 @@ std::string formatSpeedKmS(double kmS) {
     return fmt("%.2f ly/s", kmS / kLyKm);
 }
 
+std::string planetShortLabel(const std::string& sysName, const Planet& p) {
+    const std::string prefix = sysName + " ";
+    if (p.name.size() > prefix.size() && p.name.compare(0, prefix.size(), prefix) == 0) {
+        return p.name.substr(prefix.size());
+    }
+    return p.name;
+}
+
+const char* builtMaterialName(uint8_t m) {
+    static const char* const kNames[kBuiltMaterialCount] = {
+        "Hull Plate", "Concrete", "Brick", "Cut Stone", "Asphalt", "Paving", "Cladding", "Roof Gravel", "Lawn"
+    };
+    return kNames[m % kBuiltMaterialCount];
+}
+
 struct Target {
     enum class Kind { Star, Planet, Galaxy, Nebula };
     Kind kind = Kind::Star;
@@ -264,6 +290,24 @@ private:
     std::string savePath() const;
     void enterSystem(const StarHit& hit);
     void leaveSystem();
+    void startInSolarSystem();
+    PlanetKey currentPlanetKey() const;
+    PlanetKey hubPlanetKey() const;
+    CivilizationProfile planetCivilization(int planetIndex) const;
+    std::string planetDisplayName(const Planet& p) const;
+    uint64_t localOwnerId() const;
+    void syncCurrentPlanetState();
+    void clearParcelState();
+    void rebuildParcelCache();
+    void claimParcelHere(const std::string& title);
+    void updateBuildPreview();
+    void placeBuiltStructure();
+    void removeAimedStructure();
+    void updateNetwork(double dt);
+    void handleChatKey(int key);
+    void submitChat();
+    void addChatLine(const std::string& sender, const std::string& text, bool global);
+    void drawMultiplayerOverlay();
     void handleInput(double dt);
     void updateShip(double dt);
     void moveBy(const dvec3& ly);
@@ -507,6 +551,43 @@ private:
     std::optional<NebulaHit> hoverNebula_;
     int hoverPlanet_ = -1;
     uint64_t frameCount_ = 0;
+
+    // Parcel building
+    std::unique_ptr<build::BuildRenderer> buildRenderer_;
+    struct ActiveParcel {
+        ParcelRecord record;
+        build::ParcelFrame frame;
+        std::vector<StructureRecord> structures;
+        build::ParcelCollision collision;
+    };
+    int parcelPlanet_ = -1;
+    std::optional<DiscoveryRecord> planetDiscovery_;
+    std::vector<ParcelRecord> planetParcels_;
+    std::vector<StructureRecord> planetStructures_;
+    std::vector<ActiveParcel> activeParcels_;
+    uint64_t parcelVersion_ = 0, renderedParcelVersion_ = 0;
+    ParcelId renderedParcelId_ = 0;
+    bool buildMode_ = false;
+    uint16_t buildPrefab_ = 0;
+    uint8_t buildMaterial_ = 0;
+    float buildYaw_ = 0.0f;
+    int activeBuildParcel_ = -1;
+    std::optional<build::PlacementPreview> buildPreview_;
+    ParcelId nextLocalParcelId_ = 100000;
+    StructureId nextLocalStructId_ = 100000;
+
+    // Multiplayer
+    std::unique_ptr<net::NetClient> netClient_;
+    net::ConnectionState lastNetState_ = net::ConnectionState::Disconnected;
+    double netSendAccum_ = 0.0;
+    bool netSubscribed_ = false;
+    PlanetKey subscribedPlanet_;
+    std::vector<ChatMessage> chatLog_;
+    bool chatInput_ = false;
+    bool swallowNextChar_ = false;
+    std::string chatDraft_;
+    bool showDirectory_ = false;
+    std::vector<BeaconRecord> directoryEntries_;
 };
 
 Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
@@ -563,11 +644,14 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     ship_ = std::make_unique<ShipRenderer>();
     effects_ = std::make_unique<EffectsRenderer>();
     siteRenderer_ = std::make_unique<SiteRenderer>(findAssetsDirectory(opt_.assetsDir));
+    buildRenderer_ = std::make_unique<build::BuildRenderer>();
     synth_ = std::make_unique<Synth>(opt_.seed);
     if (!opt_.hidden && !opt_.mute) audio_ = std::make_unique<AudioOutput>(*synth_);
 
     gal_ = startPosition();
     rot_ = quatLookAt(dvec3(-1, 0, 0), dvec3(0, 1, 0));
+    const bool explicitDest = opt_.hasPosition || !opt_.scene.empty() || opt_.load || opt_.hasGalaxy || opt_.hasJump || opt_.hasJumpGalaxy;
+    if (!explicitDest && galaxy_->params().isMilkyWay) startInSolarSystem();
     if (opt_.hasPosition) gal_ = {opt_.posX, opt_.posY, opt_.posZ};
     if (!opt_.scene.empty()) placeScene(opt_.scene);
     if (opt_.load) loadGame();
@@ -596,12 +680,22 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     if (opt_.mouseX >= 0) { cursorX_ = opt_.mouseX; cursorY_ = opt_.mouseY; }
     else if (!opt_.screenshot.empty() || !opt_.record.empty()) { opt_.mouseX = opt_.mouseY = 1e9; cursorX_ = cursorY_ = 1e9; }   // no info bubble
     chaseView_ = !opt_.cockpit;
+    if (!opt_.serverHost.empty() && !opt_.offline && !opt_.hidden) {
+        netClient_ = std::make_unique<net::NetClient>();
+        std::string err;
+        if (!netClient_->connect(opt_.serverHost, opt_.serverPort, opt_.playerName, 0, err)) {
+            notify("Offline: " + err);
+        }
+    }
 }
 
 Game::~Game() {
+    if (netClient_) netClient_->disconnect();
+    netClient_.reset();
     loading_.reset();      // waits for the worker threads of a galaxy still being generated
     abandoned_.clear();
     audio_.reset();
+    buildRenderer_.reset();
     siteRenderer_.reset();
     ship_.reset();
     effects_.reset();
@@ -809,7 +903,7 @@ void Game::updateTour(double dt) {
                 Target t;
                 t.kind = Target::Kind::Star;
                 t.star = tourStar_;
-                t.name = starName(galaxy_->seed(), tourStar_.id);
+                t.name = galaxy_->starName(tourStar_.id);
                 target_ = t;
                 startJump();
                 tour_ = Tour::ToStar;
@@ -1021,6 +1115,7 @@ void Game::placeScene(const std::string& scene) {
             for (uint8_t symbol : addressBook_[0].address.symbol) dialSymbol(symbol);
         }
         if (scene == "gatetour") { tour_ = Tour::FootStart; tourTime_ = 0; }
+        syncCurrentPlanetState();
         return;
     }
     const Planet& p = system_.planets[size_t(planetIndex)];
@@ -1040,6 +1135,8 @@ void Game::placeScene(const std::string& scene) {
         rot_ = groundView(planetIndex, dir);
     }
     gal_ = system_.starPos + sysKm_ / kLyKm;
+    referenceDistanceLy(&nearPlanet_, &altitudeKm_);
+    syncCurrentPlanetState();
 }
 
 void Game::enterSystem(const StarHit& hit) {
@@ -1075,6 +1172,226 @@ void Game::leaveSystem() {
     if (target_ && target_->kind == Target::Kind::Planet) target_.reset();
     hoverPlanet_ = -1;
     falling_ = danger_ = false;
+    clearParcelState();
+    parcelPlanet_ = -1;
+    netSubscribed_ = false;
+    subscribedPlanet_ = {};
+}
+
+void Game::startInSolarSystem() {
+    const std::vector<Star> cell = galaxy_->generateCell(kSolCell);
+    if (cell.empty()) return;
+    const dvec3 solPos = Galaxy::starPosition(kSolCell, cell[0]);
+    gal_ = solPos;
+    enterSystem({kSolStarId, cell[0], solPos, 0.0, 0.0});
+    if (system_.planets.size() > 2) {
+        const Planet& earth = system_.planets[2];
+        const dvec3 sunDir = normalize(-earth.posKm);
+        const dvec3 side = normalize(cross(sunDir, dvec3(0, 1, 0)));
+        sysKm_ = earth.posKm + (sunDir * 2.4 + side * 1.5 + dvec3(0, 0.7, 0)) * earth.radiusKm;
+        rot_ = quatLookAt(earth.posKm - sysKm_, dvec3(0, 1, 0));
+        lastRot_ = rot_;
+        gal_ = system_.starPos + sysKm_ / kLyKm;
+        referenceDistanceLy(&nearPlanet_, &altitudeKm_);
+        syncCurrentPlanetState();
+    }
+}
+
+PlanetKey Game::currentPlanetKey() const {
+    return {frame_.cell, inSystem_ ? system_.id : StarId{}, inSystem_ ? nearPlanet_ : -1};
+}
+
+PlanetKey Game::hubPlanetKey() const {
+    if (netClient_ && netClient_->state() == net::ConnectionState::Connected) return netClient_->hubPlanet();
+    if (galaxy_->params().isMilkyWay && frame_.cell == GalaxyCell{0, 0, 0}) return kEarthPlanetKey;
+    return {};
+}
+
+CivilizationProfile Game::planetCivilization(int planetIndex) const {
+    const Planet& p = system_.planets[size_t(planetIndex)];
+    const PlanetKey pk{frame_.cell, system_.id, planetIndex};
+    return classifyPlanet(p, pk == hubPlanetKey());
+}
+
+std::string Game::planetDisplayName(const Planet& p) const {
+    const PlanetKey pk{frame_.cell, system_.id, p.index};
+    if (planetDiscovery_ && planetDiscovery_->planet == pk && !planetDiscovery_->customName.empty()) {
+        return planetDiscovery_->customName;
+    }
+    return p.name;
+}
+
+uint64_t Game::localOwnerId() const {
+    if (netClient_ && netClient_->state() == net::ConnectionState::Connected && netClient_->localPlayerId() != 0) {
+        return netClient_->localPlayerId();
+    }
+    return 1;
+}
+
+void Game::syncCurrentPlanetState() {
+    const int cur = inSystem_ ? nearPlanet_ : -1;
+    if (cur == parcelPlanet_) return;
+    clearParcelState();
+    parcelPlanet_ = cur;
+    netSubscribed_ = false;
+}
+
+void Game::clearParcelState() {
+    planetDiscovery_.reset();
+    planetParcels_.clear();
+    planetStructures_.clear();
+    activeParcels_.clear();
+    buildMode_ = false;
+    buildPreview_.reset();
+    activeBuildParcel_ = -1;
+    renderedParcelId_ = 0;
+    ++parcelVersion_;
+}
+
+void Game::rebuildParcelCache() {
+    activeParcels_.clear();
+    if (!inSystem_ || nearPlanet_ < 0 || !planets_) {
+        ++parcelVersion_;
+        return;
+    }
+    const Terrain* terrain = planets_->terrain(nearPlanet_);
+    if (!terrain) {
+        ++parcelVersion_;
+        return;
+    }
+    for (const ParcelRecord& pr : planetParcels_) {
+        ActiveParcel ap;
+        ap.record = pr;
+        ap.frame = build::makeParcelFrame(*terrain, pr.anchorDir, pr.anchorHeightKm);
+        for (const StructureRecord& sr : planetStructures_) {
+            if (sr.parcelId == pr.id) ap.structures.push_back(sr);
+        }
+        ap.collision.setStructures(ap.structures);
+        activeParcels_.push_back(std::move(ap));
+    }
+    renderedParcelId_ = 0;
+    ++parcelVersion_;
+}
+
+void Game::claimParcelHere(const std::string& title) {
+    if (!inSystem_ || nearPlanet_ < 0 || (!onFoot_ && !landed_)) {
+        notify("Land or step on foot before claiming a parcel");
+        return;
+    }
+    const Terrain* terrain = planets_->terrain(nearPlanet_);
+    if (!terrain || !terrain->solid()) {
+        notify("Cannot claim parcel: no solid surface");
+        return;
+    }
+    const Planet& p = system_.planets[size_t(nearPlanet_)];
+    const dvec3 anchorDir = normalize(sysKm_ - p.posKm);
+    const double anchorHeightKm = terrain->surfaceHeight(anchorDir);
+    ParcelRecord cand;
+    cand.planet = currentPlanetKey();
+    cand.ownerId = localOwnerId();
+    cand.ownerName = opt_.playerName;
+    cand.title = title.empty() ? (opt_.playerName + " Outpost") : title.substr(0, kMaxTitleLen);
+    cand.anchorDir = anchorDir;
+    cand.anchorHeightKm = anchorHeightKm;
+    cand.radiusM = kDefaultParcelRadiusM;
+    cand.flags = kParcelPublicVisit;
+
+    std::string reason;
+    if (build::validateParcelClaim(*terrain, cand, planetParcels_, reason) != ActionError::Ok) {
+        notify("Cannot claim parcel: " + reason);
+        return;
+    }
+    if (netClient_ && netClient_->state() == net::ConnectionState::Connected) {
+        netClient_->claimParcel(cand.planet, cand.title, cand.anchorDir, cand.anchorHeightKm, cand.radiusM, cand.flags);
+        notify("Claiming parcel: " + cand.title);
+    } else {
+        cand.id = nextLocalParcelId_++;
+        planetParcels_.push_back(cand);
+        rebuildParcelCache();
+        notify("Parcel claimed: " + cand.title + "  -  K to build");
+    }
+}
+
+void Game::updateBuildPreview() {
+    buildPreview_.reset();
+    activeBuildParcel_ = -1;
+    if (!buildMode_ || !onFoot_ || !inSystem_ || nearPlanet_ < 0) return;
+    const Planet& p = system_.planets[size_t(nearPlanet_)];
+    const dvec3 relKm = sysKm_ - p.posKm;
+    const uint64_t owner = localOwnerId();
+    double bestDist = 1e30;
+    for (size_t i = 0; i < activeParcels_.size(); ++i) {
+        const ActiveParcel& ap = activeParcels_[i];
+        const bool canBuild = ap.record.ownerId == owner || (ap.record.flags & kParcelCommunityBuild) != 0;
+        if (!canBuild) continue;
+        const dvec3 m = build::worldKmToParcel(ap.frame, relKm);
+        const double d = std::hypot(m.x, m.z);
+        if (d <= double(ap.record.radiusM) + 40.0 && d < bestDist) {
+            bestDist = d;
+            activeBuildParcel_ = int(i);
+        }
+    }
+    if (activeBuildParcel_ < 0) return;
+    const ActiveParcel& ap = activeParcels_[size_t(activeBuildParcel_)];
+    const dvec3 rayOriginM = build::worldKmToParcel(ap.frame, relKm);
+    const dvec3 rayDirW = mouseLook_ ? viewBasis().fwd : cursorRay();
+    const dvec3 rayDirLocal{dot(rayDirW, ap.frame.east), dot(rayDirW, ap.frame.up), dot(rayDirW, ap.frame.north)};
+    buildPreview_ = build::computePlacement(ap.record, ap.structures, ap.collision, rayOriginM, rayDirLocal, buildPrefab_, buildYaw_,
+                                            buildMaterial_, 0xFFFFFFFFu, owner);
+}
+
+void Game::placeBuiltStructure() {
+    updateBuildPreview();
+    if (!buildPreview_ || activeBuildParcel_ < 0) return;
+    if (!buildPreview_->valid) {
+        notify("Cannot place: " + buildPreview_->reason);
+        return;
+    }
+    if (netClient_ && netClient_->state() == net::ConnectionState::Connected) {
+        netClient_->placeStructure(currentPlanetKey(), buildPreview_->candidate);
+    } else {
+        StructureRecord s = buildPreview_->candidate;
+        s.id = nextLocalStructId_++;
+        s.ownerId = localOwnerId();
+        planetStructures_.push_back(s);
+        rebuildParcelCache();
+        updateBuildPreview();
+    }
+    synth_->trigger(Sound::Click);
+}
+
+void Game::removeAimedStructure() {
+    if (!buildMode_ || !onFoot_ || activeBuildParcel_ < 0 || activeBuildParcel_ >= int(activeParcels_.size()) || !inSystem_ || nearPlanet_ < 0)
+        return;
+    const ActiveParcel& ap = activeParcels_[size_t(activeBuildParcel_)];
+    const Planet& p = system_.planets[size_t(nearPlanet_)];
+    const dvec3 rayOriginM = build::worldKmToParcel(ap.frame, sysKm_ - p.posKm);
+    const dvec3 rayDirW = mouseLook_ ? viewBasis().fwd : cursorRay();
+    const dvec3 rayDirLocal = normalize(dvec3{dot(rayDirW, ap.frame.east), dot(rayDirW, ap.frame.up), dot(rayDirW, ap.frame.north)});
+    double hitT = 0.0;
+    dvec3 hitN;
+    StructureId hitId = 0;
+    if (!ap.collision.raycast(rayOriginM, rayDirLocal, 80.0, hitT, hitN, &hitId) || hitId == 0) {
+        notify("No structure aimed");
+        return;
+    }
+    (void)hitT;
+    (void)hitN;
+    if (netClient_ && netClient_->state() == net::ConnectionState::Connected) {
+        netClient_->removeStructure(currentPlanetKey(), hitId);
+        synth_->trigger(Sound::Click);
+    } else {
+        const uint64_t owner = localOwnerId();
+        auto it = std::find_if(planetStructures_.begin(), planetStructures_.end(), [&](const StructureRecord& s) { return s.id == hitId; });
+        if (it != planetStructures_.end() && (it->ownerId == owner || ap.record.ownerId == owner)) {
+            planetStructures_.erase(it);
+            rebuildParcelCache();
+            updateBuildPreview();
+            synth_->trigger(Sound::Click);
+        } else {
+            notify("Cannot remove structure");
+        }
+    }
 }
 
 Game::SiteFrame Game::siteFrame() const {
@@ -1112,6 +1429,19 @@ double Game::groundRadiusKm(int planet, const dvec3& posKm) const {
             radius += (floor + drop) / 1000.0;
         }
     }
+    if (planet == nearPlanet_ && !activeParcels_.empty()) {
+        const dvec3 relKm = posKm - p.posKm;
+        for (const ActiveParcel& ap : activeParcels_) {
+            if (ap.collision.boxCount() == 0) continue;
+            const dvec3 m = build::worldKmToParcel(ap.frame, relKm);
+            if (std::hypot(m.x, m.z) < double(ap.record.radiusM) + 20.0) {
+                const double floor = ap.collision.floorUnder(m.x, m.z, m.y - kEyeM);
+                if (floor > 0.0) {
+                    radius = std::max(radius, length(build::parcelToWorldKm(ap.frame, {m.x, floor, m.z})));
+                }
+            }
+        }
+    }
     return radius;
 }
 
@@ -1124,31 +1454,59 @@ void Game::collideShip(const dvec3& beforeKm) {
                                       {0.0, 2.05, 8.0, 3.8},   {0.0, 1.75, 15.5, 3.5},  {0.0, 5.4, 8.5, 2.6},   {-7.0, 0.85, -4.0, 2.6},
                                       {7.0, 0.85, -4.0, 2.6},  {-7.0, 0.85, 2.5, 2.6},  {7.0, 0.85, 2.5, 2.6},  {-7.0, 0.85, 8.5, 2.6},
                                       {7.0, 0.85, 8.5, 2.6}};
-    const dvec3 to = toSiteM(sysKm_);
-    if (std::hypot(to.x, to.z) > kCityRadiusM + 200.0 || to.y > 600.0) {
-        shipTouching_ = false;
-        return;
-    }
-    dvec3 from = toSiteM(beforeKm);
-    if (length(to - from) > 5000.0) from = to;      // it has just arrived from far away
-    const SiteFrame f = siteFrame();
     const Basis b = basisFromQuat(rot_);
-    std::vector<BodyBall> balls;
-    for (const auto& ball : kHull) {
-        const dvec3 w = b.right * ball[0] + b.up * ball[1] - b.fwd * ball[2];
-        balls.push_back({{dot(w, f.east), dot(w, f.up), dot(w, f.north)}, ball[3]});
+    bool anyHit = false;
+    if (nearPlanet_ == sitePlanet_) {
+        const dvec3 to = toSiteM(sysKm_);
+        if (std::hypot(to.x, to.z) <= kCityRadiusM + 200.0 && to.y <= 600.0) {
+            dvec3 from = toSiteM(beforeKm);
+            if (length(to - from) > 5000.0) from = to;      // it has just arrived from far away
+            const SiteFrame f = siteFrame();
+            std::vector<BodyBall> balls;
+            balls.reserve(13);
+            for (const auto& ball : kHull) {
+                const dvec3 w = b.right * ball[0] + b.up * ball[1] - b.fwd * ball[2];
+                balls.push_back({{dot(w, f.east), dot(w, f.up), dot(w, f.north)}, ball[3]});
+            }
+            bool hit = false;
+            dvec3 normal;
+            const dvec3 end = solid_.moveBody(from, to, balls, &hit, &normal);
+            if (hit) {
+                sysKm_ = fromSiteM(end);
+                altitudeKm_ = std::min(altitudeKm_, planets_->altitude(nearPlanet_, sysKm_));
+                // Standing on a roof or on the platform is being landed.
+                if (normal.y > 0.7) landed_ = true;
+                anyHit = true;
+            }
+        }
     }
-    bool hit = false;
-    dvec3 normal;
-    const dvec3 end = solid_.moveBody(from, to, balls, &hit, &normal);
-    if (hit) {
-        sysKm_ = fromSiteM(end);
-        altitudeKm_ = std::min(altitudeKm_, planets_->altitude(nearPlanet_, sysKm_));
-        // Standing on a roof or on the platform is being landed.
-        if (normal.y > 0.7) landed_ = true;
-        if (!shipTouching_) synth_->trigger(Sound::Land);
+    if (nearPlanet_ >= 0 && !activeParcels_.empty()) {
+        const dvec3 pCentre = system_.planets[size_t(nearPlanet_)].posKm;
+        for (const ActiveParcel& ap : activeParcels_) {
+            if (ap.collision.boxCount() == 0) continue;
+            const dvec3 to = build::worldKmToParcel(ap.frame, sysKm_ - pCentre);
+            if (std::hypot(to.x, to.z) > double(ap.record.radiusM) + 60.0 || to.y > 600.0) continue;
+            dvec3 from = build::worldKmToParcel(ap.frame, beforeKm - pCentre);
+            if (length(to - from) > 5000.0) from = to;
+            std::vector<BodyBall> balls;
+            balls.reserve(13);
+            for (const auto& ball : kHull) {
+                const dvec3 w = b.right * ball[0] + b.up * ball[1] - b.fwd * ball[2];
+                balls.push_back({{dot(w, ap.frame.east), dot(w, ap.frame.up), dot(w, ap.frame.north)}, ball[3]});
+            }
+            bool hit = false;
+            dvec3 normal;
+            const dvec3 end = ap.collision.moveBody(from, to, balls, &hit, &normal);
+            if (hit) {
+                sysKm_ = pCentre + build::parcelToWorldKm(ap.frame, end);
+                altitudeKm_ = std::min(altitudeKm_, planets_->altitude(nearPlanet_, sysKm_));
+                if (normal.y > 0.7) landed_ = true;
+                anyHit = true;
+            }
+        }
     }
-    shipTouching_ = hit;
+    if (anyHit && !shipTouching_) synth_->trigger(Sound::Land);
+    shipTouching_ = anyHit;
 }
 
 bool Game::shipIsHere() const {
@@ -1187,6 +1545,8 @@ void Game::boardShip() {
     rot_ = parked_.rot;
     onFoot_ = false;
     dialUi_ = false;
+    buildMode_ = false;
+    buildPreview_.reset();
     synth_->trigger(Sound::Board);
 }
 
@@ -1274,6 +1634,8 @@ void Game::interact() {
     }
     if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && gate_ == GateState::Idle &&
         length(toSiteM(sysKm_) - dvec3(0, kEyeM, -kConsoleDistanceM - 1.2)) < kConsoleRangeM) {
+        buildMode_ = false;
+        buildPreview_.reset();
         dialUi_ = true;
         dialled_.clear();
         synth_->trigger(Sound::Click);
@@ -1285,13 +1647,22 @@ void Game::interact() {
 std::string Game::footPrompt() const {
     const std::string use = keyName(settings_.key[int(Action::Interact)]);
     if (dialUi_) return "Type or click seven symbols    Backspace: erase    " + use + ": close";
+    if (buildMode_) {
+        const auto* pd = build::getPrefab(buildPrefab_);
+        const std::string pName = pd ? pd->name : "?";
+        const std::string status = buildPreview_ ? (buildPreview_->valid ? "OK" : buildPreview_->reason) : "Move inside your parcel";
+        return fmt("BUILD [%u:%s | %s] (%s)   LMB: place   Backspace: del   Q/R: rot   -/=/Wheel: prefab   M: mat   K/Esc: exit",
+                   unsigned(buildPrefab_ + 1), pName.c_str(), builtMaterialName(buildMaterial_), status.c_str());
+    }
     if (gate_ == GateState::Open) return gateIncoming_ ? "You have arrived" : "The gate is open - walk through it";
     if (gate_ == GateState::Dialling) return "Dialling...";
     if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && length(toSiteM(sysKm_) - dvec3(0, kEyeM, -kConsoleDistanceM - 1.2)) < kConsoleRangeM)
-        return use + ": use the dialling console";
-    if (shipIsHere() && length(parked_.posKm - sysKm_) * 1000.0 < kBoardRangeM) return use + ": board the ship";
+        return use + ": use the dialling console    P: claim parcel    K: build";
+    if (shipIsHere() && length(parked_.posKm - sysKm_) * 1000.0 < kBoardRangeM)
+        return use + ": board the ship    P: claim parcel    K: build";
     auto key = [&](Action a) { return keyName(settings_.key[int(a)]); };
-    return key(Action::Forward) + key(Action::Left) + key(Action::Back) + key(Action::Right) + ": walk    " + key(Action::Fast) + ": run    " + key(Action::CallShip) + ": call the ship";
+    return key(Action::Forward) + key(Action::Left) + key(Action::Back) + key(Action::Right) + ": walk    " + key(Action::Fast) +
+           ": run    " + key(Action::CallShip) + ": call ship    P: parcel    K: build    T: chat";
 }
 
 void Game::updateOnFoot(double dt) {
@@ -1310,7 +1681,7 @@ void Game::updateOnFoot(double dt) {
         const double turned = smoothstep(0.40, 0.95, u);
         footHeading_ = normalize(leaveHeadFrom_ * (1.0 - turned) + leaveHeadTo_ * turned);
         footPitch_ += (0.0 - footPitch_) * std::min(1.0, 2.0 * dt);
-    } else if (!dialUi_ && tour_ == Tour::Off) {
+    } else if (!dialUi_ && !chatInput_ && tour_ == Tour::Off) {
         const dvec3 side = normalize(cross(footHeading_, up));
         dvec3 move;
         if (held(Action::Forward)) move += footHeading_;
@@ -1318,7 +1689,7 @@ void Game::updateOnFoot(double dt) {
         if (held(Action::Right)) move += side;
         if (held(Action::Left)) move -= side;
         // For scripted checks: the walker goes straight ahead at a set speed, as if a key were held.
-        if (opt_.walkMS != 0 && !dialUi_ && tour_ == Tour::Off) move += footHeading_ * (opt_.walkMS > 0 ? 1.0 : -1.0);
+        if (opt_.walkMS != 0 && !dialUi_ && !chatInput_ && tour_ == Tour::Off) move += footHeading_ * (opt_.walkMS > 0 ? 1.0 : -1.0);
         const double pace = opt_.walkMS != 0 ? std::fabs(opt_.walkMS) : (held(Action::Fast) ? kRunMS : kWalkMS);
         if (length(move) > 0) wanted += normalize(move) * (pace * dt / 1000.0);
     }
@@ -1341,6 +1712,18 @@ void Game::updateOnFoot(double dt) {
             m.x = out.x;
             m.z = out.z;
             wanted = fromSiteM(m);
+        }
+    }
+    if (!activeParcels_.empty()) {
+        for (const ActiveParcel& ap : activeParcels_) {
+            if (ap.collision.boxCount() == 0) continue;
+            dvec3 m = build::worldKmToParcel(ap.frame, wanted - p.posKm);
+            if (std::hypot(m.x, m.z) < double(ap.record.radiusM) + 20.0) {
+                const dvec3 out = ap.collision.pushWalkerOut({m.x, m.y - kEyeM, m.z}, 0.4);
+                m.x = out.x;
+                m.z = out.z;
+                wanted = p.posKm + build::parcelToWorldKm(ap.frame, m);
+            }
         }
     }
     // The walker's new position is decided here, before it is put on the ground.
@@ -1556,6 +1939,7 @@ void Game::arriveThroughGate() {
     gal_ = Galaxy::starPosition(dest.star.cell, dest.starData);
     enterSystem({dest.star, dest.starData, gal_, 0.0, 0.0});
     nearPlanet_ = dest.planet;
+    syncCurrentPlanetState();
     const SiteFrame f = siteFrame();
     sysKm_ = fromSiteM({0.0, kGatePlatformM + kEyeM, -2.5});
     footHeading_ = -f.north;
@@ -1575,6 +1959,16 @@ void Game::arriveThroughGate() {
 
 void Game::onChar(GLFWwindow* w, unsigned int codepoint) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
+    if (g->swallowNextChar_) {
+        g->swallowNextChar_ = false;
+        return;
+    }
+    if (g->chatInput_) {
+        if (g->menu_ == Menu::Closed && codepoint >= 32 && codepoint <= 126 && g->chatDraft_.size() < kMaxChatLen) {
+            g->chatDraft_ += char(codepoint);
+        }
+        return;
+    }
     if (!g->dialUi_ || codepoint > 127) return;
     const int symbol = gateSymbolFromChar(char(codepoint));
     // The key that closes the console (see interact) is not a symbol; every other letter and digit is.
@@ -1785,7 +2179,13 @@ double Game::referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const {
 
 void Game::onScroll(GLFWwindow* w, double, double dy) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
-    if (g->menu_ != Menu::Closed) return;
+    if (g->menu_ != Menu::Closed || g->chatInput_) return;
+    if (g->buildMode_ && g->onFoot_ && !g->dialUi_) {
+        const int step = dy > 0 ? 1 : (dy < 0 ? -1 : 0);
+        g->buildPrefab_ = uint16_t((int(g->buildPrefab_) + step + kPrefabCount) % kPrefabCount);
+        if (const auto* pd = build::getPrefab(g->buildPrefab_)) g->buildMaterial_ = pd->defaultMaterial;
+        return;
+    }
     // With Ctrl held the wheel moves the chase camera nearer or further; alone it is the throttle.
     if (glfwGetKey(w, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS)
         g->camBackKm_ = clampd(g->camBackKm_ * std::pow(1.15, -dy), kChaseBackKm * kChaseNearFactor, kChaseBackKm * kChaseFarFactor);
@@ -1814,6 +2214,7 @@ Quat Game::viewRotation() const {
 
 void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
+    if (g->chatInput_) return;
     if (g->menu_ != Menu::Closed) {
         if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) {
             g->menuPointer();
@@ -1838,13 +2239,18 @@ void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
             glfwGetCursorPos(w, &g->lastX_, &g->lastY_);
         }
     } else if (button == GLFW_MOUSE_BUTTON_MIDDLE && action == GLFW_PRESS) {
-        g->camRecentre_ = true;
+        if (g->buildMode_ && g->onFoot_ && !g->dialUi_) g->removeAimedStructure();
+        else g->camRecentre_ = true;
     }
 }
 
 void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
-    if (action != GLFW_PRESS) return;
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
+    if (g->chatInput_) {
+        if (action == GLFW_PRESS || action == GLFW_REPEAT) g->handleChatKey(key);
+        return;
+    }
+    if (action != GLFW_PRESS) return;
     if (g->menu_ != Menu::Closed) {
         g->menuKey(key);
         return;
@@ -1852,8 +2258,80 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
     // Keys that are not the player's to change: Esc, the digits and Backspace.
     if (key == GLFW_KEY_ESCAPE) {
         if (g->dialUi_) g->dialUi_ = false;
-        else g->openMenu(Menu::Main);
+        else if (g->buildMode_) {
+            g->buildMode_ = false;
+            g->buildPreview_.reset();
+        } else g->openMenu(Menu::Main);
         return;
+    }
+    if (!g->dialUi_ && (key == GLFW_KEY_T || key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)) {
+        g->chatInput_ = true;
+        g->chatDraft_.clear();
+        g->swallowNextChar_ = (key == GLFW_KEY_T);
+        if (g->mouseLook_) g->setMouseLook(false);
+        return;
+    }
+    if (!g->dialUi_ && key == GLFW_KEY_L) {
+        g->showDirectory_ = !g->showDirectory_;
+        if (g->showDirectory_ && g->netClient_ && g->netClient_->state() == net::ConnectionState::Connected) {
+            g->netClient_->requestDirectory(24);
+        }
+        return;
+    }
+    if (g->onFoot_ && !g->dialUi_ && key == GLFW_KEY_P) {
+        g->claimParcelHere("");
+        return;
+    }
+    if (g->onFoot_ && !g->dialUi_ && key == GLFW_KEY_K) {
+        if (g->buildMode_) {
+            g->buildMode_ = false;
+            g->buildPreview_.reset();
+        } else if (g->activeParcels_.empty()) {
+            g->notify("No parcel here - press P to claim a parcel first");
+        } else {
+            g->buildMode_ = true;
+            g->updateBuildPreview();
+            if (g->activeBuildParcel_ < 0) {
+                g->buildMode_ = false;
+                g->buildPreview_.reset();
+                g->notify("Move inside an owned parcel to build (P to claim)");
+            }
+        }
+        return;
+    }
+    if (g->buildMode_ && g->onFoot_ && !g->dialUi_) {
+        if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
+            g->buildPrefab_ = uint16_t(key - GLFW_KEY_1);
+            if (const auto* pd = build::getPrefab(g->buildPrefab_)) g->buildMaterial_ = pd->defaultMaterial;
+            return;
+        }
+        if (key == GLFW_KEY_0) {
+            g->buildPrefab_ = 9;
+            if (const auto* pd = build::getPrefab(g->buildPrefab_)) g->buildMaterial_ = pd->defaultMaterial;
+            return;
+        }
+        if (key == GLFW_KEY_MINUS || key == GLFW_KEY_EQUAL) {
+            const int step = key == GLFW_KEY_EQUAL ? 1 : -1;
+            g->buildPrefab_ = uint16_t((int(g->buildPrefab_) + step + kPrefabCount) % kPrefabCount);
+            if (const auto* pd = build::getPrefab(g->buildPrefab_)) g->buildMaterial_ = pd->defaultMaterial;
+            return;
+        }
+        if (key == GLFW_KEY_Q) {
+            g->buildYaw_ -= float(kPi / 12.0);
+            return;
+        }
+        if (key == GLFW_KEY_R) {
+            g->buildYaw_ += float(kPi / 12.0);
+            return;
+        }
+        if (key == GLFW_KEY_M) {
+            g->buildMaterial_ = uint8_t((g->buildMaterial_ + 1) % kBuiltMaterialCount);
+            return;
+        }
+        if (key == GLFW_KEY_BACKSPACE) {
+            g->removeAimedStructure();
+            return;
+        }
     }
     if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9 && !g->onFoot_ && !g->dialUi_) g->targetBody(key - GLFW_KEY_0);
     if (key == GLFW_KEY_BACKSPACE && g->dialUi_ && !g->dialled_.empty()) g->dialled_.pop_back();
@@ -1906,6 +2384,8 @@ void Game::press(Action action) {
 // ---- The menu (Esc) ----------------------------------------------------------------------------
 
 void Game::openMenu(Menu menu) {
+    chatInput_ = false;
+    swallowNextChar_ = false;
     if (menu_ == Menu::Closed) {
         // The game stands still behind the menu, and the cursor is free.
         setMouseLook(false);
@@ -2165,6 +2645,11 @@ void Game::newUniverse(uint64_t seed) {
 void Game::handleInput(double dt) {
     double x, y;
     glfwGetCursorPos(window_, &x, &y);
+    if (chatInput_) {
+        lastX_ = x;
+        lastY_ = y;
+        return;
+    }
     double yaw = 0, pitch = 0, roll = 0;
     if (dialUi_ && mouseLook_) setMouseLook(false);         // the console needs the cursor
     // A left drag of more than a few pixels turns the camera round the ship, not the ship.
@@ -2270,12 +2755,14 @@ void Game::updateShip(double dt) {
     const Basis b = basisFromQuat(rot_);
     auto down = [&](int key) { return glfwGetKey(window_, key) == GLFW_PRESS; };
     dvec3 dir;
-    if (held(Action::Forward)) dir += b.fwd;
-    if (held(Action::Back)) dir -= b.fwd;
-    if (held(Action::Right)) dir += b.right;
-    if (held(Action::Left)) dir -= b.right;
-    if (held(Action::Up) || down(GLFW_KEY_SPACE)) dir += b.up;
-    if (held(Action::Down)) dir -= b.up;      // Ctrl is kept for the camera (Ctrl + wheel)
+    if (!chatInput_) {
+        if (held(Action::Forward)) dir += b.fwd;
+        if (held(Action::Back)) dir -= b.fwd;
+        if (held(Action::Right)) dir += b.right;
+        if (held(Action::Left)) dir -= b.right;
+        if (held(Action::Up) || down(GLFW_KEY_SPACE)) dir += b.up;
+        if (held(Action::Down)) dir -= b.up;      // Ctrl is kept for the camera (Ctrl + wheel)
+    }
 
     const double wanted = drive_ == Drive::Hyper ? 1.0 : (length(dir) > 0 && !falling_ ? 0.8 : 0.0);
     thrust_ += (wanted - thrust_) * std::min(1.0, 6.0 * dt);
@@ -2340,9 +2827,12 @@ void Game::updateShip(double dt) {
             }
             landed_ = solid && altitudeKm_ < kEyeHeightKm * 2.0;
             giantFloor_ = !solid && altitudeKm_ < floor * 1.5;
-            // What is built on a gate site is solid too.
-            if (solid && nearPlanet_ == sitePlanet_ && drive_ == Drive::Normal && wasInSystem && (tour_ == Tour::Off || tour_ == Tour::Done)) collideShip(before);
+            // What is built on a gate site or parcel is solid too.
+            if (solid && (nearPlanet_ == sitePlanet_ || !activeParcels_.empty()) && drive_ == Drive::Normal && wasInSystem &&
+                (tour_ == Tour::Off || tour_ == Tour::Done))
+                collideShip(before);
         }
+        syncCurrentPlanetState();
         gal_ = system_.starPos + sysKm_ / kLyKm;
     }
     if (wasInSystem == inSystem_ && frameBefore == frame_.cell && dt > 0) {
@@ -2430,6 +2920,18 @@ void Game::updateHover() {
         clickPending_ = false;
         return;
     }
+    if (buildMode_ && onFoot_) {
+        hoverStar_.reset();
+        hoverGalaxy_.reset();
+        hoverNebula_.reset();
+        hoverPlanet_ = -1;
+        updateBuildPreview();
+        if (clickPending_) {
+            placeBuiltStructure();
+            clickPending_ = false;
+        }
+        return;
+    }
     if (looking_ || orbiting_ || cursorX_ < 0 || cursorY_ < 0 || cursorX_ >= fbW_ || cursorY_ >= fbH_) {
         hoverStar_.reset();
         hoverGalaxy_.reset();
@@ -2507,7 +3009,7 @@ void Game::updateHover() {
         } else if (hoverStar_) {
             t.kind = Target::Kind::Star;
             t.star = *hoverStar_;
-            t.name = starName(galaxy_->seed(), hoverStar_->id);
+            t.name = galaxy_->starName(hoverStar_->id);
             target_ = t;
         } else if (hoverNebula_) {
             t.kind = Target::Kind::Nebula;
@@ -2581,8 +3083,8 @@ std::vector<std::string> Game::starLines(const StarHit& hit) const {
     } else {
         lines.push_back(fmt("Planets      %zu  (%d landable, %d giant%s)", sys.planets.size(), landable, giants, giants == 1 ? "" : "s"));
         for (const Planet& p : sys.planets)
-            lines.push_back(fmt("  %c  %-13s %7.2f AU  %6.0f km%s", 'b' + p.index, planetTypeName(p.type), p.orbitAu, p.radiusKm,
-                                p.city ? "  gate, city" : p.gate ? "  gate" : ""));
+            lines.push_back(fmt("  %-9s %-13s %7.2f AU  %6.0f km%s", planetShortLabel(sys.name, p).c_str(), planetTypeName(p.type), p.orbitAu,
+                                p.radiusKm, p.city ? "  gate, city" : p.gate ? "  gate" : ""));
         GateAddress address;
         for (const Planet& p : sys.planets)
             if (p.gate && encodeGateAddress(hit.id.cell, address)) lines.push_back("Gate address " + gateAddressText(address));
@@ -2617,8 +3119,14 @@ std::vector<std::string> Game::nebulaLines(const Nebula& n) const {
 }
 
 std::vector<std::string> Game::planetLines(const Planet& p, double distKm) const {
+    const PlanetKey pk{frame_.cell, system_.id, p.index};
+    std::string pCode;
+    encodePlanetCode(pk, frame_.cell, pCode);
+    const CivilizationProfile civ = planetCivilization(p.index);
     std::vector<std::string> lines = {
-        p.name,
+        formatDisplayAddress(planetDisplayName(p), pCode),
+        fmt("Code         %s", pCode.c_str()),
+        fmt("Civilization %s (%s)", civilizationEraName(civ.era), settlementStateName(civ.state)),
         fmt("Type         %s", planetTypeName(p.type)),
         fmt("Landing      %s", isLandable(p.type) ? "possible" : "impossible (no solid surface)"),
         "Distance     " + formatDistanceKm(distKm),
@@ -2628,9 +3136,16 @@ std::vector<std::string> Game::planetLines(const Planet& p, double distKm) const
         fmt("Temperature  %.0f K", p.tempK),
         fmt("Atmosphere   %s        Moons %d", p.atmosphere ? "yes" : "no ", p.moons),
     };
+    if (civ.lightPollution > 0.01f) {
+        lines.push_back(fmt("Light glow   %d %%", int(std::lround(civ.lightPollution * 100.0f))));
+    }
     if (p.gate) {
         GateAddress address;
-        if (encodeGateAddress(system_.id.cell, address)) lines.push_back("Gate         address " + gateAddressText(address));
+        std::string gCode;
+        encodeGateCode(system_.id.cell, gCode);
+        if (encodeGateAddress(system_.id.cell, address)) {
+            lines.push_back("Gate         " + gateAddressText(address) + (gCode.empty() ? "" : "   [" + gCode + "]"));
+        }
         if (p.city) lines.push_back(fmt("City         %d inhabitants around the gate", generateSite(p).population));
     }
     return lines;
@@ -2758,7 +3273,8 @@ void Game::drawHud() {
             if (!project(rel, x, y)) continue;
             double pixels = p->radiusKm / dist * fbH_ / (2.0 * std::tan(fovY() * 0.5));
             if (pixels > fbH_ * 0.2) continue;
-            std::string label = (p->index < 9 ? std::to_string(p->index + 1) + ":" : std::string()) + std::string(1, char('b' + p->index)) + "  " + formatDistanceKm(dist);
+            std::string label = (p->index < 9 ? std::to_string(p->index + 1) + ":" : std::string()) + planetShortLabel(system_.name, *p) + "  " +
+                                formatDistanceKm(dist);
             place(x - float(t.textWidth(label)) / 2, y - float(pixels) - lh - 10, label, isLandable(p->type) ? white : dim);
         }
         if (project(-sysKm_, x, y)) place(x + 14, y + 10, "0:" + system_.name, dim);
@@ -2772,7 +3288,9 @@ void Game::drawHud() {
     // On foot: no flight instruments, just where one is and what can be done.
     if (onFoot_) {
         const Planet& p = system_.planets[size_t(nearPlanet_)];
-        std::string where = "On foot  -  " + p.name + "  -  " + planetTypeName(p.type);
+        std::string pCode;
+        encodePlanetCode({frame_.cell, system_.id, nearPlanet_}, frame_.cell, pCode);
+        std::string where = "On foot  -  " + formatDisplayAddress(planetDisplayName(p), pCode) + "  -  " + planetTypeName(p.type);
         std::string second = frame_.name + " (" + frame_.classLabel + ")";
         GateAddress own;
         if (p.gate && encodeGateAddress(system_.id.cell, own)) second += "   gate address " + gateAddressText(own);
@@ -2797,6 +3315,7 @@ void Game::drawHud() {
             const std::string tag = "ship  " + formatDistanceKm(length(parked_.posKm - sysKm_));
             t.text(x - float(t.textWidth(tag)) / 2, y - 60, tag, label);
         }
+        drawMultiplayerOverlay();
         if (dialUi_) drawDialUi();
         t.flush(fbW_, fbH_);
         return;
@@ -2904,10 +3423,13 @@ void Game::drawHud() {
     // Top: where the ship is.
     {
         std::string where;
-        if (landed_) where = "LANDED ON " + system_.planets[size_t(nearPlanet_)].name;
-        else if (inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 4.0)
-            where = system_.planets[size_t(nearPlanet_)].name + "  -  " + planetTypeName(system_.planets[size_t(nearPlanet_)].type);
-        else if (inSystem_) where = system_.name + " system  -  " + system_.star.spectral + " " + system_.star.description;
+        if (inSystem_ && nearPlanet_ >= 0 && (landed_ || altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 4.0)) {
+            const Planet& p = system_.planets[size_t(nearPlanet_)];
+            std::string pCode;
+            encodePlanetCode({frame_.cell, system_.id, nearPlanet_}, frame_.cell, pCode);
+            const std::string title = formatDisplayAddress(planetDisplayName(p), pCode);
+            where = landed_ ? ("LANDED ON " + title) : (title + "  -  " + planetTypeName(p.type));
+        } else if (inSystem_) where = system_.name + " system  -  " + system_.star.spectral + " " + system_.star.description;
         else if (galaxy_->distanceOutside(gal_) > 0) where = "Intergalactic space";
         else where = "Interstellar space";
         const std::string galaxyLine = frame_.name + " (" + frame_.classLabel + ")   " + fmt("%.2f  %.2f  %.2f ly", gal_.x, gal_.y, gal_.z);
@@ -2964,9 +3486,17 @@ void Game::drawHud() {
         status.push_back(fmt("Position   %.3f  %.3f  %.3f ly", gal_.x, gal_.y, gal_.z));
         if (inSystem_) status.push_back("System     " + system_.name + ", " + formatDistanceKm(length(sysKm_)) + " from the star");
         if (nearestStar_ && !inSystem_)
-            status.push_back("Nearest    " + starName(galaxy_->seed(), nearestStar_->id) + "  " + formatDistanceKm(nearestStar_->distance * kLyKm));
+            status.push_back("Nearest    " + galaxy_->starName(nearestStar_->id) + "  " + formatDistanceKm(nearestStar_->distance * kLyKm));
         status.push_back("Speed      " + formatSpeedKmS(speedKmS_) + fmt("   (throttle x%.2f)", throttle_));
         status.push_back(fmt("Loaded     %zu stars around the ship", stars_->loadedStars()));
+        if (netClient_) {
+            const char* st = netClient_->state() == net::ConnectionState::Connected    ? "Connected"
+                           : netClient_->state() == net::ConnectionState::Connecting   ? "Connecting"
+                           : netClient_->state() == net::ConnectionState::Handshaking  ? "Handshaking"
+                           : netClient_->state() == net::ConnectionState::Failed       ? "Failed"
+                                                                                       : "Disconnected";
+            status.push_back(fmt("Server     %s:%u (%s)", opt_.serverHost.c_str(), unsigned(opt_.serverPort), st));
+        }
         t.panel(12, 12 + 2 * lh + 10, status, white, fbW_, fbH_);
     }
 
@@ -3008,6 +3538,7 @@ void Game::drawHud() {
     } else if (hoverGalaxy_) {
         t.panel(float(cursorX_) + 18, float(cursorY_) + 18, galaxyLines(*hoverGalaxy_), white, fbW_, fbH_);
     }
+    drawMultiplayerOverlay();
     t.flush(fbW_, fbH_);
 }
 
@@ -3131,6 +3662,7 @@ bool Game::applySave(const SaveGame& s, std::string& error) {
             footHeading_ = normalize(s.footHeading);
             footPitch_ = clampd(s.footPitch, -1.4, 1.4);
         }
+        syncCurrentPlanetState();
     }
     return true;
 }
@@ -3176,7 +3708,7 @@ void Game::targetGalacticCentre() {
     t.kind = Target::Kind::Star;
     const dvec3 pos = Galaxy::starPosition(id.cell, hole);
     t.star = {id, hole, pos, length(pos - gal_), 0.0};
-    t.name = starName(galaxy_->seed(), id);
+    t.name = galaxy_->starName(id);
     target_ = t;
     synth_->trigger(Sound::Target);
     notify("Target: the black hole at the centre of the galaxy  -  J to jump");
@@ -3195,14 +3727,37 @@ double Game::starLight() const {
 // shadow, the eye opens again: that is the night.
 double Game::eyeTarget() const {
     const double light = starLight();
-    if (light <= 0) return 1.0;
-    if (nearPlanet_ >= 0) {
-        const Planet& p = system_.planets[size_t(nearPlanet_)];
-        const dvec3 toStar = normalize(-sysKm_), toPlanet = p.posKm - sysKm_;
-        const double along = dot(toPlanet, toStar);
-        if (along > 0 && length(toPlanet - toStar * along) < p.radiusKm) return 1.0;
+    double base = 1.0;
+    if (light > 0.0) {
+        bool shadowed = false;
+        if (nearPlanet_ >= 0) {
+            const Planet& p = system_.planets[size_t(nearPlanet_)];
+            const dvec3 toStar = normalize(-sysKm_), toPlanet = p.posKm - sysKm_;
+            const double along = dot(toPlanet, toStar);
+            if (along > 0 && length(toPlanet - toStar * along) < p.radiusKm) shadowed = true;
+        }
+        if (!shadowed) base = 1.0 / (1.0 + 19.0 * std::pow(light, 0.75));
     }
-    return 1.0 / (1.0 + 19.0 * std::pow(light, 0.75));
+    if (inSystem_ && nearPlanet_ >= 0) {
+        const Planet& p = system_.planets[size_t(nearPlanet_)];
+        const dvec3 up = normalize(sysKm_ - p.posKm);
+        const double night = 1.0 - smoothstep(-0.15, 0.12, dot(up, normalize(-p.posKm)));
+        if (night > 0.01) {
+            const CivilizationProfile civ = planetCivilization(nearPlanet_);
+            if (civ.lightPollution > 0.01f) {
+                double distFromCityM = 1e9;
+                if (nearPlanet_ == sitePlanet_) {
+                    const dvec3 m = toSiteM(sysKm_);
+                    distFromCityM = std::hypot(m.x, m.z);
+                } else if (civ.state == SettlementState::Outpost || civ.state == SettlementState::Metropolis) {
+                    distFromCityM = 0.0;
+                }
+                const double glow = localUrbanGlow(civ, distFromCityM, std::max(0.0, altitudeKm_), night);
+                base = std::min(base, 1.0 / (1.0 + 14.0 * glow));
+            }
+        }
+    }
+    return base;
 }
 
 // The eye adapts to where it is. Where stars crowd, near the heart of a galaxy, the exposure drops so
@@ -3263,15 +3818,26 @@ void Game::render() {
             const double clearance = planets_->altitude(nearPlanet_, sysKm_ + cameraOffsetKm);
             if (clearance < 0.003) cameraOffsetKm += up * (0.003 - clearance);
             // Nor inside a building: it comes nearer to the ship when something is in the way.
+            double keepClear = 1.0;
             if (nearPlanet_ == sitePlanet_ && altitudeKm_ < 0.7) {
                 const dvec3 from = toSiteM(sysKm_ + up * 0.006), to = toSiteM(sysKm_ + cameraOffsetKm);
                 if (std::hypot(from.x, from.z) < kCityRadiusM + 200.0) {
-                    const double clear = solid_.freeFraction(from, to, 1.5);
-                    if (clear < 1.0) {
-                        const double keep = std::max(clear - 0.04, 0.0);
-                        cameraOffsetKm = up * 0.006 + (cameraOffsetKm - up * 0.006) * keep;
-                    }
+                    keepClear = std::min(keepClear, solid_.freeFraction(from, to, 1.5));
                 }
+            }
+            if (altitudeKm_ < 0.7 && !activeParcels_.empty()) {
+                const dvec3 pCentre = system_.planets[size_t(nearPlanet_)].posKm;
+                for (const ActiveParcel& ap : activeParcels_) {
+                    if (ap.collision.boxCount() == 0) continue;
+                    const dvec3 from = build::worldKmToParcel(ap.frame, sysKm_ + up * 0.006 - pCentre);
+                    if (std::hypot(from.x, from.z) > double(ap.record.radiusM) + 80.0) continue;
+                    const dvec3 to = build::worldKmToParcel(ap.frame, sysKm_ + cameraOffsetKm - pCentre);
+                    keepClear = std::min(keepClear, ap.collision.freeFraction(from, to, 1.5));
+                }
+            }
+            if (keepClear < 1.0) {
+                const double keep = std::max(keepClear - 0.04, 0.0);
+                cameraOffsetKm = up * 0.006 + (cameraOffsetKm - up * 0.006) * keep;
             }
         }
     }
@@ -3337,6 +3903,45 @@ void Game::render() {
                 shadowSite_ = sv;
                 shadowTex_ = siteRenderer_->cityHeightTex();
             }
+        }
+        if (nearPlanet_ >= 0 && !activeParcels_.empty()) {
+            const Planet& p = system_.planets[size_t(nearPlanet_)];
+            glEnable(GL_DEPTH_TEST);
+            glDepthFunc(GL_GREATER);
+            glDepthMask(GL_TRUE);
+            glDisable(GL_CULL_FACE);
+            for (size_t idx = 0; idx < activeParcels_.size(); ++idx) {
+                const ActiveParcel& ap = activeParcels_[idx];
+                const dvec3 origin = p.posKm + ap.frame.originKm - view.camKm;
+                if (length(origin) >= 40.0) continue;
+                const build::PlacementPreview* ghost = (buildMode_ && int(idx) == activeBuildParcel_ && buildPreview_) ? &(*buildPreview_) : nullptr;
+                if (ap.structures.empty() && !ghost) continue;
+
+                build::BuildView bv;
+                bv.originKm = origin;
+                bv.east = ap.frame.east;
+                bv.up = ap.frame.up;
+                bv.north = ap.frame.north;
+                bv.viewProj = viewProj;
+                bv.sunDir = normalize(-p.posKm);
+                float rgb[3];
+                temperatureToRgb(system_.star.temp, rgb);
+                for (int i = 0; i < 3; ++i) bv.sunColor[i] = 0.6f + 0.4f * rgb[i];
+                const float air[3] = {p.type == PlanetType::Desert ? 0.85f : 0.35f, p.type == PlanetType::Desert ? 0.62f : 0.55f,
+                                      p.type == PlanetType::Desert ? 0.45f : 1.0f};
+                const double day = smoothstep(-0.15, 0.25, dot(ap.frame.up, bv.sunDir));
+                for (int i = 0; i < 3; ++i) bv.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
+                bv.time = time_;
+                bv.cityHeightTex = 0;
+
+                if (renderedParcelId_ != ap.record.id || renderedParcelVersion_ != parcelVersion_) {
+                    buildRenderer_->setStructures(ap.structures);
+                    renderedParcelId_ = ap.record.id;
+                    renderedParcelVersion_ = parcelVersion_;
+                }
+                buildRenderer_->draw(bv, ghost);
+            }
+            glDisable(GL_DEPTH_TEST);
         }
         // A black hole large enough on screen is drawn by bending the picture; otherwise, like any
         // star seen from far, as a point of light.
@@ -3467,6 +4072,31 @@ void Game::render() {
         }
         ship_->draw(ship);
     }
+    if (netClient_ && netClient_->state() == net::ConnectionState::Connected && inSystem_) {
+        for (const RemotePlayerState& rp : netClient_->remotePlayers()) {
+            if (rp.zone.galaxy != frame_.cell || !rp.zone.inSystem || !(rp.zone.star == system_.id)) continue;
+            dvec3 rpSysKm = rp.posKm;
+            if (rp.zone.planet >= 0 && rp.zone.planet < int(system_.planets.size())) {
+                rpSysKm = system_.planets[size_t(rp.zone.planet)].posKm + rp.posKm;
+            }
+            const dvec3 relKm = rpSysKm - (sysKm_ + cameraOffsetKm);
+            if (length(relKm) >= 50000.0) continue;
+            ShipView rship;
+            rship.positionKm = relKm;
+            rship.ship = basisFromQuat(rp.rot);
+            rship.viewProj = viewProj;
+            float rgb[3] = {1.0f, 0.93f, 0.85f};
+            temperatureToRgb(system_.star.temp, rgb);
+            for (int i = 0; i < 3; ++i) rship.sunColor[i] = float(0.5 + 0.5 * rgb[i]);
+            rship.sunDir = normalize(-rpSysKm);
+            rship.thrust = rp.thrust;
+            rship.hyperspace = false;
+            rship.gear = rp.gear;
+            rship.ramp = rp.onFoot ? 1.0 : 0.0;
+            rship.time = time_;
+            ship_->draw(rship);
+        }
+    }
     // What the ship's motion throws up: exhaust, shimmer, dust, plasma. Also for a ship flying in by itself.
     const bool shipFlyingIn = parkedInSight && shipArriving_ > 0;
     if ((!onFoot_ && !falling_) || shipFlyingIn) {
@@ -3543,6 +4173,7 @@ int Game::run() {
     int settled = 0;
     while (!glfwWindowShouldClose(window_)) {
         glfwPollEvents();
+        swallowNextChar_ = false;
         int w, h;
         glfwGetFramebufferSize(window_, &w, &h);
         if (w <= 0 || h <= 0) continue;
@@ -3562,6 +4193,7 @@ int Game::run() {
             handleInput(dt);
             updateShip(dt);
         }
+        if (netClient_) updateNetwork(dt);
         stars_->update(gal_);
         far_->update(frame_, gal_);
         updateHover();
@@ -3609,6 +4241,247 @@ int Game::run() {
         }
     }
     return 0;
+}
+
+void Game::addChatLine(const std::string& sender, const std::string& text, bool global) {
+    ChatMessage m;
+    m.senderName = sender;
+    m.text = text;
+    m.global = global;
+    chatLog_.push_back(std::move(m));
+    if (chatLog_.size() > 40) chatLog_.erase(chatLog_.begin(), chatLog_.begin() + ptrdiff_t(chatLog_.size() - 40));
+}
+
+void Game::handleChatKey(int key) {
+    if (key == GLFW_KEY_ESCAPE) {
+        chatInput_ = false;
+        chatDraft_.clear();
+        return;
+    }
+    if (key == GLFW_KEY_BACKSPACE) {
+        if (!chatDraft_.empty()) chatDraft_.pop_back();
+        return;
+    }
+    if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
+        submitChat();
+        chatInput_ = false;
+        chatDraft_.clear();
+    }
+}
+
+void Game::submitChat() {
+    if (chatDraft_.empty()) return;
+    const ZoneKey zone{frame_.cell, inSystem_, inSystem_ ? system_.id : StarId{}, inSystem_ ? nearPlanet_ : -1};
+    const bool online = netClient_ && netClient_->state() == net::ConnectionState::Connected;
+    if (chatDraft_.rfind("/g ", 0) == 0) {
+        const std::string msg = chatDraft_.substr(3);
+        if (!msg.empty()) {
+            if (online) netClient_->sendChat(true, zone, msg);
+            else addChatLine(opt_.playerName, msg, true);
+        }
+        return;
+    }
+    if (chatDraft_.rfind("/claim ", 0) == 0) {
+        const std::string name = chatDraft_.substr(7, kMaxTitleLen);
+        if (!inSystem_ || nearPlanet_ < 0) {
+            notify("Fly near a planet to claim it");
+            return;
+        }
+        if (name.empty()) {
+            notify("Usage: /claim <planet name>");
+            return;
+        }
+        if (online) {
+            netClient_->claimPlanet(currentPlanetKey(), name);
+            notify("Claiming planet as " + name);
+        } else {
+            planetDiscovery_ = DiscoveryRecord{currentPlanetKey(), name, opt_.playerName, 0};
+            notify("Named planet: " + name);
+        }
+        return;
+    }
+    if (chatDraft_.rfind("/parcel", 0) == 0) {
+        std::string title;
+        if (chatDraft_.size() > 8 && chatDraft_[7] == ' ') title = chatDraft_.substr(8);
+        claimParcelHere(title);
+        return;
+    }
+    if (online) netClient_->sendChat(false, zone, chatDraft_);
+    else addChatLine(opt_.playerName, chatDraft_, false);
+}
+
+void Game::updateNetwork(double dt) {
+    if (!netClient_) return;
+    netClient_->poll(dt);
+    const net::ConnectionState st = netClient_->state();
+    if (st != lastNetState_) {
+        if (st == net::ConnectionState::Connected) {
+            notify("Connected to " + opt_.serverHost + " as " + opt_.playerName);
+            netClient_->requestDirectory(24);
+            netSubscribed_ = false;
+        } else if (st == net::ConnectionState::Failed) {
+            notify("Server disconnected: " + netClient_->lastError());
+        }
+        lastNetState_ = st;
+    }
+    if (st != net::ConnectionState::Connected) return;
+
+    if (inSystem_ && nearPlanet_ >= 0) {
+        const PlanetKey cur = currentPlanetKey();
+        if (!netSubscribed_ || subscribedPlanet_ != cur) {
+            netClient_->subscribePlanet(cur);
+            netSubscribed_ = true;
+            subscribedPlanet_ = cur;
+        }
+    }
+
+    netSendAccum_ += dt;
+    if (netSendAccum_ >= 1.0 / 15.0) {
+        netSendAccum_ = 0.0;
+        RemotePlayerState ps;
+        std::snprintf(ps.name, sizeof(ps.name), "%s", opt_.playerName.c_str());
+        ps.zone = {frame_.cell, inSystem_, inSystem_ ? system_.id : StarId{}, inSystem_ ? nearPlanet_ : -1};
+        if (inSystem_ && nearPlanet_ >= 0) ps.posKm = sysKm_ - system_.planets[size_t(nearPlanet_)].posKm;
+        else if (inSystem_) ps.posKm = sysKm_;
+        else ps.posKm = dvec3();
+        ps.rot = rot_;
+        ps.velKmS = shipVelDir_ * speedKmS_;
+        ps.onFoot = onFoot_;
+        ps.thrust = float(thrust_);
+        ps.gear = float(onFoot_ ? 1.0 : (inSystem_ && nearPlanet_ >= 0 ? 1.0 - smoothstep(0.02, 0.08, altitudeKm_) : 0.0));
+        ps.walked = float(stepDistance_);
+        netClient_->sendPlayerState(ps);
+    }
+
+    for (ChatMessage& m : netClient_->drainChat()) {
+        addChatLine(m.senderName, m.text, m.global);
+    }
+    for (const net::PlanetSnapshotMsg& snap : netClient_->drainSnapshots()) {
+        if (!inSystem_ || nearPlanet_ < 0 || snap.planet != currentPlanetKey()) continue;
+        planetDiscovery_.reset();
+        if (snap.hasDiscovery) planetDiscovery_ = snap.discovery;
+        planetParcels_ = snap.parcels;
+        planetStructures_ = snap.structures;
+        rebuildParcelCache();
+    }
+    bool parcelChanged = false;
+    const PlanetKey curPlanet = currentPlanetKey();
+    for (const net::DeltaBroadcastMsg& d : netClient_->drainDeltas()) {
+        if (!inSystem_ || nearPlanet_ < 0 || d.planet != curPlanet) continue;
+        switch (d.kind) {
+            case net::DeltaKind::DiscoveryAdded:
+                planetDiscovery_ = d.discovery;
+                break;
+            case net::DeltaKind::ParcelAdded: {
+                const bool exists = std::any_of(planetParcels_.begin(), planetParcels_.end(),
+                                                [&](const ParcelRecord& p) { return p.id == d.parcel.id; });
+                if (!exists) {
+                    planetParcels_.push_back(d.parcel);
+                    parcelChanged = true;
+                }
+                break;
+            }
+            case net::DeltaKind::StructureAdded: {
+                const bool exists = std::any_of(planetStructures_.begin(), planetStructures_.end(),
+                                                [&](const StructureRecord& s) { return s.id == d.structure.id; });
+                if (!exists) {
+                    planetStructures_.push_back(d.structure);
+                    parcelChanged = true;
+                }
+                break;
+            }
+            case net::DeltaKind::StructureRemoved: {
+                const size_t before = planetStructures_.size();
+                std::erase_if(planetStructures_, [&](const StructureRecord& s) { return s.id == d.removedStructureId; });
+                if (planetStructures_.size() != before) parcelChanged = true;
+                break;
+            }
+        }
+    }
+    if (parcelChanged) {
+        rebuildParcelCache();
+        if (buildMode_) updateBuildPreview();
+    }
+    for (const net::ActionResultMsg& r : netClient_->drainActionResults()) {
+        if (r.error != ActionError::Ok) notify("Action failed: " + r.message);
+        else if (!r.message.empty()) notify(r.message);
+    }
+    auto dirs = netClient_->drainDirectory();
+    if (!dirs.empty()) directoryEntries_ = std::move(dirs.back().entries);
+}
+
+void Game::drawMultiplayerOverlay() {
+    TextRenderer& t = *text_;
+    const float W = float(fbW_), H = float(fbH_), lh = float(t.lineHeight());
+    const Rgba cyan{0.45f, 0.92f, 1.0f, 0.95f}, dim{0.62f, 0.84f, 0.94f, 0.85f};
+    const Rgba green{0.45f, 0.96f, 0.65f, 0.95f}, glass{0.02f, 0.06f, 0.10f, 0.65f};
+
+    if (netClient_ && netClient_->state() == net::ConnectionState::Connected && inSystem_) {
+        for (const RemotePlayerState& rp : netClient_->remotePlayers()) {
+            if (rp.zone.galaxy != frame_.cell || !rp.zone.inSystem || !(rp.zone.star == system_.id)) continue;
+            dvec3 rpSysKm = rp.posKm;
+            if (rp.zone.planet >= 0 && rp.zone.planet < int(system_.planets.size())) {
+                rpSysKm = system_.planets[size_t(rp.zone.planet)].posKm + rp.posKm;
+            }
+            const dvec3 relKm = rpSysKm - sysKm_;
+            const double distKm = length(relKm);
+            if (distKm > 50000.0) continue;
+            float x = 0, y = 0;
+            if (project(relKm, x, y) && x > 0 && x < W && y > 0 && y < H) {
+                const std::string tag = std::string(rp.name) + "  " + formatDistanceKm(distKm);
+                t.text(x - float(t.textWidth(tag)) / 2, y - 34, tag, green);
+            }
+        }
+    }
+
+    const bool showChat = chatInput_ || (netClient_ && netClient_->state() == net::ConnectionState::Connected) || !chatLog_.empty();
+    if (showChat) {
+        const size_t keep = 6;
+        const size_t first = chatLog_.size() > keep ? chatLog_.size() - keep : 0;
+        const size_t rows = (chatLog_.size() - first) + (chatInput_ ? 1u : 0u);
+        if (rows > 0) {
+            const float bw = 460.0f, bh = float(rows) * lh + 16.0f, bx = 12.0f, by = H - bh - 14.0f;
+            t.rect(bx, by, bw, bh, glass);
+            t.rect(bx, by, bw, 1.0f, cyan);
+            float cy = by + 8.0f;
+            for (size_t i = first; i < chatLog_.size(); ++i) {
+                const ChatMessage& m = chatLog_[i];
+                const std::string prefix = m.global ? "[G] " : "";
+                const std::string line = prefix + (m.senderName.empty() ? "" : m.senderName + ": ") + m.text;
+                t.text(bx + 10.0f, cy, line, m.global ? cyan : dim);
+                cy += lh;
+            }
+            if (chatInput_) {
+                const std::string cursor = std::fmod(time_, 1.0) < 0.5 ? "_" : " ";
+                t.text(bx + 10.0f, cy, "> " + chatDraft_ + cursor, green);
+            }
+        }
+    }
+
+    if (showDirectory_) {
+        std::vector<std::string> lines;
+        lines.push_back("Galactic Directory  (L to close)");
+        if (netClient_ && netClient_->state() == net::ConnectionState::Connected) {
+            if (directoryEntries_.empty()) {
+                lines.push_back("No public beacons registered yet");
+            } else {
+                for (size_t i = 0; i < std::min<size_t>(directoryEntries_.size(), 12); ++i) {
+                    const BeaconRecord& b = directoryEntries_[i];
+                    std::string pcode;
+                    encodePlanetCode(b.planet, frame_.cell, pcode);
+                    lines.push_back(fmt("%-10s %-20s %u online  %u visits", pcode.c_str(), b.title.substr(0, 20).c_str(),
+                                        unsigned(b.onlineCount), unsigned(b.visits)));
+                }
+            }
+        } else {
+            lines.push_back("Offline solo mode - launch with --server HOST:PORT");
+            std::string pcode;
+            if (inSystem_ && nearPlanet_ >= 0 && encodePlanetCode(currentPlanetKey(), frame_.cell, pcode)) {
+                lines.push_back("Current world: " + formatDisplayAddress(planetDisplayName(system_.planets[size_t(nearPlanet_)]), pcode));
+            }
+        }
+        t.panel(W - 560.0f, 70.0f, lines, dim, fbW_, fbH_);
+    }
 }
 
 }  // namespace

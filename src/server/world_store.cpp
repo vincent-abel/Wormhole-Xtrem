@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "galaxy/galaxy.h"
+#include "galaxy/real_stars.h"
 #include "galaxy/system.h"
 #include "planet/site.h"
 #include "planet/terrain.h"
@@ -220,6 +221,7 @@ PlanetKey WorldStore::findHubPlanet(uint64_t seed) {
     Universe u(seed);
     const GalaxyDesc homeDesc = u.home();
     const Galaxy g(homeDesc.params);
+    if (g.params().isMilkyWay) return kEarthPlanetKey;
 
     std::optional<PlanetKey> fallbackGate;
     // Scan level-1 cells near the solar neighbourhood first, then near the core.

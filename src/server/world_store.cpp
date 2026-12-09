@@ -1,0 +1,757 @@
+#include "server/world_store.h"
+
+#include <sqlite3.h>
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <utility>
+
+#include "galaxy/galaxy.h"
+#include "galaxy/system.h"
+#include "planet/site.h"
+#include "planet/terrain.h"
+
+namespace wx::server {
+
+namespace {
+
+class Stmt {
+public:
+    Stmt() = default;
+    ~Stmt() { reset(); }
+    Stmt(const Stmt&) = delete;
+    Stmt& operator=(const Stmt&) = delete;
+
+    bool prepare(sqlite3* db, const char* sql, std::string& error) {
+        reset();
+        if (sqlite3_prepare_v2(db, sql, -1, &stmt_, nullptr) != SQLITE_OK) {
+            error = sqlite3_errmsg(db);
+            return false;
+        }
+        return true;
+    }
+
+    sqlite3_stmt* get() const { return stmt_; }
+
+    void reset() {
+        if (stmt_) {
+            sqlite3_finalize(stmt_);
+            stmt_ = nullptr;
+        }
+    }
+
+private:
+    sqlite3_stmt* stmt_ = nullptr;
+};
+
+int64_t toSigned64(uint64_t v) { return std::bit_cast<int64_t>(v); }
+uint64_t toUnsigned64(int64_t v) { return std::bit_cast<uint64_t>(v); }
+
+void bindText(sqlite3_stmt* s, int idx, const std::string& text) {
+    sqlite3_bind_text(s, idx, text.c_str(), int(text.size()), SQLITE_TRANSIENT);
+}
+
+std::string colText(sqlite3_stmt* s, int col) {
+    const unsigned char* txt = sqlite3_column_text(s, col);
+    const int bytes = sqlite3_column_bytes(s, col);
+    return txt ? std::string(reinterpret_cast<const char*>(txt), size_t(bytes)) : std::string();
+}
+
+void bindPlanet(sqlite3_stmt* s, int startIdx, const PlanetKey& p) {
+    sqlite3_bind_int64(s, startIdx + 0, p.galaxy.x);
+    sqlite3_bind_int64(s, startIdx + 1, p.galaxy.y);
+    sqlite3_bind_int64(s, startIdx + 2, p.galaxy.z);
+    sqlite3_bind_int(s, startIdx + 3, p.star.cell.level);
+    sqlite3_bind_int(s, startIdx + 4, p.star.cell.x);
+    sqlite3_bind_int(s, startIdx + 5, p.star.cell.y);
+    sqlite3_bind_int(s, startIdx + 6, p.star.cell.z);
+    sqlite3_bind_int64(s, startIdx + 7, int64_t(p.star.index));
+    sqlite3_bind_int(s, startIdx + 8, p.planet);
+}
+
+PlanetKey colPlanet(sqlite3_stmt* s, int startCol) {
+    PlanetKey p;
+    p.galaxy.x = sqlite3_column_int64(s, startCol + 0);
+    p.galaxy.y = sqlite3_column_int64(s, startCol + 1);
+    p.galaxy.z = sqlite3_column_int64(s, startCol + 2);
+    p.star.cell.level = sqlite3_column_int(s, startCol + 3);
+    p.star.cell.x = sqlite3_column_int(s, startCol + 4);
+    p.star.cell.y = sqlite3_column_int(s, startCol + 5);
+    p.star.cell.z = sqlite3_column_int(s, startCol + 6);
+    p.star.index = uint32_t(sqlite3_column_int64(s, startCol + 7));
+    p.planet = sqlite3_column_int(s, startCol + 8);
+    return p;
+}
+
+bool execSql(sqlite3* db, const char* sql, std::string& error) {
+    char* errmsg = nullptr;
+    if (sqlite3_exec(db, sql, nullptr, nullptr, &errmsg) != SQLITE_OK) {
+        error = errmsg ? errmsg : sqlite3_errmsg(db);
+        sqlite3_free(errmsg);
+        return false;
+    }
+    return true;
+}
+
+double surfaceDistM(const dvec3& a, const dvec3& b, double radiusKm) {
+    const double cosAngle = clampd(dot(a, b), -1.0, 1.0);
+    return std::acos(cosAngle) * radiusKm * 1000.0;
+}
+
+}  // namespace
+
+WorldStore::~WorldStore() { close(); }
+
+bool WorldStore::open(const std::string& dbPath, uint64_t seed, std::string& error) {
+    close();
+    seed_ = seed;
+    universe_ = std::make_unique<Universe>(seed_);
+    planetCache_.clear();
+
+    if (sqlite3_open(dbPath.c_str(), &db_) != SQLITE_OK) {
+        error = db_ ? sqlite3_errmsg(db_) : "sqlite3_open failed";
+        close();
+        return false;
+    }
+
+    if (!execSql(db_, "PRAGMA foreign_keys = ON;", error)) {
+        close();
+        return false;
+    }
+    if (dbPath != ":memory:") {
+        std::string walErr;
+        execSql(db_, "PRAGMA journal_mode = WAL;", walErr);
+    }
+
+    if (!initSchema(error)) {
+        close();
+        return false;
+    }
+    return true;
+}
+
+void WorldStore::close() {
+    if (db_) {
+        sqlite3_close(db_);
+        db_ = nullptr;
+    }
+    universe_.reset();
+    planetCache_.clear();
+}
+
+bool WorldStore::initSchema(std::string& error) {
+    static constexpr const char* kSchemaSql = R"(
+        CREATE TABLE IF NOT EXISTS discoveries (
+            galaxy_x INTEGER NOT NULL,
+            galaxy_y INTEGER NOT NULL,
+            galaxy_z INTEGER NOT NULL,
+            cell_level INTEGER NOT NULL,
+            cell_x INTEGER NOT NULL,
+            cell_y INTEGER NOT NULL,
+            cell_z INTEGER NOT NULL,
+            star_idx INTEGER NOT NULL,
+            planet_idx INTEGER NOT NULL,
+            custom_name TEXT NOT NULL,
+            discoverer_name TEXT NOT NULL,
+            discovered_at INTEGER NOT NULL,
+            PRIMARY KEY (galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx)
+        );
+        CREATE TABLE IF NOT EXISTS parcels (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            galaxy_x INTEGER NOT NULL,
+            galaxy_y INTEGER NOT NULL,
+            galaxy_z INTEGER NOT NULL,
+            cell_level INTEGER NOT NULL,
+            cell_x INTEGER NOT NULL,
+            cell_y INTEGER NOT NULL,
+            cell_z INTEGER NOT NULL,
+            star_idx INTEGER NOT NULL,
+            planet_idx INTEGER NOT NULL,
+            owner_id INTEGER NOT NULL,
+            owner_name TEXT NOT NULL,
+            title TEXT NOT NULL,
+            dir_x REAL NOT NULL,
+            dir_y REAL NOT NULL,
+            dir_z REAL NOT NULL,
+            height_km REAL NOT NULL,
+            radius_m REAL NOT NULL,
+            flags INTEGER NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_parcels_planet
+            ON parcels(galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx);
+        CREATE TABLE IF NOT EXISTS structures (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            parcel_id INTEGER NOT NULL REFERENCES parcels(id) ON DELETE CASCADE,
+            prefab_id INTEGER NOT NULL,
+            x REAL NOT NULL,
+            y REAL NOT NULL,
+            z REAL NOT NULL,
+            yaw REAL NOT NULL,
+            scale REAL NOT NULL,
+            material INTEGER NOT NULL,
+            color_rgba INTEGER NOT NULL,
+            owner_id INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_structures_parcel ON structures(parcel_id);
+        CREATE TABLE IF NOT EXISTS beacons (
+            code TEXT PRIMARY KEY,
+            galaxy_x INTEGER NOT NULL,
+            galaxy_y INTEGER NOT NULL,
+            galaxy_z INTEGER NOT NULL,
+            cell_level INTEGER NOT NULL,
+            cell_x INTEGER NOT NULL,
+            cell_y INTEGER NOT NULL,
+            cell_z INTEGER NOT NULL,
+            star_idx INTEGER NOT NULL,
+            planet_idx INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            owner_name TEXT NOT NULL,
+            visits INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_beacons_planet
+            ON beacons(galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx);
+    )";
+    return execSql(db_, kSchemaSql, error);
+}
+
+PlanetKey WorldStore::findHubPlanet(uint64_t seed) {
+    Universe u(seed);
+    const GalaxyDesc homeDesc = u.home();
+    const Galaxy g(homeDesc.params);
+
+    std::optional<PlanetKey> fallbackGate;
+    // Scan level-1 cells near the solar neighbourhood first, then near the core.
+    const int baseX[] = {398, 406, 128, 0};
+    for (int bx : baseX) {
+        for (int r = 0; r <= 12; ++r) {
+            for (int dx = -r; dx <= r; ++dx) {
+                for (int dz = -r; dz <= r; ++dz) {
+                    if (std::max(std::abs(dx), std::abs(dz)) != r) continue;
+                    const CellKey cell{1, bx + dx, 0, dz};
+                    GateWorld gw;
+                    if (!gateWorldOfCell(g, cell, gw)) continue;
+                    const StarSystem sys = generateSystem(g, gw.star, gw.starData);
+                    if (gw.planet >= 0 && size_t(gw.planet) < sys.planets.size()) {
+                        const Planet& p = sys.planets[size_t(gw.planet)];
+                        if (p.city) return PlanetKey{homeDesc.cell, gw.star, gw.planet};
+                        if (!fallbackGate) fallbackGate = PlanetKey{homeDesc.cell, gw.star, gw.planet};
+                    }
+                }
+            }
+        }
+    }
+    if (fallbackGate) return *fallbackGate;
+    return PlanetKey{homeDesc.cell, StarId{{1, 398, 0, 0}, 0}, 0};
+}
+
+PlanetGeometry WorldStore::resolvePlanet(const PlanetKey& planet) {
+    if (planet.planet < 0 || !universe_) return {};
+    if (auto it = planetCache_.find(planet); it != planetCache_.end()) return it->second;
+
+    PlanetGeometry geom;
+    const auto gal = universe_->galaxyAt(planet.galaxy);
+    if (gal && planet.star.cell.level >= 0 && planet.star.cell.level < kLevels) {
+        const Galaxy g(gal->params);
+        const std::vector<Star> stars = g.generateCell(planet.star.cell);
+        if (planet.star.index < stars.size()) {
+            const StarSystem sys = generateSystem(g, planet.star, stars[planet.star.index]);
+            if (size_t(planet.planet) < sys.planets.size()) {
+                const Planet& p = sys.planets[size_t(planet.planet)];
+                const Terrain t(p);
+                geom.valid = true;
+                geom.landable = t.solid();
+                geom.radiusKm = p.radiusKm;
+                geom.hasGateSite = t.hasSite();
+                geom.gateSiteDir = t.siteDir();
+            }
+        }
+    }
+    if (planetCache_.size() < 4096) planetCache_.emplace(planet, geom);
+    return geom;
+}
+
+bool WorldStore::loadPlanetSnapshot(const PlanetKey& planet, net::PlanetSnapshotMsg& out, std::string& error) {
+    out = net::PlanetSnapshotMsg{};
+    out.planet = planet;
+    if (!db_) {
+        error = "database not open";
+        return false;
+    }
+
+    {
+        Stmt st;
+        if (!st.prepare(db_,
+                        "SELECT custom_name, discoverer_name, discovered_at FROM discoveries "
+                        "WHERE galaxy_x=? AND galaxy_y=? AND galaxy_z=? AND cell_level=? "
+                        "AND cell_x=? AND cell_y=? AND cell_z=? AND star_idx=? AND planet_idx=?;",
+                        error)) {
+            return false;
+        }
+        bindPlanet(st.get(), 1, planet);
+        const int rc = sqlite3_step(st.get());
+        if (rc == SQLITE_ROW) {
+            out.hasDiscovery = true;
+            out.discovery.planet = planet;
+            out.discovery.customName = colText(st.get(), 0);
+            out.discovery.discovererName = colText(st.get(), 1);
+            out.discovery.discoveredAt = toUnsigned64(sqlite3_column_int64(st.get(), 2));
+        } else if (rc != SQLITE_DONE) {
+            error = sqlite3_errmsg(db_);
+            return false;
+        }
+    }
+
+    {
+        Stmt st;
+        if (!st.prepare(db_,
+                        "SELECT id, owner_id, owner_name, title, dir_x, dir_y, dir_z, height_km, radius_m, flags, created_at "
+                        "FROM parcels "
+                        "WHERE galaxy_x=? AND galaxy_y=? AND galaxy_z=? AND cell_level=? "
+                        "AND cell_x=? AND cell_y=? AND cell_z=? AND star_idx=? AND planet_idx=? "
+                        "ORDER BY id ASC;",
+                        error)) {
+            return false;
+        }
+        bindPlanet(st.get(), 1, planet);
+        int rc = SQLITE_OK;
+        while ((rc = sqlite3_step(st.get())) == SQLITE_ROW) {
+            ParcelRecord pr;
+            pr.id = toUnsigned64(sqlite3_column_int64(st.get(), 0));
+            pr.planet = planet;
+            pr.ownerId = toUnsigned64(sqlite3_column_int64(st.get(), 1));
+            pr.ownerName = colText(st.get(), 2);
+            pr.title = colText(st.get(), 3);
+            pr.anchorDir = {sqlite3_column_double(st.get(), 4), sqlite3_column_double(st.get(), 5), sqlite3_column_double(st.get(), 6)};
+            pr.anchorHeightKm = sqlite3_column_double(st.get(), 7);
+            pr.radiusM = float(sqlite3_column_double(st.get(), 8));
+            pr.flags = uint32_t(sqlite3_column_int64(st.get(), 9));
+            pr.createdAt = toUnsigned64(sqlite3_column_int64(st.get(), 10));
+            out.parcels.push_back(std::move(pr));
+        }
+        if (rc != SQLITE_DONE) {
+            error = sqlite3_errmsg(db_);
+            return false;
+        }
+    }
+
+    {
+        Stmt st;
+        if (!st.prepare(db_,
+                        "SELECT s.id, s.parcel_id, s.prefab_id, s.x, s.y, s.z, s.yaw, s.scale, s.material, s.color_rgba, s.owner_id "
+                        "FROM structures s JOIN parcels p ON s.parcel_id = p.id "
+                        "WHERE p.galaxy_x=? AND p.galaxy_y=? AND p.galaxy_z=? AND p.cell_level=? "
+                        "AND p.cell_x=? AND p.cell_y=? AND p.cell_z=? AND p.star_idx=? AND p.planet_idx=? "
+                        "ORDER BY s.id ASC;",
+                        error)) {
+            return false;
+        }
+        bindPlanet(st.get(), 1, planet);
+        int rc = SQLITE_OK;
+        while ((rc = sqlite3_step(st.get())) == SQLITE_ROW) {
+            StructureRecord sr;
+            sr.id = toUnsigned64(sqlite3_column_int64(st.get(), 0));
+            sr.parcelId = toUnsigned64(sqlite3_column_int64(st.get(), 1));
+            sr.prefabId = uint16_t(sqlite3_column_int(st.get(), 2));
+            sr.x = float(sqlite3_column_double(st.get(), 3));
+            sr.y = float(sqlite3_column_double(st.get(), 4));
+            sr.z = float(sqlite3_column_double(st.get(), 5));
+            sr.yaw = float(sqlite3_column_double(st.get(), 6));
+            sr.scale = float(sqlite3_column_double(st.get(), 7));
+            sr.material = uint8_t(sqlite3_column_int(st.get(), 8));
+            sr.colorRgba = uint32_t(sqlite3_column_int64(st.get(), 9));
+            sr.ownerId = toUnsigned64(sqlite3_column_int64(st.get(), 10));
+            out.structures.push_back(sr);
+        }
+        if (rc != SQLITE_DONE) {
+            error = sqlite3_errmsg(db_);
+            return false;
+        }
+    }
+
+    return true;
+}
+
+ActionError WorldStore::claimPlanet(const PlanetKey& planet, const std::string& customName, const std::string& discovererName,
+                                    uint64_t nowMs, DiscoveryRecord& outRecord, std::string& outMsg) {
+    if (!db_) {
+        outMsg = "database unavailable";
+        return ActionError::InternalError;
+    }
+    if (customName.empty() || customName.size() > kMaxTitleLen) {
+        outMsg = "invalid planet name length";
+        return ActionError::InvalidArgument;
+    }
+    const PlanetGeometry geom = resolvePlanet(planet);
+    if (!geom.valid) {
+        outMsg = "unknown planet";
+        return ActionError::NotFound;
+    }
+
+    std::string sqlErr;
+    Stmt check;
+    if (!check.prepare(db_,
+                       "SELECT 1 FROM discoveries "
+                       "WHERE galaxy_x=? AND galaxy_y=? AND galaxy_z=? AND cell_level=? "
+                       "AND cell_x=? AND cell_y=? AND cell_z=? AND star_idx=? AND planet_idx=?;",
+                       sqlErr)) {
+        outMsg = sqlErr;
+        return ActionError::InternalError;
+    }
+    bindPlanet(check.get(), 1, planet);
+    const int checkRc = sqlite3_step(check.get());
+    if (checkRc == SQLITE_ROW) {
+        outMsg = "planet already claimed";
+        return ActionError::AlreadyExists;
+    }
+    if (checkRc != SQLITE_DONE) {
+        outMsg = sqlite3_errmsg(db_);
+        return ActionError::InternalError;
+    }
+
+    Stmt ins;
+    if (!ins.prepare(db_,
+                     "INSERT INTO discoveries "
+                     "(galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, "
+                     "custom_name, discoverer_name, discovered_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?);",
+                     sqlErr)) {
+        outMsg = sqlErr;
+        return ActionError::InternalError;
+    }
+    bindPlanet(ins.get(), 1, planet);
+    bindText(ins.get(), 10, customName);
+    bindText(ins.get(), 11, discovererName.substr(0, kMaxPlayerNameLen));
+    sqlite3_bind_int64(ins.get(), 12, toSigned64(nowMs));
+    if (sqlite3_step(ins.get()) != SQLITE_DONE) {
+        outMsg = sqlite3_errmsg(db_);
+        return ActionError::InternalError;
+    }
+
+    outRecord = {planet, customName, discovererName.substr(0, kMaxPlayerNameLen), nowMs};
+    outMsg = "planet claimed";
+    return ActionError::Ok;
+}
+
+ActionError WorldStore::claimParcel(const PlanetKey& planet, uint64_t ownerId, const std::string& ownerName, const std::string& title,
+                                    const dvec3& anchorDir, double anchorHeightKm, float radiusM, uint32_t flags, uint64_t nowMs,
+                                    ParcelRecord& outRecord, std::string& outMsg) {
+    if (!db_) {
+        outMsg = "database unavailable";
+        return ActionError::InternalError;
+    }
+    if (title.empty() || title.size() > kMaxTitleLen) {
+        outMsg = "invalid parcel title";
+        return ActionError::InvalidArgument;
+    }
+    if (!std::isfinite(anchorHeightKm) || !std::isfinite(radiusM) || radiusM < kMinParcelRadiusM || radiusM > kMaxParcelRadiusM) {
+        outMsg = "invalid parcel radius or height";
+        return ActionError::InvalidArgument;
+    }
+    if (!std::isfinite(anchorDir.x) || !std::isfinite(anchorDir.y) || !std::isfinite(anchorDir.z) || length(anchorDir) < 1e-9) {
+        outMsg = "invalid anchor direction";
+        return ActionError::InvalidArgument;
+    }
+
+    const PlanetGeometry geom = resolvePlanet(planet);
+    if (!geom.valid) {
+        outMsg = "unknown planet";
+        return ActionError::NotFound;
+    }
+    if (!geom.landable) {
+        outMsg = "planet has no solid surface";
+        return ActionError::InvalidArgument;
+    }
+
+    const dvec3 dir = normalize(anchorDir);
+    if (geom.hasGateSite) {
+        const double distM = surfaceDistM(dir, geom.gateSiteDir, geom.radiusKm);
+        const double minSafeM = kPlazaRadiusM + kGateProtectedMarginM + double(radiusM);
+        if (distM < minSafeM) {
+            outMsg = "too close to gate plaza";
+            return ActionError::ProtectedZone;
+        }
+    }
+
+    std::string sqlErr;
+    {
+        Stmt q;
+        if (!q.prepare(db_,
+                       "SELECT dir_x, dir_y, dir_z, radius_m FROM parcels "
+                       "WHERE galaxy_x=? AND galaxy_y=? AND galaxy_z=? AND cell_level=? "
+                       "AND cell_x=? AND cell_y=? AND cell_z=? AND star_idx=? AND planet_idx=?;",
+                       sqlErr)) {
+            outMsg = sqlErr;
+            return ActionError::InternalError;
+        }
+        bindPlanet(q.get(), 1, planet);
+        int rc = SQLITE_OK;
+        while ((rc = sqlite3_step(q.get())) == SQLITE_ROW) {
+            const dvec3 otherDir = normalize({sqlite3_column_double(q.get(), 0), sqlite3_column_double(q.get(), 1),
+                                              sqlite3_column_double(q.get(), 2)});
+            const double otherR = sqlite3_column_double(q.get(), 3);
+            const double distM = surfaceDistM(dir, otherDir, geom.radiusKm);
+            if (distM < otherR + double(radiusM)) {
+                outMsg = "overlaps an existing parcel";
+                return ActionError::Overlap;
+            }
+        }
+        if (rc != SQLITE_DONE) {
+            outMsg = sqlite3_errmsg(db_);
+            return ActionError::InternalError;
+        }
+    }
+
+    {
+        Stmt ins;
+        if (!ins.prepare(db_,
+                         "INSERT INTO parcels "
+                         "(galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, "
+                         "owner_id, owner_name, title, dir_x, dir_y, dir_z, height_km, radius_m, flags, created_at) "
+                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);",
+                         sqlErr)) {
+            outMsg = sqlErr;
+            return ActionError::InternalError;
+        }
+        bindPlanet(ins.get(), 1, planet);
+        sqlite3_bind_int64(ins.get(), 10, toSigned64(ownerId));
+        bindText(ins.get(), 11, ownerName.substr(0, kMaxPlayerNameLen));
+        bindText(ins.get(), 12, title);
+        sqlite3_bind_double(ins.get(), 13, dir.x);
+        sqlite3_bind_double(ins.get(), 14, dir.y);
+        sqlite3_bind_double(ins.get(), 15, dir.z);
+        sqlite3_bind_double(ins.get(), 16, anchorHeightKm);
+        sqlite3_bind_double(ins.get(), 17, double(radiusM));
+        sqlite3_bind_int64(ins.get(), 18, int64_t(flags));
+        sqlite3_bind_int64(ins.get(), 19, toSigned64(nowMs));
+        if (sqlite3_step(ins.get()) != SQLITE_DONE) {
+            outMsg = sqlite3_errmsg(db_);
+            return ActionError::InternalError;
+        }
+    }
+
+    const ParcelId parcelId = uint64_t(sqlite3_last_insert_rowid(db_));
+    if (flags & kParcelPublicVisit) {
+        Stmt b;
+        if (b.prepare(db_,
+                      "INSERT OR REPLACE INTO beacons "
+                      "(code, galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, "
+                      "title, owner_name, visits) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0);",
+                      sqlErr)) {
+            const std::string code = "P-" + std::to_string(parcelId);
+            bindText(b.get(), 1, code);
+            bindPlanet(b.get(), 2, planet);
+            bindText(b.get(), 11, title);
+            bindText(b.get(), 12, ownerName.substr(0, kMaxPlayerNameLen));
+            sqlite3_step(b.get());
+        }
+    }
+
+    outRecord = {parcelId, planet, ownerId, ownerName.substr(0, kMaxPlayerNameLen), title, dir, anchorHeightKm, radiusM, flags, nowMs};
+    outMsg = "parcel claimed";
+    return ActionError::Ok;
+}
+
+ActionError WorldStore::placeStructure(const PlanetKey& planet, uint64_t requesterId, const StructureRecord& req,
+                                       StructureRecord& outRecord, std::string& outMsg) {
+    if (!db_) {
+        outMsg = "database unavailable";
+        return ActionError::InternalError;
+    }
+    if (req.prefabId >= kPrefabCount || req.material >= kBuiltMaterialCount || !std::isfinite(req.x) || !std::isfinite(req.y) ||
+        !std::isfinite(req.z) || !std::isfinite(req.yaw) || !std::isfinite(req.scale) || req.scale < 0.25f || req.scale > 4.0f) {
+        outMsg = "invalid structure parameters";
+        return ActionError::InvalidArgument;
+    }
+
+    std::string sqlErr;
+    uint64_t parcelOwner = 0;
+    float radiusM = 0.0f;
+    uint32_t flags = 0;
+    {
+        Stmt p;
+        if (!p.prepare(db_,
+                       "SELECT owner_id, radius_m, flags, "
+                       "galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx "
+                       "FROM parcels WHERE id=?;",
+                       sqlErr)) {
+            outMsg = sqlErr;
+            return ActionError::InternalError;
+        }
+        sqlite3_bind_int64(p.get(), 1, toSigned64(req.parcelId));
+        const int rc = sqlite3_step(p.get());
+        if (rc == SQLITE_DONE) {
+            outMsg = "parcel not found";
+            return ActionError::NotFound;
+        }
+        if (rc != SQLITE_ROW) {
+            outMsg = sqlite3_errmsg(db_);
+            return ActionError::InternalError;
+        }
+        const PlanetKey foundPlanet = colPlanet(p.get(), 3);
+        if (foundPlanet != planet) {
+            outMsg = "parcel belongs to another planet";
+            return ActionError::NotFound;
+        }
+        parcelOwner = toUnsigned64(sqlite3_column_int64(p.get(), 0));
+        radiusM = float(sqlite3_column_double(p.get(), 1));
+        flags = uint32_t(sqlite3_column_int64(p.get(), 2));
+    }
+
+    if (parcelOwner != requesterId && !(flags & kParcelCommunityBuild)) {
+        outMsg = "parcel owned by another player";
+        return ActionError::PermissionDenied;
+    }
+
+    if (std::hypot(double(req.x), double(req.z)) > double(radiusM) || req.y < -16.0f || req.y > 512.0f) {
+        outMsg = "structure outside parcel bounds";
+        return ActionError::OutOfBounds;
+    }
+
+    int count = 0;
+    {
+        Stmt c;
+        if (!c.prepare(db_, "SELECT COUNT(*) FROM structures WHERE parcel_id=?;", sqlErr)) {
+            outMsg = sqlErr;
+            return ActionError::InternalError;
+        }
+        sqlite3_bind_int64(c.get(), 1, toSigned64(req.parcelId));
+        if (sqlite3_step(c.get()) == SQLITE_ROW) count = sqlite3_column_int(c.get(), 0);
+    }
+    if (count >= kMaxStructuresPerParcel) {
+        outMsg = "parcel structure quota exceeded";
+        return ActionError::QuotaExceeded;
+    }
+
+    {
+        Stmt ins;
+        if (!ins.prepare(db_,
+                         "INSERT INTO structures (parcel_id, prefab_id, x, y, z, yaw, scale, material, color_rgba, owner_id) "
+                         "VALUES (?,?,?,?,?,?,?,?,?,?);",
+                         sqlErr)) {
+            outMsg = sqlErr;
+            return ActionError::InternalError;
+        }
+        sqlite3_bind_int64(ins.get(), 1, toSigned64(req.parcelId));
+        sqlite3_bind_int(ins.get(), 2, req.prefabId);
+        sqlite3_bind_double(ins.get(), 3, double(req.x));
+        sqlite3_bind_double(ins.get(), 4, double(req.y));
+        sqlite3_bind_double(ins.get(), 5, double(req.z));
+        sqlite3_bind_double(ins.get(), 6, double(req.yaw));
+        sqlite3_bind_double(ins.get(), 7, double(req.scale));
+        sqlite3_bind_int(ins.get(), 8, req.material);
+        sqlite3_bind_int64(ins.get(), 9, int64_t(req.colorRgba));
+        sqlite3_bind_int64(ins.get(), 10, toSigned64(requesterId));
+        if (sqlite3_step(ins.get()) != SQLITE_DONE) {
+            outMsg = sqlite3_errmsg(db_);
+            return ActionError::InternalError;
+        }
+    }
+
+    outRecord = req;
+    outRecord.id = uint64_t(sqlite3_last_insert_rowid(db_));
+    outRecord.ownerId = requesterId;
+    outMsg = "structure placed";
+    return ActionError::Ok;
+}
+
+ActionError WorldStore::removeStructure(const PlanetKey& planet, uint64_t requesterId, StructureId structureId,
+                                        ParcelId& outParcelId, std::string& outMsg) {
+    if (!db_) {
+        outMsg = "database unavailable";
+        return ActionError::InternalError;
+    }
+
+    std::string sqlErr;
+    uint64_t structOwner = 0;
+    uint64_t parcelOwner = 0;
+    {
+        Stmt q;
+        if (!q.prepare(db_,
+                       "SELECT s.parcel_id, s.owner_id, p.owner_id, "
+                       "p.galaxy_x, p.galaxy_y, p.galaxy_z, p.cell_level, p.cell_x, p.cell_y, p.cell_z, p.star_idx, p.planet_idx "
+                       "FROM structures s JOIN parcels p ON s.parcel_id = p.id WHERE s.id=?;",
+                       sqlErr)) {
+            outMsg = sqlErr;
+            return ActionError::InternalError;
+        }
+        sqlite3_bind_int64(q.get(), 1, toSigned64(structureId));
+        const int rc = sqlite3_step(q.get());
+        if (rc == SQLITE_DONE) {
+            outMsg = "structure not found";
+            return ActionError::NotFound;
+        }
+        if (rc != SQLITE_ROW) {
+            outMsg = sqlite3_errmsg(db_);
+            return ActionError::InternalError;
+        }
+        const PlanetKey foundPlanet = colPlanet(q.get(), 3);
+        if (foundPlanet != planet) {
+            outMsg = "structure belongs to another planet";
+            return ActionError::NotFound;
+        }
+        outParcelId = toUnsigned64(sqlite3_column_int64(q.get(), 0));
+        structOwner = toUnsigned64(sqlite3_column_int64(q.get(), 1));
+        parcelOwner = toUnsigned64(sqlite3_column_int64(q.get(), 2));
+    }
+
+    if (requesterId != structOwner && requesterId != parcelOwner) {
+        outMsg = "permission denied";
+        return ActionError::PermissionDenied;
+    }
+
+    Stmt del;
+    if (!del.prepare(db_, "DELETE FROM structures WHERE id=?;", sqlErr)) {
+        outMsg = sqlErr;
+        return ActionError::InternalError;
+    }
+    sqlite3_bind_int64(del.get(), 1, toSigned64(structureId));
+    if (sqlite3_step(del.get()) != SQLITE_DONE) {
+        outMsg = sqlite3_errmsg(db_);
+        return ActionError::InternalError;
+    }
+
+    outMsg = "structure removed";
+    return ActionError::Ok;
+}
+
+std::vector<BeaconRecord> WorldStore::listBeacons(uint32_t maxEntries) {
+    std::vector<BeaconRecord> out;
+    if (!db_ || maxEntries == 0) return out;
+    std::string sqlErr;
+    Stmt q;
+    if (!q.prepare(db_,
+                   "SELECT code, galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, "
+                   "title, owner_name, visits FROM beacons ORDER BY visits DESC, code ASC LIMIT ?;",
+                   sqlErr)) {
+        return out;
+    }
+    sqlite3_bind_int(q.get(), 1, int(std::min<uint32_t>(maxEntries, 512)));
+    while (sqlite3_step(q.get()) == SQLITE_ROW) {
+        BeaconRecord b;
+        b.code = colText(q.get(), 0);
+        b.planet = colPlanet(q.get(), 1);
+        b.title = colText(q.get(), 10);
+        b.ownerName = colText(q.get(), 11);
+        b.visits = uint32_t(sqlite3_column_int64(q.get(), 12));
+        out.push_back(std::move(b));
+    }
+    return out;
+}
+
+void WorldStore::incrementBeaconVisit(const PlanetKey& planet) {
+    if (!db_) return;
+    std::string sqlErr;
+    Stmt u;
+    if (!u.prepare(db_,
+                   "UPDATE beacons SET visits = visits + 1 "
+                   "WHERE galaxy_x=? AND galaxy_y=? AND galaxy_z=? AND cell_level=? "
+                   "AND cell_x=? AND cell_y=? AND cell_z=? AND star_idx=? AND planet_idx=?;",
+                   sqlErr)) {
+        return;
+    }
+    bindPlanet(u.get(), 1, planet);
+    sqlite3_step(u.get());
+}
+
+}  // namespace wx::server

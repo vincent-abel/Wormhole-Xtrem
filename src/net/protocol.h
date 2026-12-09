@@ -1,0 +1,186 @@
+// Binary network framing and message serialization for the persistent universe.
+// Pure C++20 codec with no OS socket or graphics dependency (lives in wx_core).
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "world/types.h"
+
+namespace wx::net {
+
+constexpr uint16_t kFrameMagic = 0x5758;  // "WX"
+constexpr uint16_t kProtoVersion = 1;
+constexpr uint32_t kMaxFrameBytes = 1024u * 1024u;
+constexpr size_t kFrameHeaderBytes = 8;
+
+enum class MsgType : uint16_t {
+    Hello = 1,
+    Welcome = 2,
+    PlayerState = 10,
+    PlayerLeft = 11,
+    ChatSend = 20,
+    ChatRecv = 21,
+    SubscribePlanet = 30,
+    PlanetSnapshot = 31,
+    ClaimPlanet = 32,
+    ClaimParcel = 33,
+    PlaceStructure = 34,
+    RemoveStructure = 35,
+    DeltaBroadcast = 36,
+    ActionResult = 37,
+    DirectoryRequest = 40,
+    DirectoryResponse = 41,
+};
+
+enum class FrameStatus : uint8_t { Ok, NeedMoreData, Invalid };
+
+struct HelloMsg {
+    uint16_t version = kProtoVersion;
+    std::string playerName;
+    uint8_t avatarVariant = 0;
+};
+
+struct WelcomeMsg {
+    PlayerId playerId = 0;
+    uint64_t seed = kOfficialSeed;
+    PlanetKey hubPlanet;
+    uint64_t serverTimeMs = 0;
+};
+
+struct PlayerLeftMsg {
+    PlayerId playerId = 0;
+};
+
+struct ChatSendMsg {
+    bool global = false;
+    ZoneKey zone;
+    std::string text;
+};
+
+struct SubscribePlanetMsg {
+    PlanetKey planet;
+};
+
+struct PlanetSnapshotMsg {
+    PlanetKey planet;
+    bool hasDiscovery = false;
+    DiscoveryRecord discovery;
+    std::vector<ParcelRecord> parcels;
+    std::vector<StructureRecord> structures;
+};
+
+struct ClaimPlanetMsg {
+    uint32_t requestId = 0;
+    PlanetKey planet;
+    std::string customName;
+};
+
+struct ClaimParcelMsg {
+    uint32_t requestId = 0;
+    PlanetKey planet;
+    std::string title;
+    dvec3 anchorDir{0, 0, 1};
+    double anchorHeightKm = 0.0;
+    float radiusM = kDefaultParcelRadiusM;
+    uint32_t flags = kParcelPublicVisit;
+};
+
+struct PlaceStructureMsg {
+    uint32_t requestId = 0;
+    PlanetKey planet;
+    StructureRecord structure;
+};
+
+struct RemoveStructureMsg {
+    uint32_t requestId = 0;
+    PlanetKey planet;
+    StructureId structureId = 0;
+};
+
+enum class DeltaKind : uint8_t {
+    DiscoveryAdded = 1,
+    ParcelAdded = 2,
+    StructureAdded = 3,
+    StructureRemoved = 4,
+};
+
+struct DeltaBroadcastMsg {
+    PlanetKey planet;
+    DeltaKind kind = DeltaKind::StructureAdded;
+    DiscoveryRecord discovery;
+    ParcelRecord parcel;
+    StructureRecord structure;
+    StructureId removedStructureId = 0;
+};
+
+struct ActionResultMsg {
+    uint32_t requestId = 0;
+    ActionError error = ActionError::Ok;
+    uint64_t createdId = 0;
+    std::string message;
+};
+
+struct DirectoryRequestMsg {
+    uint32_t maxEntries = 32;
+};
+
+struct DirectoryResponseMsg {
+    std::vector<BeaconRecord> entries;
+};
+
+// Frame codec: 8-byte header [magic:u16][type:u16][len:u32] + payload.
+std::vector<uint8_t> encodeFrame(MsgType type, const std::vector<uint8_t>& payload);
+FrameStatus tryDecodeFrame(const uint8_t* data, size_t len, MsgType& outType, std::vector<uint8_t>& outPayload, size_t& consumed);
+
+// Message encoders and decoders (return false if malformed or out-of-bounds).
+std::vector<uint8_t> encodeHello(const HelloMsg& m);
+bool decodeHello(const uint8_t* data, size_t len, HelloMsg& out);
+
+std::vector<uint8_t> encodeWelcome(const WelcomeMsg& m);
+bool decodeWelcome(const uint8_t* data, size_t len, WelcomeMsg& out);
+
+std::vector<uint8_t> encodePlayerState(const RemotePlayerState& m);
+bool decodePlayerState(const uint8_t* data, size_t len, RemotePlayerState& out);
+
+std::vector<uint8_t> encodePlayerLeft(const PlayerLeftMsg& m);
+bool decodePlayerLeft(const uint8_t* data, size_t len, PlayerLeftMsg& out);
+
+std::vector<uint8_t> encodeChatSend(const ChatSendMsg& m);
+bool decodeChatSend(const uint8_t* data, size_t len, ChatSendMsg& out);
+
+std::vector<uint8_t> encodeChatRecv(const ChatMessage& m);
+bool decodeChatRecv(const uint8_t* data, size_t len, ChatMessage& out);
+
+std::vector<uint8_t> encodeSubscribePlanet(const SubscribePlanetMsg& m);
+bool decodeSubscribePlanet(const uint8_t* data, size_t len, SubscribePlanetMsg& out);
+
+std::vector<uint8_t> encodePlanetSnapshot(const PlanetSnapshotMsg& m);
+bool decodePlanetSnapshot(const uint8_t* data, size_t len, PlanetSnapshotMsg& out);
+
+std::vector<uint8_t> encodeClaimPlanet(const ClaimPlanetMsg& m);
+bool decodeClaimPlanet(const uint8_t* data, size_t len, ClaimPlanetMsg& out);
+
+std::vector<uint8_t> encodeClaimParcel(const ClaimParcelMsg& m);
+bool decodeClaimParcel(const uint8_t* data, size_t len, ClaimParcelMsg& out);
+
+std::vector<uint8_t> encodePlaceStructure(const PlaceStructureMsg& m);
+bool decodePlaceStructure(const uint8_t* data, size_t len, PlaceStructureMsg& out);
+
+std::vector<uint8_t> encodeRemoveStructure(const RemoveStructureMsg& m);
+bool decodeRemoveStructure(const uint8_t* data, size_t len, RemoveStructureMsg& out);
+
+std::vector<uint8_t> encodeDeltaBroadcast(const DeltaBroadcastMsg& m);
+bool decodeDeltaBroadcast(const uint8_t* data, size_t len, DeltaBroadcastMsg& out);
+
+std::vector<uint8_t> encodeActionResult(const ActionResultMsg& m);
+bool decodeActionResult(const uint8_t* data, size_t len, ActionResultMsg& out);
+
+std::vector<uint8_t> encodeDirectoryRequest(const DirectoryRequestMsg& m);
+bool decodeDirectoryRequest(const uint8_t* data, size_t len, DirectoryRequestMsg& out);
+
+std::vector<uint8_t> encodeDirectoryResponse(const DirectoryResponseMsg& m);
+bool decodeDirectoryResponse(const uint8_t* data, size_t len, DirectoryResponseMsg& out);
+
+}  // namespace wx::net

@@ -1,0 +1,313 @@
+#include "server/server.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstring>
+#include <poll.h>
+#include <unordered_map>
+
+namespace wx::server {
+
+GameServer::~GameServer() { stop(); }
+
+uint64_t GameServer::nowMs() {
+    using namespace std::chrono;
+    return uint64_t(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
+bool GameServer::start(const ServerConfig& cfg, std::string& error) {
+    stop();
+    if (!store_.open(cfg.dbPath, cfg.seed, error)) return false;
+    hubPlanet_ = WorldStore::findHubPlanet(cfg.seed);
+    if (!listener_.listen(cfg.bindHost, cfg.port, error)) {
+        store_.close();
+        return false;
+    }
+    return true;
+}
+
+void GameServer::stop() {
+    peers_.clear();
+    listener_.close();
+    store_.close();
+}
+
+void GameServer::step(int pollTimeoutMs) {
+    if (listener_.fd() < 0) return;
+
+    std::vector<pollfd> pfds;
+    pfds.reserve(1 + peers_.size());
+    pfds.push_back({listener_.fd(), POLLIN, 0});
+    for (const Peer& p : peers_) {
+        short ev = POLLIN;
+        if (p.socket.hasPendingSend()) ev |= POLLOUT;
+        pfds.push_back({p.socket.fd(), ev, 0});
+    }
+
+    int rc = 0;
+    do {
+        rc = ::poll(pfds.data(), nfds_t(pfds.size()), pollTimeoutMs);
+    } while (rc < 0 && errno == EINTR);
+    if (rc < 0) return;
+
+    if (pfds[0].revents & POLLIN) {
+        while (auto sock = listener_.acceptOne()) {
+            if (sock->fd() < 0) continue;
+            Peer p;
+            p.socket = std::move(*sock);
+            peers_.push_back(std::move(p));
+        }
+    }
+
+    const size_t existingCount = pfds.size() - 1;
+    for (size_t i = 0; i < existingCount; ++i) {
+        Peer& peer = peers_[i];
+        const short rev = pfds[i + 1].revents;
+        if ((rev & POLLOUT) || peer.socket.hasPendingSend()) {
+            if (!peer.socket.flushSend()) peer.dead = true;
+        }
+        if (!peer.dead && (rev & (POLLIN | POLLHUP | POLLERR))) {
+            std::vector<net::Frame> frames;
+            const bool alive = peer.socket.pumpRecv(frames);
+            for (const net::Frame& f : frames) {
+                if (!peer.dead) handleFrame(peer, f);
+            }
+            if (!alive) peer.dead = true;
+        }
+    }
+
+    for (Peer& peer : peers_) {
+        if (!peer.dead && peer.socket.hasPendingSend()) {
+            if (!peer.socket.flushSend()) peer.dead = true;
+        }
+    }
+
+    std::vector<std::pair<PlayerId, ZoneKey>> departed;
+    for (auto it = peers_.begin(); it != peers_.end();) {
+        if (it->dead) {
+            if (it->handshaked && it->zone.inSystem) departed.emplace_back(it->playerId, it->zone);
+            it = peers_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (const auto& [pid, zone] : departed) {
+        broadcastToSystem(zone, net::MsgType::PlayerLeft, net::encodePlayerLeft({pid}), pid);
+    }
+    for (Peer& peer : peers_) {
+        if (peer.socket.hasPendingSend()) peer.socket.flushSend();
+    }
+}
+
+void GameServer::handleFrame(Peer& peer, const net::Frame& frame) {
+    const uint8_t* p = frame.payload.data();
+    const size_t n = frame.payload.size();
+
+    if (!peer.handshaked) {
+        if (frame.type != net::MsgType::Hello) {
+            peer.dead = true;
+            return;
+        }
+        net::HelloMsg hello;
+        if (!net::decodeHello(p, n, hello) || hello.version != net::kProtoVersion) {
+            peer.dead = true;
+            return;
+        }
+        peer.handshaked = true;
+        peer.playerId = nextPlayerId_++;
+        peer.name = hello.playerName.empty() ? ("Pilot-" + std::to_string(peer.playerId)) : hello.playerName.substr(0, kMaxPlayerNameLen);
+        peer.avatarVariant = hello.avatarVariant;
+
+        net::WelcomeMsg welcome;
+        welcome.playerId = peer.playerId;
+        welcome.seed = store_.seed();
+        welcome.hubPlanet = hubPlanet_;
+        welcome.serverTimeMs = nowMs();
+        peer.socket.queueFrame(net::MsgType::Welcome, net::encodeWelcome(welcome));
+        return;
+    }
+
+    switch (frame.type) {
+        case net::MsgType::PlayerState: {
+            RemotePlayerState s;
+            if (!net::decodePlayerState(p, n, s)) return;
+            const ZoneKey oldZone = peer.zone;
+            peer.zone = s.zone;
+
+            s.id = peer.playerId;
+            std::memset(s.name, 0, sizeof(s.name));
+            const size_t copyLen = std::min(peer.name.size(), sizeof(s.name) - 1);
+            std::memcpy(s.name, peer.name.data(), copyLen);
+            s.serverTimeMs = nowMs();
+
+            if (oldZone.inSystem && !oldZone.sameSystem(s.zone)) {
+                broadcastToSystem(oldZone, net::MsgType::PlayerLeft, net::encodePlayerLeft({peer.playerId}), peer.playerId);
+            }
+            if (s.zone.inSystem) {
+                broadcastToSystem(s.zone, net::MsgType::PlayerState, net::encodePlayerState(s), peer.playerId);
+            }
+            break;
+        }
+        case net::MsgType::ChatSend: {
+            net::ChatSendMsg req;
+            if (!net::decodeChatSend(p, n, req) || req.text.empty()) return;
+            ChatMessage msg;
+            msg.senderId = peer.playerId;
+            msg.senderName = peer.name;
+            msg.global = req.global;
+            msg.zone = peer.zone.inSystem ? peer.zone : req.zone;
+            msg.text = req.text.substr(0, kMaxChatLen);
+            msg.timestampMs = nowMs();
+
+            const std::vector<uint8_t> payload = net::encodeChatRecv(msg);
+            if (msg.global) {
+                for (Peer& other : peers_) {
+                    if (!other.dead && other.handshaked) other.socket.queueFrame(net::MsgType::ChatRecv, payload);
+                }
+            } else if (msg.zone.inSystem) {
+                broadcastToSystem(msg.zone, net::MsgType::ChatRecv, payload, 0);
+            }
+            break;
+        }
+        case net::MsgType::SubscribePlanet: {
+            net::SubscribePlanetMsg req;
+            if (!net::decodeSubscribePlanet(p, n, req)) return;
+            peer.hasSubscribedPlanet = true;
+            peer.subscribedPlanet = req.planet;
+            store_.incrementBeaconVisit(req.planet);
+            net::PlanetSnapshotMsg snap;
+            std::string err;
+            if (store_.loadPlanetSnapshot(req.planet, snap, err)) {
+                peer.socket.queueFrame(net::MsgType::PlanetSnapshot, net::encodePlanetSnapshot(snap));
+            }
+            break;
+        }
+        case net::MsgType::ClaimPlanet: {
+            net::ClaimPlanetMsg req;
+            if (!net::decodeClaimPlanet(p, n, req)) return;
+            DiscoveryRecord rec;
+            std::string msg;
+            const ActionError err = store_.claimPlanet(req.planet, req.customName, peer.name, nowMs(), rec, msg);
+            peer.socket.queueFrame(net::MsgType::ActionResult, net::encodeActionResult({req.requestId, err, 0, msg}));
+            if (err == ActionError::Ok) {
+                net::DeltaBroadcastMsg delta;
+                delta.planet = req.planet;
+                delta.kind = net::DeltaKind::DiscoveryAdded;
+                delta.discovery = rec;
+                broadcastDelta(req.planet, delta);
+            }
+            break;
+        }
+        case net::MsgType::ClaimParcel: {
+            net::ClaimParcelMsg req;
+            if (!net::decodeClaimParcel(p, n, req)) return;
+            ParcelRecord rec;
+            std::string msg;
+            const ActionError err = store_.claimParcel(req.planet, peer.playerId, peer.name, req.title, req.anchorDir,
+                                                       req.anchorHeightKm, req.radiusM, req.flags, nowMs(), rec, msg);
+            peer.socket.queueFrame(net::MsgType::ActionResult, net::encodeActionResult({req.requestId, err, rec.id, msg}));
+            if (err == ActionError::Ok) {
+                net::DeltaBroadcastMsg delta;
+                delta.planet = req.planet;
+                delta.kind = net::DeltaKind::ParcelAdded;
+                delta.parcel = rec;
+                broadcastDelta(req.planet, delta);
+            }
+            break;
+        }
+        case net::MsgType::PlaceStructure: {
+            net::PlaceStructureMsg req;
+            if (!net::decodePlaceStructure(p, n, req)) return;
+            StructureRecord rec;
+            std::string msg;
+            const ActionError err = store_.placeStructure(req.planet, peer.playerId, req.structure, rec, msg);
+            peer.socket.queueFrame(net::MsgType::ActionResult, net::encodeActionResult({req.requestId, err, rec.id, msg}));
+            if (err == ActionError::Ok) {
+                net::DeltaBroadcastMsg delta;
+                delta.planet = req.planet;
+                delta.kind = net::DeltaKind::StructureAdded;
+                delta.structure = rec;
+                broadcastDelta(req.planet, delta);
+            }
+            break;
+        }
+        case net::MsgType::RemoveStructure: {
+            net::RemoveStructureMsg req;
+            if (!net::decodeRemoveStructure(p, n, req)) return;
+            ParcelId parcelId = 0;
+            std::string msg;
+            const ActionError err = store_.removeStructure(req.planet, peer.playerId, req.structureId, parcelId, msg);
+            (void)parcelId;
+            peer.socket.queueFrame(net::MsgType::ActionResult, net::encodeActionResult({req.requestId, err, req.structureId, msg}));
+            if (err == ActionError::Ok) {
+                net::DeltaBroadcastMsg delta;
+                delta.planet = req.planet;
+                delta.kind = net::DeltaKind::StructureRemoved;
+                delta.removedStructureId = req.structureId;
+                broadcastDelta(req.planet, delta);
+            }
+            break;
+        }
+        case net::MsgType::DirectoryRequest: {
+            net::DirectoryRequestMsg req;
+            if (!net::decodeDirectoryRequest(p, n, req)) return;
+            sendDirectory(peer, req.maxEntries);
+            break;
+        }
+        default: break;
+    }
+}
+
+void GameServer::broadcastToSystem(const ZoneKey& zone, net::MsgType type, const std::vector<uint8_t>& payload, PlayerId excludeId) {
+    if (!zone.inSystem) return;
+    for (Peer& other : peers_) {
+        if (other.dead || !other.handshaked) continue;
+        if (excludeId != 0 && other.playerId == excludeId) continue;
+        if (other.zone.sameSystem(zone)) other.socket.queueFrame(type, payload);
+    }
+}
+
+void GameServer::broadcastDelta(const PlanetKey& planet, const net::DeltaBroadcastMsg& delta) {
+    const std::vector<uint8_t> payload = net::encodeDeltaBroadcast(delta);
+    for (Peer& other : peers_) {
+        if (!other.dead && other.handshaked && other.hasSubscribedPlanet && other.subscribedPlanet == planet) {
+            other.socket.queueFrame(net::MsgType::DeltaBroadcast, payload);
+        }
+    }
+}
+
+void GameServer::sendDirectory(Peer& peer, uint32_t maxEntries) {
+    std::unordered_map<PlanetKey, uint32_t, PlanetKeyHash> onlineByPlanet;
+    for (const Peer& p : peers_) {
+        if (!p.dead && p.handshaked && p.zone.inSystem && p.zone.planet >= 0) {
+            ++onlineByPlanet[p.zone.planetKey()];
+        }
+    }
+
+    net::DirectoryResponseMsg resp;
+    BeaconRecord hub;
+    hub.code = "HUB";
+    hub.planet = hubPlanet_;
+    hub.title = "Ground Zero Hub";
+    hub.ownerName = "Universe";
+    if (auto it = onlineByPlanet.find(hubPlanet_); it != onlineByPlanet.end()) hub.onlineCount = it->second;
+    resp.entries.push_back(std::move(hub));
+
+    if (maxEntries > 1) {
+        std::vector<BeaconRecord> beacons = store_.listBeacons(maxEntries - 1);
+        for (BeaconRecord& b : beacons) {
+            if (auto it = onlineByPlanet.find(b.planet); it != onlineByPlanet.end()) b.onlineCount = it->second;
+            resp.entries.push_back(std::move(b));
+        }
+        std::sort(resp.entries.begin() + 1, resp.entries.end(), [](const BeaconRecord& a, const BeaconRecord& b) {
+            if (a.onlineCount != b.onlineCount) return a.onlineCount > b.onlineCount;
+            if (a.visits != b.visits) return a.visits > b.visits;
+            return a.code < b.code;
+        });
+    }
+
+    peer.socket.queueFrame(net::MsgType::DirectoryResponse, net::encodeDirectoryResponse(resp));
+}
+
+}  // namespace wx::server

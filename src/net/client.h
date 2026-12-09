@@ -1,0 +1,72 @@
+// Non-blocking multiplayer client driving connection, handshake, presence interpolation, and world events.
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "net/interpolator.h"
+#include "net/protocol.h"
+#include "net/transport.h"
+#include "world/types.h"
+
+namespace wx::net {
+
+enum class ConnectionState : uint8_t { Disconnected, Connecting, Handshaking, Connected, Failed };
+
+class NetClient {
+public:
+    NetClient() = default;
+
+    bool connect(const std::string& host, uint16_t port, const std::string& playerName, uint8_t avatarVariant, std::string& error);
+    void disconnect();
+    void poll(double dtSec);
+
+    ConnectionState state() const { return state_; }
+    const std::string& lastError() const { return lastError_; }
+    PlayerId localPlayerId() const { return localPlayerId_; }
+    uint64_t universeSeed() const { return universeSeed_; }
+    const PlanetKey& hubPlanet() const { return hubPlanet_; }
+
+    std::vector<RemotePlayerState> remotePlayers() const { return interpolator_.sampleAll(localClockSec_); }
+
+    bool sendPlayerState(const RemotePlayerState& state);
+    bool sendChat(bool global, const ZoneKey& zone, const std::string& text);
+    bool subscribePlanet(const PlanetKey& planet);
+    uint32_t claimPlanet(const PlanetKey& planet, const std::string& customName);
+    uint32_t claimParcel(const PlanetKey& planet, const std::string& title, const dvec3& anchorDir,
+                         double anchorHeightKm, float radiusM, uint32_t flags = kParcelPublicVisit);
+    uint32_t placeStructure(const PlanetKey& planet, const StructureRecord& structure);
+    uint32_t removeStructure(const PlanetKey& planet, StructureId structureId);
+    bool requestDirectory(uint32_t maxEntries = 32);
+
+    std::vector<ChatMessage> drainChat();
+    std::vector<PlanetSnapshotMsg> drainSnapshots();
+    std::vector<DeltaBroadcastMsg> drainDeltas();
+    std::vector<ActionResultMsg> drainActionResults();
+    std::vector<DirectoryResponseMsg> drainDirectory();
+
+private:
+    bool sendHello();
+    void handleFrame(const Frame& f);
+
+    TcpSocket socket_;
+    ConnectionState state_ = ConnectionState::Disconnected;
+    std::string lastError_;
+    std::string playerName_ = "Pilot";
+    uint8_t avatarVariant_ = 0;
+
+    PlayerId localPlayerId_ = 0;
+    uint64_t universeSeed_ = kOfficialSeed;
+    PlanetKey hubPlanet_;
+    uint32_t nextRequestId_ = 1;
+    double localClockSec_ = 0.0;
+
+    PlayerInterpolator interpolator_;
+    std::vector<ChatMessage> chat_;
+    std::vector<PlanetSnapshotMsg> snapshots_;
+    std::vector<DeltaBroadcastMsg> deltas_;
+    std::vector<ActionResultMsg> actionResults_;
+    std::vector<DirectoryResponseMsg> directory_;
+};
+
+}  // namespace wx::net

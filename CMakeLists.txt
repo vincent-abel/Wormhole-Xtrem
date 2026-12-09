@@ -9,8 +9,10 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 option(WX_BUILD_GAME "Build the game executable (needs GLFW and libepoxy)" ON)
+option(WX_BUILD_SERVER "Build the dedicated server executable (needs sqlite3)" ON)
 
 add_compile_options(-Wall -Wextra -Wpedantic)
+find_package(Threads REQUIRED)
 
 # Procedural generation: no graphics dependency, so it can be tested anywhere.
 add_library(wx_core STATIC
@@ -22,14 +24,20 @@ add_library(wx_core STATIC
   src/planet/collision.cpp
   src/game/savegame.cpp
   src/game/settings.cpp
-  src/audio/synth.cpp)
+  src/audio/synth.cpp
+  src/net/protocol.cpp
+  src/net/interpolator.cpp)
 target_include_directories(wx_core PUBLIC src)
+
+add_library(wx_net STATIC
+  src/net/transport.cpp
+  src/net/client.cpp)
+target_link_libraries(wx_net PUBLIC wx_core Threads::Threads)
 
 if(WX_BUILD_GAME)
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(GLFW REQUIRED IMPORTED_TARGET glfw3)
   pkg_check_modules(EPOXY REQUIRED IMPORTED_TARGET epoxy)
-  find_package(Threads REQUIRED)
   add_executable(wormhole
     src/render/gl_util.cpp
     src/render/text.cpp
@@ -78,3 +86,19 @@ target_include_directories(test_figure PRIVATE src)
 target_compile_definitions(test_figure PRIVATE WX_ASSETS_DIR="${CMAKE_SOURCE_DIR}/assets")
 target_link_libraries(test_figure PRIVATE wx_core)
 add_test(NAME figure COMMAND test_figure)
+
+if(WX_BUILD_SERVER)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
+  add_library(wx_server STATIC
+    src/server/world_store.cpp
+    src/server/server.cpp)
+  target_link_libraries(wx_server PUBLIC wx_net PkgConfig::SQLITE3)
+
+  add_executable(wormhole-server src/server/main.cpp)
+  target_link_libraries(wormhole-server PRIVATE wx_server)
+
+  add_executable(test_net tests/test_net.cpp)
+  target_link_libraries(test_net PRIVATE wx_server)
+  add_test(NAME net COMMAND test_net)
+endif()

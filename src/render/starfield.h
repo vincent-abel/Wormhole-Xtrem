@@ -3,6 +3,7 @@
 // on worker threads for the cells near the ship and dropped when it moves away.
 #pragma once
 #include <epoxy/gl.h>
+#include <cmath>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -10,6 +11,7 @@
 #include <vector>
 
 #include "core/jobs.h"
+#include "core/math.h"
 #include "galaxy/galaxy.h"
 
 namespace wx {
@@ -42,6 +44,21 @@ struct StarHit {
     double pixels = 0;  // distance from the cursor on screen (set by pick)
 };
 
+// The star of the current system is drawn at its true size, with no enlargement: its disc is the
+// sphere of its radius, and from a world it is as small as it should be (the Sun, half a degree from
+// the Earth). What the eye adds is the glare round it, drawn by Starfield::drawGlare.
+//
+// Half the width of the disc on screen, as a fraction of half the screen's height.
+inline double starDiscHalf(double radiusKm, double distKm, double tanHalfFovY) {
+    if (distKm <= radiusKm) return 1e9;
+    return radiusKm / std::sqrt(distKm * distKm - radiusKm * radiusKm) / tanHalfFovY;
+}
+// 0 while the disc is a point too small and too bright to show anything, 1 once it is large enough to
+// be looked at as through a dark glass: its surface then shows, and the glare gives way to the corona.
+inline double starDiscStop(double discHalf) { return smoothstep(0.03, 0.30, discHalf); }
+// Brightness of the middle of the disc at those two ends, before the tone curve.
+constexpr double kStarPointBrightness = 9.0, kStarDiscBrightness = 1.6;
+
 class Starfield {
 public:
     Starfield(std::shared_ptr<const GalaxyData> data, JobSystem& jobs);
@@ -54,9 +71,10 @@ public:
     // `pixelsPerRadian` is the screen height divided by the vertical field of view.
     // `glowGain` scales the light of the galaxy's body (1 = as seen from outside).
     void draw(const dvec3& cam, const Mat4& viewProj, double exposure, double pixelsPerRadian, const StarId* hidden, double glowGain = 1.0);
-    // The glare of the star of the current system. `light` is what it sends to the ship, 1 being the
-    // Sun seen from the Earth; `relativeKm` points from the camera to the star.
-    void drawGlare(const dvec3& relativeKm, double temp, double light, const Mat4& viewProj, double aspect);
+    // The glare of the star of the current system, tested against the depth buffer. `light` is what the
+    // star sends to the ship, 1 being the Sun seen from the Earth; `relativeKm` points from the camera
+    // to the star; `discHalf` is the size of its disc (see starDiscHalf), from whose edge the glare starts.
+    void drawGlare(const dvec3& relativeKm, double temp, double light, const Mat4& viewProj, double aspect, double discHalf);
 
     // Brightest visible star within a few pixels of a ray from the ship.
     bool pick(const dvec3& cam, const dvec3& ray, double pixelsPerRadian, double exposure, StarHit& out) const;

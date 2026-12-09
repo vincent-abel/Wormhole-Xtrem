@@ -448,7 +448,8 @@ static void testRings() {
                 CHECK(p.rings.style == q.rings.style && p.rings.seed == q.rings.seed && p.rings.innerRadii == q.rings.innerRadii &&
                       p.rings.outerRadii == q.rings.outerRadii && p.axis.x == q.axis.x && p.axis.y == q.axis.y && p.axis.z == q.axis.z);
                 if (isLandable(p.type)) {
-                    CHECK(!p.rings.present() && p.axis.y == 1.0);
+                    // A world with a ground has no rings; it leans as its spin has it (galaxy/spin.h).
+                    CHECK(!p.rings.present() && std::fabs(length(p.axis) - 1.0) < 1e-9);
                     continue;
                 }
                 ++giants;

@@ -24,7 +24,7 @@ void mixRgb(float out[3], const float a[3], const float b[3], double t) {
 
 }  // namespace
 
-Terrain::Terrain(const Planet& planet) : radius_(planet.radiusKm), type_(planet.type), tempK_(planet.tempK), axis_(planetAxis(planet)) {
+Terrain::Terrain(const Planet& planet) : radius_(planet.radiusKm), type_(planet.type), tempK_(planet.tempK) {
     Rng rng(hashCombine(planet.seed, 0x7E44A1ull));
     std::array<uint8_t, 256> p;
     std::iota(p.begin(), p.end(), uint8_t(0));
@@ -139,7 +139,8 @@ void Terrain::color(const dvec3& dir, double rawH, double slope, float rgb[3]) c
     switch (type_) {
         case PlanetType::GasGiant:
         case PlanetType::IceGiant: {
-            const double north = dot(dir, axis_);
+            // The terrain is given in the planet's own frame, whose y axis is its pole.
+            const double north = dir.y;
             double swirl = fbm(dir * 3.0 + offset_, 4, 0.5) * 0.12;
             double band = std::sin((north + swirl) * 22.0 + offset_.x) * 0.5 + 0.5;
             double band2 = std::sin((north + swirl * 0.5) * 61.0 + offset_.y) * 0.5 + 0.5;

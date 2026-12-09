@@ -58,7 +58,6 @@ private:
     double amp_;
     double tempK_;
     dvec3 offset_;
-    dvec3 axis_;       // the planet's north pole: the bands of a giant run round it
     int maxLevel_;
     float tint_[3];
     bool site_ = false;

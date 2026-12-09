@@ -36,7 +36,8 @@ struct BodyBall {
 class SiteCollision {
 public:
     SiteCollision() = default;
-    explicit SiteCollision(const Site& site);
+    // `trees`: the plaza and the avenue of this city are planted (green worlds only).
+    explicit SiteCollision(const Site& site, bool trees = false);
 
     // Height of what carries a walker whose feet are at `feetY` over (x, z): the ground, a step of
     // the gate's platform, or a roof that he is on or above. A roof more than a step above his feet
@@ -56,6 +57,10 @@ public:
     // touched anything and `normal` the direction of the last push.
     dvec3 moveBody(const dvec3& from, const dvec3& to, const std::vector<BodyBall>& balls, bool* hit = nullptr, dvec3* normal = nullptr) const;
 
+    // How far a ball can go from one point towards another before it meets something solid: 1 when
+    // the way is free, less when it is not. For the camera that follows the ship.
+    double freeFraction(const dvec3& from, const dvec3& to, double radius) const;
+
     // Height by which feet may rise in one step: kerbs, steps and the edge of a roof one lands on.
     static constexpr double kStepM = 0.6;
 
@@ -63,6 +68,11 @@ private:
     template <typename Fn>
     void forBoxesNear(double x, double z, double reach, Fn&& fn) const;
 
+    // An upright cylinder standing on the ground: a tree, a fountain's basin, a flag pole.
+    struct Post {
+        double x, z, radius, height, footRadius;   // footRadius: the ground a walker cannot step on
+    };
+    std::vector<Post> posts_;
     std::vector<SolidBox> boxes_;
     std::unordered_map<uint64_t, std::vector<uint32_t>> lots_;   // boxes of each 64 m lot
     bool city_ = false;

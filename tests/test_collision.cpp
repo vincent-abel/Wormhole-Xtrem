@@ -116,6 +116,22 @@ int main() {
     dvec3 away{0.0, 60.0, 30.0};
     CHECK(!solid.pushBallOut(away, 3.5));
 
+    // The plaza of a green city: a walker goes round a tree's planter and a fountain's basin, the ship
+    // is kept off a tree, and the camera's way is cut short by a tower.
+    const SiteCollision planted(site, true);
+    for (const PlazaThing& thing : plazaThings()) {
+        const dvec3 out = planted.pushWalkerOut({thing.x + 0.1, 0.0, thing.z}, radius);
+        CHECK(std::hypot(out.x - thing.x, out.z - thing.z) >= (thing.kind == PlazaThingKind::FlagPole ? 0.25 : double(thing.radius)) + radius - 1e-6);
+        if (thing.kind != PlazaThingKind::Tree) continue;
+        dvec3 low{thing.x + 1.0, 4.0, thing.z};
+        CHECK(planted.pushBallOut(low, 3.5) && std::hypot(low.x - thing.x, low.z - thing.z) >= 2.6 + 3.5 - 1e-6);
+        dvec3 stays{thing.x + 1.0, 4.0, thing.z};
+        CHECK(!solid.pushBallOut(stays, 3.5));          // the same place on a world without trees
+    }
+    const double part = solid.freeFraction({wall.x - wall.halfW - 40.0, y, wall.z}, {wall.x + wall.halfW + 40.0, y, wall.z}, 1.0);
+    CHECK(part > 0.2 && part < 0.5);
+    CHECK(solid.freeFraction({0, 900, 0}, {300, 900, 0}, 1.0) == 1.0);
+
     // A gate without a city still has its platform, ring and console.
     Planet bare{};
     bare.seed = 7;

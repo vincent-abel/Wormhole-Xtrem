@@ -199,6 +199,7 @@ private:
     bool tourDestination(GateAddress& out) const;
     dvec3 landingDirection(int planetIndex) const;
     Quat groundView(int planetIndex, const dvec3& dir) const;
+    Quat landingView(int planetIndex, const dvec3& dir) const;
     void updateTour(double dt);
     void updateShipLook(double dt);
     void collideShip(const dvec3& beforeKm);
@@ -407,6 +408,7 @@ private:
     dvec3 shipVelDir_{0, 0, -1};
     double rampDown_ = 0;               // 0..1, boarding ramp of the parked ship
     SiteCollision solid_;               // what is solid on the gate site of the current system
+    double fallMS_ = 0;                 // speed at which the walker is falling, metres per second
     bool shipTouching_ = false;         // the ship is against a building, the platform or the ring
     std::string notice_;                // a short message shown for a few seconds (position saved, loaded)
     double noticeTime_ = -1e9;
@@ -637,7 +639,7 @@ dvec3 Game::landingDirection(int planetIndex) const {
     const dvec3 sunDir = normalize(-p.posKm);
     const dvec3 side = normalize(cross(sunDir, dvec3(0, 1, 0)));
     // On a gate world, the landing ground is the plaza, a little south-east of the gate.
-    if (terrain->hasSite()) return normalize(terrain->siteDir() + (terrain->siteEast() * 0.040 - terrain->siteNorth() * 0.070) / p.radiusKm);
+    if (terrain->hasSite()) return normalize(terrain->siteDir() + (terrain->siteEast() * 0.024 - terrain->siteNorth() * 0.046) / p.radiusKm);
     dvec3 dir = normalize(sunDir + side * 1.2);
     for (int i = 0; i < 400 && terrain->hasSea() && terrain->rawHeight(dir, kMaxOctaves) < 0.05; ++i)
         dir = normalize(sunDir + side * (1.2 * std::cos(i * 0.3)) + dvec3(0, 1, 0) * (1.2 * std::sin(i * 0.3)) + side * (i * 0.004));
@@ -650,6 +652,16 @@ Quat Game::groundView(int planetIndex, const dvec3& dir) const {
     const dvec3 toSun = normalize(sunDir - dir * dot(sunDir, dir));
     const dvec3 east = normalize(cross(dir, toSun));
     return quatLookAt(normalize(toSun * 0.75 + east * 0.66 - dir * 0.04), dir);
+}
+
+// Attitude of the ship when the demonstration lands it. On a gate world it stands with the gate on
+// its right, the side the pilot steps out on, so that the way to the console is clear.
+Quat Game::landingView(int planetIndex, const dvec3& dir) const {
+    const Terrain* terrain = planets_->terrain(planetIndex);
+    if (!terrain->hasSite()) return groundView(planetIndex, dir);
+    const dvec3 toGate = terrain->siteDir() - dir * dot(terrain->siteDir(), dir);
+    if (length(toGate) < 1e-9) return groundView(planetIndex, dir);
+    return quatLookAt(cross(dir, normalize(toGate)), dir);
 }
 
 // The demonstration flight, one step per frame.
@@ -666,9 +678,11 @@ void Game::updateTour(double dt) {
         case Tour::FootArrived: {
             // Walk towards a point of the site, turning to face it.
             const SiteFrame f = siteFrame();
-            const dvec3 goalM = tour_ == Tour::FootToConsole ? dvec3(0, 0, -kConsoleDistanceM - 2.2)
-                              : tour_ == Tour::FootThrough ? dvec3(0, 0, 3.0) : dvec3(-9.0, 0, -34.0);
             const dvec3 here = toSiteM(sysKm_);
+            // To the gate, the way goes round the console, which is solid.
+            const dvec3 throughM = here.z < -kConsoleDistanceM + 0.6 ? dvec3(2.6, 0, -kConsoleDistanceM + 1.4) : dvec3(0, 0, 3.0);
+            const dvec3 goalM = tour_ == Tour::FootToConsole ? dvec3(0, 0, -kConsoleDistanceM - 2.2)
+                              : tour_ == Tour::FootThrough ? throughM : dvec3(-9.0, 0, -34.0);
             dvec3 to(goalM.x - here.x, 0, goalM.z - here.z);
             const double left = length(to);
             if (left > 0.4) {
@@ -760,7 +774,7 @@ void Game::updateTour(double dt) {
             // It is over the landing ground by mid-course, then glides to it, three metres forward for
             // one down, so that the place comes into sight ahead and grows.
             const double slide = smoothstep(0.0, 0.5, u);
-            const Basis landing = basisFromQuat(groundView(tourPlanet_, tourEndDir_));
+            const Basis landing = basisFromQuat(landingView(tourPlanet_, tourEndDir_));
             const double glideKm = 3.0 * std::min(alt, 6.0) * slide;
             const dvec3 dir = normalize(tourStartDir_ * (1.0 - slide) + tourEndDir_ * slide - landing.fwd * (glideKm / p.radiusKm));
             const double ground = planets_->terrain(tourPlanet_)->surfaceHeight(dir);
@@ -768,9 +782,10 @@ void Game::updateTour(double dt) {
             gal_ = system_.starPos + sysKm_ / kLyKm;
             // Nose down from orbit, level with the horizon near the ground.
             const double level = 1.0 - smoothstep(std::log10(4.0), std::log10(2500.0), std::log10(std::max(alt, 1e-3)));
-            const Basis ground_ = basisFromQuat(groundView(tourPlanet_, dir));
-            const dvec3 fwd = normalize(-dir * (1.0 - level) + ground_.fwd * level);
-            const dvec3 up = normalize(ground_.fwd * (1.0 - level) + dir * level);
+            // The heading it will stand on, carried to where it is now.
+            const dvec3 ahead = normalize(landing.fwd - dir * dot(landing.fwd, dir));
+            const dvec3 fwd = normalize(-dir * (1.0 - level) + ahead * level);
+            const dvec3 up = normalize(ahead * (1.0 - level) + dir * level);
             rot_ = quatLookAt(fwd, up);
             // The engines brake the last kilometres, hardest just above the ground.
             thrust_ = std::max(thrust_, 0.85 * (1.0 - smoothstep(0.0, 3.5, std::log10(std::max(alt, 1e-3)) + 3.0)) * (u < 1.0 ? 1.0 : 0.0) + 0.25 * (alt < 8.0 && u < 0.97 ? 1.0 : 0.0));
@@ -878,7 +893,7 @@ void Game::placeScene(const std::string& scene) {
         // The ship is parked on the plaza; the pilot stands in front of the gate.
         nearPlanet_ = sitePlanet_;
         const SiteFrame f = siteFrame();
-        parked_ = {true, frame_.cell, system_.id, sitePlanet_, fromSiteM({46.0, 1.8, -44.0}), quatLookAt(f.north + f.east * 0.4, f.up)};
+        parked_ = {true, frame_.cell, system_.id, sitePlanet_, fromSiteM({46.0, 1.8, -30.0}), quatLookAt(f.north + f.east * 0.4, f.up)};
         onFoot_ = true;
         footPitch_ = scene == "city" ? 0.10 : 0.06;
         if (scene == "city") {
@@ -886,7 +901,7 @@ void Game::placeScene(const std::string& scene) {
             footHeading_ = normalize(f.north * 0.9 + f.east * 0.35);
         } else if (scene == "ship") {
             // In front of the parked ship, a little to one side.
-            sysKm_ = fromSiteM({46.0 + opt_.shipViewEast, kEyeM, -44.0 + opt_.shipViewNorth});
+            sysKm_ = fromSiteM({46.0 + opt_.shipViewEast, kEyeM, -30.0 + opt_.shipViewNorth});
             footHeading_ = normalize(-(f.east * opt_.shipViewEast + f.north * opt_.shipViewNorth));
             footPitch_ = 0.0;
             rampDown_ = 1.0;
@@ -938,7 +953,8 @@ void Game::enterSystem(const StarHit& hit) {
     dialUi_ = false;
     if (sitePlanet_ >= 0) {
         site_ = generateSite(system_.planets[size_t(sitePlanet_)]);
-        solid_ = SiteCollision(site_);
+        const PlanetType kind = system_.planets[size_t(sitePlanet_)].type;
+        solid_ = SiteCollision(site_, kind == PlanetType::Terran || kind == PlanetType::Ocean);
         siteRenderer_->setSite(site_);
         buildAddressBook();
     }
@@ -1074,7 +1090,23 @@ void Game::boardShip() {
 void Game::callShip() {
     if (!onFoot_ || nearPlanet_ < 0 || shipArriving_ > 0 || leavingShip_ > 0) return;
     const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
-    dvec3 spot = sysKm_ + footHeading_ * 0.030;
+    dvec3 spot = sysKm_ + footHeading_ * 0.034;
+    // On a gate site the ship needs open ground: its spot is moved away from walls, trees and the gate.
+    if (nearPlanet_ == sitePlanet_) {
+        dvec3 m = toSiteM(spot);
+        if (std::hypot(m.x, m.z) < kCityRadiusM + 100.0) {
+            const dvec3 open = solid_.pushWalkerOut({m.x, m.y - kEyeM, m.z}, kShipHalfLength + 1.0);
+            if (std::hypot(open.x, open.z) < 9.0 + kShipHalfLength) {       // not on the gate's platform either
+                const double r = std::max(std::hypot(open.x, open.z), 1e-6), keep = 10.0 + kShipHalfLength;
+                m.x = open.x / r * keep;
+                m.z = open.z / r * keep;
+            } else {
+                m.x = open.x;
+                m.z = open.z;
+            }
+            spot = fromSiteM(m);
+        }
+    }
     const dvec3 centre = system_.planets[size_t(nearPlanet_)].posKm;
     spot = centre + normalize(spot - centre) * (groundRadiusKm(nearPlanet_, spot) + kEyeHeightKm);
     arriveFromGround_ = shipIsHere() && parked_.planet == nearPlanet_ && length(parked_.posKm - spot) < 30.0;
@@ -1181,22 +1213,44 @@ void Game::updateOnFoot(double dt) {
         if (down(GLFW_KEY_A)) move -= side;
         if (length(move) > 0) wanted += normalize(move) * ((down(GLFW_KEY_LEFT_SHIFT) ? kRunMS : kWalkMS) * dt / 1000.0);
     }
-    // Buildings are solid: step back out of any footprint entered.
-    if (nearPlanet_ == sitePlanet_ && site_.city) {
+    // Walls, the ring's sides, the console, the plaza's trees and fountains and the parked ship are
+    // solid: the walker slides along them. While he walks away from the hull, or while the called ship
+    // is still in the air, the ship does not stop him.
+    if (nearPlanet_ == sitePlanet_) {
         dvec3 m = toSiteM(wanted);
-        for (const Building& b : site_.buildings) {
-            const double dx = m.x - b.x, dz = m.z - b.z, hw = b.halfW + 0.5, hd = b.halfD + 0.5;
-            if (std::fabs(dx) >= hw || std::fabs(dz) >= hd) continue;
-            if (hw - std::fabs(dx) < hd - std::fabs(dz)) m.x = b.x + (dx < 0 ? -hw : hw);
-            else m.z = b.z + (dz < 0 ? -hd : hd);
+        if (std::hypot(m.x, m.z) < kCityRadiusM + 100.0) {
+            const SiteFrame f = siteFrame();
+            ShipFootprint ship;
+            const bool shipInWay = shipIsHere() && parked_.planet == nearPlanet_ && leavingShip_ <= 0 && shipArriving_ <= 0;
+            if (shipInWay) {
+                const dvec3 at = toSiteM(parked_.posKm), fwd = basisFromQuat(parked_.rot).fwd;
+                const dvec3 dir = normalize(dvec3(dot(fwd, f.east), 0.0, dot(fwd, f.north)));
+                ship = {at.x, at.z, dir.x, dir.z, kShipHalfWidth + 0.2, kShipHalfLength + 0.2};
+            }
+            const dvec3 feet(m.x, m.y - kEyeM, m.z);
+            const dvec3 out = solid_.pushWalkerOut(feet, 0.4, shipInWay && std::fabs(toSiteM(parked_.posKm).y - m.y) < 8.0 ? &ship : nullptr);
+            m.x = out.x;
+            m.z = out.z;
+            wanted = fromSiteM(m);
         }
-        wanted = fromSiteM(m);
     }
     // The walker's new position is decided here, before it is put on the ground.
     sysKm_ = wanted;
-    // Feet on the ground, eyes above it; keep facing along the ground as the planet curves.
+    // Feet on the ground, eyes above it; keep facing along the ground as the planet curves. Stepping
+    // off a roof or a ledge, the walker falls instead of being put down at once.
     up = normalize(sysKm_ - p.posKm);
-    sysKm_ = p.posKm + up * (groundRadiusKm(nearPlanet_, sysKm_) + kEyeM / 1000.0);
+    {
+        const double floorKm = groundRadiusKm(nearPlanet_, sysKm_) + kEyeM / 1000.0;
+        double heightKm = length(sysKm_ - p.posKm);
+        if (heightKm > floorKm + 0.0007 && leavingShip_ <= 0) {
+            fallMS_ += 9.81 * dt;
+            heightKm = std::max(floorKm, heightKm - fallMS_ * dt / 1000.0);
+        } else {
+            heightKm = floorKm;
+        }
+        if (heightKm <= floorKm) fallMS_ = 0;
+        sysKm_ = p.posKm + up * heightKm;
+    }
     footHeading_ = normalize(footHeading_ - up * dot(footHeading_, up));
     rot_ = quatLookAt(normalize(footHeading_ * std::cos(footPitch_) + up * std::sin(footPitch_)), up);
     gal_ = system_.starPos + sysKm_ / kLyKm;
@@ -2743,6 +2797,17 @@ void Game::render() {
             const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
             const double clearance = planets_->altitude(nearPlanet_, sysKm_ + cameraOffsetKm);
             if (clearance < 0.003) cameraOffsetKm += up * (0.003 - clearance);
+            // Nor inside a building: it comes nearer to the ship when something is in the way.
+            if (nearPlanet_ == sitePlanet_ && altitudeKm_ < 0.7) {
+                const dvec3 from = toSiteM(sysKm_ + up * 0.006), to = toSiteM(sysKm_ + cameraOffsetKm);
+                if (std::hypot(from.x, from.z) < kCityRadiusM + 200.0) {
+                    const double clear = solid_.freeFraction(from, to, 1.5);
+                    if (clear < 1.0) {
+                        const double keep = std::max(clear - 0.04, 0.0);
+                        cameraOffsetKm = up * 0.006 + (cameraOffsetKm - up * 0.006) * keep;
+                    }
+                }
+            }
         }
     }
 

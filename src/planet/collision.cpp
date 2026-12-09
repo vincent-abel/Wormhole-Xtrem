@@ -46,7 +46,17 @@ std::vector<SolidBox> buildingTiers(const Building& b) {
     return {{x, z, w, d, h * 0.55}, {x, z, w * 0.74, d * 0.74, h * 0.88}, {x, z, w * 0.50, d * 0.50, h * 1.10}, {x, z, 0.5, 0.5, h * 1.32}};
 }
 
-SiteCollision::SiteCollision(const Site& site) : city_(site.city) {
+SiteCollision::SiteCollision(const Site& site, bool trees) : city_(site.city) {
+    // What stands on the plaza of a city: a walker goes round the basin, the planter or the pole; the
+    // ship meets the basin's rim, the tree's crown or the pole.
+    if (site.city)
+        for (const PlazaThing& thing : plazaThings()) {
+            if (thing.kind == PlazaThingKind::Tree && !trees) continue;
+            const double r = thing.radius;
+            if (thing.kind == PlazaThingKind::Fountain) posts_.push_back({thing.x, thing.z, r, 1.0, r});
+            else if (thing.kind == PlazaThingKind::Tree) posts_.push_back({thing.x, thing.z, 2.6, 8.5, r});
+            else posts_.push_back({thing.x, thing.z, 0.25, 11.0, 0.25});
+        }
     for (const Building& b : site.buildings)
         for (const SolidBox& box : buildingTiers(b)) {
             lots_[lotKey(lotOf(box.x), lotOf(box.z))].push_back(uint32_t(boxes_.size()));
@@ -89,6 +99,14 @@ dvec3 SiteCollision::pushWalkerOut(dvec3 pos, double radius, const ShipFootprint
             const double inner = kGateBoreM - 1.4, outer = kGateRadiusM + kRingMinorM;
             for (double side : {-1.0, 1.0})
                 moved = pushCircleOutOfRect(pos.x, pos.z, radius, side * 0.5 * (inner + outer), 0.0, 0.5 * (outer - inner), 0.9) || moved;
+        }
+        // Fountains, trees and flag poles.
+        for (const Post& post : posts_) {
+            const double dx = pos.x - post.x, dz = pos.z - post.z, d = std::hypot(dx, dz), keep = post.footRadius + radius;
+            if (d >= keep || pos.y > post.height) continue;
+            if (d > 1e-9) { pos.x = post.x + dx / d * keep; pos.z = post.z + dz / d * keep; }
+            else pos.x = post.x + keep;
+            moved = true;
         }
         // The console.
         if (pos.y < 1.3) moved = pushCircleOutOfRect(pos.x, pos.z, radius, 0.0, -kConsoleDistanceM, 0.65, 0.50) || moved;
@@ -142,6 +160,15 @@ bool SiteCollision::pushBallOut(dvec3& c, double radius, dvec3* normal) const {
         if (up < side) push({0, 1, 0}, up);
         else push({c.x / r, 0, c.z / r}, side);
     }
+    // Fountains, trees and flag poles: kept at arm's length, or cleared from above.
+    for (const Post& post : posts_) {
+        const double dx = c.x - post.x, dz = c.z - post.z, d = std::hypot(dx, dz);
+        const double side = post.radius + radius - d, up = post.height + radius - c.y;
+        if (side <= 0 || up <= 0) continue;
+        if (d < post.radius && up < side) push({0, 1, 0}, up);
+        else if (d > 1e-9) push({dx / d, 0, dz / d}, side);
+        else push({1, 0, 0}, side);
+    }
     // The ring: a torus standing in the plane z = 0.
     {
         const double dy = c.y - kGateCentreHeightM;
@@ -154,6 +181,16 @@ bool SiteCollision::pushBallOut(dvec3& c, double radius, dvec3* normal) const {
         }
     }
     return touched;
+}
+
+double SiteCollision::freeFraction(const dvec3& from, const dvec3& to, double radius) const {
+    const double span = length(to - from);
+    const int steps = std::clamp(int(std::ceil(span / std::max(0.5 * radius, 0.25))), 1, 600);
+    for (int i = 1; i <= steps; ++i) {
+        dvec3 c = from + (to - from) * (double(i) / steps);
+        if (pushBallOut(c, radius)) return double(i - 1) / steps;
+    }
+    return 1.0;
 }
 
 dvec3 SiteCollision::moveBody(const dvec3& from, const dvec3& to, const std::vector<BodyBall>& balls, bool* hit, dvec3* normal) const {

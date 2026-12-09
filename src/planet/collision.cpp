@@ -10,7 +10,7 @@ namespace {
 constexpr double kLotM = 64.0;                 // one building per lot of this size, centred on its multiples
 constexpr double kFoundationM = -4.0;          // buildings go this far under the ground
 constexpr double kRingMinorM = 0.62;           // half thickness of the ring, a little more than the mesh
-// The platform's three round steps: radius and height of each.
+// The platform's three round steps, as gatePlatformHeightM lays them: radius and height of each.
 constexpr double kSteps[3][2] = {{9.0, 0.4}, {7.5, 0.8}, {6.0, 1.2}};
 
 uint64_t lotKey(int lx, int lz) { return (uint64_t(uint32_t(lx)) << 32) | uint64_t(uint32_t(lz)); }
@@ -67,10 +67,7 @@ void SiteCollision::forBoxesNear(double x, double z, double reach, Fn&& fn) cons
 }
 
 double SiteCollision::floorUnder(double x, double z, double feetY) const {
-    double floor = 0.0;
-    const double r = std::hypot(x, z);
-    for (const auto& step : kSteps)
-        if (r < step[0]) floor = step[1];
+    double floor = gatePlatformHeightM(x, z);
     forBoxesNear(x, z, 0.0, [&](const SolidBox& box) {
         if (std::fabs(x - box.x) <= box.halfW && std::fabs(z - box.z) <= box.halfD && box.top <= feetY + kStepM) floor = std::max(floor, box.top);
     });
@@ -88,9 +85,10 @@ dvec3 SiteCollision::pushWalkerOut(dvec3 pos, double radius, const ShipFootprint
         });
         // The two sides of the ring, where it comes down to the platform; its opening stays free.
         if (pos.y < kGateCentreHeightM + kGateRadiusM) {
-            const double inner = kGateRadiusM - 1.5, outer = kGateRadiusM + kRingMinorM;
+            // (They are as deep as the stone blocks that hold the ring's foot.)
+            const double inner = kGateBoreM - 1.4, outer = kGateRadiusM + kRingMinorM;
             for (double side : {-1.0, 1.0})
-                moved = pushCircleOutOfRect(pos.x, pos.z, radius, side * 0.5 * (inner + outer), 0.0, 0.5 * (outer - inner), 0.45) || moved;
+                moved = pushCircleOutOfRect(pos.x, pos.z, radius, side * 0.5 * (inner + outer), 0.0, 0.5 * (outer - inner), 0.9) || moved;
         }
         // The console.
         if (pos.y < 1.3) moved = pushCircleOutOfRect(pos.x, pos.z, radius, 0.0, -kConsoleDistanceM, 0.65, 0.50) || moved;
@@ -133,13 +131,15 @@ bool SiteCollision::pushBallOut(dvec3& c, double radius, dvec3* normal) const {
         else if (toX < toZ) push({rel.x < 0 ? -1.0 : 1.0, 0, 0}, toX + radius);
         else push({0, 0, rel.z < 0 ? -1.0 : 1.0}, toZ + radius);
     });
-    // The platform: each step is a low drum. The ball is lifted onto it or kept off its side,
-    // whichever is the shorter way.
+    // The platform: a ball over it, or over its ramp, is lifted onto it; one that comes at a step from
+    // the side is lifted or kept off, whichever is the shorter way.
+    const double under = gatePlatformHeightM(c.x, c.z);
+    if (under > 0 && c.y - radius < under) push({0, 1, 0}, under + radius - c.y);
     const double r = std::hypot(c.x, c.z);
     for (const auto& step : kSteps) {
         const double up = step[1] + radius - c.y, side = step[0] + radius - r;
-        if (up <= 0 || side <= 0) continue;
-        if (r < step[0] || up < side || r < 1e-9) push({0, 1, 0}, up);
+        if (up <= 0 || side <= 0 || r < step[0]) continue;
+        if (up < side) push({0, 1, 0}, up);
         else push({c.x / r, 0, c.z / r}, side);
     }
     // The ring: a torus standing in the plane z = 0.

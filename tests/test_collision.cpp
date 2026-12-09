@@ -49,7 +49,9 @@ int main() {
     CHECK(plaza.x == 40.0 && plaza.z == -50.0);
     CHECK(solid.floorUnder(40.0, -50.0, 0.0) == 0.0);
     // The steps of the platform carry him higher and higher.
-    CHECK(solid.floorUnder(8.0, 0.0, 0.0) == 0.4 && solid.floorUnder(7.0, 0.0, 0.4) == 0.8 && solid.floorUnder(0.0, -3.0, 0.8) == 1.2);
+    CHECK(solid.floorUnder(8.0, 0.0, 0.0) == 0.4 && solid.floorUnder(7.0, 0.0, 0.4) == 0.8 && solid.floorUnder(0.0, -3.0, 0.8) == kGatePlatformM);
+    // So does the ramp, half-way up at its middle.
+    CHECK(std::fabs(solid.floorUnder(0.0, -9.25, 0.0) - 0.5 * kGatePlatformM) < 1e-9);
 
     // Walking into a wall in small steps: he slides along it and never gets in.
     const Building& first = site.buildings.front();
@@ -72,7 +74,7 @@ int main() {
 
     // The ring: its sides stop him, its opening lets him through.
     const dvec3 side = solid.pushWalkerOut({kGateRadiusM - 0.4, 1.2, 0.0}, radius);
-    CHECK(std::fabs(side.z) >= 0.45 + radius - eps || std::fabs(side.x) < kGateRadiusM - 1.5 - radius + eps || std::fabs(side.x) > kGateRadiusM + 0.6);
+    CHECK(std::fabs(side.z) >= 0.9 + radius - eps || std::fabs(side.x) < kGateBoreM - 1.4 - radius + eps || std::fabs(side.x) > kGateRadiusM + 0.6);
     const dvec3 through = solid.pushWalkerOut({0.0, 1.2, 0.0}, radius);
     CHECK(through.x == 0.0 && through.z == 0.0);
     // The console.
@@ -118,7 +120,7 @@ int main() {
     Planet bare{};
     bare.seed = 7;
     const SiteCollision lonely(generateSite(bare));
-    CHECK(lonely.floorUnder(0.0, 0.0, 0.0) == 1.2);
+    CHECK(lonely.floorUnder(0.0, 0.0, 0.0) == kGatePlatformM);
     const dvec3 free = lonely.pushWalkerOut({200.0, 0.0, 300.0}, radius);
     CHECK(free.x == 200.0 && free.z == 300.0);
 

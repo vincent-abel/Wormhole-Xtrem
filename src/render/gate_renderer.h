@@ -30,6 +30,7 @@ public:
 
 private:
     void copyScene(int width, int height);
+    double bandShown(const SiteView& view);
 
     GateTextures textures_;
     GLuint solidProgram_ = 0, surfaceProgram_ = 0, lightProgram_ = 0, sprayProgram_ = 0, noise_ = 0;
@@ -38,6 +39,9 @@ private:
     // A copy of the scene behind the surface: its colour to refract, its depth to light it.
     GLuint copyFbo_ = 0, copyColor_ = 0, copyDepth_ = 0;
     int copyW_ = 0, copyH_ = 0;
+    // The band as it is drawn, which follows the dialling like a heavy wheel (in turns).
+    bool bandStarted_ = false;
+    double lastTime_ = 0, lastTarget_ = 0, target_ = 0, shown_ = 0, speed_ = 0, grind_ = 0;
 };
 
 }  // namespace wx

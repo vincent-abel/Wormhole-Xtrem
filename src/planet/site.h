@@ -121,9 +121,16 @@ constexpr double kGatePlatformM = 1.2;        // height of the platform's top st
 // steps of the gate's platform and the ramp that climbs them from the south.
 double gatePlatformHeightM(double x, double z);
 
-// The ring carries a band of the 36 signs that turns, and seven locks that do not. Positions round
-// the ring are counted in turns from the top, clockwise for someone who faces the gate from the south.
-inline double gateLockTurn(int lock) { return double(lock) / kGateLength; }
+// The ring carries a band of the 36 signs that turns, and nine lock housings that do not. Positions
+// round the ring are counted in turns from the top, clockwise for someone who faces the gate from the
+// south. The seven signs of an address lock in the three housings down each side, then the top one;
+// the two at the bottom stay dark.
+constexpr int kGateHousings = 9;
+inline int gateLockHousing(int lock) {
+    constexpr int housing[kGateLength] = {1, 2, 3, 6, 7, 8, 0};
+    return housing[lock];
+}
+inline double gateLockTurn(int lock) { return double(gateLockHousing(lock)) / kGateHousings; }
 // Where a sign sits on the band when the band is at rest.
 inline double gateSignTurn(int symbol) { return (symbol + 0.5) / kGateSymbols; }
 // How far the band must be turned, in 0..1, for a sign to stand under a lock.

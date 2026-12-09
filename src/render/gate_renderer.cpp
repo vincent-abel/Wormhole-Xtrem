@@ -24,8 +24,8 @@ double gateJetLengthM(double age) {
 namespace {
 
 // What a vertex belongs to; the shaders move and shade each kind in its own way.
-constexpr float kRing = 0, kBand = 1, kTrack = 2, kLockBody = 3, kJawLeft = 4, kJawRight = 5, kPointer = 6, kLens = 7, kSteps = 8, kStone = 9,
-                kAlloy = 10, kKey = 11, kDome = 12, kPlate = 13;
+constexpr float kRing = 0, kBand = 1, kTrack = 2, kLockBody = 3, kChevron = 4, kBandRib = 5, kDeck = 6, kLens = 7, kSteps = 8, kStone = 9,
+                kAlloy = 10, kKey = 11, kDome = 12, kPlate = 13, kLamp = 14;
 constexpr double kPanelTilt = 0.49;      // radians: slope of the console's panel
 constexpr int kRingSegments = 360;
 
@@ -71,7 +71,7 @@ public:
     // height) plane, so the outside is on its right. u counts `repeats` texture tiles per turn, v
     // counts `tilesPerMetre` along the profile.
     void revolve(const Frame& f, const std::vector<ProfilePoint>& profile, int segments, float kind, float aux, double repeats, double tilesPerMetre,
-                 bool closed = false) {
+                 bool closed = false, double from = 0.0, double to = 2 * kPi) {
         const size_t count = profile.size(), edges = closed ? count : count - 1;
         std::vector<dvec3> edgeNormal(edges);     // x = along the radius, y = along the axis
         for (size_t i = 0; i < edges; ++i) {
@@ -93,7 +93,7 @@ public:
             const dvec3 na = pointNormal(i, i), nb = pointNormal((i + 1) % count, i);
             const float k = a.kind >= 0 ? a.kind : kind;
             for (int s = 0; s < segments; ++s) {
-                const double a0 = 2 * kPi * s / segments, a1 = 2 * kPi * (s + 1) / segments;
+                const double a0 = from + (to - from) * s / segments, a1 = from + (to - from) * (s + 1) / segments;
                 auto at = [&](const ProfilePoint& p, double angle) { return f.o + (f.x * std::cos(angle) + f.y * std::sin(angle)) * p.r + f.z * p.h; };
                 auto nrm = [&](const dvec3& n, double angle) { return (f.x * std::cos(angle) + f.y * std::sin(angle)) * n.x + f.z * n.y; };
                 const double u0 = repeats * s / segments, u1 = repeats * (s + 1) / segments;
@@ -177,40 +177,117 @@ public:
     }
 };
 
+
+// A block that follows the ring: a section {distance from the axis, height}, convex and given
+// anticlockwise, turned round the frame's z axis from one angle to another and closed at both ends.
+void arcBlock(Builder& b, const Frame& f, const std::vector<ProfilePoint>& section, double from, double to, int segments, float kind, float aux) {
+    b.revolve(f, section, segments, kind, aux, 32 * (to - from) / (2 * kPi), 1.0 / 0.9, true, from, to);
+    dvec3 middle;
+    const double mid = 0.5 * (from + to);
+    for (const ProfilePoint& p : section) middle += f.o + (f.x * std::cos(mid) + f.y * std::sin(mid)) * p.r + f.z * p.h;
+    middle = middle / double(section.size());
+    for (double angle : {from, to}) {
+        auto at = [&](const ProfilePoint& p) { return f.o + (f.x * std::cos(angle) + f.y * std::sin(angle)) * p.r + f.z * p.h; };
+        for (size_t i = 1; i + 1 < section.size(); ++i) b.tri(at(section[0]), at(section[i]), at(section[i + 1]), middle, kind, aux);
+    }
+}
+
+// A convex outline in the frame's x-y plane raised along z from `bottom` to `top`, its top edge cut
+// off by `bevel`; with `apex` > 0, the top rises to a point that much higher, cut in facets like a gem.
+void extrude(Builder& b, const Frame& f, std::vector<dvec3> outline, double bottom, double top, double bevel, float kind, float aux, double apex = 0.0) {
+    const size_t n = outline.size();
+    double area = 0;
+    for (size_t i = 0; i < n; ++i) area += outline[i].x * outline[(i + 1) % n].y - outline[(i + 1) % n].x * outline[i].y;
+    if (area < 0) std::reverse(outline.begin(), outline.end());
+    // The outline moved inwards by the bevel.
+    std::vector<dvec3> inset(n);
+    dvec3 centre;
+    for (size_t i = 0; i < n; ++i) {
+        const dvec3 &prev = outline[(i + n - 1) % n], &here = outline[i], &next = outline[(i + 1) % n];
+        const dvec3 d0 = normalize(here - prev), d1 = normalize(next - here);
+        const dvec3 n0(-d0.y, d0.x, 0), n1(-d1.y, d1.x, 0);
+        inset[i] = here + (n0 + n1) * (bevel / (1.0 + dot(n0, n1)));
+        centre += here / double(n);
+    }
+    auto at = [&](const dvec3& p, double h) { return f.o + f.x * p.x + f.y * p.y + f.z * h; };
+    const dvec3 inside = at(centre, 0.5 * (bottom + top));
+    for (size_t i = 0; i < n; ++i) {
+        const size_t j = (i + 1) % n;
+        b.quad(at(outline[i], bottom), at(outline[j], bottom), at(outline[j], top - bevel), at(outline[i], top - bevel), inside, kind, aux);
+        b.quad(at(outline[i], top - bevel), at(outline[j], top - bevel), at(inset[j], top), at(inset[i], top), inside, kind, aux);
+        b.tri(at(centre, bottom), at(outline[i], bottom), at(outline[j], bottom), inside, kind, aux);
+        b.tri(at(centre, top + apex), at(inset[i], top), at(inset[j], top), inside, kind, aux);
+    }
+}
+
 // The ring's section, from the bore to the outer face, on one side of its middle plane: {distance
-// from the axis, distance from the middle plane}. The band of signs turns in the recess between
-// 4.05 and 4.63 m.
-const ProfilePoint kRingSection[] = {{3.95, 0.200, false}, {3.965, 0.245, true}, {4.005, 0.275, true}, {4.05, 0.285, false}, {4.05, 0.265, false},
-                                     {4.63, 0.265, false}, {4.63, 0.395, false}, {4.642, 0.420, true}, {4.668, 0.432, true}, {4.94, 0.432, false},
-                                     {4.985, 0.420, true}, {5.030, 0.385, true}, {5.05, 0.330, false}, {5.05, 0.130, false}, {5.035, 0.105, true},
-                                     {5.012, 0.090, true}, {5.012, 0.000, false}};
+// from the axis, distance from the middle plane}. A lip with a fine groove borders the bore; the band
+// of signs turns in the recess between 4.08 and 4.63 m; the outer face carries the blocks and the lock
+// housings, and a channel runs round the outer rim.
+const ProfilePoint kRingSection[] = {
+    {3.95, 0.300, false}, {3.962, 0.345, true}, {3.99, 0.372, true}, {4.025, 0.380, false},                       // the lip
+    {4.038, 0.380, false}, {4.046, 0.362, false}, {4.054, 0.380, false},                                            // its groove
+    {4.068, 0.380, false}, {4.08, 0.368, false}, {4.08, 0.300, false},                                               // down into the recess
+    {4.63, 0.300, false}, {4.63, 0.405, false}, {4.642, 0.432, true}, {4.668, 0.445, true},                        // and out of it
+    {5.00, 0.445, false}, {5.045, 0.432, true}, {5.075, 0.40, true}, {5.085, 0.36, false},                          // the outer edge
+    {5.085, 0.18, false}, {5.06, 0.16, false}, {5.06, 0.07, false}, {5.085, 0.05, false}, {5.085, 0.000, false}};  // the channel
+constexpr double kHousingHalfTurn = 0.52 / (2 * kPi * 4.85);     // half the width of a housing, in turns
+constexpr double kSeamTurn = 0.05 / (2 * kPi * 4.85);            // width of a seam between two blocks
 
 std::vector<GateVertex> buildGate() {
     Builder b;
     const dvec3 east(1, 0, 0), up(0, 1, 0), north(0, 0, 1);
     const dvec3 centre(0, kGateCentreHeightM, 0);
 
-    // The platform: three round steps with eased edges, turned round the vertical.
+    // The platform: three round steps with eased edges, turned round the vertical, each edge capped
+    // with a metal nosing, and lamps set in the riser of the top step.
     const Frame ground{{0, 0, 0}, east, north, up};
     b.revolve(ground,
               {{9.0, -1.0}, {9.0, 0.36}, {8.985, 0.39, true}, {8.955, 0.40}, {7.5, 0.40}, {7.5, 0.76}, {7.485, 0.79, true}, {7.455, 0.80},
                {6.0, 0.80}, {6.0, 1.16}, {5.985, 1.19, true}, {5.955, 1.20}, {0.0, 1.20}},
               256, kSteps, 0, 1, 1);
-    // The ramp that climbs the steps from the south, between two kerbs.
+    for (double r : {9.0, 7.5, 6.0}) {
+        const double h = r > 8 ? 0.40 : r > 7 ? 0.80 : 1.20;
+        b.revolve(ground, {{r + 0.012, h - 0.09}, {r + 0.012, h - 0.012, true}, {r, h + 0.008, true}, {r - 0.03, h + 0.012}, {r - 0.13, h + 0.012}, {r - 0.14, h}},
+                  256, kAlloy, 0, 24, 2);
+    }
+    for (int i = 0; i < 28; ++i) {
+        const double a = 2 * kPi * (i + 0.5) / 28;
+        const dvec3 radial(std::sin(a), 0, std::cos(a)), tangent(std::cos(a), 0, -std::sin(a));
+        if (std::fabs(6.0 * radial.x) < 2.2 && radial.z < 0) continue;      // where the ramp comes up
+        b.chamferBox({radial * 6.01 + up * 1.0, tangent, up, radial}, {0.16, 0.022, 0.02}, 0.008, kLamp, 0);
+    }
+    // The ramp that climbs the steps from the south: a stone bed with a ribbed metal deck, metal
+    // kerbs with lamps along their inner face, and a railing on each side.
     {
         const double z0 = -12.6, z1 = -5.9, top = kGatePlatformM;
         const dvec3 deck[4] = {{-1.6, 0, z0}, {1.6, 0, z0}, {1.6, top, z1}, {-1.6, top, z1}};
         b.slab(deck, -0.4, kStone);
+        const dvec3 slope = normalize(dvec3(0, top, z1 - z0)), normal = normalize(cross(slope, east)) * -1.0;
+        const double length = std::hypot(top, z1 - z0);
+        const dvec3 middle(0, top * 0.5, 0.5 * (z0 + z1));
+        const dvec3 n = normal.y > 0 ? normal : -normal;
+        b.chamferBox({middle + n * 0.01, east, n, slope}, {1.58, 0.022, length * 0.5}, 0.012, kDeck, 0, true);
         for (double side : {-1.0, 1.0}) {
-            const double xa = side * 1.6, xb = side * 1.82;
-            const dvec3 kerb[4] = {{std::min(xa, xb), 0.16, z0}, {std::max(xa, xb), 0.16, z0}, {std::max(xa, xb), top + 0.16, z1}, {std::min(xa, xb), top + 0.16, z1}};
-            b.slab(kerb, -0.4, kStone);
+            b.chamferBox({middle + east * (side * 1.71) + n * 0.06, east, n, slope}, {0.11, 0.12, length * 0.5 + 0.05}, 0.025, kAlloy, 0);
+            for (int i = 0; i < 9; ++i) {
+                const double t = (i + 0.5) / 9.0;
+                b.chamferBox({middle + slope * ((t - 0.5) * length) + east * (side * 1.597) + n * 0.10, slope, east, n}, {0.07, 0.006, 0.018}, 0.003, kLamp, 1);
+            }
+            for (int i = 0; i <= 5; ++i) {
+                const double t = 0.04 + 0.92 * i / 5.0;
+                const dvec3 foot = middle + slope * ((t - 0.5) * length) + east * (side * 1.71) + n * 0.18;
+                b.chamferBox({foot + up * 0.50, east, up, north}, {0.032, 0.50, 0.032}, 0.01, kAlloy, 0);
+            }
+            for (double height : {0.62, 1.0})
+                b.chamferBox({middle + east * (side * 1.71) + n * 0.18 + up * height, east, n, slope}, {0.03, 0.03, length * 0.47}, 0.012, kAlloy, 0);
         }
     }
     // Two stone blocks hold the foot of the ring, and a metal sill bridges its opening.
     for (double side : {-1.0, 1.0}) {
         b.chamferBox({{side * 3.55, 1.72, 0}, east, up, north}, {0.78, 0.56, 0.86}, 0.06, kStone, 0);
         b.chamferBox({{side * 3.85, 2.48, 0}, east, up, north}, {0.50, 0.24, 0.70}, 0.05, kStone, 0);
+        b.chamferBox({{side * 3.55, 2.30, 0}, east, up, north}, {0.82, 0.035, 0.90}, 0.015, kAlloy, 0);
     }
     b.chamferBox({{0, 1.255, 0}, east, up, north}, {2.35, 0.06, 0.66}, 0.022, kAlloy, 0);
 
@@ -228,7 +305,8 @@ std::vector<GateVertex> buildGate() {
     // the inner edge (0) to the outer one (1); aux tells the face (-1 south, +1 north).
     for (double face : {-1.0, 1.0}) {
         struct Edge { double r0, h0, r1, h1; };
-        const Edge edges[] = {{4.07, 0.265, 4.07, 0.305}, {4.07, 0.305, 4.09, 0.325}, {4.09, 0.325, 4.60, 0.325}, {4.60, 0.325, 4.62, 0.305}, {4.62, 0.305, 4.62, 0.265}};
+        const Edge edges[] = {{4.10, 0.300, 4.10, 0.340}, {4.10, 0.340, 4.115, 0.355}, {4.115, 0.355, 4.595, 0.355}, {4.595, 0.355, 4.61, 0.340},
+                              {4.61, 0.340, 4.61, 0.300}};
         for (const Edge& e : edges) {
             const dvec3 n2 = normalize(dvec3(-(e.h1 - e.h0), 0, e.r1 - e.r0));    // x = radial, z = out of the face
             for (int s = 0; s < kRingSegments; ++s) {
@@ -241,45 +319,52 @@ std::vector<GateVertex> buildGate() {
                     const double a = kPi / 2 - 2 * kPi * double(step) / kRingSegments;
                     return dvec3(n2.x * std::cos(a), n2.x * std::sin(a), face * n2.z);
                 };
-                auto v = [&](double r) { return (r - 4.09) / (4.60 - 4.09); };
+                auto v = [&](double r) { return (r - 4.115) / (4.595 - 4.115); };
                 double t0, t1;
                 const dvec3 p00 = at(e.r0, e.h0, s, t0), p01 = at(e.r0, e.h0, s + 1, t1), p11 = at(e.r1, e.h1, s + 1, t1), p10 = at(e.r1, e.h1, s, t0);
                 b.push(p00, nrm(s), t0, v(e.r0), kBand, float(face)); b.push(p01, nrm(s + 1), t1, v(e.r0), kBand, float(face)); b.push(p11, nrm(s + 1), t1, v(e.r1), kBand, float(face));
                 b.push(p00, nrm(s), t0, v(e.r0), kBand, float(face)); b.push(p11, nrm(s + 1), t1, v(e.r1), kBand, float(face)); b.push(p10, nrm(s), t0, v(e.r1), kBand, float(face));
             }
         }
+        // Raised ribs part the plates of the signs.
+        for (int k = 0; k < kGateSymbols; ++k) {
+            const double a = kPi / 2 - 2 * kPi * k / kGateSymbols;
+            const dvec3 out(std::cos(a), std::sin(a), 0), along(std::sin(a), -std::cos(a), 0);
+            b.chamferBox({centre + out * 4.355 + north * (face * 0.362), along, out, north}, {0.014, 0.245, 0.016}, 0.006, kBandRib, float(face));
+        }
     }
-    // Round-headed bolts on the outer rim of both faces, except under the locks.
-    for (int i = 0; i < 84; ++i) {
-        const double turn = (i + 0.5) / 84.0;
-        const double toLock = std::fabs(turn * kGateLength - std::round(turn * kGateLength)) / kGateLength;
-        if (toLock < 0.021) continue;
+    // The nine lock housings, and between each two of them three blocks raised on both faces, parted
+    // by deep seams.
+    for (int h = 0; h < kGateHousings; ++h) {
+        const double turn = double(h) / kGateHousings;
         const double a = kPi / 2 - 2 * kPi * turn;
         const dvec3 out(std::cos(a), std::sin(a), 0), along(std::sin(a), -std::cos(a), 0);
-        for (double face : {-1.0, 1.0}) b.cap({centre + out * 4.81 + north * (face * 0.432), along, out * face, north * face}, 0.05, 1.25, kAlloy, 0, 6, 16);
-    }
-    // The seven locks. Each is a housing that straddles the rim, with a lens on both faces, two jaws
-    // that close on the sign under it and a pointer that comes down on it.
-    for (int k = 0; k < kGateLength; ++k) {
-        const double a = kPi / 2 - 2 * kPi * gateLockTurn(k);
-        const dvec3 out(std::cos(a), std::sin(a), 0), along(std::sin(a), -std::cos(a), 0);
-        const float lock = float(k);
-        b.chamferBox({centre + out * 5.02, along, out, north}, {0.46, 0.32, 0.50}, 0.05, kLockBody, lock);
-        b.chamferBox({centre + out * 5.39, along, out, north}, {0.30, 0.07, 0.36}, 0.03, kLockBody, lock);
-        for (double sx : {-1.0, 1.0}) b.chamferBox({centre + out * 5.02 + along * (sx * 0.49), along, out, north}, {0.04, 0.22, 0.40}, 0.018, kAlloy, 0);
+        const float id = float(h);
+        // The body that wraps the outer rim, and the cap on top of it.
+        b.chamferBox({centre + out * 5.17, along, out, north}, {0.50, 0.13, 0.50}, 0.035, kLockBody, id);
+        b.chamferBox({centre + out * 5.36, along, out, north}, {0.38, 0.07, 0.40}, 0.025, kLockBody, id);
         for (double face : {-1.0, 1.0}) {
-            const Frame onFace{centre + out * 5.02 + north * (face * 0.50), along, out * face, north * face};
-            b.cap(onFace, 0.19, 1.05, kLens, lock, 14, 40);
-            b.revolve(onFace, {{0.165, 0.0}, {0.235, 0.0}, {0.235, 0.034, true}, {0.212, 0.052, true}, {0.186, 0.052, true}, {0.165, 0.030}}, 48, kAlloy, 0, 1, 1);
+            const Frame on{centre, along, out, north * face};
+            // A back plate, the two arms of the V that clamp the sign, the crystal between them and
+            // the bar across their tops.
+            extrude(b, on, {{-0.52, 5.32, 0}, {0.52, 5.32, 0}, {0.24, 4.62, 0}, {-0.24, 4.62, 0}}, 0.43, 0.51, 0.022, kLockBody, id);
             for (double sx : {-1.0, 1.0})
-                b.chamferBox({centre + out * 4.40 + along * (sx * 0.42) + north * (face * 0.405), along, out, north}, {0.075, 0.30, 0.08}, 0.02,
-                             sx < 0 ? kJawLeft : kJawRight, lock);
-            b.chamferBox({centre + out * 4.665 + north * (face * 0.43), along, out, north}, {0.10, 0.075, 0.07}, 0.02, kPointer, lock);
+                extrude(b, on, {{sx * 0.48, 5.28, 0}, {sx * 0.30, 5.28, 0}, {0.0, 4.70, 0}, {0.0, 4.52, 0}}, 0.50, 0.61, 0.022, kChevron, id);
+            extrude(b, on, {{-0.20, 5.22, 0}, {0.20, 5.22, 0}, {0.0, 4.76, 0}}, 0.50, 0.565, 0.015, kLens, id, 0.04);
+            extrude(b, on, {{-0.50, 5.27, 0}, {0.50, 5.27, 0}, {0.50, 5.36, 0}, {-0.50, 5.36, 0}}, 0.50, 0.60, 0.02, kLockBody, id);
+            // The blocks of the gap that follows, clockwise.
+            const Frame ring{centre, east, up, north * face};
+            const double from = turn + kHousingHalfTurn, span = (1.0 / kGateHousings - 2 * kHousingHalfTurn) / 3.0;
+            for (int j = 0; j < 3; ++j) {
+                const double t0 = from + span * j + (j > 0 ? kSeamTurn * 0.5 : 0), t1 = from + span * (j + 1) - (j < 2 ? kSeamTurn * 0.5 : 0);
+                arcBlock(b, ring, {{4.69, 0.44}, {4.99, 0.44}, {4.99, 0.466}, {4.978, 0.478}, {4.702, 0.478}, {4.69, 0.466}}, kPi / 2 - 2 * kPi * t0,
+                         kPi / 2 - 2 * kPi * t1, 14, kRing, 0);
+            }
         }
     }
 
-    // The console: a stone pedestal that carries a slanted metal head. On the head, the 36 keys in
-    // two blocks of three columns, and between them the dome that sets the gate off.
+    // The console: a stone pedestal that carries a round, slanted metal head. Round the dome that
+    // sets the gate off, the 36 keys stand in two rings of eighteen.
     {
         const double z = -kConsoleDistanceM;
         b.revolve({{0, 0, z}, east, north, up},
@@ -288,14 +373,20 @@ std::vector<GateVertex> buildGate() {
                   72, kStone, 0, 1, 1);
         const dvec3 slope(0, std::sin(kPanelTilt), std::cos(kPanelTilt)), normal(0, std::cos(kPanelTilt), -std::sin(kPanelTilt));
         const dvec3 head(0, 1.10, z);
-        b.chamferBox({head, east, normal, slope}, {0.74, 0.07, 0.52}, 0.025, kAlloy, 0);
-        b.chamferBox({head + normal * 0.072, east, normal, slope}, {0.68, 0.006, 0.46}, 0.004, kPlate, 0);
+        const Frame face{head, east, slope, normal};
+        b.revolve(face, {{0.0, -0.08}, {0.50, -0.08}, {0.60, -0.04, true}, {0.64, 0.02, true}, {0.64, 0.045, true}, {0.62, 0.07, true}, {0.59, 0.075},
+                         {0.59, 0.06}, {0.0, 0.06}},
+                  96, kAlloy, 0, 6, 2);
+        b.revolve(face, {{0.255, 0.062}, {0.585, 0.062}, {0.585, 0.074}, {0.255, 0.074}}, 96, kPlate, 0, 1, 1, true);
         for (int symbol = 0; symbol < kGateSymbols; ++symbol) {
-            const int block = symbol / 18, col = symbol % 18 % 3, row = symbol % 18 / 3;
-            const double x = (block == 0 ? -0.53 : 0.27) + col * 0.13, along = (2.5 - row) * 0.13;
-            b.chamferBox({head + east * x + slope * along + normal * 0.094, east, normal, slope}, {0.054, 0.018, 0.054}, 0.009, kKey, float(symbol), true);
+            const int ring = symbol / 18, slot = symbol % 18;
+            const double a = kPi / 2 - 2 * kPi * slot / 18.0 - (ring == 1 ? kPi / 18 : 0.0);
+            const dvec3 radial = east * std::cos(a) + slope * std::sin(a), tangent = east * std::sin(a) - slope * std::cos(a);
+            const double r = ring == 0 ? 0.335 : 0.485;
+            const dvec3 half = ring == 0 ? dvec3(0.042, 0.018, 0.046) : dvec3(0.058, 0.018, 0.052);
+            b.chamferBox({head + radial * r + normal * 0.092, tangent, normal, radial}, half, 0.009, kKey, float(symbol), true);
         }
-        const Frame dome{head + normal * 0.076, east, slope, normal};
+        const Frame dome{head + normal * 0.072, east, slope, normal};
         b.cap(dome, 0.20, 1.13, kDome, 0, 16, 48);
         b.revolve(dome, {{0.181, 0.0}, {0.245, 0.0}, {0.245, 0.028, true}, {0.222, 0.046, true}, {0.196, 0.046, true}, {0.181, 0.028}}, 56, kAlloy, 0, 1, 1);
     }
@@ -308,7 +399,7 @@ std::vector<GateVertex> buildGate() {
 const char* kSolidVs = R"(
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(location=2) in vec2 aUv; layout(location=3) in vec2 aKind;
 uniform float uBandTurn, uCentreY;
-uniform float uLockMove[7];
+uniform float uChevronMove[9];
 uniform int uKeys[7];
 uniform vec3 uSunDir;
 out vec3 vRel; out vec3 vPos; out vec3 vRest; out vec3 vNormal; out vec3 vSun; out vec2 vUv;
@@ -316,22 +407,18 @@ flat out float vKind; flat out float vAux;
 void main() {
     vec3 p = aPos, n = aNormal;
     int kind = int(aKind.x + 0.5);
-    if (kind == 1) {
+    if (kind == 1 || kind == 5) {
         // The band of signs turns round the gate's axis, clockwise seen from the south.
         float a = -6.2831853 * uBandTurn, c = cos(a), s = sin(a);
         vec2 d = p.xy - vec2(0.0, uCentreY);
         p.xy = vec2(0.0, uCentreY) + vec2(d.x * c - d.y * s, d.x * s + d.y * c);
         n.xy = vec2(n.x * c - n.y * s, n.x * s + n.y * c);
     }
-    if (kind >= 4 && kind <= 6) {
-        // A lock closing: its jaws come together and its pointer comes down on the sign.
-        int k = int(aKind.y + 0.5);
-        float a = 1.5707963 - 6.2831853 * float(k) / 7.0;
-        vec2 outward = vec2(cos(a), sin(a)), along = vec2(sin(a), -cos(a));
-        float m = uLockMove[k];
-        if (kind == 4) p.xy += along * 0.17 * m;
-        if (kind == 5) p.xy -= along * 0.17 * m;
-        if (kind == 6) p.xy -= outward * 0.075 * m;
+    if (kind == 4 || kind == 7) {
+        // A housing locking: the V and its crystal slide down onto the sign.
+        int h = int(aKind.y + 0.5);
+        float a = 1.5707963 - 6.2831853 * float(h) / 9.0;
+        p.xy -= vec2(cos(a), sin(a)) * uChevronMove[h];
     }
     if (kind == 11) {
         // A key that has been pressed stays down.
@@ -360,9 +447,14 @@ uniform vec3 uCameraM;
 uniform int uLocks;
 uniform int uDialled[7];
 uniform int uKeys[7];
-uniform float uOpen, uDial, uLockFlash, uDome, uCentreY;
+uniform float uOpen, uDial, uLockFlash, uDome, uCentreY, uTopFlash;
+uniform int uHousingLock[9];
+uniform float uLockTurn[7];
+uniform vec3 uConsoleHead;
+uniform float uHousingHalf;
 out vec4 oCol;
 const float kPi = 3.14159265;
+float smoothNoiseLite(vec3 p) { return texture(uNoise, p * 0.05).r * 2.0 - 1.0; }
 
 struct Surface {
     vec3 albedo;
@@ -444,30 +536,44 @@ void main() {
     float turn = fract((1.5707963 - atan(fromAxis.y, fromAxis.x)) / 6.2831853);
     // Large, slow changes of tone, so that no two metres of the gate look alike.
     float patches = rich(vRest * 0.13) * 0.6 + rich(vRest * 0.41 + 0.3) * 0.4;
+    // Grime washed down the faces by the rain, in long streaks.
+    float streaks = rich(vec3(vRest.x * 2.3, vRest.y * 0.12, vRest.z * 2.3 + 0.7));
+    float pixel = length(fwidth(vRest)) + 1e-4;
 
     Surface s;
     vec3 glow = vec3(0.0);
-    if (kind == 0 || kind == 2) {
+    if (kind == 0 || kind == 2 || kind == 5) {
         mapped(vUv, n, along, 0.0, s);
-        // The ring is cast in seven pieces: a joint half-way between each pair of locks. Dust gathers
-        // at the foot of the rim, where the band turns.
-        float piece = fract(turn * 7.0 + 0.5);
-        float pixel = length(fwidth(vRest)) + 1e-4;
-        float joint = (1.0 - smoothstep(0.007, 0.007 + pixel, min(piece, 1.0 - piece) / 7.0 * 6.2831853 * radius)) * clamp(0.03 / pixel, 0.0, 1.0);
-        s.albedo *= 1.0 - 0.75 * joint;
-        s.ao *= (1.0 - 0.7 * joint) * (0.55 + 0.45 * smoothstep(0.0, 0.10, abs(radius - 4.63)));
-        s.rough = mix(s.rough, 0.9, joint);
-        s.albedo *= 0.75 + 0.5 * patches;
+        if (kind == 5) triplanar(vRest, n, 0.0, 0.9, s);
+        // Heavy weathered metal, grey with a cold blue cast, dulled like old stone.
+        s.albedo *= vec3(0.78, 0.90, 1.10) * (0.70 + 0.55 * patches) * (0.80 + 0.30 * streaks);
+        s.metal *= 0.65;
+        s.rough = clamp(s.rough * 1.1 + 0.05, 0.0, 1.0);
+        // Seams continue those between the raised blocks across the lip, the recess and the rim; dust
+        // gathers in the corners of the recess.
+        float g = fract(turn * 9.0), g0 = 9.0 * uHousingHalf, span = (1.0 - 2.0 * g0) / 3.0;
+        float toSeam = min(abs(g - g0 - span), abs(g - g0 - 2.0 * span)) / 9.0 * 6.2831853 * radius;
+        float joint = (1.0 - smoothstep(0.012, 0.012 + pixel, toSeam)) * clamp(0.03 / pixel, 0.0, 1.0) * (kind == 5 ? 0.0 : 1.0);
+        s.albedo *= 1.0 - 0.8 * joint;
+        s.ao *= (1.0 - 0.8 * joint) * (0.5 + 0.5 * smoothstep(0.0, 0.08, min(abs(radius - 4.63), abs(radius - 4.08))));
+        s.rough = mix(s.rough, 0.95, joint);
+        if (kind == 0 && abs(vPos.z) > 0.47 && radius > 4.69 && radius < 4.99) {
+            // A sunken panel on each block, its edge a fine bright line where the metal was cut.
+            float inPanel = min(radius - 4.73, 4.95 - radius);
+            float edge = line(inPanel, 0.004);
+            s.albedo *= mix(1.0, 0.8, step(0.0, inPanel)) + 0.5 * edge;
+            s.ao *= mix(1.0, 0.85, step(0.0, inPanel));
+        }
         if (kind == 2) {
             // The bore: while the gate dials, lights chase each other round it; open, it glows steadily.
             float chase = pow(0.5 + 0.5 * sin(turn * 6.2831853 * 5.0 - uTime * 7.0), 8.0);
             float strips = smoothstep(0.15, 0.25, abs(fract(turn * 252.0) - 0.5) * 2.0) * smoothstep(0.19, 0.15, abs(vPos.z));
             s.albedo *= 0.5;
-            glow += vec3(0.25, 0.60, 1.0) * strips * (0.05 + 2.2 * uOpen + 2.6 * uDial * chase);
+            glow += vec3(0.25, 0.60, 1.0) * strips * (0.05 + 1.6 * uOpen + 2.6 * uDial * chase);
         }
     } else if (kind == 1) {
-        // The band: one plate per sign, each cut in relief. On the north face the plates are mirrored
-        // so that the signs read the right way round from there too.
+        // The band: one plate per sign, each engraved with an inlay of bright metal that catches the
+        // light. On the north face the plates are mirrored so that the signs read the right way round.
         bool northFace = vAux > 0.0;
         float cell = vUv.x * 36.0, plate = floor(cell), fu = fract(cell);
         vec3 t = northFace ? -along : along;
@@ -476,29 +582,38 @@ void main() {
         vec2 slope = cut.xy * 2.0 - 1.0;
         vec3 outward3 = vec3(outward, 0.0);
         s.n = normalize(s.n * 0.6 + n * sqrt(max(1.0 - dot(slope, slope), 0.05)) + t * slope.x + outward3 * slope.y);
-        s.albedo = s.albedo * vec3(0.80, 0.92, 1.10) * (0.9 + 0.4 * patches) * mix(0.30, 1.0, cut.b);
-        s.rough = mix(0.85, s.rough * 0.8, cut.b);
-        s.ao *= 0.45 + 0.55 * cut.b;
+        float inlay = smoothstep(0.15, 0.55, cut.a);
+        s.albedo = mix(s.albedo * vec3(0.72, 0.84, 1.02) * (0.75 + 0.4 * patches), vec3(0.62, 0.64, 0.66), inlay);
+        s.metal = mix(s.metal * 0.7, 1.0, inlay);
+        s.rough = mix(0.75, 0.24, inlay);
+        s.ao *= mix(0.55 + 0.45 * cut.b, 1.0, inlay);
+        // Two fine rails run along the band's edges.
+        float rails = line(vUv.y - 0.06, 0.006) + line(vUv.y - 0.94, 0.006);
+        s.albedo *= 1.0 - 0.6 * rails;
         bool dialled = false;
         for (int i = 0; i < 7; ++i) dialled = dialled || uDialled[i] == int(plate);
-        // The cuts of the address burn amber; the others glimmer, and shimmer while the gate is open.
-        vec3 idle = vec3(0.30, 0.60, 0.85) * (0.035 + 0.5 * uOpen * (0.55 + 0.45 * sin(turn * 6.2831853 * 3.0 - uTime * 2.5)));
+        // The signs of the address burn amber; the others shimmer faintly while the gate is open.
+        vec3 idle = vec3(0.30, 0.60, 0.85) * (0.4 * uOpen * (0.55 + 0.45 * sin(turn * 6.2831853 * 3.0 - uTime * 2.5)));
         glow += cut.a * (dialled ? vec3(3.4, 1.35, 0.30) * (0.85 + 0.15 * sin(uTime * 5.0 + plate)) : idle);
-    } else if (kind >= 3 && kind <= 6) {
-        // Locks: a warmer alloy than the ring, worn bright on the edges of the moving parts.
+    } else if (kind == 3 || kind == 4) {
+        // Housings: the ring's metal, darker on the body, worn bright on the edges of the moving V.
         triplanar(vRest, n, 0.0, 1.1, s);
-        s.albedo *= vec3(1.22, 1.04, 0.84) * (0.75 + 0.4 * patches) * (kind == 3 ? 0.9 : 1.05);
-        s.rough *= kind == 3 ? 1.0 : 0.8;
+        s.albedo *= vec3(0.86, 0.94, 1.08) * (0.70 + 0.45 * patches) * (kind == 3 ? 0.85 : 1.15);
+        s.rough *= kind == 3 ? 1.0 : 0.75;
+        s.metal = kind == 3 ? s.metal * 0.75 : s.metal;
     } else if (kind == 7) {
-        // Lens of a lock: dark amber glass, alight once its sign is locked.
-        int k = int(vAux + 0.5);
-        s.albedo = vec3(0.20, 0.06, 0.015);
-        s.metal = 0.0; s.rough = 0.12; s.ao = 1.0; s.n = n;
-        bool on = k < uLocks;
-        float flash = k == uLocks - 1 ? uLockFlash : 0.0;
+        // The crystal of a housing: amber glass, alight once its sign is locked; the top one flares each
+        // time any sign locks.
+        int h = int(vAux + 0.5);
+        int k = uHousingLock[h];
+        s.albedo = vec3(0.30, 0.09, 0.015);
+        s.metal = 0.0; s.rough = 0.08; s.ao = 1.0; s.n = n;
+        bool on = k >= 0 && k < uLocks;
+        float flash = (k >= 0 && k == uLocks - 1 ? uLockFlash : 0.0) + (h == 0 ? uTopFlash : 0.0);
         float core = pow(max(dot(n, view), 0.0), 1.5);
-        glow += on ? vec3(3.4, 1.25, 0.28) * (0.55 + 0.75 * core) * (0.88 + 0.12 * sin(uTime * 6.0 + float(k))) + vec3(6.0, 4.5, 3.0) * flash
-                   : vec3(0.10, 0.03, 0.008) * core;
+        float facets = 0.75 + 0.25 * sin(dot(n, vec3(31.0, 17.0, 23.0)));
+        glow += on ? vec3(3.6, 1.35, 0.25) * (0.55 + 0.75 * core) * facets * (0.9 + 0.1 * sin(uTime * 6.0 + float(h))) : vec3(0.12, 0.035, 0.008) * core;
+        glow += vec3(5.0, 2.4, 0.8) * flash;
     } else if (kind == 8 || kind == 9) {
         triplanar(vRest, n, 1.0, 2.3, s);
         s.albedo *= 0.72 + 0.55 * patches;
@@ -507,23 +622,51 @@ void main() {
             // The steps are laid in blocks: joints round each ring of the platform and across it.
             float count = away < 3.0 ? 12.0 : away < 6.0 ? 24.0 : away < 7.5 ? 32.0 : 40.0;
             float slice = atan(vRest.z, vRest.x) / 6.2831853 * count + (away < 3.0 ? 0.5 : 0.0);
-            // A joint is 2 cm wide; it fades once that is less than a pixel.
-            float pixel = length(fwidth(vRest)) + 1e-4;
             float across = min(fract(slice), 1.0 - fract(slice)) * 6.2831853 * max(away, 0.5) / count;
             float joint = (1.0 - smoothstep(0.011, 0.011 + pixel, across)) * clamp(0.03 / pixel, 0.0, 1.0);
             joint = max(joint, (1.0 - smoothstep(0.011, 0.011 + pixel, abs(away - 3.0))) * clamp(0.03 / pixel, 0.0, 1.0) * step(0.5, n.y));
-            // Each block has its own tone.
             s.albedo *= 0.86 + 0.28 * hash(vec2(floor(slice), count + floor(vRest.y * 2.6)));
             s.albedo *= 1.0 - 0.7 * joint;
             s.ao *= 1.0 - 0.6 * joint;
-            // Dirt at the foot of each riser.
             s.ao *= 0.62 + 0.38 * smoothstep(0.0, 0.25, min(min(abs(away - 6.0), abs(away - 7.5)), abs(away - 9.0)) + (1.0 - n.y) * 0.3);
+            if (vRest.y > 1.19 && n.y > 0.7) {
+                // On the top step, a ring of dark polished stone round the gate with a metal inlay in
+                // it, and nine rays of metal that point at the housings.
+                float band = smoothstep(0.02, 0.0, abs(away - 5.45) - 0.28);
+                s.albedo = mix(s.albedo, vec3(0.10, 0.11, 0.13), band * 0.85);
+                s.rough = mix(s.rough, 0.3, band);
+                float metal = line(away - 5.45, 0.035);
+                float ray = line((fract(atan(vRest.x, vRest.z) / 6.2831853 * 9.0 + 0.5) - 0.5) * 6.2831853 / 9.0 * away, 0.03) * step(4.2, away) * step(away, 5.75);
+                float inlay = max(metal, ray * step(abs(vRest.x), 4.6));
+                s.albedo = mix(s.albedo, vec3(0.48, 0.50, 0.55), inlay);
+                s.metal = mix(s.metal, 1.0, inlay);
+                s.rough = mix(s.rough, 0.28, inlay);
+            }
         } else if (abs(vRest.x) < 1.6 && vRest.z < -5.9 && n.y > 0.7) {
-            // The ramp's deck is cut with grooves across, to keep a footing.
             float groove = line(fract(vRest.z / 0.42) - 0.5, 0.045);
             s.albedo *= 1.0 - 0.45 * groove;
             s.ao *= 1.0 - 0.4 * groove;
         }
+    } else if (kind == 6) {
+        // The ramp's deck: metal plates with raised bars across them for a footing.
+        triplanar(vRest, n, 0.0, 1.0, s);
+        s.albedo *= vec3(0.80, 0.88, 1.0) * (0.75 + 0.4 * patches) * (0.8 + 0.3 * streaks);
+        if (n.y > 0.7) {
+            float plateJoint = line(fract(vUv.y * 5.0) - 0.5, 0.004) + line(vUv.x - 0.5, 0.002);
+            float bars = fract(vRest.z / 0.16);
+            float bar = smoothstep(0.0, 0.1, bars) * smoothstep(0.45, 0.35, bars);
+            float tilt = bars < 0.1 ? -0.5 : bars > 0.35 && bars < 0.45 ? 0.5 : 0.0;
+            s.n = normalize(s.n + vec3(0.0, 0.0, tilt * visible(0.16, vRest.z)));
+            s.albedo *= mix(0.7, 1.15, bar) * (1.0 - 0.6 * plateJoint);
+            s.rough = mix(s.rough, s.rough * 0.7, bar);
+        }
+    } else if (kind == 14) {
+        // Lamps in the steps and along the ramp: a dim warm light at rest, cold blue light that runs up
+        // to the gate while it dials, and a steady blue while it is open.
+        s.albedo = vec3(0.05); s.metal = 0.0; s.rough = 0.2; s.ao = 1.0; s.n = n;
+        float run = vAux > 0.5 ? fract(-vRest.z / 6.7 - uTime * 0.9) : fract(atan(vRest.x, vRest.z) / 6.2831853 * 3.0 - uTime * 0.5);
+        glow += vec3(1.6, 1.1, 0.6) * 0.12 * (0.4 + 0.6 * uNight) * (1.0 - uOpen)
+              + vec3(0.35, 0.75, 1.6) * (uDial * pow(run, 6.0) * 2.5 + uOpen * 1.4);
     } else if (kind == 11) {
         // A key: a metal cap with its sign cut in the top, lit from inside.
         triplanar(vRest, n, 0.0, 0.7, s);
@@ -532,36 +675,44 @@ void main() {
         int symbol = int(vAux + 0.5);
         bool pressed = false;
         for (int i = 0; i < 7; ++i) pressed = pressed || uKeys[i] == symbol;
-        if (dot(n, vec3(0.0, 0.8823, -0.4706)) > 0.9) {
-            vec4 cut = texture(uSigns, vec3(0.5 + (vUv.x - 0.5) * 0.52, 0.5 + (vUv.y - 0.5) * 0.78, float(symbol)));
+        vec3 panel = vec3(0.0, 0.8823, -0.4706);
+        if (dot(n, panel) > 0.9) {
+            vec3 radial = vRest - uConsoleHead;
+            radial = normalize(radial - panel * dot(radial, panel));
+            vec3 tangent = cross(panel, radial);
+            vec4 cut = texture(uSigns, vec3(0.5 + (vUv.x - 0.5) * 0.62, 0.5 + (vUv.y - 0.5) * 0.85, float(symbol)));
             vec2 slope = cut.xy * 2.0 - 1.0;
-            s.n = normalize(s.n + vec3(slope.x, slope.y * 0.4706, slope.y * 0.8823));
+            s.n = normalize(s.n - tangent * slope.x + radial * slope.y);
             s.albedo *= mix(0.25, 1.0, cut.b);
             glow += cut.a * (pressed ? vec3(3.2, 1.3, 0.3) : vec3(0.20, 0.55, 0.75) * (0.25 + 0.35 * uNight));
         }
         if (pressed) glow += vec3(0.5, 0.2, 0.05) * 0.25;
     } else if (kind == 12) {
-        // The dome: red glass that wakes as the address is typed and burns while the gate is open.
-        s.albedo = vec3(0.30, 0.035, 0.02);
-        s.metal = 0.0; s.rough = 0.10; s.ao = 1.0; s.n = n;
+        // The dome: red-orange glass that wakes as the address is typed and burns while the gate is open.
+        s.albedo = vec3(0.34, 0.06, 0.02);
+        s.metal = 0.0; s.rough = 0.08; s.ao = 1.0; s.n = n;
         float core = pow(max(dot(n, view), 0.0), 2.0);
         float pulse = 0.75 + 0.25 * sin(uTime * (2.0 + 6.0 * uDial));
-        glow += vec3(2.2, 0.40, 0.10) * (0.03 + uDome * pulse) * (0.15 + 0.85 * core * core);
+        float veins = 0.8 + 0.2 * smoothNoiseLite(vRest * 40.0);
+        glow += vec3(2.4, 0.55, 0.12) * (0.04 + uDome * pulse) * (0.15 + 0.85 * core * core) * veins;
     } else {
         triplanar(vRest, n, 0.0, 1.3, s);
-        s.albedo *= (0.75 + 0.5 * patches) * (kind == 13 ? 0.45 : 1.0);
+        s.albedo *= vec3(0.86, 0.94, 1.06) * (0.75 + 0.5 * patches) * (kind == 13 ? 0.40 : 1.0);
         if (kind == 13) s.rough = min(s.rough + 0.25, 1.0);
     }
 
     vec3 col = shade(s, view) + glow;
-    // The lit lenses of the locks light the metal round them.
+    // The lit crystals of the housings light the metal round them.
     if (kind != 7) {
-        for (int k = 0; k < uLocks && k < 7; ++k) {
-            float a = 1.5707963 - 6.2831853 * float(k) / 7.0;
-            vec3 lamp = vec3(cos(a) * 5.02, uCentreY + sin(a) * 5.02, sign(vPos.z) * 0.62);
+        for (int k = 0; k < 8; ++k) {
+            bool top = k == 7;
+            if (!top && k >= uLocks) continue;
+            float a = 1.5707963 - 6.2831853 * (top ? 0.0 : uLockTurn[k]);
+            vec3 lamp = vec3(cos(a) * 4.95, uCentreY + sin(a) * 4.95, sign(vPos.z) * 0.70);
             vec3 to = lamp - vPos;
             float d2 = dot(to, to);
-            float power = (0.35 + (k == uLocks - 1 ? 2.5 * uLockFlash : 0.0)) / (1.0 + d2 * 7.0);
+            float power = top ? 3.0 * uTopFlash : 0.35 + (k == uLocks - 1 ? 2.5 * uLockFlash : 0.0);
+            power /= 1.0 + d2 * 7.0;
             col += (s.albedo * (1.0 - s.metal) + mix(vec3(0.04), s.albedo, s.metal) * 1.5) * vec3(3.0, 1.2, 0.3) * power * max(dot(s.n, normalize(to)) * 0.7 + 0.3, 0.0);
         }
     }
@@ -720,19 +871,25 @@ void main() {
     if (texture(uSceneDepth, bent).r > gl_FragCoord.z) bent = uv;     // never bend in what stands in front
     vec3 behind = texture(uScene, bent).rgb;
 
-    // Its own light: a deep blue body crossed by bright threads that drift and merge.
+    // Its own light: a deep blue body crossed by bright threads that drift and merge, with slow rings
+    // of shimmer that run out from the middle, a brighter heart, and a rim that burns where the
+    // surface meets the ring.
+    float fromMid = length(disc);
     float threads = caustics(vec3(disc * 0.50 + n.xy * 0.30, uTime * 0.22));
     float body = windingNoise(vec3(disc * 0.30, uTime * 0.10)) * 0.7 + 0.5;
-    vec3 light = mix(vec3(0.015, 0.11, 0.40), vec3(0.05, 0.28, 0.72), clamp(body, 0.0, 1.0)) + vec3(0.50, 0.85, 1.0) * threads * 1.05;
-    light += vec3(0.55, 0.88, 1.0) * smoothstep(0.93, 1.0, vS) * 0.9;                       // brighter where it meets the ring
-    // The eruption is thicker, brighter, and foams where it churns.
-    // The eruption is a body of that light, clear and blue where it is smooth, white with foam where it
-    // churns; the foam takes the light of the sun and the sky, and the edges glow with what passes through.
+    float rings = 0.5 + 0.5 * sin(fromMid * 5.5 - uTime * 1.8 + body * 3.0);
+    vec3 light = mix(vec3(0.004, 0.045, 0.28), vec3(0.03, 0.24, 0.85), clamp(body, 0.0, 1.0)) * (0.80 + 0.40 * rings);
+    light += vec3(0.30, 0.68, 1.0) * threads * 0.85 * (0.75 + 0.5 * rings);
+    light += vec3(0.20, 0.45, 1.0) * exp(-fromMid * fromMid / 3.0) * 0.55;
+    light += vec3(0.45, 0.80, 1.0) * smoothstep(0.90, 1.0, vS) * (1.3 + 0.3 * sin(uTime * 3.0 + atan(disc.y, disc.x) * 5.0));
+    light += vec3(0.35, 0.65, 1.0) * pow(1.0 - facing, 3.0) * 0.7;
+    // The eruption is a body of that light, bright and blue where it is smooth, white-hot where it
+    // churns; its edges glow with what passes through them.
     float foam = smoothstep(0.30, 0.85, windingNoise(vPos * 1.1 + vec3(0.0, 0.0, uTime * 2.4)) * 0.9 + windingNoise(vPos * 3.7 - vec3(0.0, uTime * 1.6, 0.0)) * 0.5 + 0.45);
-    vec3 froth = vec3(0.86, 0.94, 1.0) * (uSunColor * (0.25 + 0.75 * max(dot(n, uSunL), 0.0)) + uSky * 0.45 + 0.35);
-    vec3 swell = light * 1.5 + vec3(0.35, 0.70, 1.0) * pow(1.0 - facing, 2.0) * 1.6;
-    light = mix(light, mix(swell, froth * 1.2, foam * 0.75), vColumn);
-    float through = mix(0.15, 0.32, vColumn) * (1.0 - fresnel);
+    vec3 froth = vec3(0.62, 0.84, 1.0) * (uSunColor * (0.20 + 0.45 * max(dot(n, uSunL), 0.0)) + uSky * 0.30 + 0.7);
+    vec3 swell = light * 1.7 + vec3(0.20, 0.55, 1.0) * pow(1.0 - facing, 2.0) * 2.4 + vec3(0.05, 0.25, 0.90) * 0.5;
+    light = mix(light, mix(swell, froth * 1.25, foam * 0.45), vColumn);
+    float through = mix(0.10, 0.22, vColumn) * (1.0 - fresnel);
     vec3 col = behind * through * vec3(0.55, 0.85, 1.0) + light * (1.0 - through) + mirrored * fresnel;
     col += vec3(1.4, 1.8, 2.2) * (exp(-pow((vS - front) * 12.0, 2.0)) * step(uAge, 0.30) * 2.0 + exp(-pow((uAge - 0.27) / 0.08, 2.0)) * 1.2);
     col += vec3(0.9, 1.3, 1.8) * (1.0 - smoothstep(0.0, 0.10, tear - torn)) * step(0.001, uClosing) * 2.0;
@@ -810,10 +967,10 @@ out vec4 oCol;
 void main() {
     vec2 p = gl_PointCoord * 2.0 - 1.0;
     float soft = max(1.0 - dot(p, p), 0.0);
-    oCol = vec4(vec3(0.65, 0.88, 1.0) * soft * soft * vFade * 1.6, 1.0);
+    oCol = vec4(vec3(0.45, 0.78, 1.0) * soft * soft * vFade * 1.8, 1.0);
 })";
 
-constexpr int kSheetRings = 160, kSheetSectors = 288, kSprayDrops = 5000;
+constexpr int kSheetRings = 160, kSheetSectors = 288, kSprayDrops = 3000;
 
 // The gate camera's axes in the site's own axes, taken back from the projection.
 struct CameraAxes {
@@ -885,19 +1042,75 @@ GateRenderer::~GateRenderer() {
     glDeleteFramebuffers(1, &copyFbo_);
 }
 
+// The band is heavy: it follows the dialling with a little lag and overshoot, as a mass on a spring,
+// and shudders slightly while it grinds round.
+double GateRenderer::bandShown(const SiteView& view) {
+    const double dt = view.time - lastTime_;
+    lastTime_ = view.time;
+    double jump = view.bandTurn - lastTarget_;
+    jump -= std::round(jump);
+    lastTarget_ = view.bandTurn;
+    if (!bandStarted_ || dt < 0 || dt > 0.5) {
+        bandStarted_ = true;
+        target_ = shown_ = view.bandTurn;
+        speed_ = 0;
+        return view.bandTurn;
+    }
+    if (dt <= 0) return shown_ + grind_;
+    const double targetSpeed = jump / dt, omega = 18.0, damping = 0.35;
+    const int steps = int(std::ceil(dt / 0.004));
+    const double h = dt / steps;
+    for (int i = 0; i < steps; ++i) {
+        target_ += jump / steps;
+        speed_ += (omega * omega * (target_ - shown_) + 2 * damping * omega * (targetSpeed - speed_)) * h;
+        shown_ += speed_ * h;
+    }
+    if (std::fabs(shown_ - target_) > 0.02) shown_ = target_, speed_ = targetSpeed;
+    // Keep the numbers small.
+    const double whole = std::floor(target_);
+    target_ -= whole;
+    shown_ -= whole;
+    const double t = view.time;
+    grind_ = std::min(std::fabs(speed_), 1.0) * 0.0012 * (0.6 * std::sin(t * 53.0) + 0.4 * std::sin(t * 91.7 + 1.3));
+    return shown_ + grind_;
+}
+
 void GateRenderer::draw(const SiteView& view) {
+    const double band = bandShown(view);
+    // How far each housing's V has come down: a little for the side housings as they hold their sign,
+    // and all the way for the top one, which comes down on each sign as it locks.
+    float chevronMove[kGateHousings] = {};
+    int housingLock[kGateHousings];
+    float lockTurn[kGateLength];
+    for (int h = 0; h < kGateHousings; ++h) housingLock[h] = -1;
+    for (int k = 0; k < kGateLength; ++k) {
+        housingLock[gateLockHousing(k)] = k;
+        lockTurn[k] = float(gateLockTurn(k));
+        chevronMove[gateLockHousing(k)] = 0.05f * view.lockMove[k];
+    }
+    const int current = view.locks - 1;
+    float top = 0.22f * view.lockMove[kGateLength - 1];
+    if (current >= 0 && current < kGateLength - 1) top = std::max(top, 0.22f * std::clamp((view.lockMove[current] - 0.3f) / 0.7f, 0.0f, 1.0f));
+    chevronMove[gateLockHousing(kGateLength - 1)] = top;
+    const double topFlash = current >= 0 && current < kGateLength - 1 ? 0.6 * view.lockFlash : 0.0;
+
     setSiteCommon(solidProgram_, view, noise_);
+    glUniform1fv(glGetUniformLocation(solidProgram_, "uChevronMove"), kGateHousings, chevronMove);
+    glUniform1iv(glGetUniformLocation(solidProgram_, "uHousingLock"), kGateHousings, housingLock);
+    glUniform1fv(glGetUniformLocation(solidProgram_, "uLockTurn"), kGateLength, lockTurn);
+    setFloat(solidProgram_, "uTopFlash", topFlash);
+    setFloat(solidProgram_, "uHousingHalf", kHousingHalfTurn);
+    setVec3(solidProgram_, "uConsoleHead", dvec3(0, 1.10, -kConsoleDistanceM));
     setInt(solidProgram_, "uLocks", view.locks);
     setFloat(solidProgram_, "uOpen", view.gateOpen * (1.0 - view.gateClosing));
     setFloat(solidProgram_, "uDial", view.dial);
     setFloat(solidProgram_, "uLockFlash", view.lockFlash);
     setFloat(solidProgram_, "uDome", view.dome);
-    setFloat(solidProgram_, "uBandTurn", view.bandTurn - std::floor(view.bandTurn));
+    setFloat(solidProgram_, "uBandTurn", band - std::floor(band));
     setFloat(solidProgram_, "uCentreY", kGateCentreHeightM);
     setVec3(solidProgram_, "uCameraM", view.cameraM);
     glUniform1iv(glGetUniformLocation(solidProgram_, "uDialled"), kGateLength, view.dialled);
     glUniform1iv(glGetUniformLocation(solidProgram_, "uKeys"), kGateLength, view.keys);
-    glUniform1fv(glGetUniformLocation(solidProgram_, "uLockMove"), kGateLength, view.lockMove);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D_ARRAY, textures_.albedo);
     setInt(solidProgram_, "uAlbedo", 1);
@@ -954,7 +1167,7 @@ void GateRenderer::drawSurface(const SiteView& view) {
     const CameraAxes cam = cameraAxes(view);
     const double age = std::min(view.gateAge, 1000.0), jet = gateJetLengthM(age);
     // The eruption throws far more light than the pool at rest.
-    const double glow = view.gateOpen * (1.0 - view.gateClosing) * (1.0 + 2.6 * std::exp(-std::pow((age - 0.65) / 0.45, 2.0)));
+    const double glow = view.gateOpen * (1.0 - view.gateClosing) * (1.0 + 3.5 * std::exp(-std::pow((age - 0.65) / 0.45, 2.0)));
     const dvec3 sunL(dot(view.sunDir, view.east), dot(view.sunDir, view.up), dot(view.sunDir, view.north));
     auto sceneTextures = [&](GLuint prog) {
         glActiveTexture(GL_TEXTURE1);

@@ -2,7 +2,8 @@
 // glazed canopy, delta wings blended into the hull, an engine nacelle through each wing, two canted
 // fins, two large engine bells aft, landing gear and boarding stairs on the right side. It is shaded
 // physically (painted plating with a livery, thermal tiles underneath, bare metal), its engines throw
-// flames that are drawn as glowing gas, and it is drawn in front of the chase camera or parked.
+// flames that are drawn as glowing gas, and it is drawn in front of the chase camera, round the
+// cockpit or parked.
 #pragma once
 #include <epoxy/gl.h>
 
@@ -11,12 +12,11 @@
 namespace wx {
 
 // Size of the ship, for the code that places the camera and the pilot: metres from the origin.
-constexpr double kShipHalfLength = 23.4, kShipHalfWidth = 9.5, kShipTop = 8.0;
-// Where the pilot's eyes are under the canopy, in the ship's frame (metres: x right, y up, bow
-// towards -z). The canopy is a glazed blister on the hull's back from z = -18.8 to z = -10.6, at most
-// 2.76 m wide and highest (y = 3.4) at z = -16.0; its glazing ends at z = -14.1, the rest is a solid
-// fairing. The hull's nose is 7.5 m ahead of the eyes and 2 m below them.
-constexpr double kShipEyeX = 0.0, kShipEyeY = 3.0, kShipEyeZ = -15.9;
+constexpr double kShipHalfLength = 23.4, kShipHalfWidth = 9.5;
+// Where the pilot's eyes are at rest, in the ship's frame (metres: x right, y up, bow towards -z): under
+// the glazed canopy on the hull's back, 7.5 m behind the nose and 2 m above it. The canopy's panes and
+// struts are those of the room drawn by render/cockpit_renderer.cpp, which is built round this point.
+constexpr double kCockpitEyeX = 0.0, kCockpitEyeY = 3.04, kCockpitEyeZ = -15.9;
 
 struct ShipView {
     dvec3 positionKm;     // ship's centre relative to the camera
@@ -30,6 +30,7 @@ struct ShipView {
     double ramp = 0;      // 0 = boarding stairs folded into the hull, 1 = down
     double time = 0;      // seconds, for the lights, the sensor and the flames
     double heat = 0;      // 0..1, glow of the hull rubbing against the air
+    bool cockpitOpen = false;   // seen from the pilot's seat: the canopy is left out (CockpitRenderer draws its inside)
     dvec3 velDir{0, 0, -1};   // direction of travel, for that glow
     double air = 0;       // 0 in vacuum .. 1 in thick air: the flames spread in vacuum, and stand as a narrow
                           // jet with shock diamonds in air
@@ -64,6 +65,7 @@ private:
     GLuint noise_ = 0, marks_ = 0;
     GLint first_[2] = {0, 0};          // the mesh in full, then a lighter one for a ship seen from far
     GLsizei count_[2] = {0, 0}, lampCount_ = 0;
+    GLsizei canopyCount_ = 0;          // the last vertices of the full mesh: the canopy's glass and struts
 };
 
 }  // namespace wx

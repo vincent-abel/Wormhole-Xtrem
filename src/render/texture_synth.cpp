@@ -3,8 +3,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
+#include <cstring>
+#include <memory>
+#include <mutex>
 #include <thread>
 
+#include "core/disk_cache.h"
 #include "core/hash.h"
 #include "core/math.h"
 
@@ -188,7 +193,69 @@ LayerData pictureLayer(MaterialPictures& pictures, int size) {
     return out;
 }
 
+// The version of the code that turns a material into its layer: raise it whenever that code changes
+// (the compression, the mip levels, the folding of the occlusion, the hollows), so the entries of the
+// cache made by the old code are refused. The material functions themselves need not: the key holds
+// some of their values.
+constexpr uint64_t kLayerCodeVersion = 1;
+
+// What the layer of a material depends on: its settings, the files of its pictures, and the values of
+// its function at a few points (so a change to the function makes another key).
+uint64_t layerKey(const MaterialSpec& spec, int size) {
+    CacheKey key("material layer");
+    key.add(kLayerCodeVersion).add(uint64_t(size)).add(double(spec.relief)).add(double(spec.cavity)).add(spec.cacheName);
+    for (const std::string& file : spec.sources) key.addFile(file);
+    if (spec.make) {
+        const std::function<Texel(float, float)> material = spec.make();
+        for (int i = 0; i < 61; ++i) {
+            const float u = float((i * 37) % 61) / 61.0f + 0.003f, v = float((i * 11) % 61) / 61.0f + 0.007f;
+            const Texel t = material(u, v);
+            key.add(&t, sizeof t);
+        }
+    }
+    return key.value();
+}
+
+// A layer as the blobs of a cache entry: what became of it, then the mip levels of its colour and of its normal.
+std::vector<std::vector<uint8_t>> layerBlobs(const LayerData& layer) {
+    std::vector<std::vector<uint8_t>> blobs(1, std::vector<uint8_t>(sizeof(MaterialInfo)));
+    std::memcpy(blobs[0].data(), &layer.info, sizeof(MaterialInfo));
+    blobs.insert(blobs.end(), layer.albedo.begin(), layer.albedo.end());
+    blobs.insert(blobs.end(), layer.normal.begin(), layer.normal.end());
+    return blobs;
+}
+bool layerFromBlobs(std::vector<std::vector<uint8_t>>& blobs, int size, LayerData& out) {
+    int levels = 0;
+    for (int level = size; level >= 4; level /= 2) ++levels;
+    if (blobs.size() != size_t(1 + 2 * levels) || blobs[0].size() != sizeof(MaterialInfo)) return false;
+    int side = size;
+    for (int level = 0; level < levels; ++level, side /= 2) {
+        const size_t bytes = size_t(side / 4) * size_t(side / 4) * 16;
+        if (blobs[size_t(1 + level)].size() != bytes || blobs[size_t(1 + levels + level)].size() != bytes) return false;
+    }
+    std::memcpy(&out.info, blobs[0].data(), sizeof(MaterialInfo));
+    if (!out.info.made) return false;
+    out.albedo.assign(std::make_move_iterator(blobs.begin() + 1), std::make_move_iterator(blobs.begin() + 1 + levels));
+    out.normal.assign(std::make_move_iterator(blobs.begin() + 1 + levels), std::make_move_iterator(blobs.end()));
+    return true;
+}
+
+LayerData makeLayer(const MaterialSpec& spec, int size, const std::atomic<bool>& cancel);
+
+// A layer read from the cache on disk, or made and then written to it.
 LayerData buildLayer(const MaterialSpec& spec, int size, const std::atomic<bool>& cancel) {
+    if (spec.cacheName.empty()) return makeLayer(spec, size, cancel);
+    const uint64_t key = layerKey(spec, size);
+    const std::string name = "materials/" + spec.cacheName + "-" + std::to_string(size) + ".bin";
+    std::vector<std::vector<uint8_t>> blobs;
+    LayerData out;
+    if (readCacheEntry(name, key, blobs) && layerFromBlobs(blobs, size, out)) return out;
+    out = makeLayer(spec, size, cancel);
+    if (out.info.made && !cancel) writeCacheEntry(name, key, layerBlobs(out));
+    return out;
+}
+
+LayerData makeLayer(const MaterialSpec& spec, int size, const std::atomic<bool>& cancel) {
     if (spec.load) {
         MaterialPictures pictures;
         if (spec.load(pictures) && pictures.size >= 4 && (pictures.size & (pictures.size - 1)) == 0 && (pictures.size > size || size % pictures.size == 0) &&
@@ -356,12 +423,20 @@ struct MaterialSynthesis::State {
     std::vector<MaterialSpec> specs;
     int size = 0;
     std::vector<LayerData> layers;
+    std::unique_ptr<std::atomic<bool>[]> done;
+    std::mutex mutex;
+    std::condition_variable finished;
     std::atomic<size_t> next{0};
     std::atomic<bool> cancel{false};
     std::vector<std::thread> workers;
     void join() {
         for (auto& w : workers)
             if (w.joinable()) w.join();
+    }
+    // Waits for one material only: the others go on in the background.
+    void wait(size_t material) {
+        std::unique_lock<std::mutex> lock(mutex);
+        finished.wait(lock, [&] { return done[material].load(); });
     }
 };
 
@@ -370,10 +445,19 @@ MaterialSynthesis::MaterialSynthesis(std::vector<MaterialSpec> specs, int size) 
     st->specs = std::move(specs);
     st->size = size;
     st->layers.resize(st->specs.size());
+    st->done = std::make_unique<std::atomic<bool>[]>(st->specs.size());
+    for (size_t i = 0; i < st->specs.size(); ++i) st->done[i] = false;
     const unsigned threads = std::max(1u, std::min(unsigned(st->specs.size()), std::thread::hardware_concurrency()));
     for (unsigned t = 0; t < threads; ++t)
         st->workers.emplace_back([st] {
-            for (size_t i = st->next++; i < st->specs.size() && !st->cancel; i = st->next++) st->layers[i] = buildLayer(st->specs[i], st->size, st->cancel);
+            for (size_t i = st->next++; i < st->specs.size() && !st->cancel; i = st->next++) {
+                st->layers[i] = buildLayer(st->specs[i], st->size, st->cancel);
+                {
+                    std::lock_guard<std::mutex> lock(st->mutex);
+                    st->done[i] = true;
+                }
+                st->finished.notify_all();
+            }
         });
 }
 
@@ -390,7 +474,7 @@ MaterialArray MaterialSynthesis::upload(size_t first, size_t count) {
 }
 
 MaterialArray MaterialSynthesis::upload(const std::vector<size_t>& materials) {
-    state_->join();
+    for (size_t i : materials) state_->wait(i);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     std::vector<const LayerData*> layers;
     for (size_t i : materials) layers.push_back(&state_->layers[i]);
@@ -407,7 +491,7 @@ MaterialArray MaterialSynthesis::upload(const std::vector<size_t>& materials) {
 }
 
 MaterialInfo MaterialSynthesis::info(size_t material) {
-    state_->join();
+    state_->wait(material);
     return state_->layers[material].info;
 }
 

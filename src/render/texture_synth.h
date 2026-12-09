@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <functional>
+#include <string>
 #include <vector>
 
 namespace wx {
@@ -67,6 +68,10 @@ struct MaterialSpec {
     float relief;      // how steep the normal map is
     float cavity;      // how much the hollows of the relief are darkened in the colour (0 = not at all)
     std::function<bool(MaterialPictures&)> load = {};
+    // The name of its entry in the cache on disk (empty: never cached), and the files `load` reads, whose
+    // size and date are part of the entry's key.
+    std::string cacheName = {};
+    std::vector<std::string> sources = {};
 };
 // What became of a material once made.
 struct MaterialInfo {
@@ -81,7 +86,8 @@ struct MaterialArray {
     GLuint albedo = 0, normal = 0;
 };
 // Generates a set of materials on all cores, in the background, from the moment it is built. The
-// work needs no OpenGL; only upload() does.
+// work needs no OpenGL; only upload() does. A material with a cache name is read from the cache on
+// disk when an entry made from the same sources by the same code is there, and written to it once made.
 class MaterialSynthesis {
 public:
     MaterialSynthesis(std::vector<MaterialSpec> specs, int size);
@@ -89,12 +95,12 @@ public:
     MaterialSynthesis(const MaterialSynthesis&) = delete;
     MaterialSynthesis& operator=(const MaterialSynthesis&) = delete;
 
-    // Waits for the generation to end, then makes texture arrays of `count` layers starting at
-    // `first`. Needs a current OpenGL context.
+    // Waits for these materials to be made (not the others), then makes texture arrays of `count`
+    // layers starting at `first`. Needs a current OpenGL context.
     MaterialArray upload(size_t first, size_t count);
     // The same with the materials of this list, in its order (each at most once).
     MaterialArray upload(const std::vector<size_t>& materials);
-    // Waits for the generation to end, then tells what became of a material.
+    // Waits for this material to be made, then tells what became of it.
     MaterialInfo info(size_t material);
 
 private:

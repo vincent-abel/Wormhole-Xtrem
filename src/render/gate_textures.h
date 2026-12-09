@@ -6,7 +6,6 @@
 namespace wx {
 
 constexpr int kGateAlloyLayer = 0, kGateStoneLayer = 1;
-constexpr double kGateSignAspect = 1.5;     // width of a sign's plate over its height
 
 struct GateTextures {
     GLuint albedo = 0;   // 2D array, one layer per material: colour (square root of it) and metalness

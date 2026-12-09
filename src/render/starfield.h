@@ -54,12 +54,9 @@ public:
     // `pixelsPerRadian` is the screen height divided by the vertical field of view.
     // `glowGain` scales the light of the galaxy's body (1 = as seen from outside).
     void draw(const dvec3& cam, const Mat4& viewProj, double exposure, double pixelsPerRadian, const StarId* hidden, double glowGain = 1.0);
-    // Draws the glare of one star at a position given in km relative to the camera (the star of the
-    // current system). Tested against the depth buffer.
     // The glare of the star of the current system. `light` is what it sends to the ship, 1 being the
     // Sun seen from the Earth; `relativeKm` points from the camera to the star.
     void drawGlare(const dvec3& relativeKm, double temp, double light, const Mat4& viewProj, double aspect);
-    void drawSingle(const dvec3& relativeKm, double lum, double temp, const Mat4& viewProj, double exposure);
 
     // Brightest visible star within a few pixels of a ray from the ship.
     bool pick(const dvec3& cam, const dvec3& ray, double pixelsPerRadian, double exposure, StarHit& out) const;
@@ -68,7 +65,6 @@ public:
 
     bool idle() const;
     size_t loadedStars() const { return loadedStars_ + brightCount_; }
-    size_t brightStars() const { return brightCount_; }
     const Galaxy& galaxy() const { return *data_->galaxy; }
     const std::vector<Nebula>& nebulae() const { return data_->nebulae; }
 
@@ -94,8 +90,9 @@ private:
     std::vector<std::vector<CellKey>> offsets_;   // per level, nearest first
     size_t loadedStars_ = 0, brightCount_ = 0, glowCount_ = 0;
     GLuint starProgram_ = 0, glowProgram_ = 0;
+    GLint offALoc_ = -1, fadeRadiusLoc_ = -1, hideLoc_ = -1;   // uniforms of starProgram_ set for each cell
     GLuint glareProgram_ = 0, glareVao_ = 0;
-    GLuint brightVao_ = 0, brightVbo_ = 0, glowVao_ = 0, glowVbo_ = 0, singleVao_ = 0, singleVbo_ = 0;
+    GLuint brightVao_ = 0, brightVbo_ = 0, glowVao_ = 0, glowVbo_ = 0;
 };
 
 }  // namespace wx

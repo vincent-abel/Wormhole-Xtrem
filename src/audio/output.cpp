@@ -39,7 +39,6 @@ AudioOutput::AudioOutput(Synth& synth) : synth_(synth) {
     }
     library_ = done;
     stream_ = device;
-    playing_ = true;
     thread_ = std::thread([this] { run(); });
 }
 
@@ -125,7 +124,6 @@ AudioOutput::AudioOutput(Synth& synth) : synth_(synth) {
         std::fprintf(stderr, "sound off: the sound server refused the stream (error %d)\n", error);
         return;
     }
-    playing_ = true;
     thread_ = std::thread([this] { run(); });
 }
 

@@ -1,4 +1,4 @@
-// The ring gate of a site: its stepped platform and ramp, the ring with its turning band of signs and
+// The ring gate of a site: its stepped platform, the ring with its turning band of signs and
 // its seven locks, the dialling console, and the surface of the open gate with the eruption that
 // forms it and the light it throws on everything around.
 #pragma once

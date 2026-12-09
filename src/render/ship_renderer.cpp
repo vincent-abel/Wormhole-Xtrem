@@ -400,11 +400,14 @@ Frame onFlank(double side, double z, double share) {
 // The engines: {x, y, z of the mouth, radius of the mouth}. Two main ones aft, one in each wing's nacelle.
 constexpr double kEngines[4][4] = {{-2.35, 1.35, 19.4, 1.50}, {2.35, 1.35, 19.4, 1.50}, {-5.55, 1.30, 15.3, 0.82}, {5.55, 1.30, 15.3, 0.82}};
 constexpr double kNacelleX = 5.55, kNacelleY = 1.30, kNacelleZ0 = 2.3, kNacelleZ1 = 13.9, kNacelleR = 0.96;
-// The canopy: a blister on the hull's back, glazed over its forward half.
-constexpr double kCanopyZ0 = -18.8, kCanopyZ1 = -10.6, kCanopyHalf = 1.38, kCanopyRise = 0.74;
-double canopyProfile(double t) {
-    return t < 0.34 ? std::pow(std::sin(0.5 * kPi * t / 0.34), 1.15) : std::pow(std::max(std::cos(0.5 * kPi * (t - 0.34) / 0.66), 0.0), 1.6);
-}
+// The canopy over the pilot (kCockpitEye in render/ship_renderer.h): a bubble of glass round the
+// cockpit's room (render/cockpit_renderer.cpp), standing on a coaming that rises out of the hull
+// ahead of it; a fairing runs aft from it down into the spine. Its sections, in metres from the eyes
+// (z aft): {z, half width at the sill, height of the top, half width of the top, rounding}.
+constexpr double kCanopy[][5] = {{-1.86, 0.95, -0.40, 0.78, 0.0},  {-1.62, 1.07, 0.16, 0.34, 0.22}, {-1.25, 1.22, 0.68, 0.50, 0.34},
+                                 {-0.80, 1.32, 0.77, 0.66, 0.40},  {-0.10, 1.36, 0.80, 0.72, 0.42}, {0.62, 1.36, 0.78, 0.72, 0.42}};
+constexpr double kSillY = -0.44;      // the foot of the glass, from the eyes
+constexpr double kCanopyZ0 = kCockpitEyeZ - 3.3, kCanopyZ1 = kCockpitEyeZ + 6.6;
 // The fins: canted outwards, swept, on the hull's shoulders.
 constexpr double kFinX = 3.0, kFinRootY = 2.7, kFinSpan = 4.6, kFinCant = 0.31, kFinRootZ = 8.2, kFinRootChord = 8.0, kFinSweep = 5.2, kFinTipChord = 3.2;
 constexpr double kDishX = 0.0, kDishZ = 4.0;      // the vertical axis the sensor turns about
@@ -494,6 +497,10 @@ void buildEngine(MeshBuilder& m, const double* en, bool fine) {
     m.revolve(f, {{at(2.2), 0.62 * r}, {at(1.95), 0.56 * r}, {at(1.7), 0.60 * r}, {at(1.2), 0.74 * r}, {at(0.6), 0.90 * r}, {at(0.15), 0.985 * r}, {at(0.0), r}},
               kDarkSteel, kBellPart, sides);
     m.revolve(f, {{at(0.0), 0.955 * r}, {at(0.6), 0.86 * r}, {at(1.2), 0.70 * r}, {at(1.7), 0.56 * r}, {at(1.85), 0.50 * r}, {at(1.85), 0.0}}, kNozzle, kNozzlePart, sides);
+    // The plug in the throat (third extra number 1): the hottest metal of all.
+    m.extraAt = [axis, mouth, r](const dvec3& p) {
+        return Extra{float(std::atan2(p.y - axis.y, p.x - axis.x) / (2 * kPi) + 0.5), float(1.0 - (mouth - p.z) / (1.85 * r)), 1.0f, float(r)};
+    };
     m.revolve(f, {{at(1.85), 0.25 * r}, {at(1.25), 0.20 * r}, {at(0.75), 0.07 * r}, {at(0.6), 0.0}}, kNozzle, kNozzlePart, fine ? 24 : 8);
     m.extraAt = nullptr;
     m.extra = {0, 0, 0, kPlainZone};
@@ -555,7 +562,7 @@ void buildThrusters(MeshBuilder& m, const Frame& f) {
 
 // The whole ship. `fine` builds everything; otherwise a lighter mesh without the small parts, for a
 // ship seen from far and for the shadow it throws. `lamps` receives the lights that glow.
-std::vector<ShipVertex> buildShip(bool fine, std::vector<Lamp>* lamps) {
+std::vector<ShipVertex> buildShip(bool fine, std::vector<Lamp>* lamps, size_t* canopyStart = nullptr) {
     MeshBuilder m;
     m.corners = fine ? 4 : 2;
     const int round = fine ? 40 : 14;
@@ -577,26 +584,37 @@ std::vector<ShipVertex> buildShip(bool fine, std::vector<Lamp>* lamps) {
 
     buildHull(m, fine);
 
-    // The canopy: a blister of glass and frames; the shader tells which is which.
+    // The canopy's coaming and the fairing behind it: painted, part of the hull. The glass comes last
+    // (see the end).
     {
-        std::vector<Ring> rings;
-        const int steps = fine ? 30 : 10, arc = fine ? 22 : 8;
-        for (int k = 0; k <= steps; ++k) {
-            const double t = double(k) / steps, z = lerp(kCanopyZ0, kCanopyZ1, t), p = canopyProfile(t);
-            const double wide = kCanopyHalf * std::pow(p, 0.55), base = hullTop(0, z), edge = hullTop(wide, z) - 0.08;
-            Ring ring{z, {}, 0.0};
-            for (int i = 0; i <= arc; ++i) {
-                const double c = std::cos(kPi * i / arc), s = std::sin(kPi * i / arc);
-                ring.outline.push_back({(c < 0 ? -wide : wide) * std::pow(std::fabs(c), 2.0 / 2.3), edge + (base + kCanopyRise * p - edge) * std::pow(std::max(s, 0.0), 2.0 / 2.3)});
-            }
-            rings.push_back(std::move(ring));
-        }
-        m.extraAt = [](const dvec3& q) {
-            const double t = (q.z - kCanopyZ0) / (kCanopyZ1 - kCanopyZ0), p = canopyProfile(saturate(t)), wide = kCanopyHalf * std::pow(p, 0.55);
-            const double base = hullTop(0, q.z), edge = hullTop(wide, q.z) - 0.08, rise = base + kCanopyRise * p - edge;
-            return Extra{float(t), wide > 1e-6 ? float(q.x / wide) : 0.0f, rise > 1e-6 ? float((q.y - edge) / rise) : 0.0f, 0.0f};
+        const double ey = kCockpitEyeY, ez = kCockpitEyeZ;
+        auto span = [](double z, double top, double bottom, double halfTop, double halfBottom, double radius) {
+            return trapeze(z, 0.5 * (top + bottom), halfTop, halfBottom, 0.5 * (top - bottom), radius);
         };
-        m.loft(rings, kGlass, Frame{}, kGlassPart, false, false);
+        std::vector<Ring> rings;
+        // Out of the hull ahead of the windscreen, up to its sill, then under the glass.
+        const double sill = ey + kSillY + 0.02, deep = ey - 1.05;
+        const int ramp = fine ? 6 : 2;
+        for (int k = 0; k < ramp; ++k) {
+            const double t = double(k) / ramp, z = lerp(kCanopyZ0, ez + kCanopy[0][0], t), rise = std::sin(0.5 * kPi * t);
+            rings.push_back(span(z, lerp(hullTop(0, z) - 0.06, sill, rise), deep, lerp(0.20, kCanopy[0][1], std::sqrt(rise)), lerp(0.40, 0.85 * kCanopy[0][1], rise), 0.08));
+        }
+        for (const auto& c : kCanopy) rings.push_back(span(ez + c[0], sill, deep, c[1], 0.85 * c[1], 0.08));
+        m.extraAt = nullptr;
+        m.extra = {0, 0, 0, kPlainZone};
+        m.loft(rings, kPaint, Frame{}, kHullPart, true, true);
+        // The fairing: from the back of the glass, the canopy's girth falls to the spine.
+        rings.clear();
+        const auto& last = kCanopy[std::size(kCanopy) - 1];
+        const int steps = fine ? 16 : 5;
+        for (int k = 0; k <= steps; ++k) {
+            const double t = double(k) / steps, z = lerp(ez + last[0], kCanopyZ1, t), fall = smoothstep(0.0, 1.0, std::pow(t, 0.7));
+            const double top = lerp(ey + last[2], hullTop(0.5, z) + 0.30, fall), halfTop = lerp(last[3], 0.30, fall), halfBottom = lerp(last[1], 0.56, fall);
+            const double bottom = std::min(ey + kSillY, hullTop(halfBottom, z) - 0.2);
+            rings.push_back(span(z, top, bottom, halfTop, halfBottom + 0.5 * (ey + kSillY - bottom) * (halfBottom - halfTop) / std::max(top - ey - kSillY, 0.3),
+                                 lerp(last[4], 0.10, fall)));
+        }
+        m.loft(rings, kPaint, Frame{}, kHullPart, false, true);
         plain();
     }
     // A spine runs aft from the canopy, broken by the docking ring.
@@ -722,7 +740,7 @@ std::vector<ShipVertex> buildShip(bool fine, std::vector<Lamp>* lamps) {
         }
         // Landing lights under the wing roots.
         const dvec3 under(side * 3.3, hullBottom(3.3, 3.4) - 0.03, 3.4);
-        light(under - dvec3(0.16, 0.03, 0.10), under + dvec3(0.16, 0.03, 0.10), kWhite, kLandingLamp, 2.6);
+        light(under - dvec3(0.16, 0.03, 0.10), under + dvec3(0.16, 0.03, 0.10), kWhite, kLandingLamp, 1.8);
     }
 
     if (fine) {
@@ -783,7 +801,7 @@ std::vector<ShipVertex> buildShip(bool fine, std::vector<Lamp>* lamps) {
         m.extra = {float(noseLeg.y), float(noseLeg.z), -1.0f, 1.0f};
         const dvec3 at = noseLeg + dvec3(0, -0.45, -0.22);
         m.box(at - dvec3(0.11, 0.09, 0.05), at + dvec3(0.11, 0.09, 0.05), 0.03, kWhite, kGearPart);
-        lamp(at + dvec3(0, 0, -0.08), kWhite, kLandingLamp, 2.6);
+        lamp(at + dvec3(0, 0, -0.08), kWhite, kLandingLamp, 1.8);
     }
 
     // The boarding stairs, as they stand let down: two beams, treads, hand rails, a landing at the foot,
@@ -811,6 +829,21 @@ std::vector<ShipVertex> buildShip(bool fine, std::vector<Lamp>* lamps) {
         const dvec3 foot = top + dir * length;
         m.box(foot + dvec3(-0.05, 0.0, -half), foot + dvec3(0.55, 0.05, half), 0.015, kDarkSteel, kRampPart);
         m.box(Frame{top + dir * (0.5 * length) - normal * 0.105, {0, 0, 1}, normal, dir}, {half, 0.012, 0.5 * length}, 0.0, kPaint, kRampPart);
+    }
+
+    // The canopy's glass, its frames painted on by the shader where the cockpit's struts stand. It
+    // comes last, to be left out when the ship is seen from the pilot's seat.
+    if (canopyStart) *canopyStart = m.verts.size();
+    {
+        std::vector<Ring> rings;
+        for (const auto& c : kCanopy)
+            rings.push_back(trapeze(kCockpitEyeZ + c[0], kCockpitEyeY + 0.5 * (c[2] + kSillY), c[3], c[1], 0.5 * (c[2] - kSillY), c[4]));
+        m.extraAt = nullptr;
+        m.extra = {0, 0, 0, kPlainZone};
+        const int corners = m.corners;
+        m.corners = fine ? 8 : 3;
+        m.loft(rings, kGlass, Frame{}, kGlassPart, true, false);
+        m.corners = corners;
     }
 
     m.smooth();
@@ -1061,14 +1094,24 @@ void main() {
         }
         if (accent) paint = kAccentPaint;
         if (glass) {
-            // The canopy: glass forward, cut by a spine, two posts and a hoop; painted metal behind.
-            float t = vExtra.x, l = vExtra.y, h = vExtra.z;
-            float glazed = between(0.04, 0.575, t) * above(0.23, h);
-            float posts = max(1.0 - above(0.04, abs(l)), max(1.0 - above(0.035, abs(abs(l) - 0.54)), 1.0 - above(0.013, abs(t - 0.30))));
-            pane = glazed * (1.0 - posts);
-            paint = mix(kWhitePaint, kGraphite * 1.4, glazed);
+            // The canopy: glass, and its frames where the cockpit's struts stand, from the eyes'
+            // place (render/cockpit_renderer.cpp): three pillars on either side, the sill, the bar
+            // over the windscreen, the roof's middle bar and the solid roof aft.
+            vec3 q = P - vec3(0.0, COCKPIT_EYE_Y, COCKPIT_EYE_Z);
+            float h = clamp((q.y + 0.42) / 1.06, 0.0, 1.0);
+            float d = min(abs(q.z - mix(-1.75, -1.25, h)), abs(q.z - mix(-0.55, -0.40, h)));
+            d = min(d, abs(q.z - 0.55));
+            d = min(d, q.y + 0.36);
+            d = min(d, max(abs(q.z + 1.25), 0.64 - q.y));
+            d = min(d, max(abs(q.x), abs(q.z + 0.82) - 0.43));
+            d = min(d, max(abs(abs(q.x) - mix(0.42, 0.668, clamp((q.z + 1.25) / 0.85, 0.0, 1.0))) - 0.0, q.y < 0.50 ? 1.0 : 0.0));
+            float roof = above(-0.42, q.z) * above(0.52, q.y);
+            float frame = max(1.0 - above(0.055, d), roof);
+            pane = 1.0 - frame;
+            paint = kWhitePaint;
             joint = vec2(1.0, 0.5);
-            lines = stroke((t - 0.60) * 8.0, 0.012) * (1.0 - glazed);
+            lines = stroke(d - 0.055, 0.008) * (1.0 - roof);
+            relief += 0.012 * (1.0 - smoothstep(0.035, 0.06, d));
         }
         // Each plate has its own shade and its own gloss; the joints are fine dark grooves.
         float groove = stroke(joint.x, 0.007) * (glass ? 0.0 : 1.0);
@@ -1129,7 +1172,7 @@ void main() {
         vec3 tint = mix(vec3(0.30, 0.22, 0.14), vec3(0.16, 0.17, 0.26), smoothstep(0.25, 0.8, along));
         tint = mix(tint, vec3(0.20, 0.20, 0.21), smoothstep(0.85, 1.0, along));
         albedo = tint * (0.8 + 0.4 * vnoise(vec2(vExtra.x * 40.0, along * 6.0)));
-        relief = 0.0025 * cos(vExtra.x * 6.2832 * 72.0) * near;
+        relief = 0.0025 * cos(vExtra.x * 6.2832 * 72.0) * near * (1.0 - smoothstep(0.15, 0.4, fwidth(vExtra.x * 72.0)));
         metal = 1.0;
         rough = 0.34 + 0.2 * grime;
         glow = vec3(1.0, 0.22, 0.04) * 0.5 * uThrust * uThrust * smoothstep(0.75, -0.1, along) * step(0.001, uEngine.b);
@@ -1179,7 +1222,7 @@ void main() {
     }
     if (pane > 0.0) {
         // Behind a pane: the dim light of the cockpit, or a lit cabin.
-        vec3 room = glass ? vec3(0.03, 0.06, 0.08) * (0.4 + 0.6 * smoothstep(0.9, 0.2, vExtra.z)) : vec3(1.0, 0.80, 0.55) * 0.35 * lit;
+        vec3 room = glass ? vec3(0.03, 0.06, 0.08) * (0.4 + 0.6 * smoothstep(0.5, -0.4, P.y - COCKPIT_EYE_Y)) : vec3(1.0, 0.80, 0.55) * 0.35 * lit;
         col += pane * room * (1.0 - 0.5 * pow(1.0 - max(dot(gn, view), 0.0), 3.0));
     }
     if (doorway > 0.0) {
@@ -1199,8 +1242,14 @@ void main() {
         // Inside an engine bell: the gas is brightest at the throat; the wall glows with it.
         float along = clamp(vExtra.y, 0.0, 1.0);
         float flicker = 0.9 + 0.1 * sin(uTime * 41.0 + vExtra.x * 31.0) * sin(uTime * 27.0);
-        col += uEngine * (0.22 + 1.5 * pow(1.0 - along, 2.2)) * flicker;
-        col += vec3(1.0, 0.35, 0.08) * 0.35 * uThrust * along * step(0.001, uEngine.b);
+        if (vExtra.z > 0.5) {
+            // The plug: white-hot at its tip, blue down its sides.
+            float tip = smoothstep(0.25, 0.68, along);
+            col += mix(uEngine, vec3(dot(uEngine, vec3(0.45))), 0.4 + 0.5 * tip) * (0.35 + 1.1 * tip) * flicker;
+        } else {
+            col += uEngine * (0.05 + 0.8 * pow(1.0 - along, 3.0)) * flicker;
+            col += vec3(1.0, 0.35, 0.08) * 0.25 * uThrust * along * step(0.001, uEngine.b);
+        }
     }
     if (lamp) {
         // Lights: the position lights are steady, the strobes flash twice, the beacons flash in turn,
@@ -1248,30 +1297,34 @@ out vec4 oCol;
 // The light sent by the gas at q (radii: z downstream of the mouth).
 vec3 gas(vec3 q) {
     float z = q.z, rho = length(q.xy), u = z / uBox.y;
-    float fade = max(1.0 - u, 0.0);
-    // Billows carried downstream.
-    float n1 = texture(uNoise, vec3(q.xy * 0.20, z * 0.10 - uTime * 2.1) + uSeed).r;
-    float n2 = texture(uNoise, vec3(q.xy * 0.55 + 0.3, z * 0.28 - uTime * 5.5) + uSeed).r;
-    float churn = (n1 - 0.5) * 1.5 + (n2 - 0.5) * 0.8;
-    // In air the jet swells and narrows in cells, and a bright disc stands where it narrows.
-    float cells = z / (1.5 + 1.1 * uThrust);
-    float narrow = 0.5 + 0.5 * cos(6.2832 * cells);
-    float order = exp(-z / (0.45 * uBox.y)) * uAir;
-    float rc = (0.46 + 0.26 * (1.0 - narrow) * order + 0.10 * u) * (1.0 + 0.16 * churn * u);
-    float core = exp(-1.6 * rho * rho / (rc * rc)) * pow(fade, 1.4) * (1.0 - 0.45 * order * (1.0 - narrow));
-    float disc = order * pow(narrow, 6.0) * step(0.5, cells) * exp(-rho * rho / (0.30 * rc * rc)) * fade;
-    // Round the core, a sheath of thinner gas: wide in vacuum, close to the jet in air.
-    float rs = 0.92 + (0.07 + 0.24 * (1.0 - uAir)) * z;
-    float sheath = exp(-1.2 * rho * rho / (rs * rs)) / rs * (0.75 + 0.9 * churn) * pow(fade, 0.9);
-    vec3 hot = mix(vec3(0.42, 0.66, 1.0), vec3(0.75, 0.93, 1.0), uHyper);
-    vec3 coreCol = mix(vec3(1.0, 0.97, 0.94), hot, smoothstep(0.0, 0.9, rho / rc));
-    vec3 rim = mix(vec3(0.50, 0.16, 1.0), vec3(1.0, 0.36, 0.07), uAir);
-    rim = mix(rim, vec3(0.30, 0.78, 1.0), uHyper);
-    float outer = clamp(0.85 * smoothstep(0.10, 0.75, u) + 0.55 * smoothstep(0.45, 1.3, rho / rs), 0.0, 1.0);
-    vec3 sheathCol = mix(vec3(0.10, 0.26, 1.0), rim, outer);
+    float fade = 1.0 - smoothstep(0.55, 1.0, u);
+    // Billows carried downstream, faster with more push.
+    float n1 = texture(uNoise, vec3(q.xy * 0.22, z * 0.09 - uTime * (1.6 + 1.6 * uThrust)) + uSeed).r;
+    float n2 = texture(uNoise, vec3(q.xy * 0.60 + 0.3, z * 0.25 - uTime * (4.0 + 4.0 * uThrust)) + uSeed).r;
+    float churn = (n1 - 0.5) * 1.4 + (n2 - 0.5) * 0.7;
+    // The core: white-hot where it leaves the throat, blue at its edge. In air it is longer and
+    // swells and narrows in cells; where it narrows a bright disc stands, fainter cell after cell.
+    float cell = 1.25 + 0.85 * uThrust;
+    float k = z / cell - 0.6, index = floor(k + 0.5), dz = (k - index) * cell;
+    float order = uAir * smoothstep(0.30, 0.85, uThrust);
+    float lc = (0.7 + 2.2 * uThrust) * (1.0 + 0.5 * uAir);
+    float rc = mix(0.56, 0.44, uAir) * (1.0 + 0.10 * z / (lc + 1.0)) * (1.0 + 0.16 * order * cos(6.2832 * (k + 0.5)));
+    float core = exp(-2.2 * rho * rho / (rc * rc)) * exp(-pow(z / lc, 1.5)) * (1.0 - 0.55 * order * (0.5 + 0.5 * cos(6.2832 * (k + 0.5))));
+    float disc = order * step(-0.5, index) * exp(-0.45 * max(index, 0.0)) * exp(-dz * dz / 0.030 - rho * rho / (0.28 * rc * rc)) * fade;
+    // Round the core, a sheath of thinner gas that churns: wide in vacuum, close to the jet in air.
+    float rs = 0.72 + mix(0.30, 0.07, uAir) * z;
+    float sheath = exp(-1.5 * rho * rho / (rs * rs)) / (rs * rs) * exp(-z / (0.40 * uBox.y)) * clamp(1.0 + 1.1 * churn, 0.0, 2.2) * fade;
+    // A faint glow round it all, the light the gas throws into the air.
+    float halo = exp(-0.5 * rho * rho / (rs * rs + 1.0)) * exp(-z / (0.25 * uBox.y)) * fade;
+    vec3 white = vec3(1.0, 0.98, 0.95);
+    vec3 blue = mix(vec3(0.30, 0.55, 1.0), vec3(0.62, 0.86, 1.0), uHyper);
+    vec3 tail = mix(vec3(0.42, 0.20, 1.0), vec3(1.0, 0.42, 0.14), uAir);
+    tail = mix(tail, vec3(0.35, 0.80, 1.0), uHyper);
+    vec3 coreCol = mix(white, blue, smoothstep(0.15, 0.95, rho / rc + 0.35 * z / lc));
+    vec3 sheathCol = mix(blue, tail, smoothstep(0.08, 0.6, u + 0.12 * churn));
     // Nothing reaches the walls of the box.
-    float kept = (1.0 - smoothstep(0.50 * uBox.x, 0.96 * uBox.x, rho)) * smoothstep(1.0, 0.82, u);
-    return (coreCol * core * 1.25 + vec3(1.0, 0.92, 0.78) * disc * 3.0 + sheathCol * max(sheath, 0.0) * mix(0.36, 0.30, uAir)) * kept;
+    float kept = (1.0 - smoothstep(0.55 * uBox.x, 0.97 * uBox.x, rho)) * (1.0 - smoothstep(0.85, 1.0, u));
+    return (coreCol * core * 2.6 + vec3(1.0, 0.92, 0.78) * disc * 7.0 + sheathCol * sheath * 0.42 + sheathCol * halo * 0.05) * kept;
 }
 void main() {
     float thick = (uDepth.y - uDepth.x) / uDepth.z, depth = dot(vRel, uCamFwd);
@@ -1294,7 +1347,7 @@ layout(location=0) in vec3 aCentre; layout(location=1) in vec3 aColor; layout(lo
 uniform mat4 uViewProj;
 uniform mat3 uShip;
 uniform vec3 uPosition, uEngine;
-uniform float uTime, uGear, uBurn;
+uniform float uTime, uGear, uBurn, uDay;
 out vec2 vCorner; out vec3 vColor;
 void main() {
     int corner = gl_VertexID % 6;
@@ -1309,15 +1362,16 @@ void main() {
     else if (mode > 3.5) {
         // An engine's glare, seen best from behind.
         colour = uEngine / max(max(uEngine.r, uEngine.g), max(uEngine.b, 1e-3));
-        on = uBurn * (0.25 + 0.75 * smoothstep(-0.3, 0.6, dot(toEye, uShip * vec3(0.0, 0.0, 1.0))));
+        on = uBurn * 0.65 * smoothstep(0.0, 0.85, dot(toEye, uShip * vec3(0.0, 0.0, 1.0)));
     }
     float dist = length(c) * 1000.0;
     // From far a light stays a point of a pixel or two rather than vanish.
-    float size = max(aHow.x, dist * 0.0022) * sqrt(on);
+    // By day the glows are smaller and fainter: the sky outshines them.
+    float size = max(aHow.x * (1.0 - 0.55 * uDay), dist * 0.0022) * sqrt(on);
     c += toEye * min(0.4 * aHow.x, 0.5 * dist) * 0.001;
     vec3 right = normalize(vec3(uViewProj[0][0], uViewProj[1][0], uViewProj[2][0])), up = normalize(vec3(uViewProj[0][1], uViewProj[1][1], uViewProj[2][1]));
     vCorner = q;
-    vColor = colour * on * min(1.0, aHow.x / max(dist * 0.0022, 1e-6) + 0.35);
+    vColor = colour * on * min(1.0, aHow.x / max(dist * 0.0022, 1e-6) + 0.35) * (1.0 - 0.6 * uDay);
     gl_Position = uViewProj * vec4(c + (right * q.x + up * q.y) * size * 0.001, 1.0);
 })";
 const char* kLampFs = R"(#version 450 core
@@ -1381,7 +1435,7 @@ std::string liveryDefinitions() {
         {"WING_ROOT_X", kWingRootX}, {"WING_ROOT_LE_Z", kWingRootLeZ}, {"WING_ROOT_TE_Z", kWingRootTeZ}, {"LE_SLOPE", kLeSlope},
         {"TE_SLOPE", kTeSlope},      {"CANOPY_Z0", kCanopyZ0},         {"DOOR_Z0", kDoorZ0},             {"DOOR_Z1", kDoorZ1},
         {"DOOR_SILL", kDoorSill},    {"DOOR_HEAD", kDoorHead},         {"BODY_ABOVE", bodyAt(doorZ).above}, {"BOW_NUMBER_Y", bow.chine + 0.45 * bow.above},
-        {"FIN_SPAN", kFinSpan}, {"FIN_NUMBER_Y", kFinRootY + 1.45}};
+        {"FIN_SPAN", kFinSpan}, {"COCKPIT_EYE_Y", kCockpitEyeY}, {"COCKPIT_EYE_Z", kCockpitEyeZ}, {"FIN_NUMBER_Y", kFinRootY + 1.45}};
     std::string out;
     char line[96];
     for (const auto& v : values) {
@@ -1427,8 +1481,10 @@ ShipRenderer::ShipRenderer() {
 
     // Both meshes in one buffer: the full one, then the light one.
     std::vector<Lamp> lamps;
-    std::vector<ShipVertex> verts = buildShip(true, &lamps);
+    size_t canopyStart = 0;
+    std::vector<ShipVertex> verts = buildShip(true, &lamps, &canopyStart);
     count_[0] = GLsizei(verts.size());
+    canopyCount_ = GLsizei(verts.size() - canopyStart);
     const std::vector<ShipVertex> light = buildShip(false, nullptr);
     first_[1] = GLint(verts.size());
     count_[1] = GLsizei(light.size());
@@ -1450,7 +1506,7 @@ ShipRenderer::ShipRenderer() {
     glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, sizeof(ShipVertex), reinterpret_cast<void*>(offsetof(ShipVertex, extra)));
 
     // The glows: those of the lights, and one behind each engine.
-    for (const auto& en : kEngines) lamps.push_back({float(en[0]), float(en[1]), float(en[2] + 0.3 * en[3]), 1.0f, 1.0f, 1.0f, float(3.4 * en[3]), kEngineLamp, 0.0f});
+    for (const auto& en : kEngines) lamps.push_back({float(en[0]), float(en[1]), float(en[2] + 0.3 * en[3]), 1.0f, 1.0f, 1.0f, float(2.3 * en[3]), kEngineLamp, 0.0f});
     std::vector<Lamp> corners;
     for (const Lamp& l : lamps) corners.insert(corners.end(), 6, l);
     lampCount_ = GLsizei(corners.size());
@@ -1494,7 +1550,7 @@ void ShipRenderer::draw(const ShipView& shown) {
     }
     const bool shadow = sunShadowState().drawing;
     // The light mesh for the shadow maps and for a ship that is small on the screen.
-    const int mesh = shadow || length(view.positionKm) > 0.30 ? 1 : 0;
+    const int mesh = !view.cockpitOpen && (shadow || length(view.positionKm) > 0.30) ? 1 : 0;
     const GLuint program = shadow ? depthProgram_ : program_;
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_GREATER);
@@ -1553,7 +1609,7 @@ void ShipRenderer::draw(const ShipView& shown) {
         setInt(program, "uAlbedo", 0);
     }
     glBindVertexArray(vao_);
-    glDrawArrays(GL_TRIANGLES, first_[mesh], count_[mesh]);
+    glDrawArrays(GL_TRIANGLES, first_[mesh], count_[mesh] - (mesh == 0 && view.cockpitOpen ? canopyCount_ : 0));
     if (!shadow) {
         // Flames and glows are light, not matter: laid over the picture, without hiding anything.
         glEnable(GL_BLEND);
@@ -1591,8 +1647,11 @@ void ShipRenderer::drawFlames(const ShipView& view, const float* shipAxes, doubl
     glBindTexture(GL_TEXTURE_3D, noise_);
     setInt(p, "uNoise", 0);
     glBindVertexArray(emptyVao_);
-    const double length = (2.4 + 11.5 * std::pow(thrust, 0.8)) * (view.hyperspace ? 1.6 : 1.0), wide = lerp(3.8, 2.3, view.air) * (0.55 + 0.45 * thrust);
-    const int sheets = 28;
+    // Long enough for the gas to fade, wide enough for its sheath (see kFlameFs: it widens by 0.30
+    // radii per radius downstream in vacuum, 0.07 in air).
+    const double length = (2.4 + 11.5 * std::pow(thrust, 0.8)) * (view.hyperspace ? 1.6 : 1.0);
+    const double wide = 0.6 + 1.6 * (0.72 + lerp(0.30, 0.07, view.air) * 0.6 * length);
+    const int sheets = 40;
     for (int e = 0; e < 4; ++e) {
         const double* en = kEngines[e];
         // What the box takes of the view, and of its depth.
@@ -1641,6 +1700,8 @@ void ShipRenderer::drawLamps(const ShipView& view, const float* shipAxes, double
     setFloat(p, "uTime", std::fmod(view.time, 3600.0));
     setFloat(p, "uGear", view.gear);
     setFloat(p, "uBurn", burn <= 0.0 ? 0.0 : 0.10 + 0.75 * burn);
+    const double sky = std::max(view.skyAbove[0], std::max(view.skyAbove[1], view.skyAbove[2]));
+    setFloat(p, "uDay", smoothstep(0.04, 0.35, sky));
     if (view.hyperspace) glUniform3f(glGetUniformLocation(p, "uEngine"), 0.7f, 0.85f, 1.0f);
     else glUniform3f(glGetUniformLocation(p, "uEngine"), 0.35f, 0.55f, 1.0f);
     glBindVertexArray(lampVao_);

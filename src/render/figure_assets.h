@@ -55,5 +55,8 @@ bool readWholeFile(const std::string& path, std::vector<uint8_t>& out);
 // Where the game's files are: `given` if it is not empty, else $WORMHOLE_ASSETS, else `assets` next to
 // the program, one level above it, or in the current directory. Empty if none of them exists.
 std::string findAssetsDirectory(const std::string& given);
+// Where textures made ahead of time may be shipped with the game: `cache` in the assets directory (empty
+// when there is none). It is read like the user's cache directory (see core/disk_cache.h).
+std::string shippedCacheDirectory(const std::string& assetsDirectory);
 
 }  // namespace wx

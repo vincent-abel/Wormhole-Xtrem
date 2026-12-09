@@ -487,9 +487,24 @@ private:
     // holds hdrColor_ and hdrDepth_) and into the picture that is shown (outFbo_ holds ldrColor_).
     GLuint msColor_ = 0, msDepth_ = 0, msLdrColor_ = 0, resolveFbo_ = 0, outFbo_ = 0;
     int samples_ = 1;
-    bool hdrResolved_ = false;
-    void resolveHdr();
+    bool hdrResolved_ = false, depthResolved_ = false;
+    void resolveHdr(bool depth);
     int wantedSamples() const;
+    // Behind an open menu the world stands still: once nothing has been loading for a few frames, the
+    // picture under the menu is kept (with its samples), and the next frames only draw the menu over
+    // it, until the cursor moves or a key or button is pressed. Not online, where the other players
+    // still move.
+    GLuint backdropFbo_ = 0, backdropColor_ = 0;
+    bool backdropKept_ = false;
+    int settledFrames_ = 0;
+    double backdropCursorX_ = 0, backdropCursorY_ = 0;
+    uint64_t inputEvents_ = 0, backdropInputs_ = 0;
+    bool worldSettled() const;
+    bool canKeepBackdrop() const;
+    void keepBackdrop();
+    void releaseBackdrop();
+    void drawMenuOverBackdrop();
+    void showPicture();
     GLuint tonemapProgram_ = 0, emptyVao_ = 0, noise_ = 0;
 
     Universe universe_;
@@ -1007,6 +1022,7 @@ int Game::wantedSamples() const {
 }
 
 void Game::createTargets(int w, int h) {
+    releaseBackdrop();
     if (hdrFbo_) {
         const GLuint fbos[] = {hdrFbo_, ldrFbo_, lensFbo_, resolveFbo_, outFbo_ != ldrFbo_ ? outFbo_ : 0};
         for (GLuint f : fbos)
@@ -1067,15 +1083,87 @@ void Game::createTargets(int w, int h) {
 }
 
 // With antialiasing, averages the samples of the scene into the textures the post passes read; the
-// depth keeps one sample per pixel. Leaves the HDR target bound.
-void Game::resolveHdr() {
-    if (samples_ <= 1 || hdrResolved_) return;
+// depth, wanted only by the ambient occlusion, keeps one sample per pixel. Leaves the HDR target bound.
+void Game::resolveHdr(bool depth) {
+    if (samples_ <= 1) return;
+    const bool color = !hdrResolved_;
+    depth = depth && !depthResolved_;
+    if (!color && !depth) return;
     hdrResolved_ = true;
+    depthResolved_ = depthResolved_ || depth;
     glBindFramebuffer(GL_READ_FRAMEBUFFER, hdrFbo_);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFbo_);
-    glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    if (color) glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    if (depth) glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
+}
+
+// Nothing is being loaded or generated: the world drawn now is the one drawn next frame.
+bool Game::worldSettled() const {
+    return stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0;
+}
+
+bool Game::canKeepBackdrop() const { return menu_ != Menu::Closed && !netClient_ && worldSettled(); }
+
+// Copies the finished picture of the world, before the menu is drawn over it, sample for sample.
+void Game::keepBackdrop() {
+    if (!backdropFbo_) {
+        glGenTextures(1, &backdropColor_);
+        if (samples_ > 1) {
+            glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, backdropColor_);
+            glTexStorage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, samples_, GL_RGBA8, fbW_, fbH_, GL_TRUE);
+        } else {
+            glBindTexture(GL_TEXTURE_2D, backdropColor_);
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fbW_, fbH_);
+        }
+        glGenFramebuffers(1, &backdropFbo_);
+        glBindFramebuffer(GL_FRAMEBUFFER, backdropFbo_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, samples_ > 1 ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_2D, backdropColor_, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("menu backdrop framebuffer is incomplete");
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, ldrFbo_);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, backdropFbo_);
+    glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, ldrFbo_);
+    backdropKept_ = true;
+    backdropCursorX_ = cursorX_;
+    backdropCursorY_ = cursorY_;
+    backdropInputs_ = inputEvents_;
+}
+
+void Game::releaseBackdrop() {
+    if (backdropFbo_) {
+        glDeleteFramebuffers(1, &backdropFbo_);
+        glDeleteTextures(1, &backdropColor_);
+    }
+    backdropFbo_ = backdropColor_ = 0;
+    backdropKept_ = false;
+}
+
+// The kept picture of the world, the menu over it, shown.
+void Game::drawMenuOverBackdrop() {
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, backdropFbo_);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, ldrFbo_);
+    glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, ldrFbo_);
+    glViewport(0, 0, fbW_, fbH_);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    drawMenu();
+    showPicture();
+}
+
+// Resolves the finished picture into the one that is saved, and puts it in the window.
+void Game::showPicture() {
+    if (outFbo_ != ldrFbo_) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, ldrFbo_);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, outFbo_);
+        glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, outFbo_);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
 // How good a gate world looks to a visitor, from 1 to 3: is it day at the gate, and is the sky blue?
@@ -2547,6 +2635,7 @@ void Game::arriveThroughGate() {
 
 void Game::onChar(GLFWwindow* w, unsigned int codepoint) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
+    ++g->inputEvents_;
     if (g->swallowNextChar_) {
         g->swallowNextChar_ = false;
         return;
@@ -2798,6 +2887,7 @@ double Game::referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const {
 
 void Game::onScroll(GLFWwindow* w, double, double dy) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
+    ++g->inputEvents_;
     if (g->menu_ != Menu::Closed || g->chatInput_) return;
     if (g->bookmarkListOpen() && g->overBookmarkHud(g->cursorX_, g->cursorY_)) {   // the wheel scrolls the list
         g->bookmarkScroll_ = std::max(0, g->bookmarkScroll_ - (dy > 0 ? 1 : (dy < 0 ? -1 : 0)));
@@ -2837,6 +2927,7 @@ Quat Game::viewRotation() const {
 
 void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
+    ++g->inputEvents_;
     if (g->chatInput_) return;
     if (g->menu_ != Menu::Closed) {
         if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) {
@@ -2874,6 +2965,7 @@ void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
 
 void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
+    ++g->inputEvents_;
     if (g->chatInput_) {
         if (action == GLFW_PRESS || action == GLFW_REPEAT) g->handleChatKey(key);
         return;
@@ -5110,7 +5202,7 @@ void Game::render() {
     }
     const double exposure = starExposure();
 
-    hdrResolved_ = false;
+    hdrResolved_ = depthResolved_ = false;
     environment_->bind(dvec3(0, 1, 0), 0.0, 0.0);
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
     glViewport(0, 0, fbW_, fbH_);
@@ -5402,7 +5494,7 @@ void Game::render() {
         // star seen from far, as a point of light.
         const bool hole = system_.star.cls == StarClass::BlackHole;
         if (hole && blackHoleRadiusKm() / length(sysKm_) * pixelsPerRadian > 0.25) {
-            resolveHdr();
+            resolveHdr(false);
             glBindFramebuffer(GL_FRAMEBUFFER, lensFbo_);
             blackHole_->apply(hdrColor_, {sysKm_ / blackHoleRadiusKm(), basis, tanHalf, aspect, blackHoleDiskNormal(), time_, falling_ ? flash_ : 0.0});
             scene = lensColor_;
@@ -5411,7 +5503,6 @@ void Game::render() {
         }
     }
 
-    resolveHdr();
     // Near the ground of a world: the darkening of corners, and the glow of bright lights, stronger at
     // night when the lights are what shows.
     double surfaceDay = 1.0, nearGround = 0.0, lowAir = 0.0;
@@ -5424,6 +5515,7 @@ void Game::render() {
         lowAir = 1.0 - smoothstep(20.0, 120.0, altKm);
     }
     const bool occlude = settings_.ambientOcclusion && !opt_.noAmbientOcclusion && nearGround > 0.0 && scene == hdrColor_;
+    resolveHdr(occlude);
     if (occlude) {
         AmbientOcclusion::View ao;
         ao.camera = basis;
@@ -5608,17 +5700,13 @@ void Game::render() {
         cockpit_->draw(cv);
     }
     drawHud();
-    if (menu_ != Menu::Closed) drawMenu();
-
-    if (outFbo_ != ldrFbo_) {
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, ldrFbo_);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, outFbo_);
-        glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    if (menu_ != Menu::Closed) {
+        // A few frames after the last load, as some passes use what the frame before them drew.
+        settledFrames_ = canKeepBackdrop() ? settledFrames_ + 1 : 0;
+        if (settledFrames_ >= 12) keepBackdrop();
+        drawMenu();
     }
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, outFbo_);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-    glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    showPicture();
 }
 
 void Game::saveScreenshot(const std::string& path) const {
@@ -5697,12 +5785,19 @@ int Game::run() {
         swallowNextChar_ = false;
         int w, h;
         glfwGetFramebufferSize(window_, &w, &h);
-        if (w <= 0 || h <= 0) continue;
+        if (w <= 0 || h <= 0) {
+            // Minimised (where that leaves no picture): wait for the window to come back.
+            glfwWaitEventsTimeout(0.1);
+            continue;
+        }
         if (w != fbW_ || h != fbH_) {
             fbW_ = w;
             fbH_ = h;
             createTargets(w, h);
         }
+        // Minimised where the picture keeps its size, the frames are not waited for by the screen:
+        // the game goes on at thirty frames a second instead of as fast as it can.
+        if (!opt_.hidden && glfwGetWindowAttrib(window_, GLFW_ICONIFIED)) std::this_thread::sleep_until(last + std::chrono::milliseconds(33));
         auto now = std::chrono::steady_clock::now();
         double dt = std::min(pacer.step(std::chrono::duration<double>(now - last).count()), 0.1);
         last = now;
@@ -5744,7 +5839,13 @@ int Game::run() {
         far_->update(frame_, gal_);
         updateHover();
         updateAudio();
-        render();
+        if (menu_ == Menu::Closed && backdropFbo_) releaseBackdrop();
+        if (backdropKept_ && (backdropInputs_ != inputEvents_ || backdropCursorX_ != cursorX_ || backdropCursorY_ != cursorY_)) {
+            backdropKept_ = false;      // the menu was used: the world is drawn again until it settles
+            settledFrames_ = 0;
+        }
+        if (backdropKept_ && canKeepBackdrop()) drawMenuOverBackdrop();
+        else render();
         glfwSwapBuffers(window_);
         ++frameCount_;
         if (opt_.precompile) {

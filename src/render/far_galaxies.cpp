@@ -59,10 +59,10 @@ void main() {
     oCol = vec4(uColor * (1.0 - r2), 1.0);
 })";
 
-void setMat3(GLuint prog, const char* name, const Quat& q) {
+void setMat3(GLint location, const Quat& q) {
     dvec3 cx = q.rotate({1, 0, 0}), cy = q.rotate({0, 1, 0}), cz = q.rotate({0, 0, 1});
     float m[9] = {float(cx.x), float(cx.y), float(cx.z), float(cy.x), float(cy.y), float(cy.z), float(cz.x), float(cz.y), float(cz.z)};
-    glUniformMatrix3fv(glGetUniformLocation(prog, name), 1, GL_FALSE, m);
+    glUniformMatrix3fv(location, 1, GL_FALSE, m);
 }
 
 }  // namespace
@@ -70,6 +70,10 @@ void setMat3(GLuint prog, const char* name, const Quat& q) {
 FarGalaxies::FarGalaxies(const Universe& universe, JobSystem& jobs) : universe_(universe), jobs_(jobs) {
     cloudProgram_ = makeProgram("far galaxies", kCloudVs, kCloudFs);
     dotProgram_ = makeProgram("far galaxy dot", kDotVs, kDotFs);
+    cloudRotLoc_ = glGetUniformLocation(cloudProgram_, "uRot");
+    cloudOffsetLoc_ = glGetUniformLocation(cloudProgram_, "uOffset");
+    dotPosLoc_ = glGetUniformLocation(dotProgram_, "uPos");
+    dotColorLoc_ = glGetUniformLocation(dotProgram_, "uColor");
     glGenVertexArrays(1, &emptyVao_);
 }
 
@@ -186,6 +190,18 @@ void FarGalaxies::draw(const GalaxyDesc& frame, const dvec3& ship, const Mat4& v
     glBlendFunc(GL_ONE, GL_ONE);
     glEnable(GL_PROGRAM_POINT_SIZE);
     const Quat toFrame = frame.rot.conjugate();
+    // The light adds up, so the order does not matter: first every cloud, then every point, each
+    // program set up once.
+    struct Dot {
+        dvec3 center;
+        double point;
+        bool warm;
+    };
+    std::vector<Dot> dots;
+    glUseProgram(cloudProgram_);
+    setMat4(cloudProgram_, "uViewProj", viewProj);
+    setFloat(cloudProgram_, "uPixelsPerUnit", pixelsPerRadian);
+    setFloat(cloudProgram_, "uGain", 0.009 * gain);
     for (auto& [cell, g] : galaxies_) {
         if (cell == frame.cell) continue;
         const dvec3 center = centerInFrame(frame, g.desc, ship);
@@ -195,25 +211,22 @@ void FarGalaxies::draw(const GalaxyDesc& frame, const dvec3& ship, const Mat4& v
             request(cell, g.desc.params, true);
         }
         if (pixels > 1.5 && g.count > 0) {
-            glUseProgram(cloudProgram_);
-            setMat4(cloudProgram_, "uViewProj", viewProj);
-            setMat3(cloudProgram_, "uRot", (toFrame * g.desc.rot).normalized());
-            setVec3(cloudProgram_, "uOffset", center);
-            setFloat(cloudProgram_, "uPixelsPerUnit", pixelsPerRadian);
-            setFloat(cloudProgram_, "uGain", 0.009 * gain);
+            setMat3(cloudRotLoc_, (toFrame * g.desc.rot).normalized());
+            glUniform3f(cloudOffsetLoc_, float(center.x), float(center.y), float(center.z));
             glBindVertexArray(g.vao);
             glDrawArrays(GL_POINTS, 0, g.count);
         }
         // A point keeps the galaxy on the sky when it is too small to show a shape.
         const double point = (1.0 - smoothstep(4.0, 12.0, pixels)) * std::min(1.2, 0.02 * pixels * pixels + 0.25);
-        if (point > 0.01) {
-            const bool warm = g.desc.params.diskDensity <= 0 || g.desc.params.type == GalaxyType::Lenticular;
-            glUseProgram(dotProgram_);
-            setMat4(dotProgram_, "uViewProj", viewProj);
-            setVec3(dotProgram_, "uPos", center);
-            glUniform3f(glGetUniformLocation(dotProgram_, "uColor"), float(point) * (warm ? 1.0f : 0.8f), float(point) * 0.85f,
-                        float(point) * (warm ? 0.65f : 1.0f));
-            glBindVertexArray(emptyVao_);
+        if (point > 0.01) dots.push_back({center, point, g.desc.params.diskDensity <= 0 || g.desc.params.type == GalaxyType::Lenticular});
+    }
+    if (!dots.empty()) {
+        glUseProgram(dotProgram_);
+        setMat4(dotProgram_, "uViewProj", viewProj);
+        glBindVertexArray(emptyVao_);
+        for (const Dot& d : dots) {
+            glUniform3f(dotPosLoc_, float(d.center.x), float(d.center.y), float(d.center.z));
+            glUniform3f(dotColorLoc_, float(d.point) * (d.warm ? 1.0f : 0.8f), float(d.point) * 0.85f, float(d.point) * (d.warm ? 0.65f : 1.0f));
             glDrawArrays(GL_POINTS, 0, 1);
         }
     }

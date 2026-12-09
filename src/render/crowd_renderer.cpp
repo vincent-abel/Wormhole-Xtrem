@@ -632,6 +632,9 @@ CrowdRenderer::CrowdRenderer(const std::string& assetsDirectory) {
     const std::string vs = std::string("#version 450 core\n") + kSitePlacementGlsl + kCastGlsl + kPeopleVs;
     const std::string fs = std::string("#version 450 core\n") + kSiteLightingGlsl + kSunShadowGlsl + kPeopleFs;
     peopleProgram_ = makeProgram("people", vs.c_str(), fs.c_str());
+    row0Loc_ = glGetUniformLocation(peopleProgram_, "uRow0");
+    variantLoc_ = glGetUniformLocation(peopleProgram_, "uVariant");
+    lodLoc_ = glGetUniformLocation(peopleProgram_, "uLod");
     screenProgram_ = makeProgram("shadow screen", kScreenVs, kScreenFs);
     noise_ = makeNoiseTexture3D();
     glGenVertexArrays(1, &emptyVao_);
@@ -899,9 +902,9 @@ void CrowdRenderer::drawPeople(const SiteView& view, bool shadows, bool coarse) 
             if (g.count == 0) continue;
             // A shadow does not need the finest mesh.
             const FigureBuffers& f = figures_[size_t(variant)][size_t(shadows ? std::max(lod, 2) : (coarse ? std::max(lod, 1) : lod))];
-            setInt(peopleProgram_, "uRow0", g.row0);
-            setInt(peopleProgram_, "uVariant", cast_ ? (women_[size_t(variant)] ? 2 : 0) : variant);
-            setInt(peopleProgram_, "uLod", lod);
+            glUniform1i(row0Loc_, g.row0);
+            glUniform1i(variantLoc_, cast_ ? (women_[size_t(variant)] ? 2 : 0) : variant);
+            glUniform1i(lodLoc_, lod);
             glBindVertexArray(f.vao);
             glDrawElementsInstanced(GL_TRIANGLES, f.count, GL_UNSIGNED_INT, nullptr, g.count);
         }

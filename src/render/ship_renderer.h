@@ -9,7 +9,7 @@
 namespace wx {
 
 // Size of the ship, for the code that places the camera and the pilot: metres from the origin.
-constexpr double kShipHalfLength = 23.4, kShipHalfWidth = 9.5, kShipTop = 8.0;
+constexpr double kShipHalfLength = 23.4, kShipHalfWidth = 9.5;
 // Where the pilot's eyes are at rest, in the ship's frame (metres: x right, y up, bow towards -z): in
 // the glazed cockpit at the front of the bridge tower, from where the deck and the bow are in sight.
 constexpr double kCockpitEyeX = 0.0, kCockpitEyeY = 4.9, kCockpitEyeZ = 4.2;

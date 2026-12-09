@@ -41,7 +41,7 @@ public:
     // Surface colour for a point. `slope` is 0 on flat ground and 1 on a vertical wall.
     void color(const dvec3& dir, double rawH, double slope, float rgb[3]) const;
     // Shares of the four ground materials of this planet at a point (they sum to 255):
-    // main ground, rock, secondary ground, snow. See materialLayers().
+    // main ground, rock, secondary ground, snow.
     void materials(const dvec3& dir, double rawH, double slope, uint8_t out[4]) const;
 
 private:

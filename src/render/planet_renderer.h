@@ -83,6 +83,11 @@ private:
     void collectResults();
     void evict();
     void clearChunks();
+    // The buffers of a chunk no longer drawn are kept for the next one (every chunk has the same
+    // size): changing system or dropping far chunks then costs no driver work, and an upload only
+    // fills a buffer that is already there.
+    void recycle(Chunk& chunk);
+    void trimPool();
     bool select(const ChunkKey& key, const Terrain& terrain, const dvec3& camRel, const FrameView& view,
                 double horizonAngle, std::vector<const Chunk*>& out);
     void drawPlanet(int index, const FrameView& view);
@@ -105,6 +110,10 @@ private:
     std::vector<GLuint> ringTex_;   // profile of each planet's rings, 0 for a planet without
     GLuint noise_ = 0;
     GroundTextures ground_;
+    struct ChunkBuffers {
+        GLuint vao = 0, vbo = 0;
+    };
+    std::vector<ChunkBuffers> pool_;
     GLuint chunkIbo_ = 0, emptyVao_ = 0;
     GLsizei chunkIndexCount_ = 0;
 };

@@ -3,11 +3,13 @@
 #include "render/pbr_glsl.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <iterator>
 #include <string>
 
+#include "core/frame_trace.h"
 #include "core/hash.h"
 #include "galaxy/spin.h"
 #include "render/gl_util.h"
@@ -20,6 +22,8 @@ namespace {
 
 constexpr size_t kMaxPendingChunks = 48;
 constexpr size_t kMaxUploadsPerFrame = 24;
+constexpr double kUploadBudgetMs = 2.0;       // chunk uploads stop for the frame past this time
+constexpr size_t kPoolSize = 1024;            // spare chunk buffers kept; past it a few are freed a frame
 constexpr size_t kChunkCacheSize = 3000;
 constexpr double kSplitFactor = 8.0;        // split a chunk when closer than this many bounding radii
 constexpr double kTerrainRelief = 14.0;     // km: bound of the terrain height above or below the radius
@@ -514,6 +518,10 @@ PlanetRenderer::PlanetRenderer(JobSystem& jobs) : jobs_(jobs) {
 
 PlanetRenderer::~PlanetRenderer() {
     clearChunks();
+    for (const ChunkBuffers& b : pool_) {
+        glDeleteBuffers(1, &b.vbo);
+        glDeleteVertexArrays(1, &b.vao);
+    }
     glDeleteBuffers(1, &chunkIbo_);
     glDeleteTextures(1, &noise_);
     glDeleteTextures(1, &ground_.albedo);
@@ -535,11 +543,21 @@ void PlanetRenderer::clearRingTextures() {
     ringTex_.clear();
 }
 
-void PlanetRenderer::clearChunks() {
-    for (auto& [key, chunk] : chunks_) {
-        glDeleteBuffers(1, &chunk.vbo);
-        glDeleteVertexArrays(1, &chunk.vao);
+void PlanetRenderer::recycle(Chunk& chunk) {
+    pool_.push_back({chunk.vao, chunk.vbo});
+    chunk.vao = chunk.vbo = 0;
+}
+
+void PlanetRenderer::trimPool() {
+    for (int n = 0; n < 16 && pool_.size() > kPoolSize; ++n) {
+        glDeleteBuffers(1, &pool_.back().vbo);
+        glDeleteVertexArrays(1, &pool_.back().vao);
+        pool_.pop_back();
     }
+}
+
+void PlanetRenderer::clearChunks() {
+    for (auto& [key, chunk] : chunks_) recycle(chunk);
     chunks_.clear();
     pending_.clear();
 }
@@ -633,38 +651,57 @@ void PlanetRenderer::collectResults() {
             shared_->done.erase(shared_->done.begin(), shared_->done.begin() + kMaxUploadsPerFrame);
         }
     }
-    for (Result& r : done) {
+    const auto start = std::chrono::steady_clock::now();
+    size_t used = 0;
+    for (; used < done.size(); ++used) {
+        // Past the frame's budget the rest wait for the next frame (at least two go each frame).
+        if (used >= 2 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > kUploadBudgetMs) break;
+        Result& r = done[used];
         if (r.generation != generation_) continue;
         pending_.erase(r.key);
         Chunk c;
         c.center = r.mesh.center;
         c.radius = r.mesh.radius;
         c.lastUsed = frame_;
-        glGenVertexArrays(1, &c.vao);
-        glGenBuffers(1, &c.vbo);
-        glBindVertexArray(c.vao);
-        glBindBuffer(GL_ARRAY_BUFFER, c.vbo);
-        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(r.mesh.vertices.size() * sizeof(ChunkVertex)), r.mesh.vertices.data(), GL_STATIC_DRAW);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, chunkIbo_);
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, px)));
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, nx)));
-        glEnableVertexAttribArray(2);
-        glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, r)));
-        glEnableVertexAttribArray(3);
-        glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, m0)));
-        glBindVertexArray(0);
-        chunks_.emplace(r.key, c);
+        const GLsizeiptr bytes = GLsizeiptr(r.mesh.vertices.size() * sizeof(ChunkVertex));
+        if (!pool_.empty() && bytes == GLsizeiptr(kChunkGrid * kChunkGrid * sizeof(ChunkVertex))) {
+            c.vao = pool_.back().vao;
+            c.vbo = pool_.back().vbo;
+            pool_.pop_back();
+            glNamedBufferSubData(c.vbo, 0, bytes, r.mesh.vertices.data());
+        } else {
+            glGenVertexArrays(1, &c.vao);
+            glGenBuffers(1, &c.vbo);
+            glBindVertexArray(c.vao);
+            glBindBuffer(GL_ARRAY_BUFFER, c.vbo);
+            glBufferData(GL_ARRAY_BUFFER, bytes, r.mesh.vertices.data(), GL_STATIC_DRAW);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, chunkIbo_);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, px)));
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, nx)));
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, r)));
+            glEnableVertexAttribArray(3);
+            glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, m0)));
+            glBindVertexArray(0);
+        }
+        if (auto it = chunks_.find(r.key); it != chunks_.end()) recycle(it->second);
+        chunks_.insert_or_assign(r.key, c);
     }
+    if (used < done.size()) {
+        // Back to the front of the queue, in their order.
+        std::lock_guard<std::mutex> lock(shared_->mutex);
+        shared_->done.insert(shared_->done.begin(), std::make_move_iterator(done.begin() + ptrdiff_t(used)), std::make_move_iterator(done.end()));
+    }
+    trimPool();
 }
 
 void PlanetRenderer::evict() {
     if (chunks_.size() <= kChunkCacheSize) return;
     for (auto it = chunks_.begin(); it != chunks_.end();) {
         if (it->second.lastUsed + 240 < frame_) {
-            glDeleteBuffers(1, &it->second.vbo);
-            glDeleteVertexArrays(1, &it->second.vao);
+            recycle(it->second);
             it = chunks_.erase(it);
         } else {
             ++it;
@@ -982,7 +1019,10 @@ void PlanetRenderer::drawStar(const FrameView& view) {
 void PlanetRenderer::draw(const FrameView& view) {
     if (!hasSystem_) return;
     ++frame_;
-    collectResults();
+    {
+        WX_TRACE("chunk-upload");
+        collectResults();
+    }
     glEnable(GL_PROGRAM_POINT_SIZE);
 
     // Far to near, so the atmosphere of a near planet blends over what lies behind it.
@@ -991,9 +1031,18 @@ void PlanetRenderer::draw(const FrameView& view) {
     std::sort(order.begin(), order.end(), [&](int a, int b) {
         return length(system_.planets[size_t(a)].posKm - view.camKm) > length(system_.planets[size_t(b)].posKm - view.camKm);
     });
-    for (int index : order) drawPlanet(index, view);
-    drawStar(view);
-    for (int index : order) drawRings(index, view);
+    {
+        WX_TRACE("planet-bodies");
+        for (int index : order) drawPlanet(index, view);
+    }
+    {
+        WX_TRACE("planet-star");
+        drawStar(view);
+    }
+    {
+        WX_TRACE("planet-rings");
+        for (int index : order) drawRings(index, view);
+    }
     evict();
     glDisable(GL_DEPTH_TEST);
 }

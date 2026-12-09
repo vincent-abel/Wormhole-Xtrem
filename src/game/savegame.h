@@ -30,6 +30,15 @@ struct SaveGame {
     Quat parkedRot;
     double throttle = 1.0, exposure = 1.0;
     bool chaseView = true;
+    // Planets turn (see galaxy/spin.h): the positions above are those of the moment the world's
+    // clock read `clock`, in game seconds. A save written before planets turned has no clock
+    // (hasClock is false, and clock is 0): its positions are those of planets that stand still.
+    double clock = 0;
+    bool hasClock = true;
+    // The parked ship from the centre of its planet, in that planet's own turning frame: where it
+    // stands on the ground whatever the hour. Only in saves that have a clock.
+    dvec3 parkedBodyKm;
+    Quat parkedBodyRot;
 };
 
 // Where positions are saved unless told otherwise: wormhole-xtrem/position.txt in the user's data
@@ -39,7 +48,7 @@ std::string defaultSavePath();
 // Writes a save, creating the directory if needed. Returns false and sets `error` on failure.
 bool writeSave(const std::string& path, const SaveGame& save, std::string& error);
 // Reads one back, exactly as it was written. Returns false and sets `error` when the file is
-// missing, incomplete or not a save.
+// missing, incomplete or not a save. Saves of the format before planets turned are read too.
 bool readSave(const std::string& path, SaveGame& save, std::string& error);
 
 }  // namespace wx

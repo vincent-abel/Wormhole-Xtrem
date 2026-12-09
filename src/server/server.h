@@ -48,6 +48,9 @@ private:
     };
 
     static uint64_t nowMs();
+    // The world's clock, which turns the planets: the same for everyone, and it goes on between two
+    // runs of the server, because it is read from the time of day.
+    static double worldClock();
     void handleFrame(Peer& peer, const net::Frame& frame);
     void broadcastToSystem(const ZoneKey& zone, net::MsgType type, const std::vector<uint8_t>& payload, PlayerId excludeId = 0);
     void broadcastDelta(const PlanetKey& planet, const net::DeltaBroadcastMsg& delta);

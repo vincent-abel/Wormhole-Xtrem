@@ -109,8 +109,11 @@ struct ZoneKeyHash {
 // Frame convention for `posKm`:
 // - !zone.inSystem: unused (interstellar/galactic flight has no local presence broadcast).
 // - zone.inSystem && zone.planet < 0: km relative to the star (same frame as SaveGame::sysKm).
-// - zone.inSystem && zone.planet >= 0: km relative to the planet's centre (works on any planet,
-//   with or without a gate; double precision stays sub-millimetre even at 10,000 km radius).
+// - zone.inSystem && zone.planet >= 0: km relative to the planet's centre, in the planet's own frame,
+//   which turns with it (galaxy/spin.h): someone who stands on the ground keeps the same posKm all
+//   day, whatever the clocks of the two machines say. Works on any planet, with or without a gate;
+//   double precision stays sub-millimetre even at 10,000 km radius.
+// `rot` and `velKmS` are given in the same frame as `posKm`.
 struct RemotePlayerState {
     PlayerId id = 0;
     char name[32]{};

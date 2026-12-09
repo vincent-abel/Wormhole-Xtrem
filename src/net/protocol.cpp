@@ -328,6 +328,7 @@ std::vector<uint8_t> encodeWelcome(const WelcomeMsg& m) {
     w.u64(m.seed);
     w.planetKey(m.hubPlanet);
     w.u64(m.serverTimeMs);
+    w.f64(m.worldClock);
     return w.take();
 }
 
@@ -337,6 +338,7 @@ bool decodeWelcome(const uint8_t* data, size_t len, WelcomeMsg& out) {
     out.seed = r.u64();
     out.hubPlanet = r.planetKey();
     out.serverTimeMs = r.u64();
+    out.worldClock = r.f64();
     return r.done();
 }
 

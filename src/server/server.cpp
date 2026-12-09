@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include "galaxy/spin.h"
 #include "net/socket_os.h"
 #include <unordered_map>
 
@@ -14,6 +15,11 @@ GameServer::~GameServer() { stop(); }
 uint64_t GameServer::nowMs() {
     using namespace std::chrono;
     return uint64_t(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
+double GameServer::worldClock() {
+    using namespace std::chrono;
+    return worldClockAtUnixMs(uint64_t(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count()));
 }
 
 bool GameServer::start(const ServerConfig& cfg, std::string& error) {
@@ -124,6 +130,7 @@ void GameServer::handleFrame(Peer& peer, const net::Frame& frame) {
         welcome.seed = store_.seed();
         welcome.hubPlanet = hubPlanet_;
         welcome.serverTimeMs = nowMs();
+        welcome.worldClock = worldClock();
         peer.socket.queueFrame(net::MsgType::Welcome, net::encodeWelcome(welcome));
         return;
     }

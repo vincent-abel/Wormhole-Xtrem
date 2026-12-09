@@ -92,11 +92,16 @@ int main() {
     CHECK(untouched.seed == 7);
 
     // The default place is under the user's data directory.
+#ifdef _WIN32
+    _putenv_s("APPDATA", "C:/Users/user/AppData/Roaming");
+    CHECK(defaultSavePath() == "C:/Users/user/AppData/Roaming/wormhole-xtrem/position.txt");
+#else
     setenv("XDG_DATA_HOME", "/data/home", 1);
     CHECK(defaultSavePath() == "/data/home/wormhole-xtrem/position.txt");
     unsetenv("XDG_DATA_HOME");
     setenv("HOME", "/home/user", 1);
     CHECK(defaultSavePath() == "/home/user/.local/share/wormhole-xtrem/position.txt");
+#endif
 
     std::filesystem::remove_all(dir);
     if (failures == 0) std::printf("savegame: all checks passed\n");

@@ -41,7 +41,7 @@ struct Settings {
 std::string keyName(int key);
 
 // Where the settings are kept unless told otherwise: wormhole-xtrem/settings.txt in the user's
-// configuration directory ($XDG_CONFIG_HOME, or .config in the home directory).
+// configuration directory ($XDG_CONFIG_HOME, or .config in the home directory; %APPDATA% on Windows).
 std::string defaultSettingsPath();
 
 bool writeSettings(const std::string& path, const Settings& settings, std::string& error);

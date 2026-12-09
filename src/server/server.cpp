@@ -4,7 +4,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <poll.h>
+#include "net/socket_os.h"
 #include <unordered_map>
 
 namespace wx::server {
@@ -38,17 +38,17 @@ void GameServer::step(int pollTimeoutMs) {
 
     std::vector<pollfd> pfds;
     pfds.reserve(1 + peers_.size());
-    pfds.push_back({listener_.fd(), POLLIN, 0});
+    pfds.push_back(net::os::pollEntry(listener_.fd(), POLLIN));
     for (const Peer& p : peers_) {
         short ev = POLLIN;
         if (p.socket.hasPendingSend()) ev |= POLLOUT;
-        pfds.push_back({p.socket.fd(), ev, 0});
+        pfds.push_back(net::os::pollEntry(p.socket.fd(), ev));
     }
 
     int rc = 0;
     do {
-        rc = ::poll(pfds.data(), nfds_t(pfds.size()), pollTimeoutMs);
-    } while (rc < 0 && errno == EINTR);
+        rc = net::os::pollSockets(pfds.data(), pfds.size(), pollTimeoutMs);
+    } while (rc < 0 && net::os::interrupted(net::os::lastError()));
     if (rc < 0) return;
 
     if (pfds[0].revents & POLLIN) {

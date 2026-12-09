@@ -1,5 +1,6 @@
-// Plays a Synth on the sound card through the PulseAudio client library (also provided by PipeWire),
-// loaded at run time: the game builds and runs without it, silently.
+// Plays a Synth on the sound card: on Linux through the PulseAudio client library (also provided by
+// PipeWire), loaded at run time so the game builds and runs without it, silently; on Windows through
+// the system's waveOut interface.
 #pragma once
 #include <atomic>
 #include <thread>

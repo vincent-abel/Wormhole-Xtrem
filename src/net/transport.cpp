@@ -1,16 +1,8 @@
 #include "net/transport.h"
 
-#include <arpa/inet.h>
-#include <cerrno>
-#include <cstring>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <sys/socket.h>
-#include <sys/types.h>
-#include <unistd.h>
 #include <utility>
+
+#include "net/socket_os.h"
 
 namespace wx::net {
 
@@ -19,15 +11,7 @@ namespace {
 constexpr size_t kMaxSendBufferBytes = 4u * 1024u * 1024u;
 constexpr size_t kMaxRecvBufferBytes = 4u * 1024u * 1024u;
 
-bool configureSocket(int fd) {
-    const int flags = ::fcntl(fd, F_GETFL, 0);
-    if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return false;
-    const int clo = ::fcntl(fd, F_GETFD, 0);
-    if (clo >= 0) ::fcntl(fd, F_SETFD, clo | FD_CLOEXEC);
-    const int one = 1;
-    ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    return true;
-}
+bool configureSocket(int fd) { return os::configure(fd); }
 
 }  // namespace
 
@@ -59,6 +43,7 @@ TcpSocket& TcpSocket::operator=(TcpSocket&& o) noexcept {
 bool TcpSocket::connectNonBlocking(const std::string& host, uint16_t port, std::string& error) {
     close();
     lastError_.clear();
+    os::startSockets();
 
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
@@ -76,34 +61,35 @@ bool TcpSocket::connectNonBlocking(const std::string& host, uint16_t port, std::
 
     int lastErrno = 0;
     for (addrinfo* p = res; p; p = p->ai_next) {
-        const int fd = ::socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        const int fd = os::openSocket(p->ai_family, p->ai_socktype, p->ai_protocol);
         if (fd < 0) {
-            lastErrno = errno;
+            lastErrno = os::lastError();
             continue;
         }
         if (!configureSocket(fd)) {
-            lastErrno = errno;
-            ::close(fd);
+            lastErrno = os::lastError();
+            os::closeSocket(fd);
             continue;
         }
-        if (::connect(fd, p->ai_addr, p->ai_addrlen) == 0) {
+        if (os::connectTo(fd, p->ai_addr, p->ai_addrlen) == 0) {
             fd_ = fd;
             state_ = SocketState::Connected;
             ::freeaddrinfo(res);
             return true;
         }
-        if (errno == EINPROGRESS) {
+        const int connectError = os::lastError();
+        if (os::inProgress(connectError)) {
             fd_ = fd;
             state_ = SocketState::Connecting;
             ::freeaddrinfo(res);
             return true;
         }
-        lastErrno = errno;
-        ::close(fd);
+        lastErrno = connectError;
+        os::closeSocket(fd);
     }
 
     ::freeaddrinfo(res);
-    error = lastErrno ? std::strerror(lastErrno) : "connection failed";
+    error = lastErrno ? os::errorText(lastErrno) : "connection failed";
     lastError_ = error;
     state_ = SocketState::Failed;
     return false;
@@ -111,7 +97,7 @@ bool TcpSocket::connectNonBlocking(const std::string& host, uint16_t port, std::
 
 TcpSocket TcpSocket::fromAcceptedFd(int fd) {
     if (fd < 0 || !configureSocket(fd)) {
-        if (fd >= 0) ::close(fd);
+        if (fd >= 0) os::closeSocket(fd);
         return TcpSocket{};
     }
     return TcpSocket(fd, SocketState::Connected);
@@ -119,15 +105,13 @@ TcpSocket TcpSocket::fromAcceptedFd(int fd) {
 
 void TcpSocket::checkConnectComplete() {
     if (state_ != SocketState::Connecting || fd_ < 0) return;
-    int err = 0;
-    socklen_t len = sizeof(err);
-    if (::getsockopt(fd_, SOL_SOCKET, SO_ERROR, &err, &len) < 0) err = errno;
+    const int err = os::pendingError(fd_);
     if (err == 0) {
         state_ = SocketState::Connected;
     } else {
-        lastError_ = std::strerror(err);
+        lastError_ = os::errorText(err);
         if (fd_ >= 0) {
-            ::close(fd_);
+            os::closeSocket(fd_);
             fd_ = -1;
         }
         state_ = SocketState::Failed;
@@ -147,14 +131,15 @@ bool TcpSocket::queueFrame(MsgType type, const std::vector<uint8_t>& payload) {
 bool TcpSocket::flushSend() {
     if (fd_ < 0 || state_ != SocketState::Connected) return false;
     while (sendOffset_ < sendBuf_.size()) {
-        const ssize_t n = ::send(fd_, sendBuf_.data() + sendOffset_, sendBuf_.size() - sendOffset_, MSG_NOSIGNAL);
+        const long long n = os::sendSome(fd_, sendBuf_.data() + sendOffset_, sendBuf_.size() - sendOffset_);
         if (n > 0) {
             sendOffset_ += size_t(n);
             continue;
         }
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
-        lastError_ = n < 0 ? std::strerror(errno) : "send failed";
+        const int err = n < 0 ? os::lastError() : 0;
+        if (n < 0 && os::interrupted(err)) continue;
+        if (n < 0 && os::wouldBlock(err)) break;
+        lastError_ = n < 0 ? os::errorText(err) : "send failed";
         close();
         state_ = SocketState::Failed;
         return false;
@@ -174,7 +159,7 @@ bool TcpSocket::pumpRecv(std::vector<Frame>& outFrames) {
 
     uint8_t tmp[16384];
     for (;;) {
-        const ssize_t n = ::recv(fd_, tmp, sizeof(tmp), 0);
+        const long long n = os::receiveSome(fd_, tmp, sizeof(tmp));
         if (n > 0) {
             if (recvBuf_.size() - recvOffset_ + size_t(n) > kMaxRecvBufferBytes) {
                 lastError_ = "receive buffer overflow";
@@ -190,9 +175,10 @@ bool TcpSocket::pumpRecv(std::vector<Frame>& outFrames) {
             state_ = SocketState::Disconnected;
             return false;
         }
-        if (errno == EINTR) continue;
-        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-        lastError_ = std::strerror(errno);
+        const int err = os::lastError();
+        if (os::interrupted(err)) continue;
+        if (os::wouldBlock(err)) break;
+        lastError_ = os::errorText(err);
         close();
         state_ = SocketState::Failed;
         return false;
@@ -226,7 +212,7 @@ bool TcpSocket::pumpRecv(std::vector<Frame>& outFrames) {
 
 void TcpSocket::close() {
     if (fd_ >= 0) {
-        ::close(fd_);
+        os::closeSocket(fd_);
         fd_ = -1;
     }
     state_ = SocketState::Disconnected;
@@ -250,6 +236,7 @@ TcpListener& TcpListener::operator=(TcpListener&& o) noexcept {
 
 bool TcpListener::listen(const std::string& host, uint16_t port, std::string& error) {
     close();
+    os::startSockets();
 
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
@@ -267,57 +254,45 @@ bool TcpListener::listen(const std::string& host, uint16_t port, std::string& er
 
     int lastErrno = 0;
     for (addrinfo* p = res; p; p = p->ai_next) {
-        const int fd = ::socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        const int fd = os::openSocket(p->ai_family, p->ai_socktype, p->ai_protocol);
         if (fd < 0) {
-            lastErrno = errno;
+            lastErrno = os::lastError();
             continue;
         }
-        const int one = 1;
-        ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        os::reuseAddress(fd);
         if (!configureSocket(fd)) {
-            lastErrno = errno;
-            ::close(fd);
+            lastErrno = os::lastError();
+            os::closeSocket(fd);
             continue;
         }
-        if (::bind(fd, p->ai_addr, p->ai_addrlen) == 0 && ::listen(fd, 128) == 0) {
+        if (os::bindAndListen(fd, p->ai_addr, p->ai_addrlen, 128)) {
             fd_ = fd;
             ::freeaddrinfo(res);
             return true;
         }
-        lastErrno = errno;
-        ::close(fd);
+        lastErrno = os::lastError();
+        os::closeSocket(fd);
     }
 
     ::freeaddrinfo(res);
-    error = lastErrno ? std::strerror(lastErrno) : "listen failed";
+    error = lastErrno ? os::errorText(lastErrno) : "listen failed";
     return false;
 }
 
 uint16_t TcpListener::localPort() const {
-    if (fd_ < 0) return 0;
-    sockaddr_storage ss{};
-    socklen_t len = sizeof(ss);
-    if (::getsockname(fd_, reinterpret_cast<sockaddr*>(&ss), &len) < 0) return 0;
-    if (ss.ss_family == AF_INET) return ntohs(reinterpret_cast<const sockaddr_in*>(&ss)->sin_port);
-    if (ss.ss_family == AF_INET6) return ntohs(reinterpret_cast<const sockaddr_in6*>(&ss)->sin6_port);
-    return 0;
+    return fd_ < 0 ? 0 : os::localPort(fd_);
 }
 
 std::optional<TcpSocket> TcpListener::acceptOne() {
     if (fd_ < 0) return std::nullopt;
-    for (;;) {
-        sockaddr_storage ss{};
-        socklen_t len = sizeof(ss);
-        const int cfd = ::accept(fd_, reinterpret_cast<sockaddr*>(&ss), &len);
-        if (cfd >= 0) return TcpSocket::fromAcceptedFd(cfd);
-        if (errno == EINTR) continue;
-        return std::nullopt;
-    }
+    const int cfd = os::acceptOne(fd_);
+    if (cfd >= 0) return TcpSocket::fromAcceptedFd(cfd);
+    return std::nullopt;
 }
 
 void TcpListener::close() {
     if (fd_ >= 0) {
-        ::close(fd_);
+        os::closeSocket(fd_);
         fd_ = -1;
     }
 }

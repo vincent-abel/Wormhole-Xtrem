@@ -1,0 +1,58 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main, windows-port]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-glfw
+            mingw-w64-ucrt-x86_64-libepoxy
+            mingw-w64-ucrt-x86_64-sqlite3
+            zip
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package
+        run: |
+          mkdir -p package
+          cp build/wormhole.exe build/wormhole-server.exe package/
+          # The libraries the programs load from the MSYS2 tree (GLFW, epoxy, SQLite...).
+          for exe in package/*.exe; do
+            ldd "$exe" | awk '/\/ucrt64\// {print $3}' | xargs -r -I{} cp -n {} package/
+          done
+          cp -r assets package/
+          cp README.md package/
+          mkdir -p package/tools
+          cp tools/fetch_assets.py tools/make_figures.py package/tools/
+          ls -la package
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wormhole-xtrem-windows
+          path: package
+          retention-days: 14

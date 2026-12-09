@@ -12,6 +12,10 @@ option(WX_BUILD_GAME "Build the game executable (needs GLFW and libepoxy)" ON)
 option(WX_BUILD_SERVER "Build the dedicated server executable (needs sqlite3)" ON)
 
 add_compile_options(-Wall -Wextra -Wpedantic)
+if(MINGW)
+  # The C++ runtime goes inside the programs, so they need no compiler DLLs beside them.
+  add_link_options(-static-libgcc -static-libstdc++)
+endif()
 find_package(Threads REQUIRED)
 
 # Procedural generation: no graphics dependency, so it can be tested anywhere.
@@ -38,9 +42,13 @@ add_library(wx_core STATIC
 target_include_directories(wx_core PUBLIC src)
 
 add_library(wx_net STATIC
+  src/net/socket_os.cpp
   src/net/transport.cpp
   src/net/client.cpp)
 target_link_libraries(wx_net PUBLIC wx_core Threads::Threads)
+if(WIN32)
+  target_link_libraries(wx_net PUBLIC ws2_32)
+endif()
 
 if(WX_BUILD_GAME)
   find_package(PkgConfig REQUIRED)
@@ -77,6 +85,9 @@ if(WX_BUILD_GAME)
     src/game/app.cpp
     src/game/main.cpp)
   target_link_libraries(wormhole PRIVATE wx_net PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads ${CMAKE_DL_LIBS})
+  if(WIN32)
+    target_link_libraries(wormhole PRIVATE winmm)
+  endif()
 endif()
 
 enable_testing()

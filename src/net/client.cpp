@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
-#include <poll.h>
+#include "net/socket_os.h"
 #include <utility>
 
 namespace wx::net {
@@ -80,19 +80,17 @@ void NetClient::poll(double dtSec) {
         return;
     }
 
-    pollfd pfd{};
-    pfd.fd = socket_.fd();
-    pfd.events = POLLIN;
+    pollfd pfd = os::pollEntry(socket_.fd(), POLLIN);
     if (state_ == ConnectionState::Connecting || socket_.hasPendingSend()) pfd.events |= POLLOUT;
 
     int rc = 0;
     do {
-        rc = ::poll(&pfd, 1, 0);
-    } while (rc < 0 && errno == EINTR);
+        rc = os::pollSockets(&pfd, 1, 0);
+    } while (rc < 0 && os::interrupted(os::lastError()));
 
     if (rc < 0) {
         state_ = ConnectionState::Failed;
-        lastError_ = std::strerror(errno);
+        lastError_ = os::errorText(os::lastError());
         socket_.close();
         return;
     }

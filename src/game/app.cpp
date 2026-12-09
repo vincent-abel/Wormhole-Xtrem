@@ -116,6 +116,11 @@ void main() {
     vUv = p;
     gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 })";
+// Copies a picture as it is, into every sample of a multisampled target.
+const char* kCopyFs = R"(#version 450 core
+uniform sampler2D uSrc;
+out vec4 oCol;
+void main() { oCol = texelFetch(uSrc, ivec2(gl_FragCoord.xy), 0); })";
 const char* kTonemapFs = R"(#version 450 core
 in vec2 vUv;
 uniform sampler2D uHdr;
@@ -511,7 +516,7 @@ private:
     void releaseBackdrop();
     void drawMenuOverBackdrop();
     void showPicture();
-    GLuint tonemapProgram_ = 0, emptyVao_ = 0, noise_ = 0;
+    GLuint tonemapProgram_ = 0, copyProgram_ = 0, emptyVao_ = 0, noise_ = 0;
 
     Universe universe_;
     GalaxyDesc frame_;                          // the galaxy the ship is in; gal_ is in its frame
@@ -867,6 +872,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     glDepthFunc(GL_GREATER);
 
     tonemapProgram_ = makeProgram("tonemap", kBlitVs, kTonemapFs);
+    copyProgram_ = makeProgram("copy", kBlitVs, kCopyFs);
     noise_ = makeNoiseTexture3D();
     glGenVertexArrays(1, &emptyVao_);
     glfwGetFramebufferSize(window_, &fbW_, &fbH_);
@@ -6199,13 +6205,12 @@ void Game::render() {
             ship_->draw(rship);
         }
     };
-    if (!shipsOver) {
+    const bool occlude = settings_.ambientOcclusion && !opt_.noAmbientOcclusion && nearGround > 0.0 && scene == hdrColor_;
+    if (!shipsOver && !occlude) {
         glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
         glViewport(0, 0, fbW_, fbH_);
         drawShips(false);
     }
-
-    const bool occlude = settings_.ambientOcclusion && !opt_.noAmbientOcclusion && nearGround > 0.0 && scene == hdrColor_;
     resolveHdr(occlude);
     if (occlude) {
         AmbientOcclusion::View ao;
@@ -6218,6 +6223,29 @@ void Game::render() {
         ao.strength = nearGround;
         occlusion_->compute(hdrDepth_, fbW_, fbH_, ao);
         occlusion_->apply(hdrColor_, hdrDepth_, fbW_, fbH_);
+        // The darkening of corners is for the ground and what is built on it, whose depth it reads: the
+        // ships come after it, so that their smooth hulls keep no smudges of it. With antialiasing the
+        // darkened picture goes back into every sample of the scene's target first, the ships are drawn
+        // there against the scene's depth, and the whole is averaged again.
+        if (!shipsOver) {
+            glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
+            glViewport(0, 0, fbW_, fbH_);
+            if (samples_ > 1) {
+                glDisable(GL_DEPTH_TEST);
+                glDepthMask(GL_FALSE);
+                glDisable(GL_BLEND);
+                glUseProgram(copyProgram_);
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, hdrColor_);
+                setInt(copyProgram_, "uSrc", 0);
+                glBindVertexArray(emptyVao_);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+                glDepthMask(GL_TRUE);
+            }
+            drawShips(false);
+            hdrResolved_ = false;
+            resolveHdr(false);
+        }
     }
     if (bloomGain > 0.0) bloom_->compute(scene, fbW_, fbH_, bloomThreshold);
 

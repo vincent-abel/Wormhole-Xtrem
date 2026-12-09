@@ -25,6 +25,7 @@
 #include "build/prefabs.h"
 #include "core/disk_cache.h"
 #include "core/hash.h"
+#include "core/frame_trace.h"
 #include "core/jobs.h"
 #include "galaxy/galaxy.h"
 #include "galaxy/real_stars.h"
@@ -1899,10 +1900,14 @@ void Game::placeScene(const std::string& scene) {
 }
 
 void Game::enterSystem(const StarHit& hit) {
+    WX_TRACE("enter-system");
     system_ = generateSystem(*galaxy_, hit.id, hit.star);
     sysKm_ = (gal_ - system_.starPos) * kLyKm;
     inSystem_ = true;
-    planets_->setSystem(&system_);
+    {
+        WX_TRACE("planets-system");
+        planets_->setSystem(&system_);
+    }
     if (target_ && target_->kind == Target::Kind::Planet) target_.reset();
     sitePlanet_ = -1;
     for (const Planet& p : system_.planets)
@@ -1914,11 +1919,23 @@ void Game::enterSystem(const StarHit& hit) {
     dialUi_ = false;
     if (sitePlanet_ >= 0) {
         const CivilizationProfile civ = planetCivilization(sitePlanet_);
-        site_ = generateSite(system_.planets[size_t(sitePlanet_)], &civ);
+        {
+            WX_TRACE("site-generate");
+            site_ = generateSite(system_.planets[size_t(sitePlanet_)], &civ);
+        }
         const PlanetType kind = system_.planets[size_t(sitePlanet_)].type;
-        solid_ = SiteCollision(site_, kind == PlanetType::Terran || kind == PlanetType::Ocean);
-        siteRenderer_->setSite(site_);
-        buildAddressBook();
+        {
+            WX_TRACE("site-collision");
+            solid_ = SiteCollision(site_, kind == PlanetType::Terran || kind == PlanetType::Ocean);
+        }
+        {
+            WX_TRACE("site-upload");
+            siteRenderer_->setSite(site_);
+        }
+        {
+            WX_TRACE("address-book");
+            buildAddressBook();
+        }
     }
     carried_ = -1;
     settleParked(nullptr);      // a ship left here earlier stands where its planet has taken it since
@@ -1937,6 +1954,7 @@ void Game::enterSystem(const StarHit& hit) {
 }
 
 void Game::leaveSystem() {
+    WX_TRACE("leave-system");
     settleParked(nullptr);      // where the ship stands on its planet is fixed before the system is left
     gal_ = system_.starPos + sysKm_ / kLyKm;
     inSystem_ = false;
@@ -5871,9 +5889,12 @@ void Game::render() {
     glDepthMask(GL_TRUE);
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    far_->draw(frame_, gal_, viewProj, pixelsPerRadian, eye_);
-    stars_->draw(gal_, viewProj, exposure, pixelsPerRadian, inSystem_ ? &system_.id : nullptr, glowGain());
-    nebulaRenderer_->draw(stars_->nebulae(), gal_, basis, tanHalf, aspect, pixelsPerRadian, fbW_, fbH_, 0.45 * eye_);
+    {
+        WX_TRACE("sky");
+        far_->draw(frame_, gal_, viewProj, pixelsPerRadian, eye_);
+        stars_->draw(gal_, viewProj, exposure, pixelsPerRadian, inSystem_ ? &system_.id : nullptr, glowGain());
+        nebulaRenderer_->draw(stars_->nebulae(), gal_, basis, tanHalf, aspect, pixelsPerRadian, fbW_, fbH_, 0.45 * eye_);
+    }
 
     // Chase view: the camera sits behind and above the ship, and never below the ground.
     dvec3 cameraOffsetKm;
@@ -6128,6 +6149,7 @@ void Game::render() {
             fit.fovY = fovY();
             fit.aspect = aspect;
             if (sunShadows_->fit(fit)) {
+                WX_TRACE("shadows");
                 std::optional<ShipView> ship = shipView();
                 for (int i = 0; i < kSunCascades; ++i) {
                     sunShadows_->begin(i);
@@ -6149,8 +6171,12 @@ void Game::render() {
                 glViewport(0, 0, fbW_, fbH_);
             }
         }
-        planets_->draw(view);
+        {
+            WX_TRACE("planets");
+            planets_->draw(view);
+        }
         if (siteView) {
+            WX_TRACE("site");
             siteRenderer_->draw(*siteView);
             // Kept for the ship, on which the same towers throw their shadows.
             shadowSite_ = *siteView;
@@ -6421,6 +6447,7 @@ void Game::render() {
                 for (int i = 0; i < 3; ++i) ev.dustColor[i] = float(std::min(1.0, dust[int(p.type) % 8][i] * 1.2) * day);
             }
         }
+        WX_TRACE("effects");
         effects_->draw(ev);
     }
     // Cockpit view: the room round the pilot, over everything that is outside it.
@@ -6445,9 +6472,13 @@ void Game::render() {
         cv.pictureFbo = ldrFbo_;
         cv.width = fbW_;
         cv.height = fbH_;
+        WX_TRACE("cockpit");
         cockpit_->draw(cv);
     }
-    drawHud();
+    {
+        WX_TRACE("hud");
+        drawHud();
+    }
     if (menu_ != Menu::Closed) {
         // A few frames after the last load, as some passes use what the frame before them drew.
         settledFrames_ = canKeepBackdrop() ? settledFrames_ + 1 : 0;
@@ -6528,8 +6559,18 @@ int Game::run() {
     // For a timed screenshot, the frame rate over the second half of the run, once loading is over.
     double rateFrom = -1.0;
     uint64_t rateFrames = 0;
+    trace::FrameTrace& frameTrace = trace::FrameTrace::get();
+    {
+        std::string log = opt_.frameLog;
+        if (const char* env = std::getenv("WORMHOLE_FRAME_LOG"); log.empty() && env && *env) log = env;
+        if (!log.empty() && !frameTrace.open(log)) std::fprintf(stderr, "cannot write the frame log to '%s'\n", log.c_str());
+    }
     while (!glfwWindowShouldClose(window_)) {
-        glfwPollEvents();
+        frameTrace.beginFrame();
+        {
+            WX_TRACE("events");
+            glfwPollEvents();
+        }
         swallowNextChar_ = false;
         int w, h;
         glfwGetFramebufferSize(window_, &w, &h);
@@ -6581,23 +6622,44 @@ int Game::run() {
         if (menu_ != Menu::Closed) {
             menuPointer();      // the game stands still behind the menu
         } else {
+            WX_TRACE("update");
             handleInput(dt);
             updateShip(dt);
             if (opt_.tracePlace) tracePlace();
         }
         if (netClient_) updateNetwork(dt);
-        stars_->update(gal_);
-        far_->update(frame_, gal_);
-        updateHover();
-        updateAudio();
+        {
+            WX_TRACE("stars");
+            stars_->update(gal_);
+        }
+        {
+            WX_TRACE("galaxies");
+            far_->update(frame_, gal_);
+        }
+        {
+            WX_TRACE("hover");
+            updateHover();
+        }
+        {
+            WX_TRACE("audio");
+            updateAudio();
+        }
         if (menu_ == Menu::Closed && backdropFbo_) releaseBackdrop();
         if (backdropKept_ && (backdropInputs_ != inputEvents_ || backdropCursorX_ != cursorX_ || backdropCursorY_ != cursorY_)) {
             backdropKept_ = false;      // the menu was used: the world is drawn again until it settles
             settledFrames_ = 0;
         }
         if (backdropKept_ && canKeepBackdrop()) drawMenuOverBackdrop();
-        else render();
-        glfwSwapBuffers(window_);
+        else {
+            WX_TRACE("render");
+            render();
+        }
+        {
+            WX_TRACE("swap");
+            glfwSwapBuffers(window_);
+            if (frameTrace.on()) glFinish();     // what the frame asked of the GPU counts in the frame
+        }
+        frameTrace.endFrame(frameCount_);
         ++frameCount_;
         if (opt_.precompile) {
             // What this start made is in the cache now; the built materials are waited for, in case
@@ -6624,6 +6686,7 @@ int Game::run() {
             std::vector<float> mix(size_t(frames) * 2);
             synth_->render(mix.data(), frames);
             for (float sample : mix) recordedSound_.push_back(int16_t(sample * 32000.0f));
+            frameTrace.skip();
             const bool tourOver = tour_ == Tour::Done && tourTime_ > 3.0;
             if (tourOver || double(frameCount_) / kRecordFps >= opt_.recordSeconds) {
                 saveRecordedSound();

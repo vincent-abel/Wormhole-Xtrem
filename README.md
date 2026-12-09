@@ -211,6 +211,7 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--walk SPEED` | For scripted checks: on foot, walk straight ahead at SPEED metres per second. |
 | `--fly SPEED` | For scripted checks: the ship flies straight ahead at SPEED metres per second (for instance into a building, with `--scene surface --planet city`). |
 | `--record DIR` | Save every frame into `DIR` as PPM images, 30 per simulated second, each one taken once everything in view has loaded, with the soundtrack in `DIR/sound.wav`. `--record-seconds S` sets the length (default 40). |
+| `--frame-log FILE` | Write one line per frame to FILE: its number, the time since the previous frame and the time of its own work, in milliseconds, then the parts of the frame above a tenth of a millisecond, the longest first (`planets=3.1 site=1.2 ...`). The GPU is waited for at the end of each frame, so a frame's cost is its own. `$WORMHOLE_FRAME_LOG` does the same. `python3 tools/frame_stats.py FILE` prints the histogram and the slowest frames. |
 | `--size WxH` | Window size (default 1600x900). |
 | `--fullscreen` | Use the whole primary monitor. |
 | `--cockpit` | Start in the cockpit view instead of the chase view. |

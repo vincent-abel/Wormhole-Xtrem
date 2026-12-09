@@ -24,6 +24,9 @@ add_library(wx_core STATIC
   src/planet/collision.cpp
   src/planet/civilization.cpp
   src/world/address.cpp
+  src/build/prefabs.cpp
+  src/build/parcel.cpp
+  src/build/placement.cpp
   src/game/savegame.cpp
   src/game/settings.cpp
   src/audio/synth.cpp
@@ -61,6 +64,7 @@ if(WX_BUILD_GAME)
     src/render/traffic_renderer.cpp
     src/render/plaza_life_renderer.cpp
     src/render/effects_renderer.cpp
+    src/render/build_renderer.cpp
     src/audio/output.cpp
     src/game/app.cpp
     src/game/main.cpp)
@@ -92,6 +96,10 @@ add_test(NAME figure COMMAND test_figure)
 add_executable(test_address tests/test_address.cpp)
 target_link_libraries(test_address PRIVATE wx_core)
 add_test(NAME address COMMAND test_address)
+
+add_executable(test_build tests/test_build.cpp)
+target_link_libraries(test_build PRIVATE wx_core)
+add_test(NAME build COMMAND test_build)
 
 if(WX_BUILD_SERVER)
   find_package(PkgConfig REQUIRED)

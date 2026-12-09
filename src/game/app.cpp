@@ -41,6 +41,7 @@
 #include "render/post_effects.h"
 #include "render/shadow_map.h"
 #include "game/savegame.h"
+#include "game/bookmarks.h"
 #include "game/settings.h"
 #include "net/client.h"
 #include "net/protocol.h"
@@ -276,6 +277,10 @@ private:
     double starExposure() const;
     double glowGain() const;
     void saveGame();
+    void addBookmark();                    // the system or planet the ship is at
+    void goToBookmark(size_t index);       // targets it, or the galaxy it is in
+    void storeBookmarks();
+    std::string bookmarkWhere(const Bookmark& b) const;
     void loadGame();
     bool applySave(const SaveGame& s, std::string& error);
     void newUniverse(uint64_t seed);
@@ -284,7 +289,7 @@ private:
     bool held(Action action) const;
     void press(Action action);
     // The menu opened with Esc.
-    enum class Menu { Closed, Main, Audio, Keys, NewGalaxy, Multiplayer, Tutorial };
+    enum class Menu { Closed, Main, Audio, Keys, NewGalaxy, Multiplayer, Tutorial, Bookmarks };
     enum class RowKind { Button, Slider, Key, Text };
     struct MenuRow {
         std::string label, value;
@@ -310,6 +315,8 @@ private:
     };
     std::vector<TutorialPage> tutorialPages() const;
     MenuBox menuBox(int row, int count) const;
+    // The long lists (the keys, many bookmarks) are drawn in two columns.
+    bool twoColumns(int count) const { return menu_ == Menu::Keys || (menu_ == Menu::Bookmarks && count > 10); }
     float tutorialBodyHeight() const;   // the room the tutorial's text takes above its rows
     int menuRowAt(double x, double y) const;
     void setVolume(int row, double value);
@@ -558,6 +565,11 @@ private:
     bool shipTouching_ = false;         // the ship is against a building, the platform or the ring
     Settings settings_;                 // sound levels and keys
     std::string settingsPath_;          // where they are kept; empty: nowhere (scripted runs)
+    std::vector<Bookmark> bookmarks_;   // places the player bookmarked, in the order taken
+    std::string bookmarksPath_;         // where they are kept; empty: nowhere (scripted runs)
+    // A bookmarked planet whose star was targeted from elsewhere: on arrival in that system, the
+    // planet becomes the target.
+    std::optional<Bookmark> pendingBookmark_;
     Menu menu_ = Menu::Closed;
     int menuItem_ = 0;                  // the row the keyboard is on
     int tutorialPage_ = 0;              // the page of the tutorial last read
@@ -687,6 +699,11 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
         readSettings(settingsPath_, settings_, error);
         if (wantedSamples() != samples_) createTargets(fbW_, fbH_);
     }
+    bookmarksPath_ = !opt_.bookmarksFile.empty() ? opt_.bookmarksFile : (opt_.hidden ? std::string() : defaultBookmarksPath());
+    if (!bookmarksPath_.empty()) {
+        std::string error;
+        readBookmarks(bookmarksPath_, bookmarks_, error);
+    }
     if (!opt_.serverHost.empty()) {
         // --server and --name fill the Multiplayer page; the connection is made once in the world.
         settings_.server = opt_.serverHost + (opt_.serverPort != 7777 ? fmt(":%u", unsigned(opt_.serverPort)) : std::string());
@@ -704,6 +721,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     else if (opt_.menu == "keys") openMenu(Menu::Keys);
     else if (opt_.menu == "galaxy") openMenu(Menu::NewGalaxy);
     else if (opt_.menu == "multiplayer") openMenu(Menu::Multiplayer);
+    else if (opt_.menu == "bookmarks") openMenu(Menu::Bookmarks);
     else if (opt_.menu.rfind("tutorial", 0) == 0) {
         // "tutorial" opens its first page, "tutorial:N" its page N.
         const size_t colon = opt_.menu.find(':');
@@ -711,7 +729,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
         if (colon != std::string::npos) tutorialPage_ = std::clamp(std::atoi(opt_.menu.c_str() + colon + 1) - 1, 0, pages - 1);
         openMenu(Menu::Tutorial);
     } else if (!opt_.menu.empty() && opt_.menu != "title")
-        throw std::runtime_error("unknown menu '" + opt_.menu + "' (expected title, main, audio, keys, galaxy, multiplayer or tutorial[:page])");
+        throw std::runtime_error("unknown menu '" + opt_.menu + "' (expected title, main, audio, keys, galaxy, multiplayer, bookmarks or tutorial[:page])");
     if (opt_.mouseX >= 0) { cursorX_ = opt_.mouseX; cursorY_ = opt_.mouseY; }
     else if (!opt_.screenshot.empty() || !opt_.record.empty()) { opt_.mouseX = opt_.mouseY = 1e9; cursorX_ = cursorY_ = 1e9; }   // no info bubble
     chaseView_ = !opt_.cockpit;
@@ -1464,6 +1482,18 @@ void Game::enterSystem(const StarHit& hit) {
         solid_ = SiteCollision(site_, kind == PlanetType::Terran || kind == PlanetType::Ocean);
         siteRenderer_->setSite(site_);
         buildAddressBook();
+    }
+    if (pendingBookmark_ && pendingBookmark_->star == system_.id) {
+        const Bookmark b = *pendingBookmark_;
+        pendingBookmark_.reset();
+        if (b.planet >= 0 && b.planet < int(system_.planets.size())) {
+            Target t;
+            t.kind = Target::Kind::Planet;
+            t.planetIndex = b.planet;
+            t.name = system_.planets[size_t(b.planet)].name;
+            target_ = t;
+            notify("Bookmark: " + b.name + " targeted  -  " + keyName(settings_.key[int(Action::Jump)]) + " to jump there");
+        }
     }
 }
 
@@ -2676,6 +2706,7 @@ void Game::press(Action action) {
         case Action::Details: showDetails_ = !showDetails_; break;
         case Action::Save: saveGame(); break;
         case Action::Load: loadGame(); break;
+        case Action::Bookmark: addBookmark(); break;
         case Action::TargetCentre: if (!onFoot_ && !dialUi_) targetGalacticCentre(); break;
         case Action::View: chaseView_ = !chaseView_; break;
         case Action::MouseLook: setMouseLook(!mouseLook_); break;
@@ -2706,6 +2737,123 @@ void Game::press(Action action) {
             break;
         default: break;
     }
+}
+
+// ---- Bookmarks ---------------------------------------------------------------------------------
+
+void Game::storeBookmarks() {
+    if (bookmarksPath_.empty()) return;
+    std::string error;
+    if (!writeBookmarks(bookmarksPath_, bookmarks_, error)) notify("Bookmarks not saved: " + error);
+}
+
+void Game::addBookmark() {
+    if (!inWorld_ || !inSystem_) {
+        notify("Fly into a star system to bookmark it");
+        return;
+    }
+    Bookmark b;
+    b.seed = universe_.seed();
+    b.galaxy = frame_.cell;
+    b.star = system_.id;
+    b.name = system_.name;
+    // The planet the ship is at (landed, on foot, or within a few radii), else the system.
+    if (nearPlanet_ >= 0) {
+        const Planet& p = system_.planets[size_t(nearPlanet_)];
+        if (onFoot_ || landed_ || altitudeKm_ < p.radiusKm * 5.0) {
+            b.planet = nearPlanet_;
+            b.name = planetDisplayName(p);
+        }
+    }
+    for (const Bookmark& old : bookmarks_)
+        if (samePlace(old, b)) {
+            notify("Already bookmarked: " + old.name);
+            return;
+        }
+    if (bookmarks_.size() >= kMaxBookmarks) {
+        notify(fmt("Bookmarks full (%d): remove one in Esc > Bookmarks", int(kMaxBookmarks)));
+        return;
+    }
+    bookmarks_.push_back(b);
+    storeBookmarks();
+    synth_->trigger(Sound::Target);
+    notify("Bookmarked: " + b.name + "  -  Esc > Bookmarks to come back");
+}
+
+// Where a bookmark is, as seen from here: in this system, so many light-years away, in another
+// galaxy, or in another universe.
+std::string Game::bookmarkWhere(const Bookmark& b) const {
+    if (b.seed != universe_.seed()) return fmt("universe %llu", static_cast<unsigned long long>(b.seed));
+    if (!(b.galaxy == frame_.cell)) {
+        const std::optional<GalaxyDesc> desc = universe_.galaxyAt(b.galaxy);
+        return desc ? desc->name + " galaxy" : std::string("another galaxy");
+    }
+    if (inSystem_ && system_.id == b.star) return b.planet >= 0 ? "this system" : "here";
+    const std::vector<Star> cell = galaxy_->generateCell(b.star.cell);
+    if (b.star.index >= cell.size()) return "lost";
+    const double ly = length(Galaxy::starPosition(b.star.cell, cell[b.star.index]) - gal_);
+    return ly < 10.0 ? fmt("%.1f ly", ly) : fmt("%.0f ly", ly);
+}
+
+// Targets a bookmark, so that the jump key takes the ship there: the planet in this system, the
+// star elsewhere in this galaxy (then the planet on arrival), or the galaxy it is in.
+void Game::goToBookmark(size_t index) {
+    if (index >= bookmarks_.size()) return;
+    const Bookmark b = bookmarks_[index];
+    const std::string jump = keyName(settings_.key[int(Action::Jump)]);
+    if (b.seed != universe_.seed()) {
+        notify(fmt("%s is in another universe: start New galaxy with seed %llu first", b.name.c_str(), static_cast<unsigned long long>(b.seed)));
+        return;
+    }
+    if (drive_ != Drive::Normal) {
+        notify("Wait for the end of the jump");
+        return;
+    }
+    Target t;
+    if (!(b.galaxy == frame_.cell)) {
+        const std::optional<GalaxyDesc> desc = universe_.galaxyAt(b.galaxy);
+        if (!desc) {
+            notify("This bookmark's galaxy no longer exists");
+            return;
+        }
+        t.kind = Target::Kind::Galaxy;
+        t.galaxy = *desc;
+        t.name = desc->name + " galaxy";
+        target_ = t;
+        closeMenu();
+        notify(t.name + " targeted  -  " + jump + " to jump, then pick the bookmark again");
+        return;
+    }
+    if (inSystem_ && system_.id == b.star) {
+        if (b.planet >= 0 && b.planet < int(system_.planets.size())) {
+            t.kind = Target::Kind::Planet;
+            t.planetIndex = b.planet;
+            t.name = system_.planets[size_t(b.planet)].name;
+            target_ = t;
+            closeMenu();
+            notify(b.name + " targeted  -  " + jump + " to jump there");
+        } else {
+            closeMenu();
+            notify("You are in " + b.name);
+        }
+        return;
+    }
+    const std::vector<Star> cell = galaxy_->generateCell(b.star.cell);
+    if (b.star.index >= cell.size()) {
+        notify("This bookmark's star no longer exists");
+        return;
+    }
+    const Star& star = cell[b.star.index];
+    const dvec3 pos = Galaxy::starPosition(b.star.cell, star);
+    t.kind = Target::Kind::Star;
+    t.star = {b.star, star, pos, length(pos - gal_), 0.0};
+    t.name = galaxy_->starName(b.star);
+    target_ = t;
+    pendingBookmark_.reset();
+    if (b.planet >= 0) pendingBookmark_ = b;
+    closeMenu();
+    synth_->trigger(Sound::Target);
+    notify(b.name + " targeted  -  " + jump + " to jump" + (b.planet >= 0 ? " to its star, then again to the planet" : ""));
 }
 
 // ---- The menu (Esc) ----------------------------------------------------------------------------
@@ -2811,6 +2959,7 @@ std::vector<Game::TutorialPage> Game::tutorialPages() const {
           "Load the saved position, in the title menu, starts from there.",
           "New galaxy from a seed starts again in another universe: the same seed",
           "always gives the same universe, so you can share one with friends.",
+          k(Action::Bookmark) + " bookmarks the system or planet you are at; Esc > Bookmarks targets it again.",
           "",
           "Other galaxies are visible from afar: hover one, click it and jump.",
           "Enjoy the trip."}},
@@ -2833,6 +2982,7 @@ std::vector<Game::MenuRow> Game::menuRows() const {
                         {"Load the saved position", "", RowKind::Button, 0}, {"New galaxy from a seed", "", RowKind::Button, 0},
                         {"Tutorial", "", RowKind::Button, 0}, {"Audio", "", RowKind::Button, 0}, {"Key bindings", "", RowKind::Button, 0}, {"Quit", "", RowKind::Button, 0}};
             return {{"Resume", "", RowKind::Button, 0}, {"Multiplayer", serverStatus(), RowKind::Button, 0},
+                    {"Bookmarks", bookmarks_.empty() ? std::string() : std::to_string(bookmarks_.size()), RowKind::Button, 0},
                     {"Tutorial", "", RowKind::Button, 0}, {"Audio", "", RowKind::Button, 0}, {"Key bindings", "", RowKind::Button, 0},
                     {"Save the position", keyName(settings_.key[int(Action::Save)]), RowKind::Button, 0},
                     {"Load the position", keyName(settings_.key[int(Action::Load)]), RowKind::Button, 0},
@@ -2860,6 +3010,13 @@ std::vector<Game::MenuRow> Game::menuRows() const {
             rows.push_back({"Back", "", RowKind::Button, 0});
             return rows;
         }
+        case Menu::Bookmarks: {
+            std::vector<MenuRow> rows;
+            for (const Bookmark& b : bookmarks_) rows.push_back({b.name, bookmarkWhere(b), RowKind::Button, 0});
+            rows.push_back({"Bookmark this place", keyName(settings_.key[int(Action::Bookmark)]), RowKind::Button, 0});
+            rows.push_back({"Back", "", RowKind::Button, 0});
+            return rows;
+        }
         case Menu::Tutorial: {
             const int pages = int(tutorialPages().size());
             return {{"Next page", fmt("%d / %d", tutorialPage_ + 1, pages), RowKind::Button, 0},
@@ -2878,9 +3035,10 @@ std::vector<Game::MenuRow> Game::menuRows() const {
 // Where a row of the open menu is drawn: one column, or two for the long list of keys.
 Game::MenuBox Game::menuBox(int row, int count) const {
     const float lh = float(text_->lineHeight()), rowH = lh + 14.0f;
-    const int perColumn = menu_ == Menu::Keys ? (count + 1) / 2 : count;
-    const float width = menu_ == Menu::Keys ? 430.0f : 470.0f, gap = 16.0f;
-    const int columns = menu_ == Menu::Keys ? 2 : 1;
+    const bool two = twoColumns(count);
+    const int perColumn = two ? (count + 1) / 2 : count;
+    const float width = two ? 430.0f : 470.0f, gap = 16.0f;
+    const int columns = two ? 2 : 1;
     const float body = menu_ == Menu::Tutorial ? tutorialBodyHeight() : 0.0f;
     const float left = (float(fbW_) - (width * columns + gap * (columns - 1))) / 2,
                 top = (float(fbH_) - rowH * perColumn - body) / 2 + 18.0f + body;
@@ -2924,15 +3082,23 @@ void Game::menuActivate(int row) {
                 else if (row == 7) glfwSetWindowShouldClose(window_, GLFW_TRUE);
                 break;
             }
-            if (row == 0) closeMenu();
-            else if (row == 1) openMenu(Menu::Multiplayer);
-            else if (row == 2) openMenu(Menu::Tutorial);
-            else if (row == 3) openMenu(Menu::Audio);
-            else if (row == 4) openMenu(Menu::Keys);
-            else if (row == 5) { closeMenu(); saveGame(); }
-            else if (row == 6) { closeMenu(); loadGame(); }
-            else if (row == 7) openMenu(Menu::NewGalaxy);
-            else if (row == 8) glfwSetWindowShouldClose(window_, GLFW_TRUE);
+            {
+                const std::string& label = rows[size_t(row)].label;
+                if (label == "Resume") closeMenu();
+                else if (label == "Multiplayer") openMenu(Menu::Multiplayer);
+                else if (label == "Bookmarks") openMenu(Menu::Bookmarks);
+                else if (label == "Tutorial") openMenu(Menu::Tutorial);
+                else if (label == "Audio") openMenu(Menu::Audio);
+                else if (label == "Key bindings") openMenu(Menu::Keys);
+                else if (label == "Save the position") { closeMenu(); saveGame(); }
+                else if (label == "Load the position") { closeMenu(); loadGame(); }
+                else if (label == "New galaxy from a seed") openMenu(Menu::NewGalaxy);
+                else if (label == "Quit") glfwSetWindowShouldClose(window_, GLFW_TRUE);
+            }
+            break;
+        case Menu::Bookmarks:
+            if (row < int(bookmarks_.size())) goToBookmark(size_t(row));
+            else addBookmark();
             break;
         case Menu::Multiplayer:
             if (row == 2) {
@@ -3009,7 +3175,14 @@ void Game::menuKey(int key) {
         synth_->trigger(Sound::Click);
         return;
     }
-    const int perColumn = menu_ == Menu::Keys ? (count + 1) / 2 : count;
+    if (menu_ == Menu::Bookmarks && (key == GLFW_KEY_DELETE || key == GLFW_KEY_BACKSPACE) && menuItem_ < int(bookmarks_.size())) {
+        notify("Bookmark removed: " + bookmarks_[size_t(menuItem_)].name);
+        bookmarks_.erase(bookmarks_.begin() + menuItem_);
+        storeBookmarks();
+        menuItem_ = std::min(menuItem_, int(menuRows().size()) - 1);
+        return;
+    }
+    const int perColumn = twoColumns(count) ? (count + 1) / 2 : count;
     switch (key) {
         case GLFW_KEY_ESCAPE: if (menu_ == Menu::Main) closeMenu(); else openMenu(Menu::Main); break;
         case GLFW_KEY_TAB: menuItem_ = (menuItem_ + 1) % count; break;
@@ -3020,7 +3193,7 @@ void Game::menuKey(int key) {
             if (menu_ == Menu::Audio && menuItem_ < 3) {
                 const float level = menuItem_ == 0 ? settings_.master : (menuItem_ == 1 ? settings_.music : settings_.effects);
                 setVolume(menuItem_, double(level) + (key == GLFW_KEY_LEFT ? -0.05 : 0.05));
-            } else if (menu_ == Menu::Keys) {
+            } else if (twoColumns(count)) {
                 menuItem_ = std::min(count - 1, (menuItem_ + perColumn) % (2 * perColumn));
             }
             break;
@@ -3075,7 +3248,7 @@ void Game::drawMenu() {
     const std::vector<MenuRow> rows = menuRows();
     const int count = int(rows.size());
     const MenuBox first = menuBox(0, count), last = menuBox(count - 1, count);
-    const char* titles[] = {"", "WORMHOLE XTREM  -  PAUSED", "AUDIO", "KEY BINDINGS", "NEW GALAXY", "MULTIPLAYER", "TUTORIAL"};
+    const char* titles[] = {"", "WORMHOLE XTREM  -  PAUSED", "AUDIO", "KEY BINDINGS", "NEW GALAXY", "MULTIPLAYER", "TUTORIAL", "BOOKMARKS"};
     const std::string title = menu_ == Menu::Main && !inWorld_ ? "WORMHOLE XTREM" : titles[int(menu_)];
     std::string hint = "Arrows or mouse: choose    Enter or click: select    Esc: back";
     if (menu_ == Menu::Audio) hint = "Left / Right or click on the bar: change the level    Esc: back";
@@ -3084,6 +3257,7 @@ void Game::drawMenu() {
     if (menu_ == Menu::Multiplayer) hint = "Type in the fields    Tab: next    Enter: connect    Esc: back";
     if (menu_ == Menu::Main && !inWorld_) hint = "Arrows or mouse: choose    Enter or click: select";
     if (menu_ == Menu::Tutorial) hint = "Left / Right: turn the page    Enter or click: select    Esc: back";
+    if (menu_ == Menu::Bookmarks) hint = "Enter or click: target it    Delete: remove it    Esc: back";
     float panelW = std::max(last.x + last.w + 22 - (first.x - 22), float(t.textWidth(hint)) + 44.0f);
     const float body = menu_ == Menu::Tutorial ? tutorialBodyHeight() : 0.0f;
     std::vector<TutorialPage> pages;

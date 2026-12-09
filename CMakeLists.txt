@@ -36,6 +36,7 @@ add_library(wx_core STATIC
   src/build/placement.cpp
   src/game/savegame.cpp
   src/game/settings.cpp
+  src/game/bookmarks.cpp
   src/audio/synth.cpp
   src/net/protocol.cpp
   src/net/interpolator.cpp)
@@ -128,6 +129,10 @@ add_test(NAME build COMMAND test_build)
 add_executable(test_real_stars tests/test_real_stars.cpp)
 target_link_libraries(test_real_stars PRIVATE wx_core)
 add_test(NAME real_stars COMMAND test_real_stars)
+
+add_executable(test_bookmarks tests/test_bookmarks.cpp)
+target_link_libraries(test_bookmarks PRIVATE wx_core)
+add_test(NAME bookmarks COMMAND test_bookmarks)
 
 add_executable(test_era_cities tests/test_era_cities.cpp)
 target_link_libraries(test_era_cities PRIVATE wx_core)

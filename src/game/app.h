@@ -22,6 +22,7 @@ struct Options {
     double walkMS = 0;            // for scripted checks: on foot, walk straight ahead at this speed, in metres per second
     std::string menu;             // open this menu at the start: main, audio, keys or galaxy (for scripted checks)
     std::string settingsFile;     // file the sound levels and the keys are kept in; empty: the user's configuration directory
+    std::string bookmarksFile;    // file the bookmarked places are kept in; empty: beside the saved position
     int portraitWho = -1;         // the `portrait` scene: which of the four figures to stand in front of (-1: all of them)
     double portraitDistance = 1.2;   // and how far from them, in metres
     int portraitFirst = 0;        // and which figure of the cast is the first of the row

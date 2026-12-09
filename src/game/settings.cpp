@@ -39,6 +39,7 @@ const ActionInfo kActions[kActionCount] = {
     {"details", "Flight details", kF1 + 1},
     {"save", "Save the position", kF1 + 4},
     {"load", "Load the position", kF1 + 8},
+    {"bookmark", "Bookmark this place", 'N'},
 };
 
 }  // namespace

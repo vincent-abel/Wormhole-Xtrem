@@ -27,6 +27,10 @@ black holes.
   server and you keep playing alone. A server is started with
   `./build/wormhole-server --port 7777 --db wormhole-server.db`; it and the players must use the
   same seed (42 unless `--seed` is given to both).
+- Bookmark the system or the planet you are at with `N`. Esc > Bookmarks lists them, with how far
+  each is; pick one and it becomes the target, so `J` takes you there (its star first when it is in
+  another system, then the planet; its galaxy first when it is in another galaxy). `Delete` removes
+  one. Up to 30 are kept in `bookmarks.txt` beside the saved position.
 - Read the Tutorial, in the title menu or the game's menu: eight pages, from flying and hyperspace
   to landing, the gates, claiming land, building and playing together, with your own keys.
 - Press `Esc` for the menu, which pauses the game: multiplayer, the tutorial, sound levels (master, music,
@@ -188,6 +192,7 @@ changed in the menu.
 | `X` | Abort the jump (the ship drops out where it is), or clear the target |
 | `H` | Level the ship with the horizon of the nearest planet |
 | `F5` / `F9` | Save the position (with the seed) / load it back |
+| `N` | Bookmark the system or planet you are at (Esc > Bookmarks to come back) |
 | `G` | Target the black hole at the centre of the galaxy |
 | `0` to `9` | In a system: target its star (`0`) or one of its planets (`1` for the first); `J` then jumps there |
 | `[` / `]` | Darker / brighter stars |

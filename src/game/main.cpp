@@ -35,6 +35,7 @@ void usage() {
         "  --save-at S         for scripted checks: save the position S seconds after the start\n"
         "  --walk SPEED        for scripted checks: on foot, walk straight ahead at SPEED metres per second\n"
         "  --settings-file PATH  file where the sound levels and the keys are kept\n"
+        "  --bookmarks-file PATH file where the bookmarked places are kept\n"
         "  --assets DIR          where the game's files are (default: $WORMHOLE_ASSETS, or assets near the program)\n"
         "  --era ERA             on the world of the gate, show this era instead of its own:\n"
         "                        prehistoric, medieval, industrial or scifi\n"
@@ -100,6 +101,7 @@ int main(int argc, char** argv) {
         else if (a == "--walk") opt.walkMS = std::atof(value().c_str());
         else if (a == "--menu") opt.menu = value();
         else if (a == "--settings-file") opt.settingsFile = value();
+        else if (a == "--bookmarks-file") opt.bookmarksFile = value();
         else if (a == "--assets") opt.assetsDir = value();
         else if (a == "--era" || a == "--state") {
             const std::string v = value();

@@ -64,7 +64,7 @@ void usage() {
         "  --jump X,Y,Z        start with a hyperspace jump to these galactic coordinates\n"
         "  --time-of-day H     start a scene at this hour by the sun at its place (0 to 24; 12 is noon)\n"
         "  --time-scale X      game seconds per second: planets turn X times faster than real ones\n"
-        "                      (default 720: a 24-hour day lasts 2 minutes; 0 stops the clock, which is\n"
+        "                      (default 60: a 24-hour day lasts 24 minutes; 0 stops the clock, which is\n"
         "                      also the default for a --screenshot taken once loaded)\n"
         "  --clock S           the world's clock at the start, in game seconds (default 0)\n"
         "  --trace-place       for scripted checks: print every second where the pilot and the parked ship\n"

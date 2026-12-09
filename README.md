@@ -106,8 +106,8 @@ black holes.
   the Sun by their real ones; Venus turns backwards, Uranus lies on its side). From orbit the planet
   is seen turning; on the ground the sun rises in the east, crosses the sky and sets, shadows turn,
   the sky reddens at dusk, the city lights its lamps and the stars come out. The turn of the planets is
-  played 720 times faster than on a real clock: a day of 24 hours lasts 2 minutes, a world with a
-  6-hour day turns once in 30 seconds, one with a 60-hour day in 5 minutes. Only day and night are
+  played 60 times faster than on a real clock: a day of 24 hours lasts 24 minutes, a world with a
+  6-hour day turns once in 6 minutes, one with a 60-hour day in an hour. Only day and night are
   sped up: nothing else in the game runs faster. A world whose day is as long as its year always shows its sun the same face.
   On the ground and in the low air you turn with the planet, so walking, landing and what is built
   stay where they are; high in orbit you do not, and the ground slides by under the ship. The local
@@ -189,7 +189,7 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas`, `icegiant`, `city` (a gate world with a city, seen by day; the `tour` scene's choice when none is given), `nightcity` (a city, at an hour of its night), `gate` (a gate world without one), `ringed` (a giant with rings), or in the Milky Way `jupiter`, `saturn`, `uranus` or `neptune`. |
 | `--orbit-view AZ,EL,D` | In the `orbit` scene, look at the planet from AZ degrees round its axis from the direction of its sun, EL degrees above its equator (and rings), and D planet radii from its centre (for instance `--planet saturn --orbit-view 180,-15,5`: the night side of the rings, towards the Sun). |
 | `--time-of-day H` | Start a scene at hour H by the sun (0 to 24; 6 is about sunrise, 12 noon) at its place: the gate of the scene's world, or the ground under the ship. The `tour` scene takes it as the hour at which it sets off. |
-| `--time-scale X` | Game seconds per real second, when not on a server: planets turn X times faster than real ones. Default 720 (a 24-hour day in 2 minutes); 0 stops the clock. Only the turn of the planets follows it. A `--screenshot` taken once everything is loaded (without `--screenshot-at`) stops it by default, so that the same command always gives the same light. |
+| `--time-scale X` | Game seconds per real second, when not on a server: planets turn X times faster than real ones. Default 60 (a 24-hour day in 24 minutes); 0 stops the clock. Only the turn of the planets follows it. A `--screenshot` taken once everything is loaded (without `--screenshot-at`) stops it by default, so that the same command always gives the same light. |
 | `--clock S` | The world's clock at the start, in game seconds (default 0). The same clock always gives the same turn of every planet. |
 | `--trace-place` | For scripted checks: print every second where the pilot and the parked ship stand on the turning ground of the nearest planet. |
 | `--portrait-view WHO,D` | In the `portrait` scene, stand D metres in front of figure WHO (0 to 3). |

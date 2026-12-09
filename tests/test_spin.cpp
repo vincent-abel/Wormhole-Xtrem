@@ -211,6 +211,9 @@ int main() {
     // The clock of a shared universe is read from the time of day: a minute for every second.
     CHECK(worldClockAtUnixMs(1735689600000ull) == 0.0 && worldClockAtUnixMs(1735689601000ull) == kGameSecondsPerSecond);
     CHECK(worldClockAtUnixMs(1000) == 0.0);
+    // The pace of the turn: a day of 24 hours passes in 24 real minutes, and only planets read it.
+    CHECK(kGameSecondsPerSecond == 60.0);
+    CHECK(std::fabs(solarDaySeconds(earthLike()) / kGameSecondsPerSecond - 24.0 * 60.0) < 1.0);
 
     if (failures == 0) std::printf("spin: all checks passed\n");
     return failures == 0 ? 0 : 1;

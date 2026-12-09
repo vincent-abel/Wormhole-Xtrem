@@ -8,8 +8,8 @@
 // given in it. planetSpin() is the rotation from the second to the first at a given time.
 //
 // The world's clock counts game seconds, which pass kGameSecondsPerSecond times faster than real
-// ones: a planet whose day is 24 hours long turns once in 2 minutes, one of 6 hours in 30 seconds,
-// one of 60 hours in 5 minutes. Only the turn of the planets, and so day and night, reads this
+// ones: a planet whose day is 24 hours long turns once in 24 minutes, one of 6 hours in 6 minutes,
+// one of 60 hours in an hour. Only the turn of the planets, and so day and night, reads this
 // clock: everything else in the game keeps real seconds.
 #pragma once
 #include <cstdint>
@@ -18,7 +18,7 @@
 
 namespace wx {
 
-constexpr double kGameSecondsPerSecond = 720.0;
+constexpr double kGameSecondsPerSecond = 60.0;
 constexpr double kGateWorldMaxTiltRad = 0.45;   // a gate world leans no further than this (about 26 degrees)
 
 // The axis a planet turns about is its pole, planetAxis() (galaxy/system.h): the y axis of its own

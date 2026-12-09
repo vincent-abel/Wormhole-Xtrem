@@ -27,6 +27,10 @@ struct ShipView {
     dvec3 skyUp{0, 1, 0};     // the surroundings the hull mirrors: which way is up,
     float skyAbove[3] = {0.02f, 0.025f, 0.035f};   // the colour of what is above (space, by default)
     float skyBelow[3] = {0.02f, 0.025f, 0.035f};   // and of what is below
+    // Over a city, the towers throw their shadows on the hull: the map of their heights (0: none), and
+    // the site it belongs to, its origin given relative to the camera.
+    unsigned cityHeightTex = 0;
+    dvec3 siteOriginKm, siteEast{1, 0, 0}, siteUp{0, 1, 0}, siteNorth{0, 0, 1};
 };
 
 class ShipRenderer {

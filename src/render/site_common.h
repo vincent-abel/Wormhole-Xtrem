@@ -82,6 +82,10 @@ float line(float d, float halfWidth) {
 // 1 where a pattern of that size is still larger than a pixel, 0 where it would only shimmer.
 float visible(float size, float coord) { return 1.0 - smoothstep(0.25, 0.7, fwidth(coord) / size); }
 
+)";
+// The shadows of a city, for any shader that knows where its fragment is in the site's metres: the
+// site's own programs, and the ship.
+inline const char* const kCityShadowGlsl = R"(
 // The city's buildings as a map of roof heights over the ground (metres), to cast their shadows.
 uniform sampler2D uCityHeight;
 uniform vec3 uSunSite;         // direction of the sun in the site's axes (x east, y up, z north)
@@ -114,7 +118,7 @@ float cityOcclusion(vec3 p) {
 // the lighting code.
 inline GLuint siteProgram(const char* name, const char* vs, const char* fs) {
     const std::string v = std::string("#version 450 core\n") + kSitePlacementGlsl + vs;
-    const std::string f = std::string("#version 450 core\n") + kSiteLightingGlsl + fs;
+    const std::string f = std::string("#version 450 core\n") + kSiteLightingGlsl + kCityShadowGlsl + fs;
     return makeProgram(name, v.c_str(), f.c_str());
 }
 

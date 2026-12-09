@@ -411,6 +411,8 @@ private:
     dvec3 shipVelDir_{0, 0, -1};
     double rampDown_ = 0;               // 0..1, boarding ramp of the parked ship
     SiteCollision solid_;               // what is solid on the gate site of the current system
+    SiteView shadowSite_;               // the site drawn this frame, and its map of roof heights (0: none)
+    GLuint shadowTex_ = 0;
     double eye_ = 1.0;                  // 0..1, how much of the faint sky the eye lets through (1 in the dark)
     double eyeTime_ = -1e9;             // when it was last updated
     double fallMS_ = 0;                 // speed at which the walker is falling, metres per second
@@ -2882,6 +2884,7 @@ void Game::render() {
         }
     }
 
+    shadowTex_ = 0;
     GLuint scene = hdrColor_;
     if (inSystem_) {
         FrameView view{sysKm_ + cameraOffsetKm, basis, viewProj, tanHalf, aspect, pixelsPerRadian, time_};
@@ -2937,6 +2940,9 @@ void Game::render() {
                 }
                 sv.cameraM = toSiteM(view.camKm);
                 siteRenderer_->draw(sv);
+                // Kept for the ship, on which the same towers throw their shadows.
+                shadowSite_ = sv;
+                shadowTex_ = siteRenderer_->cityHeightTex();
             }
         }
         // A black hole large enough on screen is drawn by bending the picture; otherwise, like any
@@ -3023,6 +3029,11 @@ void Game::render() {
     const bool parkedInSight = onFoot_ && shipIsHere();
     if ((chaseView_ && !falling_ && !onFoot_) || parkedInSight) {
         ShipView ship;
+        ship.cityHeightTex = shadowTex_;
+        ship.siteOriginKm = shadowSite_.originKm;
+        ship.siteEast = shadowSite_.east;
+        ship.siteUp = shadowSite_.up;
+        ship.siteNorth = shadowSite_.north;
         ship.positionKm = parkedInSight ? parked_.posKm - sysKm_ - cameraOffsetKm : -cameraOffsetKm;
         ship.ship = parkedInSight ? basisFromQuat(parked_.rot) : shipBasis;
         ship.viewProj = viewProj;

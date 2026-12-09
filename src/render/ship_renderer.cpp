@@ -10,6 +10,7 @@
 
 #include "core/hash.h"
 #include "render/gl_util.h"
+#include "render/site_common.h"
 #include "render/ground_textures.h"
 #include "render/pbr_glsl.h"
 
@@ -513,6 +514,8 @@ uniform mat3 uShip;
 uniform vec3 uSunDir, uSunColor, uEngine, uVelDir, uSkyUp, uSkyAbove, uSkyBelow;
 uniform float uGear, uTime, uHeat, uThrust;
 uniform sampler2DArray uAlbedo, uNormalMap;
+uniform vec3 uSiteOrigin;      // km, relative to the camera
+uniform mat3 uSiteAxes;        // columns: east, up, north
 out vec4 oCol;
 )";
 const char* kFsBody = R"(
@@ -604,13 +607,15 @@ void main() {
     vec3 n = normalize(vNormal + uShip * (bump - nModel * dot(bump, nModel)) * 0.9);
     // The sun, the light of the surroundings (sky above, ground below, or the faint glow of space),
     // and a little light from behind so that the hull never vanishes against black space.
-    vec3 col = pbrLight(albedo, metal, rough, n, view, uSunDir, uSunColor);
+    // Over a city the towers may stand between the hull and the sun.
+    vec3 sunLight = uSunColor * cityShadow(transpose(uSiteAxes) * (vRel - uSiteOrigin) * 1000.0 + transpose(uSiteAxes) * n * 0.15);
+    vec3 col = pbrLight(albedo, metal, rough, n, view, uSunDir, sunLight);
     col += pbrAmbient(albedo, metal, rough, n, view, ao, uSkyUp, uSkyAbove, uSkyBelow);
     col += albedo * (0.03 + 0.07 * max(dot(n, -uSunDir), 0.0)) * ao;
     if (glass) {
         // Glass: the sky mirrored, more at a glancing angle, and the dim light of the room behind.
         float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(n, view), 0.0), 5.0);
-        col = pbrSky(reflect(-view, n), uSkyUp, uSkyAbove, uSkyBelow, 0.05) * fresnel + pbrLight(vec3(0.0), 0.0, 0.06, n, view, uSunDir, uSunColor);
+        col = pbrSky(reflect(-view, n), uSkyUp, uSkyAbove, uSkyBelow, 0.05) * fresnel + pbrLight(vec3(0.0), 0.0, 0.06, n, view, uSunDir, sunLight);
         col += vec3(0.30, 0.55, 0.70) * 0.10 * (1.0 - fresnel) + vec3(0.03, 0.05, 0.08) * (1.0 - fresnel);
     }
     if (vPart > 8.5 && vPart < 9.5) {
@@ -646,7 +651,7 @@ void main() {
 }  // namespace
 
 ShipRenderer::ShipRenderer() {
-    const std::string fs = std::string(kFsHead) + kPbrGlsl + kFsBody;
+    const std::string fs = std::string(kFsHead) + kCityShadowGlsl + kPbrGlsl + kFsBody;
     program_ = makeProgram("ship", kVs, fs.c_str());
     size_t plumeStart = 0;
     std::vector<ShipVertex> verts = buildShip(plumeStart);
@@ -704,6 +709,18 @@ void ShipRenderer::draw(const ShipView& view) {
     setVec3(program_, "uSkyUp", view.skyUp);
     glUniform3f(glGetUniformLocation(program_, "uSkyAbove"), view.skyAbove[0], view.skyAbove[1], view.skyAbove[2]);
     glUniform3f(glGetUniformLocation(program_, "uSkyBelow"), view.skyBelow[0], view.skyBelow[1], view.skyBelow[2]);
+    // The city's shadows, when there is one under the ship.
+    const float axes[9] = {float(view.siteEast.x), float(view.siteEast.y), float(view.siteEast.z), float(view.siteUp.x),    float(view.siteUp.y),
+                           float(view.siteUp.z),   float(view.siteNorth.x), float(view.siteNorth.y), float(view.siteNorth.z)};
+    glUniformMatrix3fv(glGetUniformLocation(program_, "uSiteAxes"), 1, GL_FALSE, axes);
+    setVec3(program_, "uSiteOrigin", view.siteOriginKm);
+    setVec3(program_, "uSunSite", dvec3(dot(view.sunDir, view.siteEast), dot(view.sunDir, view.siteUp), dot(view.sunDir, view.siteNorth)));
+    // Without a city the map is not read, and the sun always reaches the hull.
+    setFloat(program_, "uCityMap", view.cityHeightTex ? 1.0 : 0.0);
+    if (!view.cityHeightTex) setVec3(program_, "uSunSite", dvec3(0, 1, 0));
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D, view.cityHeightTex);
+    setInt(program_, "uCityHeight", 5);
     const GroundTextures& built = builtTextures();
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D_ARRAY, built.normal);

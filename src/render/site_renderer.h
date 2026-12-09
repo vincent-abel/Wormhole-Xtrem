@@ -19,6 +19,8 @@ public:
 
     void setSite(const Site& site);
     void draw(const SiteView& view);
+    // The map of the city's roof heights that the shadows read, or 0 when the site has no city.
+    GLuint cityHeightTex() const { return site_.city ? cityHeight_ : 0; }
 
 private:
     void use(GLuint program, const SiteView& view) const;

@@ -6165,6 +6165,70 @@ void Game::render() {
         nearGround = 1.0 - smoothstep(2.0, 6.0, altKm);
         lowAir = 1.0 - smoothstep(20.0, 120.0, altKm);
     }
+    double bloomGain = settings_.bloom && !opt_.noBloom ? lowAir * (0.05 + 0.13 * (1.0 - surfaceDay)) : 0.0;
+    double bloomThreshold = 1.4 + 1.6 * surfaceDay;
+    // The hot inner disc of a black hole glows into its surroundings.
+    if (lensing && settings_.bloom && !opt_.noBloom) {
+        bloomGain = std::max(bloomGain, 0.07);
+        bloomThreshold = 2.5;
+    }
+
+    // The player's ship and the other players': into the HDR picture like the rest of the scene, so that
+    // they take its exposure and their flames and lights its bloom. When the picture is remade round
+    // them (the light bent by a black hole, the window on hyperspace and the streaks of a jump), they
+    // are drawn over the finished picture instead. In the tunnel between two gates nothing of the world
+    // left behind is drawn: the ship parked by the gate, the other players' ships and their exhaust
+    // would seem to follow the traveller into it.
+    const bool inTunnel = gateTransit_ > 0;
+    const bool shipsOver = lensing || drive_ != Drive::Normal || lastDrive_ == Drive::Hyper || time_ - hyperExitTime_ < 1.5;
+    auto drawShips = [&](bool over) {
+        if (inTunnel) return;
+        const double bloom = over ? 0.0 : saturate(bloomGain / 0.12);
+        if (std::optional<ShipView> ship = shipView()) {
+            ship->overPicture = over;
+            ship->bloom = bloom;
+            ship_->draw(*ship);
+        }
+        if (!netClient_ || netClient_->state() != net::ConnectionState::Connected || !inSystem_) return;
+        for (const RemotePlayerState& rp : netClient_->remotePlayers()) {
+            if (rp.zone.galaxy != frame_.cell || !rp.zone.inSystem || !(rp.zone.star == system_.id)) continue;
+            dvec3 rpSysKm = rp.posKm;
+            Quat rpRot = rp.rot;
+            if (rp.zone.planet >= 0 && rp.zone.planet < int(system_.planets.size())) {
+                // Near a planet a player is placed in that planet's own frame: out of it, as it stands now.
+                const Quat turned = spin(rp.zone.planet);
+                rpSysKm = system_.planets[size_t(rp.zone.planet)].posKm + turned.rotate(rp.posKm);
+                rpRot = (turned * rp.rot).normalized();
+            }
+            const dvec3 relKm = rpSysKm - (sysKm_ + cameraOffsetKm);
+            if (length(relKm) >= 50000.0) continue;
+            ShipView rship;
+            rship.positionKm = relKm;
+            rship.ship = basisFromQuat(rpRot);
+            rship.viewProj = viewProj;
+            float rgb[3] = {1.0f, 0.93f, 0.85f};
+            temperatureToRgb(system_.star.temp, rgb);
+            for (int i = 0; i < 3; ++i) rship.sunColor[i] = float(0.5 + 0.5 * rgb[i]);
+            rship.sunDir = normalize(-rpSysKm);
+            rship.thrust = rp.thrust;
+            rship.hyperspace = false;
+            rship.gear = rp.gear;
+            rship.ramp = rp.onFoot ? 1.0 : 0.0;
+            rship.enginesOn = !rp.onFoot;
+            if (rp.zone.planet >= 0 && rp.zone.planet < int(system_.planets.size()) && system_.planets[size_t(rp.zone.planet)].atmosphere)
+                rship.air = std::exp(-std::max(planets_->altitude(rp.zone.planet, rpSysKm), 0.0) / 12.0);
+            rship.time = time_;
+            rship.overPicture = over;
+            rship.bloom = bloom;
+            ship_->draw(rship);
+        }
+    };
+    if (!shipsOver) {
+        glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
+        glViewport(0, 0, fbW_, fbH_);
+        drawShips(false);
+    }
+
     const bool occlude = settings_.ambientOcclusion && !opt_.noAmbientOcclusion && nearGround > 0.0 && scene == hdrColor_;
     resolveHdr(occlude);
     if (occlude) {
@@ -6178,13 +6242,6 @@ void Game::render() {
         ao.strength = nearGround;
         occlusion_->compute(hdrDepth_, fbW_, fbH_, ao);
         occlusion_->apply(hdrColor_, hdrDepth_, fbW_, fbH_);
-    }
-    double bloomGain = settings_.bloom && !opt_.noBloom ? lowAir * (0.05 + 0.13 * (1.0 - surfaceDay)) : 0.0;
-    double bloomThreshold = 1.4 + 1.6 * surfaceDay;
-    // The hot inner disc of a black hole glows into its surroundings.
-    if (lensing && settings_.bloom && !opt_.noBloom) {
-        bloomGain = std::max(bloomGain, 0.07);
-        bloomThreshold = 2.5;
     }
     if (bloomGain > 0.0) bloom_->compute(scene, fbW_, fbH_, bloomThreshold);
 
@@ -6267,43 +6324,7 @@ void Game::render() {
     glActiveTexture(GL_TEXTURE0);
     glBindVertexArray(emptyVao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
-    // In the tunnel between two gates nothing of the world left behind is drawn over it: the ship
-    // parked by the gate, the other players' ships and their exhaust are drawn after the tunnel, and
-    // would seem to follow the traveller into it.
-    const bool inTunnel = gateTransit_ > 0;
-    if (std::optional<ShipView> ship = shipView(); ship && !inTunnel) ship_->draw(*ship);
-    if (!inTunnel && netClient_ && netClient_->state() == net::ConnectionState::Connected && inSystem_) {
-        for (const RemotePlayerState& rp : netClient_->remotePlayers()) {
-            if (rp.zone.galaxy != frame_.cell || !rp.zone.inSystem || !(rp.zone.star == system_.id)) continue;
-            dvec3 rpSysKm = rp.posKm;
-            Quat rpRot = rp.rot;
-            if (rp.zone.planet >= 0 && rp.zone.planet < int(system_.planets.size())) {
-                // Near a planet a player is placed in that planet's own frame: out of it, as it stands now.
-                const Quat turned = spin(rp.zone.planet);
-                rpSysKm = system_.planets[size_t(rp.zone.planet)].posKm + turned.rotate(rp.posKm);
-                rpRot = (turned * rp.rot).normalized();
-            }
-            const dvec3 relKm = rpSysKm - (sysKm_ + cameraOffsetKm);
-            if (length(relKm) >= 50000.0) continue;
-            ShipView rship;
-            rship.positionKm = relKm;
-            rship.ship = basisFromQuat(rpRot);
-            rship.viewProj = viewProj;
-            float rgb[3] = {1.0f, 0.93f, 0.85f};
-            temperatureToRgb(system_.star.temp, rgb);
-            for (int i = 0; i < 3; ++i) rship.sunColor[i] = float(0.5 + 0.5 * rgb[i]);
-            rship.sunDir = normalize(-rpSysKm);
-            rship.thrust = rp.thrust;
-            rship.hyperspace = false;
-            rship.gear = rp.gear;
-            rship.ramp = rp.onFoot ? 1.0 : 0.0;
-            rship.enginesOn = !rp.onFoot;
-            if (rp.zone.planet >= 0 && rp.zone.planet < int(system_.planets.size()) && system_.planets[size_t(rp.zone.planet)].atmosphere)
-                rship.air = std::exp(-std::max(planets_->altitude(rp.zone.planet, rpSysKm), 0.0) / 12.0);
-            rship.time = time_;
-            ship_->draw(rship);
-        }
-    }
+    if (shipsOver) drawShips(true);
     // What the ship's motion throws up: exhaust, shimmer, dust, plasma. Also for a ship flying in by itself.
     const bool shipFlyingIn = parkedInSight && shipArriving_ > 0;
     if (!inTunnel && ((!onFoot_ && !falling_) || shipFlyingIn)) {

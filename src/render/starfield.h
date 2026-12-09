@@ -90,6 +90,7 @@ private:
     std::vector<std::vector<CellKey>> offsets_;   // per level, nearest first
     size_t loadedStars_ = 0, brightCount_ = 0, glowCount_ = 0;
     GLuint starProgram_ = 0, glowProgram_ = 0;
+    GLint offALoc_ = -1, fadeRadiusLoc_ = -1, hideLoc_ = -1;   // uniforms of starProgram_ set for each cell
     GLuint glareProgram_ = 0, glareVao_ = 0;
     GLuint brightVao_ = 0, brightVbo_ = 0, glowVao_ = 0, glowVbo_ = 0;
 };

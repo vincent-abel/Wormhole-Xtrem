@@ -144,6 +144,9 @@ bool sphereNearRay(const dvec3& center, double radius, const dvec3& ray, double 
 
 Starfield::Starfield(std::shared_ptr<const GalaxyData> data, JobSystem& jobs) : data_(std::move(data)), jobs_(jobs) {
     starProgram_ = makeProgram("stars", kStarVs, kStarFs);
+    offALoc_ = glGetUniformLocation(starProgram_, "uOffA");
+    fadeRadiusLoc_ = glGetUniformLocation(starProgram_, "uFadeRadius");
+    hideLoc_ = glGetUniformLocation(starProgram_, "uHide");
     glowProgram_ = makeProgram("glow", kGlowVs, kGlowFs);
     glareProgram_ = makeProgram("glare", kGlareVs, kGlareFs);
     glGenVertexArrays(1, &glareVao_);
@@ -362,18 +365,34 @@ void Starfield::draw(const dvec3& cam, const Mat4& viewProj, double exposure, do
 
     setVec3(starProgram_, "uOffB", dvec3(0, 0, 0));
     setVec3(starProgram_, "uHide", nothing);
+    // The sides of the view, widened by a margin for the sprites that straddle the edge: a point is in
+    // view when w * (1 + margin) +- x >= 0, and likewise for y (clip = viewProj * point, no translation).
+    const float* m = viewProj.m;
+    const double margin = 1.1;
+    const dvec3 rowX(m[0], m[4], m[8]), rowY(m[1], m[5], m[9]), rowW(m[3], m[7], m[11]);
+    const dvec3 sides[4] = {rowW * margin + rowX, rowW * margin - rowX, rowW * margin + rowY, rowW * margin - rowY};
+    double sideLength[4];
+    for (int i = 0; i < 4; ++i) sideLength[i] = length(sides[i]);
     for (const auto& [key, cell] : cells_) {
         if (!cell.vao) continue;
-        setVec3(starProgram_, "uOffA", Galaxy::cellOrigin(key) - cam);
-        setFloat(starProgram_, "uFadeRadius", kLoadRadius[key.level] * kCellSize[key.level]);
+        const dvec3 origin = Galaxy::cellOrigin(key) - cam;
+        const double size = kCellSize[key.level], fadeRadius = kLoadRadius[key.level] * size;
+        // Skip a cell out of view, or wholly beyond the distance where its stars have faded out.
+        const dvec3 middle = origin + dvec3(size, size, size) * 0.5;
+        const double reach = size * 0.87;
+        bool unseen = length(middle) - reach >= fadeRadius;
+        for (int i = 0; i < 4 && !unseen; ++i) unseen = dot(sides[i], middle) < -reach * sideLength[i];
+        if (unseen) continue;
+        glUniform3f(offALoc_, float(origin.x), float(origin.y), float(origin.z));
+        glUniform1f(fadeRadiusLoc_, float(fadeRadius));
         const bool hasHidden = hidden && hidden->cell == key && hidden->index < cell.stars.size();
         if (hasHidden) {
             const Star& s = cell.stars[hidden->index];
-            setVec3(starProgram_, "uHide", dvec3(double(s.x), double(s.y), double(s.z)));
+            glUniform3f(hideLoc_, s.x, s.y, s.z);
         }
         glBindVertexArray(cell.vao);
         glDrawArrays(GL_POINTS, 0, GLsizei(cell.stars.size()));
-        if (hasHidden) setVec3(starProgram_, "uHide", nothing);
+        if (hasHidden) glUniform3f(hideLoc_, float(nothing.x), float(nothing.y), float(nothing.z));
     }
     glBindVertexArray(0);
 }

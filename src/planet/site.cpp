@@ -88,10 +88,7 @@ bool decodeGateAddress(const GateAddress& a, CellKey& out) {
 
 double gatePlatformHeightM(double x, double z) {
     const double r = std::hypot(x, z);
-    double h = r < 6.0 ? kGatePlatformM : r < 7.5 ? 0.8 : r < 9.0 ? 0.4 : 0.0;
-    // The ramp: 3.2 m wide, from the ground 12.6 m south of the gate to the top step.
-    if (std::fabs(x) < 1.6 && z < -5.9 && z > -12.6) h = std::max(h, kGatePlatformM * (z + 12.6) / (12.6 - 5.9));
-    return h;
+    return r < 6.0 ? kGatePlatformM : r < 7.5 ? 0.8 : r < 9.0 ? 0.4 : 0.0;
 }
 
 double gateBandTurnFor(int symbol, int lock) {

@@ -602,6 +602,14 @@ private:
     bool looking_ = false, showHelp_ = false, showDetails_ = false;
     bool chaseView_ = true;             // false: cockpit view
     double thrust_ = 0;                 // 0..1, smoothed, for the engine glow
+    // The engines build up speed and let it die down instead of starting and stopping at once:
+    // the velocity in the ship's own axes (x right, y up, z forward), as a fraction of the reference
+    // distance per second, and how much of the ten-times boost is engaged (0..1, eased in log scale).
+    dvec3 flyVel_;
+    double boostLevel_ = 0;
+    dvec3 turnRate_;                    // radians per second turned with the keys in flight: yaw, pitch, roll
+    double mouseYaw_ = 0, mousePitch_ = 0;     // mouse turn not applied yet, spread over a frame or two
+    double orbitYaw_ = 0, orbitPitch_ = 0;     // the same for the camera dragged round the ship
     double leanRoll_ = 0, leanPitch_ = 0;   // radians: how far the hull leans into the current turn
     Quat lastRot_;                      // attitude one frame ago, to measure the turn
     double shipHeat_ = 0;               // 0..1, glow of the hull rubbing against the air
@@ -3520,13 +3528,27 @@ void Game::handleInput(double dt) {
             lastY_ = y;
         }
     }
+    // The mouse reports its moves in bursts that do not fall evenly on the frames; what it moved
+    // is spread over about two frames, so a steady sweep turns at a steady rate.
+    const double spread = dt > 0 ? 1.0 - std::exp(-dt / 0.035) : 0.0;
     if (orbiting_) {
-        camYaw_ = std::remainder(camYaw_ - (x - lastX_) * 0.004, 2.0 * kPi);
-        camPitch_ = clampd(camPitch_ - (y - lastY_) * 0.004, -1.45, 1.45);
+        orbitYaw_ -= (x - lastX_) * 0.004;
+        orbitPitch_ -= (y - lastY_) * 0.004;
     } else if (looking_ || mouseLook_) {
-        yaw -= (x - lastX_) * 0.0022;
-        pitch -= (y - lastY_) * 0.0022;
+        mouseYaw_ -= (x - lastX_) * 0.0022;
+        mousePitch_ -= (y - lastY_) * 0.0022;
+    } else {
+        mouseYaw_ = mousePitch_ = 0;
     }
+    if (!orbiting_) orbitYaw_ = orbitPitch_ = 0;
+    camYaw_ = std::remainder(camYaw_ + orbitYaw_ * spread, 2.0 * kPi);
+    camPitch_ = clampd(camPitch_ + orbitPitch_ * spread, -1.45, 1.45);
+    orbitYaw_ -= orbitYaw_ * spread;
+    orbitPitch_ -= orbitPitch_ * spread;
+    yaw += mouseYaw_ * spread;
+    pitch += mousePitch_ * spread;
+    mouseYaw_ -= mouseYaw_ * spread;
+    mousePitch_ -= mousePitch_ * spread;
     if (mouseLook_) {
         // With the mouse captured, what is aimed at is what is in the middle of the picture.
         cursorX_ = fbW_ * 0.5;
@@ -3546,14 +3568,22 @@ void Game::handleInput(double dt) {
         const double wantedRate = (down(GLFW_KEY_LEFT) ? 1.6 : 0.0) - (down(GLFW_KEY_RIGHT) ? 1.6 : 0.0);
         footTurnRate_ += (wantedRate - footTurnRate_) * std::min(1.0, 9.0 * dt);
         yaw += footTurnRate_ * dt;
+        if (down(GLFW_KEY_UP)) pitch += turn;
+        if (down(GLFW_KEY_DOWN)) pitch -= turn;
+        turnRate_ = {};
     } else {
-        if (down(GLFW_KEY_LEFT)) yaw += turn;
-        if (down(GLFW_KEY_RIGHT)) yaw -= turn;
+        // In flight the keys turn the ship at a rate that takes about a tenth of a second to build up
+        // and to die down: quick enough to aim, without the jolt of a turn that starts at full rate.
+        const double rate = 1.2;
+        const dvec3 wanted((down(GLFW_KEY_LEFT) ? rate : 0.0) - (down(GLFW_KEY_RIGHT) ? rate : 0.0),
+                           (down(GLFW_KEY_UP) ? rate : 0.0) - (down(GLFW_KEY_DOWN) ? rate : 0.0),
+                           landed_ ? 0.0 : (held(Action::RollLeft) ? rate : 0.0) - (held(Action::RollRight) ? rate : 0.0));
+        turnRate_ += (wanted - turnRate_) * (1.0 - std::exp(-11.0 * dt));
+        if (length(wanted) == 0.0 && length(turnRate_) < 1e-3) turnRate_ = {};
+        yaw += turnRate_.x * dt;
+        pitch += turnRate_.y * dt;
+        roll += turnRate_.z * dt;
     }
-    if (down(GLFW_KEY_UP)) pitch += turn;
-    if (down(GLFW_KEY_DOWN)) pitch -= turn;
-    if (held(Action::RollLeft)) roll += turn;
-    if (held(Action::RollRight)) roll -= turn;
     if (onFoot_) {
         // A walker turns about the vertical and looks up or down; no roll.
         if (nearPlanet_ >= 0 && tour_ == Tour::Off && leavingShip_ <= 0) {
@@ -3598,6 +3628,8 @@ void Game::updateShip(double dt) {
         opt_.saveAt = -1;
     }
     if (onFoot_ && inSystem_ && nearPlanet_ >= 0) {
+        flyVel_ = {};
+        boostLevel_ = 0;
         updateTour(dt);
         updateOnFoot(dt);
         updateShipLook(dt);
@@ -3661,12 +3693,28 @@ void Game::updateShip(double dt) {
             driveTime_ = 0;
             synth_->trigger(Sound::JumpStart);
         }
-    } else if (length(dir) > 0) {
+    }
+    if (drive_ == Drive::Normal && !falling_) {
         // Normal engines: the speed follows the distance to the nearest body and never exceeds light.
-        double boost = held(Action::Fast) ? 10.0 : 1.0;
-        double step = std::min(throttle_ * boost * ref, kLightSpeedLyS) * dt;
-        if (inSystem_) step = std::min(step, 0.5 * ref);   // never jump through a planet
-        moveBy(normalize(dir) * step);
+        // It is kept as a fraction of that distance per second, in the ship's axes, and eases towards
+        // what the keys ask for (a quarter of a second to get going, a little more to coast to a stop),
+        // so a ship that brakes near a planet still brakes at once with the distance.
+        const bool boosting = held(Action::Fast) && length(dir) > 0;
+        boostLevel_ += ((boosting ? 1.0 : 0.0) - boostLevel_) * (1.0 - std::exp(-(boosting ? 5.0 : 4.0) * dt));
+        const dvec3 local = length(dir) > 0 ? normalize(dvec3(dot(dir, b.right), dot(dir, b.up), dot(dir, b.fwd))) : dvec3();
+        const dvec3 wantedVel = local * (throttle_ * std::pow(10.0, boostLevel_));
+        const double ease = length(wantedVel) >= length(flyVel_) ? 9.0 : 7.0;
+        flyVel_ += (wantedVel - flyVel_) * (1.0 - std::exp(-ease * dt));
+        if (length(wantedVel) == 0.0 && length(flyVel_) < 0.01 * throttle_) flyVel_ = {};
+        if (length(flyVel_) > 0) {
+            double step = std::min(length(flyVel_) * ref, kLightSpeedLyS) * dt;
+            if (inSystem_) step = std::min(step, 0.5 * ref);   // never jump through a planet
+            const dvec3 heading = normalize(b.right * flyVel_.x + b.up * flyVel_.y + b.fwd * flyVel_.z);
+            moveBy(heading * step);
+        }
+    } else {
+        flyVel_ = {};
+        boostLevel_ = 0;
     }
 
     // For scripted checks: the ship flies straight ahead at a set speed, as if the pilot held the stick.
@@ -5177,7 +5225,46 @@ void Game::saveRecordedSound() const {
     out.write(reinterpret_cast<const char*>(recordedSound_.data()), dataBytes);
 }
 
+namespace {
+
+// With vertical sync, frames reach the screen at a steady beat, but the time measured between two
+// turns of the loop wobbles by a millisecond or two around it. Moving the world by that wobble makes
+// steady flight judder; moving it by whole beats of the display does not. When the frame time is
+// near a whole number of beats it is taken as that, the beat itself is learned (a "60 Hz" screen may
+// run at 59.94), and what was rounded away is paid back a little at a time, so the game's clock
+// keeps to the real one. Anything off the beat (no vsync, a variable refresh rate) is taken as measured.
+class FramePacer {
+public:
+    explicit FramePacer(double period) : period_(period) {}
+    double step(double measured) {
+        if (period_ <= 0.0) return measured;
+        const double beats = std::round(measured / period_);
+        if (beats < 1.0 || std::fabs(measured - beats * period_) > 0.2 * period_) {
+            const double dt = std::max(measured + debt_, 0.0);
+            debt_ = 0.0;
+            return dt;
+        }
+        period_ += (measured / beats - period_) * 0.01;
+        const double dt = beats * period_ + debt_ * 0.05;
+        debt_ += measured - dt;
+        return dt;
+    }
+
+private:
+    double period_, debt_ = 0.0;
+};
+
+}  // namespace
+
 int Game::run() {
+    // The display's beat, when vertical sync paces the frames.
+    double period = 0.0;
+    if (opt_.screenshot.empty() && opt_.record.empty()) {
+        GLFWmonitor* monitor = glfwGetWindowMonitor(window_) ? glfwGetWindowMonitor(window_) : glfwGetPrimaryMonitor();
+        const GLFWvidmode* mode = monitor ? glfwGetVideoMode(monitor) : nullptr;
+        if (mode && mode->refreshRate > 0) period = 1.0 / mode->refreshRate;
+    }
+    FramePacer pacer(period);
     auto last = std::chrono::steady_clock::now();
     const auto start = last;
     int settled = 0;
@@ -5196,7 +5283,7 @@ int Game::run() {
             createTargets(w, h);
         }
         auto now = std::chrono::steady_clock::now();
-        double dt = std::min(std::chrono::duration<double>(now - last).count(), 0.1);
+        double dt = std::min(pacer.step(std::chrono::duration<double>(now - last).count()), 0.1);
         last = now;
         if (!opt_.record.empty()) dt = 1.0 / kRecordFps;   // a recording advances by its own clock
 

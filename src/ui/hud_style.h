@@ -125,7 +125,8 @@ public:
     // A titled list: the first line is the title, the others rows written for a fixed pitch, such as
     // "Distance     4.2 ly" (the labels are dimmed, the columns kept). The panel stays inside the
     // screen; returns where it was drawn.
-    Rect infoPanel(float x, float y, const std::vector<std::string>& lines);
+    // Align::Right: x is the panel's right edge.
+    Rect infoPanel(float x, float y, const std::vector<std::string>& lines, Align align = Align::Left);
     // A short message in a pill centred on cx, its top at y. `visible` (0..1) fades and slides it in.
     void notice(float cx, float y, std::string_view message, Tone tone, float visible = 1.0f);
 

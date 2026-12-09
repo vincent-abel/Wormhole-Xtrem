@@ -2748,6 +2748,10 @@ void Game::updateOnFoot(double dt) {
         if (heightKm > floorKm + 0.0007 && leavingShip_ <= 0) {
             fallMS_ += 9.81 * dt;
             heightKm = std::max(floorKm, heightKm - fallMS_ * dt / 1000.0);
+        } else if (floorKm > heightKm && floorKm - heightKm < 0.0006) {
+            // Up a step (those of the gate's platform are 0.4 m): the eyes rise over a few frames
+            // instead of jumping up with the feet.
+            heightKm += (floorKm - heightKm) * std::min(1.0, 8.0 * dt);
         } else {
             heightKm = floorKm;
         }

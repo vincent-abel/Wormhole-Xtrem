@@ -12,6 +12,7 @@ enum class Action {
     Jump, Abort, JumpFurther, JumpNearer, TargetCentre, LevelHorizon,
     View, CameraBack, MouseLook, Interact, CallShip,
     Darker, Brighter, Help, Details, Save, Load, Bookmark,
+    Chat, Directory, ClaimParcel, BuildMode,
     Count
 };
 constexpr int kActionCount = int(Action::Count);

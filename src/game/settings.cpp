@@ -40,6 +40,10 @@ const ActionInfo kActions[kActionCount] = {
     {"save", "Save the position", kF1 + 4},
     {"load", "Load the position", kF1 + 8},
     {"bookmark", "Bookmark this place", 'N'},
+    {"chat", "Open the chat", 'T'},
+    {"directory", "Public beacons list", 'L'},
+    {"claim_parcel", "Claim a parcel (on foot)", 'P'},
+    {"build_mode", "Build mode (on foot)", 'K'},
 };
 
 }  // namespace

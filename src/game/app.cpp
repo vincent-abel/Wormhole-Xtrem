@@ -316,6 +316,8 @@ private:
     void closeMenu();
     void storeSettings();
     std::vector<MenuRow> menuRows() const;
+    // The other actions on the same key as `action`, by their labels ("" when it has its key alone).
+    std::string sharedWith(int action) const;
     struct TutorialPage {
         std::string heading;
         std::vector<std::string> lines;
@@ -2004,23 +2006,27 @@ void Game::interact() {
 
 std::string Game::footPrompt() const {
     const std::string use = keyName(settings_.key[int(Action::Interact)]);
+    const std::string land = "    " + keyName(settings_.key[int(Action::ClaimParcel)]) + ": claim parcel    " +
+                             keyName(settings_.key[int(Action::BuildMode)]) + ": build";
     if (dialUi_) return "Type or click seven symbols    Backspace: erase    " + use + ": close";
     if (buildMode_) {
         const auto* pd = build::getPrefab(buildPrefab_);
         const std::string pName = pd ? pd->name : "?";
         const std::string status = buildPreview_ ? (buildPreview_->valid ? "OK" : buildPreview_->reason) : "Move inside your parcel";
-        return fmt("BUILD [%u:%s | %s] (%s)   LMB: place   Backspace: del   Q/R: rot   -/=/Wheel: prefab   M: mat   K/Esc: exit",
-                   unsigned(buildPrefab_ + 1), pName.c_str(), builtMaterialName(buildMaterial_), status.c_str());
+        return fmt("BUILD [%u:%s | %s] (%s)   LMB: place   Backspace: del   Q/R: rot   -/=/Wheel: prefab   M: mat   %s/Esc: exit",
+                   unsigned(buildPrefab_ + 1), pName.c_str(), builtMaterialName(buildMaterial_), status.c_str(),
+                   keyName(settings_.key[int(Action::BuildMode)]).c_str());
     }
     if (gate_ == GateState::Open) return gateIncoming_ ? "You have arrived" : "The gate is open - walk through it";
     if (gate_ == GateState::Dialling) return "Dialling...";
     if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && length(toSiteM(sysKm_) - dvec3(0, kEyeM, -kConsoleDistanceM - 1.2)) < kConsoleRangeM)
-        return use + ": use the dialling console    P: claim parcel    K: build";
+        return use + ": use the dialling console" + land;
     if (shipIsHere() && length(parked_.posKm - sysKm_) * 1000.0 < kBoardRangeM)
-        return use + ": board the ship    P: claim parcel    K: build";
+        return use + ": board the ship" + land;
     auto key = [&](Action a) { return keyName(settings_.key[int(a)]); };
     return key(Action::Forward) + key(Action::Left) + key(Action::Back) + key(Action::Right) + ": walk    " + key(Action::Fast) +
-           ": run    " + key(Action::CallShip) + ": call ship    P: parcel    K: build    T: chat";
+           ": run    " + key(Action::CallShip) + ": call ship    " + key(Action::ClaimParcel) + ": parcel    " +
+           key(Action::BuildMode) + ": build    " + key(Action::Chat) + ": chat";
 }
 
 void Game::updateOnFoot(double dt) {
@@ -2653,37 +2659,40 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         } else g->openMenu(Menu::Main);
         return;
     }
-    if (!g->dialUi_ && (key == GLFW_KEY_T || key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)) {
+    // The chat, the beacons list, parcels and building: keys the player can change, which act before
+    // the others and take the key for themselves. Enter always opens the chat as well.
+    auto bound = [&](Action a) { return key == g->settings_.key[int(a)]; };
+    if (!g->dialUi_ && (bound(Action::Chat) || key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)) {
         g->chatInput_ = true;
         g->chatDraft_.clear();
-        g->swallowNextChar_ = (key == GLFW_KEY_T);
+        g->swallowNextChar_ = key != GLFW_KEY_ENTER && key != GLFW_KEY_KP_ENTER;   // the key's own letter is not typed
         if (g->mouseLook_) g->setMouseLook(false);
         return;
     }
-    if (!g->dialUi_ && key == GLFW_KEY_L) {
+    if (!g->dialUi_ && bound(Action::Directory)) {
         g->showDirectory_ = !g->showDirectory_;
         if (g->showDirectory_ && g->netClient_ && g->netClient_->state() == net::ConnectionState::Connected) {
             g->netClient_->requestDirectory(24);
         }
         return;
     }
-    if (g->onFoot_ && !g->dialUi_ && key == GLFW_KEY_P) {
+    if (g->onFoot_ && !g->dialUi_ && bound(Action::ClaimParcel)) {
         g->claimParcelHere("");
         return;
     }
-    if (g->onFoot_ && !g->dialUi_ && key == GLFW_KEY_K) {
+    if (g->onFoot_ && !g->dialUi_ && bound(Action::BuildMode)) {
         if (g->buildMode_) {
             g->buildMode_ = false;
             g->buildPreview_.reset();
         } else if (g->activeParcels_.empty()) {
-            g->notify("No parcel here - press P to claim a parcel first");
+            g->notify("No parcel here - press " + keyName(g->settings_.key[int(Action::ClaimParcel)]) + " to claim a parcel first");
         } else {
             g->buildMode_ = true;
             g->updateBuildPreview();
             if (g->activeBuildParcel_ < 0) {
                 g->buildMode_ = false;
                 g->buildPreview_.reset();
-                g->notify("Move inside an owned parcel to build (P to claim)");
+                g->notify("Move inside an owned parcel to build (" + keyName(g->settings_.key[int(Action::ClaimParcel)]) + " to claim)");
             }
         }
         return;
@@ -2972,18 +2981,18 @@ std::vector<Game::TutorialPage> Game::tutorialPages() const {
           "the gate opens. Wait for the pool to settle, then walk through it.",
           "Esc closes the console."}},
         {"6. Claiming land and building",
-         {"On foot on solid ground, P claims a parcel round you, away from the gate.",
-          "Inside your parcel, K starts building: the wheel, 1 to 0 or - and = choose a piece,",
+         {"On foot on solid ground, " + k(Action::ClaimParcel) + " claims a parcel round you, away from the gate.",
+          "Inside your parcel, " + k(Action::BuildMode) + " starts building: the wheel, 1 to 0 or - and = choose a piece,",
           "Q and R turn it, M changes its material.",
           "Left click places the piece, right click removes the one you aim at.",
           "",
-          "T opens the chat. Near a planet, type /claim and a name to give it that name.",
+          k(Action::Chat) + " opens the chat. Near a planet, type /claim and a name to give it that name.",
           "Offline, parcels, buildings and names last until you quit; on a server they are kept."}},
         {"7. Playing together",
          {"Multiplayer, in the menu: type the server's address (host, or host:port)",
           "and your name, then Connect. Disconnect lets you go on alone.",
           "",
-          "T opens the chat for the players near you; start a line with /g",
+          k(Action::Chat) + " opens the chat for the players near you; start a line with /g",
           "to speak to everyone. Other players fly and walk where you see them.",
           "On a server, the first to /claim a planet names it, and parcels",
           "and buildings are kept for everyone."}},
@@ -3004,6 +3013,13 @@ float Game::tutorialBodyHeight() const {
     size_t most = 0;
     for (const TutorialPage& page : tutorialPages()) most = std::max(most, page.lines.size());
     return lh + 10 + float(most) * (lh + 4) + 18;
+}
+
+std::string Game::sharedWith(int action) const {
+    std::string others;
+    for (int i = 0; i < kActionCount; ++i)
+        if (i != action && settings_.key[i] == settings_.key[action]) others += (others.empty() ? "" : ", ") + std::string(actionInfo(Action(i)).label);
+    return others;
 }
 
 std::vector<Game::MenuRow> Game::menuRows() const {
@@ -3289,7 +3305,14 @@ void Game::drawMenu() {
     const std::string title = menu_ == Menu::Main && !inWorld_ ? "WORMHOLE XTREM" : titles[int(menu_)];
     std::string hint = "Arrows or mouse: choose    Enter or click: select    Esc: back";
     if (menu_ == Menu::Audio) hint = "Left / Right or click on the bar: change the level    Esc: back";
-    if (menu_ == Menu::Keys) hint = rebind_ >= 0 ? "Press the new key    Esc: keep the old one" : "Enter or click: change a key    Esc: back";
+    if (menu_ == Menu::Keys) {
+        hint = rebind_ >= 0 ? "Press the new key    Esc: keep the old one" : "Enter or click: change a key    Esc: back";
+        // A key on several actions does all of them: shown in amber, and named for the chosen row.
+        if (rebind_ < 0 && menuItem_ < kActionCount) {
+            const std::string others = sharedWith(menuItem_);
+            if (!others.empty()) hint = keyName(settings_.key[menuItem_]) + " also does: " + others;
+        }
+    }
     if (menu_ == Menu::NewGalaxy) hint = "Type the digits of a seed    Enter: start    Esc: back";
     if (menu_ == Menu::Multiplayer) hint = "Type in the fields    Tab: next    Enter: connect    Esc: back";
     if (menu_ == Menu::Main && !inWorld_) hint = "Arrows or mouse: choose    Enter or click: select";
@@ -3335,7 +3358,7 @@ void Game::drawMenu() {
             t.rect(sx + sw * float(row.fraction) - 4, b.y + b.h / 2 - 8, 8, 16, white);
         }
         if (!row.value.empty())
-            t.text(b.x + b.w - 14 - float(t.textWidth(row.value)), ty, row.value, rebind_ == i && menu_ == Menu::Keys ? amber : (chosen ? white : cyan));
+            t.text(b.x + b.w - 14 - float(t.textWidth(row.value)), ty, row.value, menu_ == Menu::Keys && (rebind_ == i || (i < kActionCount && !sharedWith(i).empty())) ? amber : (chosen ? white : cyan));
     }
     t.text((W - float(t.textWidth(hint))) / 2, bottom + 22, hint, dim);
     t.flush(fbW_, fbH_);

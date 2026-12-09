@@ -47,6 +47,8 @@ constexpr double kChargeSeconds = 1.5;
 constexpr double kPullRadius = 15.0;
 constexpr double kCaptureRadius = 3.0;
 constexpr double kFallSeconds = 5.0;
+constexpr double kRecordFps = 30.0;
+constexpr double kDescentSeconds = 24.0;
 
 const char* kBlitVs = R"(#version 450 core
 out vec2 vUv;
@@ -118,6 +120,9 @@ private:
     void createTargets(int w, int h);
     void placeScene(const std::string& scene);
     bool findDemoSystem(StarHit& hit, int& planetIndex) const;
+    dvec3 landingDirection(int planetIndex) const;
+    Quat groundView(int planetIndex, const dvec3& dir) const;
+    void updateTour(double dt);
     void enterSystem(const StarHit& hit);
     void leaveSystem();
     void handleInput(double dt);
@@ -202,6 +207,14 @@ private:
     double freeJumpLy_ = 100.0;
     bool hyperForced_ = false;          // a wormhole: cannot be aborted
 
+    // Demonstration flight (scene "tour"): jump to a star, jump to one of its planets, go down and land.
+    enum class Tour { Off, Start, ToStar, AtStar, ToPlanet, AtPlanet, Descent, Done };
+    Tour tour_ = Tour::Off;
+    StarHit tourStar_;
+    int tourPlanet_ = 0;
+    double tourTime_ = 0, tourStartAltKm_ = 0;
+    dvec3 tourStartDir_, tourEndDir_;
+
     // Black hole capture.
     bool falling_ = false, danger_ = false;
     double fallTime_ = 0, fallStartRs_ = 0, flash_ = 0, time_ = 0;
@@ -236,7 +249,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
         throw std::runtime_error("could not create an OpenGL 4.5 window");
     }
     glfwMakeContextCurrent(window_);
-    glfwSwapInterval(opt_.screenshot.empty() ? 1 : 0);
+    glfwSwapInterval(opt_.screenshot.empty() && opt_.record.empty() ? 1 : 0);
     glfwSetWindowUserPointer(window_, this);
     glfwSetScrollCallback(window_, onScroll);
     glfwSetMouseButtonCallback(window_, onMouseButton);
@@ -283,7 +296,8 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     }
     if (opt_.hasJump) startJumpBy(dvec3(opt_.jumpX, opt_.jumpY, opt_.jumpZ) - gal_, fmt("%.0f  %.0f  %.0f", opt_.jumpX, opt_.jumpY, opt_.jumpZ));
     if (opt_.mouseX >= 0) { cursorX_ = opt_.mouseX; cursorY_ = opt_.mouseY; }
-    else if (!opt_.screenshot.empty()) { opt_.mouseX = opt_.mouseY = 1e9; cursorX_ = cursorY_ = 1e9; }   // no info bubble
+    else if (!opt_.screenshot.empty() || !opt_.record.empty()) { opt_.mouseX = opt_.mouseY = 1e9; cursorX_ = cursorY_ = 1e9; }   // no info bubble
+    if (!opt_.record.empty()) showHelp_ = false;
 }
 
 Game::~Game() {
@@ -342,20 +356,30 @@ void Game::createTargets(int w, int h) {
 }
 
 // Finds, near the default starting point, a star that has a landable planet with an atmosphere.
+// Finds, near the default starting point, a star with the planet the scenes need: the type asked with
+// --planet, or else a landable planet with an atmosphere (a terran one if possible).
 bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
+    static const char* const names[] = {"lava", "barren", "desert", "terran", "ocean", "ice", "gas", "icegiant"};
+    int wanted = -1;
+    for (int i = 0; i < 8; ++i)
+        if (opt_.planetType == names[i]) wanted = i;
+    if (!opt_.planetType.empty() && wanted < 0)
+        throw std::runtime_error("unknown planet type '" + opt_.planetType + "' (expected lava, barren, desert, terran, ocean, ice, gas or icegiant)");
     const CellKey center = Galaxy::cellAt(1, startPosition());
+    const int reach = wanted >= 0 ? 4 : 1;
     int bestRank = 0;
-    for (int dx = -1; dx <= 1; ++dx)
-        for (int dz = -1; dz <= 1; ++dz) {
+    for (int dx = -reach; dx <= reach; ++dx)
+        for (int dz = -reach; dz <= reach; ++dz) {
             CellKey key{1, center.x + dx, center.y, center.z + dz};
             auto cell = galaxy_->generateCell(key);
             for (uint32_t i = 0; i < cell.size(); ++i) {
                 StarSystem sys = generateSystem(*galaxy_, {key, i}, cell[i]);
                 for (const Planet& p : sys.planets) {
                     int rank = p.type == PlanetType::Terran ? 3 : (isLandable(p.type) && p.atmosphere ? 2 : (isLandable(p.type) ? 1 : 0));
+                    if (wanted >= 0) rank = int(p.type) == wanted ? 3 : 0;
                     if (rank > bestRank) {
                         bestRank = rank;
-                        hit = {{key, i}, cell[i], sys.starPos, 0.0};
+                        hit = {{key, i}, cell[i], sys.starPos, 0.0, 0.0};
                         planetIndex = p.index;
                     }
                 }
@@ -363,6 +387,94 @@ bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
             }
         }
     return bestRank > 0;
+}
+
+// A point of a planet of the current system in daylight, the sun about 40 degrees up, on dry land.
+dvec3 Game::landingDirection(int planetIndex) const {
+    const Planet& p = system_.planets[size_t(planetIndex)];
+    const Terrain* terrain = planets_->terrain(planetIndex);
+    const dvec3 sunDir = normalize(-p.posKm);
+    const dvec3 side = normalize(cross(sunDir, dvec3(0, 1, 0)));
+    dvec3 dir = normalize(sunDir + side * 1.2);
+    for (int i = 0; i < 400 && terrain->hasSea() && terrain->rawHeight(dir, kMaxOctaves) < 0.05; ++i)
+        dir = normalize(sunDir + side * (1.2 * std::cos(i * 0.3)) + dvec3(0, 1, 0) * (1.2 * std::sin(i * 0.3)) + side * (i * 0.004));
+    return dir;
+}
+
+// Attitude of a ship standing at that point: looking along the ground, the sun off to one side.
+Quat Game::groundView(int planetIndex, const dvec3& dir) const {
+    const dvec3 sunDir = normalize(-system_.planets[size_t(planetIndex)].posKm);
+    const dvec3 toSun = normalize(sunDir - dir * dot(sunDir, dir));
+    const dvec3 east = normalize(cross(dir, toSun));
+    return quatLookAt(normalize(toSun * 0.75 + east * 0.66 - dir * 0.04), dir);
+}
+
+// The demonstration flight, one step per frame.
+void Game::updateTour(double dt) {
+    tourTime_ += dt;
+    switch (tour_) {
+        case Tour::Off:
+        case Tour::Done: break;
+        case Tour::Start:
+            if (tourTime_ > 2.0) {
+                Target t;
+                t.kind = Target::Kind::Star;
+                t.star = tourStar_;
+                t.name = starName(galaxy_->seed(), tourStar_.id);
+                target_ = t;
+                startJump();
+                tour_ = Tour::ToStar;
+            }
+            break;
+        case Tour::ToStar:
+            if (drive_ == Drive::Normal && inSystem_) { tour_ = Tour::AtStar; tourTime_ = 0; }
+            break;
+        case Tour::AtStar:
+            if (tourTime_ > 2.5) {
+                Target t;
+                t.kind = Target::Kind::Planet;
+                t.planetIndex = tourPlanet_;
+                t.name = system_.planets[size_t(tourPlanet_)].name;
+                target_ = t;
+                startJump();
+                tour_ = Tour::ToPlanet;
+            }
+            break;
+        case Tour::ToPlanet:
+            if (drive_ == Drive::Normal) { tour_ = Tour::AtPlanet; tourTime_ = 0; }
+            break;
+        case Tour::AtPlanet:
+            if (tourTime_ > 2.0) {
+                const Planet& p = system_.planets[size_t(tourPlanet_)];
+                tourStartDir_ = normalize(sysKm_ - p.posKm);
+                tourStartAltKm_ = length(sysKm_ - p.posKm) - p.radiusKm;
+                tourEndDir_ = landingDirection(tourPlanet_);
+                target_.reset();
+                tour_ = Tour::Descent;
+                tourTime_ = 0;
+            }
+            break;
+        case Tour::Descent: {
+            const Planet& p = system_.planets[size_t(tourPlanet_)];
+            const double u = std::min(tourTime_ / kDescentSeconds, 1.0);
+            // The altitude shrinks by the same factor every second; the ship slides round the planet
+            // towards the landing point during the first two thirds of the way down.
+            const double alt = tourStartAltKm_ * std::pow(kEyeHeightKm / tourStartAltKm_, smoothstep(0.0, 1.0, u));
+            const double slide = smoothstep(0.0, 0.66, u);
+            const dvec3 dir = normalize(tourStartDir_ * (1.0 - slide) + tourEndDir_ * slide);
+            const double ground = planets_->terrain(tourPlanet_)->surfaceHeight(dir);
+            sysKm_ = p.posKm + dir * (p.radiusKm + ground + alt);
+            gal_ = system_.starPos + sysKm_ / kLyKm;
+            // Nose down from orbit, level with the horizon near the ground.
+            const double level = 1.0 - smoothstep(std::log10(4.0), std::log10(2500.0), std::log10(std::max(alt, 1e-3)));
+            const Basis ground_ = basisFromQuat(groundView(tourPlanet_, dir));
+            const dvec3 fwd = normalize(-dir * (1.0 - level) + ground_.fwd * level);
+            const dvec3 up = normalize(ground_.fwd * (1.0 - level) + dir * level);
+            rot_ = quatLookAt(fwd, up);
+            if (u >= 1.0) { tour_ = Tour::Done; tourTime_ = 0; }
+            break;
+        }
+    }
 }
 
 // Default starting point: in the disk, a little under half-way out (the Sun's place in the home galaxy).
@@ -427,11 +539,21 @@ void Game::placeScene(const std::string& scene) {
         rot_ = quatLookAt(center - gal_, dvec3(0, 1, 0));
         return;
     }
-    if (scene != "system" && scene != "orbit" && scene != "surface")
-        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, orbit, surface, nebula, blackhole, capture or intergalactic)");
+    if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour")
+        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, orbit, surface, tour, nebula, blackhole, capture or intergalactic)");
     StarHit hit;
     int planetIndex = 0;
-    if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no landable planet found near the starting point for this seed");
+    if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no suitable planet found near the starting point for this seed");
+    if (scene == "tour") {
+        // A third of a light-year from the star, facing it; updateTour flies from there.
+        const dvec3 away = normalize(dvec3(0.8, 0.25, 0.55));
+        gal_ = hit.pos + away * 0.35;
+        rot_ = quatLookAt(-away, dvec3(0, 1, 0));
+        tourStar_ = hit;
+        tourPlanet_ = planetIndex;
+        tour_ = Tour::Start;
+        return;
+    }
     enterSystem(hit);
     const Planet& p = system_.planets[size_t(planetIndex)];
     const dvec3 sunDir = normalize(-p.posKm);
@@ -444,16 +566,10 @@ void Game::placeScene(const std::string& scene) {
         sysKm_ = p.posKm + (sunDir * 2.6 + side * 1.6 + dvec3(0, 0.9, 0)) * p.radiusKm;
         rot_ = quatLookAt(p.posKm - sysKm_, dvec3(0, 1, 0));
     } else {
-        // Sunlit ground, sun about 40 degrees up: walk around the planet until dry land is found.
-        const Terrain* terrain = planets_->terrain(planetIndex);
-        dvec3 dir = normalize(sunDir + side * 1.2);
-        for (int i = 0; i < 400 && terrain->rawHeight(dir, kMaxOctaves) < 0.05; ++i)
-            dir = normalize(sunDir + side * (1.2 * std::cos(i * 0.3)) + dvec3(0, 1, 0) * (1.2 * std::sin(i * 0.3)) + side * (i * 0.004));
-        sysKm_ = p.posKm + dir * (p.radiusKm + terrain->surfaceHeight(dir) + kEyeHeightKm);
-        // Look along the ground, the sun off to one side.
-        dvec3 toSun = normalize(sunDir - dir * dot(sunDir, dir));
-        dvec3 east = normalize(cross(dir, toSun));
-        rot_ = quatLookAt(normalize(toSun * 0.75 + east * 0.66 - dir * 0.04), dir);
+        if (!isLandable(p.type)) throw std::runtime_error("a " + std::string(planetTypeName(p.type)) + " has no surface to stand on; use --scene orbit");
+        const dvec3 dir = landingDirection(planetIndex);
+        sysKm_ = p.posKm + dir * (p.radiusKm + planets_->terrain(planetIndex)->surfaceHeight(dir) + kEyeHeightKm);
+        rot_ = groundView(planetIndex, dir);
     }
     gal_ = system_.starPos + sysKm_ / kLyKm;
 }
@@ -741,6 +857,7 @@ void Game::handleInput(double dt) {
 
 void Game::updateShip(double dt) {
     time_ += dt;
+    updateTour(dt);
     if (!falling_) flash_ = std::max(0.0, flash_ - dt / 1.5);
     std::erase_if(abandoned_, [](auto& f) { return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
 
@@ -1233,6 +1350,7 @@ int Game::run() {
         auto now = std::chrono::steady_clock::now();
         double dt = std::min(std::chrono::duration<double>(now - last).count(), 0.1);
         last = now;
+        if (!opt_.record.empty()) dt = 1.0 / kRecordFps;   // a recording advances by its own clock
 
         handleInput(dt);
         updateShip(dt);
@@ -1242,6 +1360,24 @@ int Game::run() {
         render();
         glfwSwapBuffers(window_);
         ++frameCount_;
+
+        if (!opt_.record.empty()) {
+            // Let everything in view finish loading before the frame is saved, so the film shows the
+            // game as it looks on a machine that keeps up.
+            for (int wait = 0; wait < 2000; ++wait) {
+                if (stars_->idle() && planets_->idle() && far_->idle() && jobs_->pending() == 0) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                stars_->update(gal_);
+                far_->update(frame_, gal_);
+                render();
+            }
+            saveScreenshot(fmt("%s/frame_%05llu.ppm", opt_.record.c_str(), static_cast<unsigned long long>(frameCount_)));
+            const bool tourOver = tour_ == Tour::Done && tourTime_ > 3.0;
+            if (tourOver || double(frameCount_) / kRecordFps >= opt_.recordSeconds) {
+                std::printf("%llu frames written to %s\n", static_cast<unsigned long long>(frameCount_), opt_.record.c_str());
+                return 0;
+            }
+        }
 
         if (!opt_.screenshot.empty()) {
             // Wait until nothing is loading any more, then a few frames for the picture to settle.

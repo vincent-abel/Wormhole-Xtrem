@@ -35,7 +35,7 @@ PlanetType pickType(Rng& rng, double orbitAu, double frostLine, double tempK) {
     }
     if (u < 0.05) return PlanetType::GasGiant;   // migrated "hot Jupiter"
     u = rng.uniform();
-    if (tempK > 900) return u < 0.7 ? PlanetType::Lava : PlanetType::Barren;
+    if (tempK > 700) return u < 0.7 ? PlanetType::Lava : PlanetType::Barren;
     if (tempK > 330) return u < 0.5 ? PlanetType::Desert : PlanetType::Barren;
     if (tempK > 230) {
         if (u < 0.35) return PlanetType::Terran;
@@ -78,7 +78,8 @@ StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& st
     if (galaxy.isCentralBlackHole(id)) count = 0;   // nothing survives next to the supermassive hole
 
     const double frostLine = 2.7 * std::sqrt(lum);
-    double orbit = std::max((0.2 + 0.3 * rng.uniform()) * std::pow(lum, 0.4), sys.star.radius * kSolarRadiusAu * 4.0);
+    // The innermost planet can be close enough to its star to be molten.
+    double orbit = std::max((0.05 + 0.4 * rng.uniform()) * std::pow(lum, 0.4), sys.star.radius * kSolarRadiusAu * 4.0);
     orbit = std::max(orbit, 0.02);
     // Around a black hole, planets only exist far outside the accretion disk.
     if (sys.star.cls == StarClass::BlackHole) orbit = std::max(orbit, rng.range(0.3, 2.0));

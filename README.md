@@ -69,7 +69,9 @@ ctest --test-dir build --output-on-failure
 | `--jump-galaxy X,Y,Z` | Start with a hyperspace jump to the galaxy of this universe cell. |
 | `--galaxy X,Y,Z` | Start in the galaxy of this universe cell instead of the home galaxy. |
 | `--list-galaxies` | Print the galaxies around the home galaxy, with their cell, type and distance, and quit. |
-| `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit`, `surface`, `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
+| `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit`, `surface`, `tour` (a demonstration flight: hyperspace to a star, then to a planet, then down to the ground), `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
+| `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas` or `icegiant`. |
+| `--record DIR` | Save every frame into `DIR` as PPM images, 30 per simulated second, each one taken once everything in view has loaded. `--record-seconds S` sets the length (default 40). |
 | `--size WxH` | Window size (default 1600x900). |
 | `--fullscreen` | Use the whole primary monitor. |
 | `--screenshot FILE` | Save a PPM image once everything is loaded, then quit. Add `--hidden` to do it without showing a window, and `--mouse X,Y` to place the cursor. |
@@ -94,6 +96,16 @@ ctest --test-dir build --output-on-failure
 | `[` / `]` | Darker / brighter stars |
 | `F1` | Show or hide the controls |
 | `Esc` | Quit |
+
+To make a film of the demonstration flight (the folder must exist):
+
+```bash
+./build/wormhole --hidden --scene tour --record frames --record-seconds 70
+```
+
+```bash
+ffmpeg -framerate 30 -start_number 1 -i frames/frame_%05d.ppm -c:v libx264 -crf 20 -pix_fmt yuv420p tour.mp4
+```
 
 The ship's speed follows the distance to the nearest star, planet or ground, up to the speed of light:
 it slows down by itself to a few metres per second near the ground. The throttle multiplies that speed.

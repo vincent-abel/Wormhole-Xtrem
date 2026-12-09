@@ -78,7 +78,7 @@ static void testGalaxyShape() {
 
 static void testStarsAndSystems() {
     Galaxy g(42);
-    int landable = 0, giants = 0, planets = 0;
+    int landable = 0, giants = 0, planets = 0, kinds[8] = {};
     for (int level = 0; level < kLevels; ++level) {
         CellKey key = Galaxy::cellAt(level, {25000.0, 30.0, -2000.0});
         auto stars = g.generateCell(key);
@@ -100,11 +100,14 @@ static void testStarsAndSystems() {
                 CHECK(pa.radiusKm > 1000 && pa.gravity > 0 && pa.periodDays > 0);
                 lastOrbit = pa.orbitAu;
                 ++planets;
+                ++kinds[int(pa.type)];
                 if (isLandable(pa.type)) ++landable; else ++giants;
             }
         }
     }
     CHECK(planets > 100 && landable > 0 && giants > 0);
+    // Every kind of planet exists.
+    for (int k = 0; k < 8; ++k) CHECK(kinds[k] > 0);
     CHECK(!isLandable(PlanetType::GasGiant) && !isLandable(PlanetType::IceGiant) && isLandable(PlanetType::Terran));
 }
 

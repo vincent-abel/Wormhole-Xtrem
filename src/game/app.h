@@ -10,7 +10,10 @@ struct Options {
     int width = 1600, height = 900;
     bool fullscreen = false;
     bool hidden = false;          // no visible window (for screenshots)
-    std::string scene;            // optional starting point: far, disk, system, orbit, surface, nebula, blackhole, intergalactic
+    std::string scene;            // optional starting point: far, disk, system, orbit, surface, tour, nebula, blackhole, capture, intergalactic
+    std::string planetType;       // planet wanted by the system, orbit, surface and tour scenes (e.g. "lava")
+    std::string record;           // save every frame of the run into this directory (30 per simulated second)
+    double recordSeconds = 40;    // length of a recording
     bool hasPosition = false;     // start at these galactic coordinates (light-years)
     double posX = 0, posY = 0, posZ = 0;
     bool hasGalaxy = false;       // start in the galaxy of this universe cell instead of the home galaxy

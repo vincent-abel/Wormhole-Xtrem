@@ -14,7 +14,12 @@ void usage() {
         "  --seed N            galaxy seed (default 42); the same seed always gives the same galaxy\n"
         "  --size WxH          window size (default 1600x900)\n"
         "  --fullscreen        use the whole primary monitor\n"
-        "  --scene NAME        start at: far, disk, system, orbit, surface, nebula, blackhole, capture or intergalactic\n"
+        "  --scene NAME        start at: far, disk, system, orbit, surface, tour, nebula, blackhole, capture or intergalactic\n"
+        "                      (tour: a demonstration flight from interstellar space down to the ground)\n"
+        "  --planet TYPE       planet used by the system, orbit, surface and tour scenes:\n"
+        "                      lava, barren, desert, terran, ocean, ice, gas or icegiant\n"
+        "  --record DIR        save every frame into DIR as PPM images, 30 per simulated second\n"
+        "  --record-seconds S  length of a recording (default 40)\n"
         "  --galaxy X,Y,Z      start in the galaxy of this universe cell instead of the home galaxy\n"
         "  --jump-galaxy X,Y,Z start with a hyperspace jump to the galaxy of this universe cell\n"
         "  --list-galaxies     print the galaxies around the home galaxy and quit\n"
@@ -51,6 +56,9 @@ int main(int argc, char** argv) {
         else if (a == "--galaxy") { if (std::sscanf(value().c_str(), "%lld,%lld,%lld", &opt.galaxyX, &opt.galaxyY, &opt.galaxyZ) != 3) { usage(); return 2; } opt.hasGalaxy = true; }
         else if (a == "--jump-galaxy") { if (std::sscanf(value().c_str(), "%lld,%lld,%lld", &opt.jumpGalaxyX, &opt.jumpGalaxyY, &opt.jumpGalaxyZ) != 3) { usage(); return 2; } opt.hasJumpGalaxy = true; }
         else if (a == "--list-galaxies") listGalaxies = true;
+        else if (a == "--planet") opt.planetType = value();
+        else if (a == "--record") opt.record = value();
+        else if (a == "--record-seconds") opt.recordSeconds = std::atof(value().c_str());
         else if (a == "--screenshot-at") opt.screenshotAt = std::atof(value().c_str());
         else if (a == "--screenshot") opt.screenshot = value();
         else if (a == "--mouse") { if (std::sscanf(value().c_str(), "%lf,%lf", &opt.mouseX, &opt.mouseY) != 2) { usage(); return 2; } }

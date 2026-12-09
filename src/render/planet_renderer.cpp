@@ -612,6 +612,12 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& view) {
     const double horizon = std::acos(clampd(low / std::max(camR, low), -1.0, 1.0)) + std::acos(low / (radius + kTerrainRelief));
     std::vector<const Chunk*> visible;
     for (int face = 0; face < 6; ++face) select({index, face, 0, 0, 0}, terrain, camRel, view, horizon, visible);
+    // Near to far, so that the depth test rejects the hidden ground before it is shaded: near the
+    // surface the hills and the skirts of the chunks would otherwise shade most pixels several times.
+    std::sort(visible.begin(), visible.end(), [&](const Chunk* a, const Chunk* b) {
+        const dvec3 ra = center + a->center, rb = center + b->center;
+        return dot(ra, ra) < dot(rb, rb);
+    });
 
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_GREATER);

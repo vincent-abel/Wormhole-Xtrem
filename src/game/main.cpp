@@ -19,6 +19,7 @@ void usage() {
         "  --no-shadows        no shadow maps of the sun (the city keeps its coarse shadows)\n"
         "  --no-ssao           no darkening of corners (screen-space ambient occlusion)\n"
         "  --no-bloom          no glow round bright lights\n"
+        "  --aa N              antialiasing samples per pixel: 1 (off), 2, 4 or 8 (default: the settings, 4)\n"
         "  --cockpit           start in the cockpit view instead of the chase view\n"
         "  --scene NAME        start at: far, disk, system, orbit, surface, tour, city, gate, gatetour,\n"
         "                      ship, portrait, outpost, outpost-night, nebula, blackhole, capture or intergalactic\n"
@@ -85,6 +86,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-shadows") opt.noShadows = true;
         else if (a == "--no-ssao") opt.noAmbientOcclusion = true;
         else if (a == "--no-bloom") opt.noBloom = true;
+        else if (a == "--aa") { const int n = std::atoi(value().c_str()); opt.antialiasing = n >= 8 ? 8 : (n >= 4 ? 4 : (n >= 2 ? 2 : 1)); }
         else if (a == "--scene") opt.scene = value();
         else if (a == "--pos") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf", &opt.posX, &opt.posY, &opt.posZ) != 3) { usage(); return 2; } opt.hasPosition = true; }
         else if (a == "--jump") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf", &opt.jumpX, &opt.jumpY, &opt.jumpZ) != 3) { usage(); return 2; } opt.hasJump = true; }

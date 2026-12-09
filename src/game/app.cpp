@@ -121,7 +121,20 @@ uniform float uRush;      // how far that tunnel has been run through
 uniform float uTime, uAspect;
 uniform sampler2D uBloom;  // the glow of bright lights
 uniform float uBloomGain;
+uniform float uFilm;       // 0 in space .. 1 near the ground of a world: how much of the filmic curve is used
+uniform float uFilmExposure;
 out vec4 oCol;
+// The filmic curve near the ground: Stephen Hill's fit of the ACES transforms, shadows darker and
+// highlights rolling off, then a touch more saturation. Space keeps its plain exponential curve.
+vec3 filmic(vec3 c) {
+    const mat3 toAces = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777);
+    const mat3 fromAces = mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602);
+    vec3 v = toAces * (c * uFilmExposure);
+    v = (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.4329510) + 0.238081);
+    v = clamp(fromAces * v, 0.0, 1.0);
+    float grey = dot(v, vec3(0.2126, 0.7152, 0.0722));
+    return clamp(mix(vec3(grey), v, 1.08), 0.0, 1.0);
+}
 void main() {
     vec2 d = (vUv - 0.5) * vec2(uAspect, 1.0);
     float r = length(d) + 1e-4;
@@ -136,7 +149,7 @@ void main() {
         c = texture(uHdr, vUv).rgb;
     }
     if (uBloomGain > 0.0) c += texture(uBloom, vUv).rgb * uBloomGain;
-    c = 1.0 - exp(-c * 1.15);
+    c = uFilm > 0.0 ? mix(1.0 - exp(-c * 1.15), filmic(c), uFilm) : 1.0 - exp(-c * 1.15);
     if (uPortalMode != 0) {
         // Hyperspace is a tunnel of blue cloud that the ship flies along: its walls come out of the
         // bright mouth far ahead, grow and sweep past the ship, twisting slowly.
@@ -360,6 +373,15 @@ private:
     GLFWwindow* window_ = nullptr;
     int fbW_ = 0, fbH_ = 0;
     GLuint hdrFbo_ = 0, hdrColor_ = 0, hdrDepth_ = 0, lensFbo_ = 0, lensColor_ = 0, ldrFbo_ = 0, ldrColor_ = 0;
+    // With antialiasing the scene and the finished picture are drawn into multisampled targets
+    // (hdrFbo_ and ldrFbo_), then resolved into the plain textures the post passes read (resolveFbo_
+    // holds hdrColor_ and hdrDepth_) and into the picture that is shown (outFbo_ holds ldrColor_).
+    GLuint msColor_ = 0, msDepth_ = 0, msLdrColor_ = 0, resolveFbo_ = 0, outFbo_ = 0;
+    int samples_ = 1;
+    bool hdrResolved_ = false;
+    double filmExposure_ = 1.0;   // exposure of the filmic curve used near the ground
+    void resolveHdr();
+    int wantedSamples() const;
     GLuint tonemapProgram_ = 0, emptyVao_ = 0, noise_ = 0;
 
     Universe universe_;
@@ -655,6 +677,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     if (!settingsPath_.empty()) {
         std::string error;
         readSettings(settingsPath_, settings_, error);
+        if (wantedSamples() != samples_) createTargets(fbW_, fbH_);
     }
     if (!opt_.serverHost.empty()) {
         // --server and --name fill the Multiplayer page; the connection is made once in the world.
@@ -783,16 +806,24 @@ Game::~Game() {
     glfwTerminate();
 }
 
+int Game::wantedSamples() const {
+    const int n = opt_.antialiasing > 0 ? opt_.antialiasing : settings_.antialiasing;
+    GLint most = 1;
+    glGetIntegerv(GL_MAX_SAMPLES, &most);
+    return std::clamp(n, 1, std::max(1, int(most)));
+}
+
 void Game::createTargets(int w, int h) {
     if (hdrFbo_) {
-        glDeleteFramebuffers(1, &hdrFbo_);
-        glDeleteFramebuffers(1, &ldrFbo_);
-        glDeleteTextures(1, &hdrColor_);
-        glDeleteTextures(1, &hdrDepth_);
-        glDeleteTextures(1, &ldrColor_);
-        glDeleteFramebuffers(1, &lensFbo_);
-        glDeleteTextures(1, &lensColor_);
+        const GLuint fbos[] = {hdrFbo_, ldrFbo_, lensFbo_, resolveFbo_, outFbo_ != ldrFbo_ ? outFbo_ : 0};
+        for (GLuint f : fbos)
+            if (f) glDeleteFramebuffers(1, &f);
+        const GLuint textures[] = {hdrColor_, hdrDepth_, ldrColor_, lensColor_, msColor_, msDepth_, msLdrColor_};
+        for (GLuint t : textures)
+            if (t) glDeleteTextures(1, &t);
+        resolveFbo_ = outFbo_ = msColor_ = msDepth_ = msLdrColor_ = 0;
     }
+    samples_ = wantedSamples();
     auto makeTexture = [&](GLenum internal) {
         GLuint t;
         glGenTextures(1, &t);
@@ -804,26 +835,54 @@ void Game::createTargets(int w, int h) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         return t;
     };
+    auto makeMultisampled = [&](GLenum internal) {
+        GLuint t;
+        glGenTextures(1, &t);
+        glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, t);
+        glTexStorage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, samples_, internal, w, h, GL_TRUE);
+        return t;
+    };
+    auto makeFbo = [](GLenum target, GLuint color, GLuint depth, const char* what) {
+        GLuint f;
+        glGenFramebuffers(1, &f);
+        glBindFramebuffer(GL_FRAMEBUFFER, f);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, color, 0);
+        if (depth) glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, target, depth, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error(std::string(what) + " framebuffer is incomplete");
+        return f;
+    };
     hdrColor_ = makeTexture(GL_RGBA16F);
     hdrDepth_ = makeTexture(GL_DEPTH_COMPONENT32F);
     ldrColor_ = makeTexture(GL_RGBA8);
     lensColor_ = makeTexture(GL_RGBA16F);
-    glGenFramebuffers(1, &lensFbo_);
-    glBindFramebuffer(GL_FRAMEBUFFER, lensFbo_);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, lensColor_, 0);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("lensing framebuffer is incomplete");
-    glGenFramebuffers(1, &hdrFbo_);
-    glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, hdrColor_, 0);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, hdrDepth_, 0);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("HDR framebuffer is incomplete");
-    glGenFramebuffers(1, &ldrFbo_);
-    glBindFramebuffer(GL_FRAMEBUFFER, ldrFbo_);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ldrColor_, 0);
-    // The ship is drawn over the finished picture and still needs the scene's depth.
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, hdrDepth_, 0);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("output framebuffer is incomplete");
+    lensFbo_ = makeFbo(GL_TEXTURE_2D, lensColor_, 0, "lensing");
+    if (samples_ > 1) {
+        msColor_ = makeMultisampled(GL_RGBA16F);
+        msDepth_ = makeMultisampled(GL_DEPTH_COMPONENT32F);
+        msLdrColor_ = makeMultisampled(GL_RGBA8);
+        hdrFbo_ = makeFbo(GL_TEXTURE_2D_MULTISAMPLE, msColor_, msDepth_, "HDR");
+        resolveFbo_ = makeFbo(GL_TEXTURE_2D, hdrColor_, hdrDepth_, "resolved HDR");
+        // The ship is drawn over the finished picture and still needs the scene's depth.
+        ldrFbo_ = makeFbo(GL_TEXTURE_2D_MULTISAMPLE, msLdrColor_, msDepth_, "output");
+        outFbo_ = makeFbo(GL_TEXTURE_2D, ldrColor_, 0, "resolved output");
+    } else {
+        hdrFbo_ = makeFbo(GL_TEXTURE_2D, hdrColor_, hdrDepth_, "HDR");
+        ldrFbo_ = makeFbo(GL_TEXTURE_2D, ldrColor_, hdrDepth_, "output");
+        outFbo_ = ldrFbo_;
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+// With antialiasing, averages the samples of the scene into the textures the post passes read; the
+// depth keeps one sample per pixel. Leaves the HDR target bound.
+void Game::resolveHdr() {
+    if (samples_ <= 1 || hdrResolved_) return;
+    hdrResolved_ = true;
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, hdrFbo_);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFbo_);
+    glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
 }
 
 // How good a gate world looks to a visitor, from 1 to 3: is it day at the gate, and is the sky blue?
@@ -1292,6 +1351,18 @@ void Game::placeScene(const std::string& scene) {
         if (sitePlanet_ < 0) throw std::runtime_error("the planet found has no gate");
         // The ship is parked on the plaza; the pilot stands in front of the gate.
         nearPlanet_ = sitePlanet_;
+        if (opt_.planetType == "city") {
+            // The demo is shown in the late afternoon: the world is turned on its orbit so that the sun
+            // stands 30 degrees up, off to the left of the view and a little ahead, and every tower,
+            // tree and passer-by throws a long shadow across the plaza towards the camera.
+            const SiteFrame g = siteFrame();
+            const dvec3 view = normalize(g.north * 0.9 + g.east * 0.35), right = normalize(cross(view, g.up));
+            const double azimuth = 1.2, elevation = 0.52;
+            const dvec3 sun = normalize(g.up * std::sin(elevation) + (view * std::cos(azimuth) + right * std::sin(azimuth)) * std::cos(elevation));
+            Planet& p = system_.planets[size_t(sitePlanet_)];
+            p.posKm = -sun * length(p.posKm);
+            planets_->setSystem(&system_);
+        }
         const SiteFrame f = siteFrame();
         parked_ = {true, frame_.cell, system_.id, sitePlanet_, fromSiteM({46.0, 1.8, -30.0}), quatLookAt(f.north + f.east * 0.4, f.up)};
         onFoot_ = true;
@@ -4088,6 +4159,7 @@ void Game::render() {
     }
     const double exposure = starExposure();
 
+    hdrResolved_ = false;
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
     glViewport(0, 0, fbW_, fbH_);
     glDepthMask(GL_TRUE);
@@ -4353,6 +4425,7 @@ void Game::render() {
         // star seen from far, as a point of light.
         const bool hole = system_.star.cls == StarClass::BlackHole;
         if (hole && blackHoleRadiusKm() / length(sysKm_) * pixelsPerRadian > 0.25) {
+            resolveHdr();
             glBindFramebuffer(GL_FRAMEBUFFER, lensFbo_);
             blackHole_->apply(hdrColor_, {sysKm_ / blackHoleRadiusKm(), basis, tanHalf, aspect, blackHoleDiskNormal(), time_, falling_ ? flash_ : 0.0});
             scene = lensColor_;
@@ -4361,6 +4434,7 @@ void Game::render() {
         }
     }
 
+    resolveHdr();
     // Near the ground of a world: the darkening of corners, and the glow of bright lights, stronger at
     // night when the lights are what shows.
     double surfaceDay = 1.0, nearGround = 0.0, lowAir = 0.0;
@@ -4397,6 +4471,8 @@ void Game::render() {
     glBindTexture(GL_TEXTURE_2D, bloomGain > 0.0 ? bloom_->result() : 0);
     setInt(tonemapProgram_, "uBloom", 4);
     setFloat(tonemapProgram_, "uBloomGain", bloomGain);
+    setFloat(tonemapProgram_, "uFilm", lowAir);
+    setFloat(tonemapProgram_, "uFilmExposure", filmExposure_);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, scene);
     setInt(tonemapProgram_, "uHdr", 0);
@@ -4527,7 +4603,12 @@ void Game::render() {
     drawHud();
     if (menu_ != Menu::Closed) drawMenu();
 
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, ldrFbo_);
+    if (outFbo_ != ldrFbo_) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, ldrFbo_);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, outFbo_);
+        glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, outFbo_);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -4535,7 +4616,7 @@ void Game::render() {
 
 void Game::saveScreenshot(const std::string& path) const {
     std::vector<unsigned char> pixels(size_t(fbW_) * size_t(fbH_) * 3);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, ldrFbo_);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, outFbo_);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, fbW_, fbH_, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);

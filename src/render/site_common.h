@@ -82,7 +82,12 @@ vec3 lit(vec3 albedo, vec3 n) {
 }
 // Noise stretched to use the whole range from 0 to 1.
 float rich(vec3 p) { return clamp((texture(uNoise, p).r - 0.5) * 2.6 + 0.5, 0.0, 1.0); }
-vec3 haze(vec3 col, float distKm) { return mix(col, uSky * (1.0 - uNight), 1.0 - exp(-distKm / 14.0)); }
+// Aerial perspective: past the first hundred metres the air veils what is far, so the farthest towers
+// fade into the colour of the sky at the horizon.
+vec3 haze(vec3 col, float distKm) {
+    float veil = 1.0 - exp(-max(distKm - 0.12, 0.0) / 4.0);
+    return mix(col, uSky * (1.0 - uNight) * 1.1, veil);
+}
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 // 1 inside a line of the given half width around d = 0, with an edge one pixel wide.
 float line(float d, float halfWidth) {

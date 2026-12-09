@@ -11,6 +11,7 @@ struct Options {
     bool fullscreen = false;
     bool mute = false;            // no sound
     bool cockpit = false;         // start in the cockpit view instead of the chase view
+    double lookYaw = 0, lookPitch = 0;   // for scripted checks: the view turned this far from the bow, degrees to the left and up
     bool hidden = false;          // no visible window (for screenshots)
     std::string scene;            // optional starting point: far, disk, system, orbit, surface, tour, city, gate, gatetour, nebula, blackhole, capture, intergalactic
     bool hasGateView = false;     // stand at a chosen point of a gate site: metres east and north of the gate, then the

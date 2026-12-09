@@ -61,6 +61,8 @@ void usage() {
         "                      gate, looking YAW degrees east of north and PITCH degrees up\n"
         "  --record DIR        save every frame into DIR as PPM images, 30 per simulated second\n"
         "  --record-seconds S  length of a recording (default 40)\n"
+        "  --frame-log FILE    write the time of every frame and of its slowest parts to FILE\n"
+        "                      (also $WORMHOLE_FRAME_LOG)\n"
         "  --galaxy X,Y,Z      start in the galaxy of this universe cell instead of the home galaxy\n"
         "  --jump-galaxy X,Y,Z start with a hyperspace jump to the galaxy of this universe cell\n"
         "  --list-galaxies     print the galaxies around the home galaxy and quit\n"
@@ -146,6 +148,7 @@ int main(int argc, char** argv) {
         else if (a == "--gate-view") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf,%lf", &opt.gateViewEast, &opt.gateViewNorth, &opt.gateViewYaw, &opt.gateViewPitch) != 4) { usage(); return 2; } opt.hasGateView = true; }
         else if (a == "--ship-view") { if (std::sscanf(value().c_str(), "%lf,%lf", &opt.shipViewEast, &opt.shipViewNorth) != 2) { usage(); return 2; } }
         else if (a == "--record") opt.record = value();
+        else if (a == "--frame-log") opt.frameLog = value();
         else if (a == "--record-seconds") opt.recordSeconds = std::atof(value().c_str());
         else if (a == "--time-of-day") opt.timeOfDay = std::atof(value().c_str());
         else if (a == "--time-scale") opt.timeScale = std::max(std::atof(value().c_str()), 0.0);

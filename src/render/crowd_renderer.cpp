@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "core/disk_cache.h"
+#include "core/frame_trace.h"
 #include "core/hash.h"
 #include "render/crowd_common.h"
 #include "render/figure_assets.h"
@@ -925,13 +926,20 @@ void CrowdRenderer::draw(const SiteView& view) {
         return;
     }
     if (site_.city) {
+        WX_TRACE("people");
         updatePeople(view);
         drawPeople(view, false);
     } else {
         peopleDrawn_ = 0;
     }
-    traffic_->draw(view, false);
-    life_->draw(view, false);
+    {
+        WX_TRACE("traffic");
+        traffic_->draw(view, false);
+    }
+    {
+        WX_TRACE("plaza-life");
+        life_->draw(view, false);
+    }
 
     // Shadows. The flattened casters mark the pixels they cover in the alpha channel, with how much
     // light is left there; then the whole picture is multiplied by its alpha.

@@ -40,6 +40,7 @@ struct Options {
     double orbitViewAzimuth = 0, orbitViewElevation = 20, orbitViewDistance = 4;   // sun round its axis, above its equator) and distance (radii)
     std::string record;           // save every frame of the run into this directory (30 per simulated second)
     double recordSeconds = 40;    // length of a recording
+    std::string frameLog;         // write the time of every frame, and of its slowest parts, to this file
     bool hasPosition = false;     // start at these galactic coordinates (light-years)
     double posX = 0, posY = 0, posZ = 0;
     bool hasGalaxy = false;       // start in the galaxy of this universe cell instead of the home galaxy

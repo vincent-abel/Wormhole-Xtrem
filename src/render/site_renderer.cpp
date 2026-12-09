@@ -7,6 +7,7 @@
 #include <string>
 #include <thread>
 
+#include "core/frame_trace.h"
 #include "core/hash.h"
 #include "planet/city_parts.h"
 #include "planet/collision.h"
@@ -882,7 +883,11 @@ SiteRenderer::~SiteRenderer() {
 
 void SiteRenderer::setSite(const Site& site) {
     site_ = site;
-    crowd_.setSite(site);
+    {
+        WX_TRACE("site-crowd-set");
+        crowd_.setSite(site);
+    }
+    WX_TRACE("site-mesh");
 
     std::array<std::vector<float>, kArchShapeCount> buckets;
     std::vector<float> heights(size_t(kCityMapSize) * kCityMapSize, 0.0f);
@@ -1085,9 +1090,18 @@ void SiteRenderer::draw(const SiteView& given) {
         }
     }
 
-    gate_.draw(view);
-    crowd_.draw(view);
-    gate_.drawSurface(view);
+    {
+        WX_TRACE("site-gate");
+        gate_.draw(view);
+    }
+    {
+        WX_TRACE("site-crowd");
+        crowd_.draw(view);
+    }
+    {
+        WX_TRACE("site-surface");
+        gate_.drawSurface(view);
+    }
     glBindVertexArray(0);
     glDisable(GL_DEPTH_TEST);
 }

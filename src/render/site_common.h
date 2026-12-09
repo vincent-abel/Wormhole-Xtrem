@@ -1,0 +1,128 @@
+// What the renderers of a gate site share: the view they are given, the GLSL that places a point of
+// the site and lights it, and a few helpers to build their programs and meshes.
+#pragma once
+#include <epoxy/gl.h>
+
+#include <cmath>
+#include <initializer_list>
+#include <string>
+#include <vector>
+
+#include "core/math.h"
+#include "planet/site.h"
+#include "render/gl_util.h"
+
+namespace wx {
+
+struct SiteView {
+    dvec3 originKm;           // the ground at the gate, relative to the camera
+    dvec3 east, up, north;    // the site's axes in world space
+    Mat4 viewProj;
+    dvec3 sunDir;
+    float sunColor[3];
+    float skyColor[3];        // colour of the air, for ambient light and haze (black without air)
+    double time;
+    double gateOpen;          // 0 closed .. 1 open
+    int locks;                // lamps lit on the ring, 0..7
+    dvec3 cameraM;            // camera position in the site's own metres (x east, y up, z north)
+    double planetRadiusM = 6.0e6;   // so the paving follows the curve of the ground
+    double dial = 0;          // 1 while the gate is dialling
+    double lockFlash = 0;     // 1 when a lamp has just locked, fading to 0
+    int dialled[kGateLength] = {-1, -1, -1, -1, -1, -1, -1};   // signs to light on the ring
+    float lawn[3] = {0.16f, 0.30f, 0.10f};   // colour of the planted lots
+    dvec3 shipM;              // where the ship is, in the site's metres, and the way it points
+    dvec3 shipDir{0, 0, 1};
+    double shipShadow = 0;    // 0 = no shadow of the ship on the ground .. 1 = the ship stands on it
+};
+
+// Every program places a point given in the site's metres the same way.
+inline const char* const kSitePlacementGlsl = R"(
+uniform mat4 uViewProj;
+uniform mat3 uAxes;        // columns: east, up, north
+uniform vec3 uOrigin;      // km, relative to the camera
+vec3 placed(vec3 metres) { return uOrigin + uAxes * (metres * 0.001); }
+)";
+inline const char* const kSiteLightingGlsl = R"(
+uniform vec3 uSunDir, uSunColor, uSky, uAxesUp;
+uniform float uNight;      // 0 by day .. 1 at night
+uniform float uTime;
+uniform sampler3D uNoise;
+// Sunlight, the light of the sky (stronger on what faces up) and a little warm light thrown back by
+// the ground, so that walls in the shade keep their own colour.
+vec3 lit(vec3 albedo, vec3 n) {
+    float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
+    float upward = 0.5 + 0.5 * dot(n, uAxesUp);
+    vec3 ambient = mix(vec3(grey), uSky, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward);
+    return albedo * (max(dot(n, uSunDir), 0.0) * uSunColor + ambient + 0.02);
+}
+// Noise stretched to use the whole range from 0 to 1.
+float rich(vec3 p) { return clamp((texture(uNoise, p).r - 0.5) * 2.6 + 0.5, 0.0, 1.0); }
+vec3 haze(vec3 col, float distKm) { return mix(col, uSky * (1.0 - uNight), 1.0 - exp(-distKm / 14.0)); }
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// 1 inside a line of the given half width around d = 0, with an edge one pixel wide.
+float line(float d, float halfWidth) {
+    float w = fwidth(d) + 1e-5;
+    return 1.0 - smoothstep(halfWidth, halfWidth + w, abs(d));
+}
+// 1 where a pattern of that size is still larger than a pixel, 0 where it would only shimmer.
+float visible(float size, float coord) { return 1.0 - smoothstep(0.25, 0.7, fwidth(coord) / size); }
+)";
+
+// A program whose vertex shader starts with the placement code and whose fragment shader starts with
+// the lighting code.
+inline GLuint siteProgram(const char* name, const char* vs, const char* fs) {
+    const std::string v = std::string("#version 450 core\n") + kSitePlacementGlsl + vs;
+    const std::string f = std::string("#version 450 core\n") + kSiteLightingGlsl + fs;
+    return makeProgram(name, v.c_str(), f.c_str());
+}
+
+// A vertex array for a mesh of {position, normal, part} drawn many times, each time with floats of
+// its own, split into the attributes after the mesh's three.
+template <typename Vertex>
+void instancedMesh(const std::vector<Vertex>& mesh, GLuint& vao, GLuint& meshVbo, GLuint& instanceVbo, std::initializer_list<int> sizes) {
+    glGenVertexArrays(1, &vao);
+    glGenBuffers(1, &meshVbo);
+    glGenBuffers(1, &instanceVbo);
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, meshVbo);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(mesh.size() * sizeof(Vertex)), mesh.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(3 * sizeof(float)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(6 * sizeof(float)));
+    int total = 0;
+    for (int size : sizes) total += size;
+    glBindBuffer(GL_ARRAY_BUFFER, instanceVbo);
+    int offset = 0;
+    GLuint location = 3;
+    for (int size : sizes) {
+        glEnableVertexAttribArray(location);
+        glVertexAttribPointer(location, size, GL_FLOAT, GL_FALSE, GLsizei(total * sizeof(float)), reinterpret_cast<void*>(offset * sizeof(float)));
+        glVertexAttribDivisor(location, 1);
+        offset += size;
+        ++location;
+    }
+}
+
+// Selects a site program and sets the uniforms the placement and lighting code need.
+inline void setSiteCommon(GLuint prog, const SiteView& view, GLuint noise) {
+    glUseProgram(prog);
+    setMat4(prog, "uViewProj", view.viewProj);
+    const float axes[9] = {float(view.east.x), float(view.east.y), float(view.east.z), float(view.up.x),    float(view.up.y),
+                           float(view.up.z),   float(view.north.x), float(view.north.y), float(view.north.z)};
+    glUniformMatrix3fv(glGetUniformLocation(prog, "uAxes"), 1, GL_FALSE, axes);
+    setVec3(prog, "uOrigin", view.originKm);
+    setVec3(prog, "uSunDir", view.sunDir);
+    glUniform3f(glGetUniformLocation(prog, "uSunColor"), view.sunColor[0], view.sunColor[1], view.sunColor[2]);
+    glUniform3f(glGetUniformLocation(prog, "uSky"), view.skyColor[0], view.skyColor[1], view.skyColor[2]);
+    setVec3(prog, "uAxesUp", view.up);
+    setFloat(prog, "uNight", 1.0 - smoothstep(-0.10, 0.18, dot(view.up, view.sunDir)));
+    setFloat(prog, "uTime", std::fmod(view.time, 3600.0));
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_3D, noise);
+    setInt(prog, "uNoise", 0);
+}
+
+}  // namespace wx

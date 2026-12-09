@@ -711,10 +711,14 @@ void main() {
                     vec3 hit = o + d * t;
                     vec3 inside = (ty <= tx && ty <= tz && d.y > 0.0) ? vec3(0.86) : vec3(0.62, 0.64, 0.68);
                     float chance = hash(cell + seed * 13.7 + floor(uTime / 14.0 + h1 * 11.0) * 0.61);
-                    float on = step(1.0 - 0.12 - (uEra == 2 ? 0.35 : 0.58) * nightLit, chance);
+                    float on = step(1.0 - 0.10 - (uEra == 2 ? 0.35 : 0.48) * nightLit, chance);
+                    // Every room its own light: warm or cool, bright or dim, blinds half drawn in some.
+                    float h3 = hash(cell * 2.3 + seed * 3.1 + T.x * 1.7);
                     vec3 lamp = uEra == 4
-                        ? (h2 > 0.55 ? vec3(0.45, 0.85, 1.0) : vec3(1.0, 0.92, 0.78))
-                        : vec3(1.0, 0.64, 0.28);
+                        ? (h2 > 0.72 ? vec3(0.45, 0.85, 1.0) : (h2 > 0.30 ? vec3(1.0, 0.90, 0.74) : vec3(1.0, 0.74, 0.46)))
+                        : (h2 > 0.65 ? vec3(1.0, 0.72, 0.36) : vec3(1.0, 0.58, 0.24));
+                    lamp *= 0.45 + 1.25 * h3 * h3;
+                    if (h3 > 0.62 && at.y > mix(hi.y, lo.y, fract(h3 * 7.0) * 0.7)) lamp *= 0.25;
                     float daylight = (0.20 + 0.55 * exp(-hit.z * 0.55)) * (1.0 - uNight) * (0.5 + 0.5 * dot(uSky, vec3(0.33)));
                     vec3 seen = inside * (daylight + lamp * on * 0.85);
                     vec2 pane = cell * 7.0 + floor(w.x / size.x * panes);

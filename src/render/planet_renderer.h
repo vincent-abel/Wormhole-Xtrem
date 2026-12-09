@@ -88,13 +88,13 @@ private:
     std::unordered_map<ChunkKey, Chunk, ChunkKeyHash> chunks_;
     std::unordered_set<ChunkKey, ChunkKeyHash> pending_;
     uint64_t generation_ = 0, frame_ = 0;
-    GLuint terrainProgram_ = 0, skyProgram_ = 0, sphereProgram_ = 0, dotProgram_ = 0, ringProgram_ = 0;
+    GLuint terrainProgram_ = 0, skyProgram_ = 0, starProgram_ = 0, dotProgram_ = 0, ringProgram_ = 0;
     GLuint ringVao_ = 0, ringVbo_ = 0;
     std::vector<GLuint> ringTex_;   // profile of each planet's rings, 0 for a planet without
     GLuint noise_ = 0;
     GroundTextures ground_;
-    GLuint chunkIbo_ = 0, emptyVao_ = 0, sphereVao_ = 0, sphereVbo_ = 0, sphereIbo_ = 0;
-    GLsizei chunkIndexCount_ = 0, sphereIndexCount_ = 0;
+    GLuint chunkIbo_ = 0, emptyVao_ = 0;
+    GLsizei chunkIndexCount_ = 0;
 };
 
 }  // namespace wx

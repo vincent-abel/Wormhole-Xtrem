@@ -14,7 +14,7 @@ struct Options {
     double lookYaw = 0, lookPitch = 0;   // for scripted checks: the view turned this far from the bow, degrees to the left and up
     bool hidden = false;          // no visible window (for screenshots)
     bool precompile = false;      // make the textures and shaders of the cache on disk, then quit
-    std::string scene;            // optional starting point: far, disk, system, orbit, surface, tour, city, gate, gatetour, nebula, blackhole, capture, intergalactic
+    std::string scene;            // optional starting point: far, disk, system, star, orbit, surface, tour, city, gate, gatetour, nebula, blackhole, capture, intergalactic
     bool hasGateView = false;     // stand at a chosen point of a gate site: metres east and north of the gate, then the
     double gateViewEast = 0, gateViewNorth = -27, gateViewYaw = 0, gateViewPitch = 0;   // direction looked at, in degrees
     double shipViewEast = 26.0, shipViewNorth = 24.0;   // where the "ship" scene stands, in metres from the ship
@@ -33,6 +33,7 @@ struct Options {
     std::string state;            // and this state: wild, ruins, outpost or metropolis
     std::string assetsDir;        // where the game's files are; empty: $WORMHOLE_ASSETS, or `assets` near the program
     double flyMS = 0;             // for scripted checks: fly straight ahead at this speed, in metres per second
+    double starRadii = 10.0;      // the `star` scene: distance to the centre of the star, in radii of that star
     std::string planetType;       // planet wanted by the system, orbit, surface and tour scenes (e.g. "lava")
     bool hasOrbitView = false;    // the orbit scene: look at the planet from this direction (degrees from the
     double orbitViewAzimuth = 0, orbitViewElevation = 20, orbitViewDistance = 4;   // sun round its axis, above its equator) and distance (radii)

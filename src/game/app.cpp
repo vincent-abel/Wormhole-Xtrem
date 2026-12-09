@@ -1487,6 +1487,22 @@ void Game::placeScene(const std::string& scene) {
         gal_ = system_.starPos + sysKm_ / kLyKm;
         return;
     }
+    if (scene == "star") {
+        // In front of a star, --star-radii from its centre: the Sun in the home galaxy, elsewhere the
+        // star of the demonstration.
+        StarHit hit{};
+        int planetIndex = 0;
+        const std::vector<Star> cell = galaxy_->params().isMilkyWay ? galaxy_->generateCell(kSolCell) : std::vector<Star>{};
+        if (!cell.empty()) hit = {kSolStarId, cell[0], Galaxy::starPosition(kSolCell, cell[0]), 0.0, 0.0};
+        else if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no star found near the starting point for this seed");
+        gal_ = hit.pos;
+        enterSystem(hit);
+        const dvec3 away = normalize(dvec3(0.75, 0.2, 0.63));
+        sysKm_ = away * (std::max(opt_.starRadii, 1.03) * system_.star.radius * kSolarRadiusKm);
+        rot_ = quatLookAt(-away, dvec3(0, 1, 0));
+        gal_ = system_.starPos + sysKm_ / kLyKm;
+        return;
+    }
     if (scene == "intergalactic") {
         // In the void, in front of the nearest large neighbour.
         std::optional<GalaxyDesc> best;
@@ -1649,7 +1665,7 @@ void Game::placeScene(const std::string& scene) {
     // The scenes on foot need a world with a gate and a city, and the tour ends on one.
     if ((footScene || scene == "tour") && opt_.planetType.empty()) opt_.planetType = "city";
     if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour" && !footScene)
-        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, orbit, surface, tour, city, gate, gatetour, ship, portrait, outpost, outpost-night, nebula, blackhole, capture or intergalactic)");
+        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, star, orbit, surface, tour, city, gate, gatetour, ship, portrait, outpost, outpost-night, nebula, blackhole, capture or intergalactic)");
     StarHit hit;
     int planetIndex = 0;
     if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no suitable planet found near the starting point for this seed");
@@ -2816,9 +2832,10 @@ void Game::startJump() {
             const double starKm = sys.star.radius * kSolarRadiusKm;
             double arriveKm = std::max(2.0 * kAuKm, starKm * 30.0);
             if (!sys.planets.empty()) arriveKm = std::max(arriveKm, 1.25 * sys.planets.back().orbitAu * kAuKm);
-            // From among its planets, a jump to the star goes close: ten radii, where it fills the view.
+            // From among its planets, a jump to the star goes close: three radii, where its disc takes two
+            // thirds of the height of the view (at ten it took a fifth, and the star looked small).
             // From further out the jump still ends at the edge of the system, for the view of the whole.
-            if (sys.star.cls != StarClass::BlackHole && inSystem_ && system_.id == target_->star.id && length(sysKm_) < 3.0 * arriveKm) arriveKm = starKm * 10.0;
+            if (sys.star.cls != StarClass::BlackHole && inSystem_ && system_.id == target_->star.id && length(sysKm_) < 3.0 * arriveKm) arriveKm = starKm * 3.0;
             if (sys.star.cls == StarClass::BlackHole) {
                 // A black hole is too large to be approached on normal engines: light itself takes
                 // minutes to cross what is left. The first jump ends where it fills the view, outside
@@ -5056,6 +5073,10 @@ void Game::drawHud() {
             if (falling_) { message = "CAPTURED BY THE BLACK HOLE"; tone = Tone::Danger; }
             else if (drive_ == Drive::Hyper && hyperForced_) message = "WORMHOLE";
             else if (danger_) { message = "DANGER - BLACK HOLE GRAVITY - FULL THRUST AWAY OR JUMP"; tone = Tone::Danger; }
+            else if (inSystem_ && !onFoot_ && system_.star.cls != StarClass::BlackHole && length(sysKm_) < 1.5 * system_.star.radius * kSolarRadiusKm) {
+                message = "DANGER - STELLAR HEAT - THE HULL HOLDS NO CLOSER THAN THE CORONA";
+                tone = Tone::Danger;
+            }
             else if (landed_) message = "LANDED";
             else if (giantFloor_) { message = "GAS GIANT - NO SOLID SURFACE TO LAND ON"; tone = Tone::Warn; }
             visible = ui.appear("flight-state", message);
@@ -5677,7 +5698,9 @@ void Game::render() {
             blackHole_->apply(hdrColor_, {sysKm_ / blackHoleRadiusKm(), basis, tanHalf, aspect, blackHoleDiskNormal(), time_, falling_ ? flash_ : 0.0});
             scene = lensColor_;
         } else {
-            stars_->drawGlare(-(sysKm_ + cameraOffsetKm), system_.star.temp, starLight(), viewProj, aspect);
+            const dvec3 toStar = -(sysKm_ + cameraOffsetKm);
+            stars_->drawGlare(toStar, system_.star.temp, starLight(), viewProj, aspect,
+                              starDiscHalf(system_.star.radius * kSolarRadiusKm, length(toStar), tanHalf));
         }
     }
 

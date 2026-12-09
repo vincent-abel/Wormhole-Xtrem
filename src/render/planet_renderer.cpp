@@ -11,6 +11,7 @@
 #include "core/hash.h"
 #include "render/gl_util.h"
 #include "render/shadow_map.h"
+#include "render/starfield.h"
 
 namespace wx {
 
@@ -263,35 +264,97 @@ void main() {
     oCol = vec4(col, alpha);
 })";
 
-const char* kSphereVs = R"(#version 450 core
-layout(location=0) in vec3 aPos;
-uniform mat4 uViewProj;
-uniform vec3 uCenter;
-uniform float uRadius;
-out vec3 vNormal; out vec3 vRel;
-void main() {
-    vNormal = aPos;
-    vRel = aPos * uRadius + uCenter;
-    gl_Position = uViewProj * vec4(vRel, 1.0);
-})";
-const char* kSphereFs = R"(#version 450 core
-in vec3 vNormal; in vec3 vRel;
-uniform vec3 uColor;
+// The star of the system, drawn at its true size on the whole screen: each pixel's ray is tested against
+// the sphere, so its edge stays a clean circle from a few pixels across to a wall that fills the view.
+// Lengths are in radii of the star: the cells, the spots and the corona are sized by the star and grow
+// with it as the ship comes near.
+const char* kStarFs = R"(#version 450 core
+in vec2 vNdc;
+uniform vec3 uRight, uUp, uFwd;
+uniform vec2 uTan;
+uniform vec3 uCam;         // the camera seen from the star's centre, in radii of the star
+uniform float uNearRadii;  // the near plane, in radii of the star
+uniform float uPixel;      // radians across one pixel
+uniform vec3 uColor;       // the colour of the star's light
+uniform float uSurface;    // brightness of the middle of the disc
+uniform float uDetail;     // 0: a blinding point, even and white. 1: a disc that shows its surface and its corona
+uniform int uPass;         // 0: the surface. 1: the corona round it
 uniform sampler3D uNoise;
 uniform float uTime;
 out vec4 oCol;
+// One size of boiling cells. `grain` is the width of a pixel on the surface, in radii: the level of the
+// texture is chosen from it, the screen derivatives being meaningless across the edge of the disc.
+float cells(vec3 p, float freq, float grain, vec3 drift) {
+    return textureLod(uNoise, p * freq + drift, log2(max(grain * freq * 64.0, 1.0))).r;
+}
 void main() {
-    // The surface of the star: boiling cells at three sizes that slide past each other, a few dark
-    // spots, and a rim that is dimmer and redder than the middle of the disc.
-    vec3 p = normalize(vNormal);
-    float t = uTime * 0.012;
-    float cells = texture(uNoise, p * 2.0 + vec3(t, 0.0, 0.0)).r * 0.45 + texture(uNoise, p * 7.0 - vec3(0.0, t * 2.5, 0.0)).r * 0.33
-                + texture(uNoise, p * 26.0 + vec3(0.0, 0.0, t * 6.0)).r * 0.22;
-    float spots = smoothstep(0.66, 0.74, texture(uNoise, p * 1.3 + 0.37 + vec3(t * 0.3)).r);
-    float mu = max(dot(p, -normalize(vRel)), 0.0);
-    vec3 col = uColor * (0.30 + 0.90 * mu) * (0.45 + 1.3 * cells * cells) * (1.0 - 0.65 * spots);
-    col *= mix(vec3(1.0, 0.55, 0.30), vec3(1.0), smoothstep(0.0, 0.7, mu));
-    oCol = vec4(col, 1.0);
+    vec3 dir = normalize(uRight * (vNdc.x * uTan.x) + uUp * (vNdc.y * uTan.y) + uFwd);
+    float camR = length(uCam);
+    float along = -dot(uCam, dir);                // distance to the point of the ray nearest the centre
+    float miss = length(cross(uCam, dir));        // how far from the centre the ray passes
+    float pixel = uPixel * max(along, 0.0);       // width of a pixel there
+    float cover = along > 0.0 ? clamp((1.0 - miss) / max(pixel, 1e-6) + 0.5, 0.0, 1.0) : 0.0;
+    if (uPass == 0) {
+        if (cover <= 0.0) discard;
+        float t = along - sqrt(max(1.0 - miss * miss, 0.0));
+        vec3 p = normalize(uCam + dir * t);
+        float mu = max(dot(p, -dir), 0.0);
+        float grain = uPixel * t / max(mu, 0.08);
+        float time = uTime * 0.012;
+        // Convection: from the great cells a twentieth of the star across down to the grains that only
+        // show from close by, each size drifting its own way.
+        float coarse = cells(p, 2.0, grain, vec3(time, 0.0, 0.0)) * 0.42 + cells(p, 7.0, grain, vec3(0.0, -time * 2.5, 0.0)) * 0.33
+                     + cells(p, 26.0, grain, vec3(0.0, 0.0, time * 6.0)) * 0.25;
+        float fine = cells(p, 95.0, grain, vec3(time * 14.0, 0.0, 0.0)) * 0.45 + cells(p, 340.0, grain, vec3(0.0, time * 40.0, 0.0)) * 0.35
+                   + cells(p, 1300.0, grain, vec3(0.0, 0.0, -time * 90.0)) * 0.20;
+        float boil = clamp((coarse * 0.55 + fine * 0.45 - 0.5) * 3.4 + 0.5, 0.0, 1.0);
+        // From close by, the granulation itself: bright grains about a thousand kilometres across (a
+        // seven-hundredth of the Sun's radius; the noise's features are a quarter of its period) parted
+        // by a network of narrow dark lanes, where the noise crosses its middle. Each size fades in only
+        // once its grains span several pixels: the blurred levels of the texture have no lanes to show.
+        float g1 = cells(p, 180.0, grain, vec3(time * 30.0, 0.0, 0.0)), g2 = cells(p, 700.0, grain, vec3(0.0, time * 80.0, 0.0));
+        float lanes = max(smoothstep(0.015, 0.08, abs(g1 - 0.5)), smoothstep(0.12, 0.3, grain * 180.0 * 4.0))
+                    * max(smoothstep(0.015, 0.08, abs(g2 - 0.5)), smoothstep(0.12, 0.3, grain * 700.0 * 4.0));
+        boil *= 0.35 + 0.65 * lanes;
+        // The rising gas is the hottest and the whitest; between the cells it sinks, cooler and deeper
+        // in colour, but still glowing: a lane between two cells is darker than a cell, not brown.
+        vec3 gas = mix(uColor * uColor * 0.85, uColor, boil) * (0.50 + 0.70 * boil) + vec3(1.0, 0.93, 0.78) * (boil * boil * boil);
+        // Spots in small groups, a dark heart in a paler ring.
+        float field = cells(p, 3.0, grain, vec3(0.37) + vec3(time * 0.2)) * 0.7 + cells(p, 15.0, grain, vec3(0.11)) * 0.3;
+        float spots = smoothstep(0.655, 0.675, field) * 0.5 + smoothstep(0.678, 0.70, field) * 0.38;
+        gas *= mix(vec3(1.0), vec3(0.75, 0.48, 0.30), spots) * (1.0 - spots);
+        // The limb is dimmer and redder than the middle of the disc: the eye looks there into the cooler
+        // upper layers (the Sun's limb is at four tenths of its centre). A disc still too small and too
+        // bright to be looked at is an even white.
+        float limb = mix(1.0, 0.44 + 0.56 * pow(mu, 0.5), uDetail);
+        vec3 col = mix(uColor, gas, uDetail) * (uSurface * limb);
+        col *= mix(vec3(1.0), mix(vec3(1.0, 0.72, 0.48), vec3(1.0), smoothstep(0.0, 0.6, mu)), uDetail);
+        gl_FragDepth = uNearRadii / max(t * dot(dir, uFwd), uNearRadii);
+        oCol = vec4(col, cover);
+    } else {
+        if (cover >= 1.0) discard;
+        // Height of the ray's nearest point above the surface; a ray that leaves the star behind is
+        // nearest at the camera, which then sits inside the corona.
+        float h = (along > 0.0 ? miss : camR) - 1.0;
+        if (h > 4.0) discard;
+        h = max(h, 0.0);
+        vec3 q = normalize(uCam + dir * max(along, 0.0));
+        float time = uTime * 0.02;
+        // Streamers that reach far out over some places of the limb, and flames that lick up from it.
+        float streamer = textureLod(uNoise, q * 1.1 + vec3(0.0, time * 0.2, 0.0), 0.0).r;
+        float flame = textureLod(uNoise, q * 9.0 + vec3(time, -h * 3.0, 0.0), 0.0).r;
+        float reach = 0.08 + 0.55 * streamer * streamer * streamer;
+        float glow = 0.35 * exp(-h / 0.022) + 0.45 * exp(-h / (0.012 + 0.11 * flame * flame * flame))
+                   + 0.12 * exp(-h / reach) + 0.03 / (1.0 + h * h * 16.0);
+        // Half of the corona is behind a camera that looks away from the star.
+        float depth = 0.5 + 0.5 * clamp(along / max(miss, 1e-3), -1.0, 1.0);
+        float edge = 1.0 - smoothstep(2.5, 4.0, h);
+        vec3 col = mix(uColor, vec3(1.0), 0.3) * (uDetail * glow * depth * edge * (1.0 - cover));
+        // At the depth the surface pass gives a pixel it only partly covers, so the two meet there.
+        float t = along - sqrt(max(1.0 - miss * miss, 0.0));
+        gl_FragDepth = along > 0.0 ? uNearRadii / max(t * dot(dir, uFwd), uNearRadii) : 1.0;
+        oCol = vec4(col, 1.0);
+    }
 })";
 
 const char* kDotVs = R"(#version 450 core
@@ -416,7 +479,7 @@ PlanetRenderer::PlanetRenderer(JobSystem& jobs) : jobs_(jobs) {
     const std::string skyFs = std::string(kSkyFsHead) + kAtmosphereGlsl + kSkyFsBody;
     terrainProgram_ = makeProgram("terrain", kTerrainVs, terrainFs.c_str());
     skyProgram_ = makeProgram("sky", kSkyVs, skyFs.c_str());
-    sphereProgram_ = makeProgram("sphere", kSphereVs, kSphereFs);
+    starProgram_ = makeProgram("star", kSkyVs, kStarFs);
     dotProgram_ = makeProgram("dot", kDotVs, kDotFs);
     ringProgram_ = makeProgram("ring", kRingVs, kRingFs);
     noise_ = makeNoiseTexture3D();
@@ -430,23 +493,6 @@ PlanetRenderer::PlanetRenderer(JobSystem& jobs) : jobs_(jobs) {
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     glGenVertexArrays(1, &emptyVao_);
 
-    // Unit sphere for the star.
-    const int rings = 32, segments = 64;
-    std::vector<float> verts;
-    std::vector<uint32_t> sidx;
-    for (int r = 0; r <= rings; ++r) {
-        double phi = kPi * r / rings;
-        for (int s = 0; s <= segments; ++s) {
-            double theta = 2.0 * kPi * s / segments;
-            verts.insert(verts.end(), {float(std::sin(phi) * std::cos(theta)), float(std::cos(phi)), float(std::sin(phi) * std::sin(theta))});
-        }
-    }
-    for (int r = 0; r < rings; ++r)
-        for (int s = 0; s < segments; ++s) {
-            uint32_t a = uint32_t(r * (segments + 1) + s), b = a + uint32_t(segments + 1);
-            sidx.insert(sidx.end(), {a, b, a + 1, a + 1, b, b + 1});
-        }
-    sphereIndexCount_ = GLsizei(sidx.size());
     {
         std::vector<float> ring;
         for (int s = 0; s <= kRingSegments; ++s) {
@@ -461,16 +507,6 @@ PlanetRenderer::PlanetRenderer(JobSystem& jobs) : jobs_(jobs) {
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
     }
-    glGenVertexArrays(1, &sphereVao_);
-    glGenBuffers(1, &sphereVbo_);
-    glGenBuffers(1, &sphereIbo_);
-    glBindVertexArray(sphereVao_);
-    glBindBuffer(GL_ARRAY_BUFFER, sphereVbo_);
-    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(verts.size() * sizeof(float)), verts.data(), GL_STATIC_DRAW);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, sphereIbo_);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(sidx.size() * sizeof(uint32_t)), sidx.data(), GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
     glBindVertexArray(0);
 }
 
@@ -480,13 +516,10 @@ PlanetRenderer::~PlanetRenderer() {
     glDeleteTextures(1, &noise_);
     glDeleteTextures(1, &ground_.albedo);
     glDeleteTextures(1, &ground_.normal);
-    glDeleteBuffers(1, &sphereVbo_);
-    glDeleteBuffers(1, &sphereIbo_);
-    glDeleteVertexArrays(1, &sphereVao_);
     glDeleteVertexArrays(1, &emptyVao_);
     glDeleteProgram(terrainProgram_);
     glDeleteProgram(skyProgram_);
-    glDeleteProgram(sphereProgram_);
+    glDeleteProgram(starProgram_);
     glDeleteProgram(dotProgram_);
     glDeleteProgram(ringProgram_);
     glDeleteBuffers(1, &ringVbo_);
@@ -855,26 +888,59 @@ void PlanetRenderer::drawRings(int index, const FrameView& view) {
 void PlanetRenderer::drawStar(const FrameView& view) {
     if (system_.star.cls == StarClass::BlackHole) return;   // drawn by the lensing pass
     const double radius = system_.star.radius * kSolarRadiusKm;
-    const dvec3 center = -view.camKm;
-    if (radius / length(center) * view.pixelsPerRadian < 0.7) return;
+    const double dist = length(view.camKm);
+    if (dist <= radius || radius / dist * view.pixelsPerRadian < 0.7) return;
     float rgb[3];
     temperatureToRgb(system_.star.temp, rgb);
+    const double stop = starDiscStop(starDiscHalf(radius, dist, view.tanHalfFovY));
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_GREATER);
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
-    glUseProgram(sphereProgram_);
-    setMat4(sphereProgram_, "uViewProj", view.viewProj);
-    setVec3(sphereProgram_, "uCenter", center);
-    setFloat(sphereProgram_, "uRadius", radius);
-    glUniform3f(glGetUniformLocation(sphereProgram_, "uColor"), (0.5f + 0.5f * rgb[0]) * 9.0f, (0.5f + 0.5f * rgb[1]) * 9.0f, (0.5f + 0.5f * rgb[2]) * 9.0f);
+    glEnable(GL_BLEND);
+    glUseProgram(starProgram_);
+    setVec3(starProgram_, "uRight", view.basis.right);
+    setVec3(starProgram_, "uUp", view.basis.up);
+    setVec3(starProgram_, "uFwd", view.basis.fwd);
+    glUniform2f(glGetUniformLocation(starProgram_, "uTan"), float(view.tanHalfFovY * view.aspect), float(view.tanHalfFovY));
+    setVec3(starProgram_, "uCam", view.camKm / radius);
+    // The near plane is the constant the projection keeps in its last column (see viewProjection).
+    setFloat(starProgram_, "uNearRadii", double(view.viewProj.m[14]) / radius);
+    setFloat(starProgram_, "uPixel", 1.0 / view.pixelsPerRadian);
+    // The point is nearly white whatever the star. The disc has the colour of its temperature, deepened:
+    // a screen cannot be bright enough to dazzle and show a colour at once, and the black body's own
+    // colours are pale (the Sun's is 1, 0.95, 0.90).
+    const double palest = std::max(double(std::min({rgb[0], rgb[1], rgb[2]})), 0.05);
+    const double deepen = clampd(std::log(0.3) / std::log(std::min(palest, 0.99)), 2.0, 12.0);
+    float color[3];
+    for (int i = 0; i < 3; ++i) color[i] = float(lerp(0.5 + 0.5 * rgb[i], std::pow(double(rgb[i]), deepen), stop));
+    glUniform3f(glGetUniformLocation(starProgram_, "uColor"), color[0], color[1], color[2]);
+    // A disc of a few pixels is a blinding point, as it always was; one large enough to show its
+    // surface is seen as through a dark glass, or it would be a blank white circle.
+    setFloat(starProgram_, "uSurface", lerp(kStarPointBrightness, kStarDiscBrightness, stop));
+    setFloat(starProgram_, "uDetail", stop);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_3D, noise_);
-    setInt(sphereProgram_, "uNoise", 0);
-    setFloat(sphereProgram_, "uTime", view.time);
-    glBindVertexArray(sphereVao_);
-    glDrawElements(GL_TRIANGLES, sphereIndexCount_, GL_UNSIGNED_INT, nullptr);
+    setInt(starProgram_, "uNoise", 0);
+    setFloat(starProgram_, "uTime", view.time);
+    glBindVertexArray(emptyVao_);
+    // The surface, its edge smoothed into what lies behind...
+    glDepthMask(GL_TRUE);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    setInt(starProgram_, "uPass", 0);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    // ...then the corona, a light added over the sky and over the planets beyond it.
+    if (stop > 0.0) {
+        // GEQUAL: the edge pixels the surface only partly covers carry its depth, and the corona must
+        // still light the part of them it leaves to the sky.
+        glDepthMask(GL_FALSE);
+        glDepthFunc(GL_GEQUAL);
+        glBlendFunc(GL_ONE, GL_ONE);
+        setInt(starProgram_, "uPass", 1);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDepthFunc(GL_GREATER);
+        glDepthMask(GL_TRUE);
+    }
+    glDisable(GL_BLEND);
     glBindVertexArray(0);
 }
 

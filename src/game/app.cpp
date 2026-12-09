@@ -956,8 +956,10 @@ double Game::groundRadiusKm(int planet, const dvec3& posKm) const {
 void Game::collideShip(const dvec3& beforeKm) {
     // The hull as a few balls, in the ship's own metres (x right, y up, bow towards -z); their
     // undersides are level with the landing feet.
-    static const double kHull[][4] = {{0.0, 0.45, -9.5, 2.2}, {0.0, 1.05, -3.5, 2.8}, {0.0, 1.05, 3.0, 2.8},  {0.0, 0.85, 8.6, 2.6},
-                                      {-4.7, 0.0, 4.0, 1.75}, {4.7, 0.0, 4.0, 1.75},  {-4.7, 0.0, 9.5, 1.75}, {4.7, 0.0, 9.5, 1.75}};
+    static const double kHull[][4] = {{0.0, 0.75, -20.0, 2.5}, {0.0, 1.75, -13.0, 3.5}, {0.0, 2.05, -6.0, 3.8}, {0.0, 2.05, 1.0, 3.8},
+                                      {0.0, 2.05, 8.0, 3.8},   {0.0, 1.75, 15.5, 3.5},  {0.0, 5.4, 8.5, 2.6},   {-7.0, 0.85, -4.0, 2.6},
+                                      {7.0, 0.85, -4.0, 2.6},  {-7.0, 0.85, 2.5, 2.6},  {7.0, 0.85, 2.5, 2.6},  {-7.0, 0.85, 8.5, 2.6},
+                                      {7.0, 0.85, 8.5, 2.6}};
     const dvec3 to = toSiteM(sysKm_);
     if (std::hypot(to.x, to.z) > kCityRadiusM + 200.0 || to.y > 600.0) {
         shipTouching_ = false;

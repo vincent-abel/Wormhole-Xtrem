@@ -24,7 +24,7 @@ std::vector<SolidBox> buildingTiers(const Building& b);
 struct ShipFootprint {
     double x = 0, z = 0;          // centre
     double dirX = 0, dirZ = 1;    // unit vector along the hull
-    double halfWidth = 6.2, halfLength = 13.8;
+    double halfWidth = 9.7, halfLength = 23.6;
 };
 
 // A ball of a moving body: its centre relative to the body's own position, and its radius.

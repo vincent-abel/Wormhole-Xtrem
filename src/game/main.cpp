@@ -24,7 +24,8 @@ void usage() {
         "  --cockpit           start in the cockpit view instead of the chase view\n"
         "  --look YAW,PITCH    for scripted checks: turn the view YAW degrees to the left and PITCH degrees up\n"
         "  --scene NAME        start at: far, disk, system, star, orbit, surface, tour, city, gate, gatetour,\n"
-        "                      ship, portrait, outpost, outpost-night, nebula, blackhole, capture or intergalactic\n"
+        "                      ship, portrait, outpost, outpost-night, nebula, blackhole, stellarhole, capture\n"
+        "                      or intergalactic (stellarhole: the nearest stellar black hole)\n"
         "                      (portrait: on foot, facing four passers-by from close)\n"
         "                      (tour: a demonstration from interstellar space down to a city, then\n"
         "                      on foot through its gate)\n"
@@ -34,6 +35,8 @@ void usage() {
         "  --orbit-view AZ,EL,D  in the orbit scene, look at the planet from AZ degrees round its axis from\n"
         "                      the sun, EL degrees above its equator and D radii from its centre\n"
         "  --star-radii N      in the star scene, the distance to the star's centre, in radii of the star (default 10)\n"
+        "  --bh-radii N        in the blackhole and stellarhole scenes, the distance to the hole, in Schwarzschild\n"
+        "                      radii (default: where a jump to it ends, 20 for the Milky Way's)\n"
         "  --ship-view E,N     where the ship scene stands, in metres east and north of the ship\n"
         "  --load              start from the saved position, in the universe of its seed\n"
         "  --save-file PATH    file where F5 saves the position and F9 or --load reads it\n"
@@ -116,6 +119,7 @@ int main(int argc, char** argv) {
         else if (a == "--planet") opt.planetType = value();
         else if (a == "--orbit-view") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf", &opt.orbitViewAzimuth, &opt.orbitViewElevation, &opt.orbitViewDistance) != 3) { usage(); return 2; } opt.hasOrbitView = true; }
         else if (a == "--star-radii") opt.starRadii = std::atof(value().c_str());
+        else if (a == "--bh-radii") opt.bhRadii = std::atof(value().c_str());
         else if (a == "--load") opt.load = true;
         else if (a == "--save-file") opt.saveFile = value();
         else if (a == "--save-at") opt.saveAt = std::atof(value().c_str());

@@ -48,7 +48,7 @@ constexpr ClassRange kClass[] = {
     {4300, 3300, 3.0e5, 1.0e4, 25.0, 9.0, "M", "I", "Red supergiant"},
     {25000, 10000, 5.0e5, 5.0e4, 40.0, 15.0, "B", "I", "Blue supergiant"},
     {30000, 6000, 0.01, 0.0001, 1.2, 0.5, "D", "", "White dwarf"},
-    {12000, 8000, 2.0, 0.02, 40.0, 5.0, "BH", "", "Stellar black hole"},   // light of its accretion disk
+    {12000, 8000, 2.0, 0.02, kStellarHoleMaxMass, kStellarHoleMinMass, "BH", "", "Stellar black hole"},   // light of its accretion disk
 };
 
 struct ClassWeight {
@@ -361,9 +361,15 @@ StarInfo Galaxy::centralBlackHoleInfo() const {
     Rng rng(hashCombine(p_.seed, 0x534D4248ull));
     StarInfo info;
     info.cls = StarClass::BlackHole;
-    info.mass = clampd(4.0e6 * std::pow(totalStars() / 9.0e10, 1.1) * std::exp(rng.range(-1.0, 1.0)), 1.0e5, 2.0e10);
-    info.radius = kSchwarzschildKmPerSolarMass * info.mass / kSolarRadiusKm;
-    info.lum = 2.0e4 * std::sqrt(info.mass / 4.0e6);
+    // The Milky Way's is Sagittarius A*. Elsewhere the hole grows with the galaxy, as the observed ones do
+    // with the mass of their bulge, from that of the Milky Way, with the scatter of the real ones.
+    constexpr double kMilkyWayStars = 9.0e10;
+    info.mass = p_.isMilkyWay ? kSgrAStarMass
+                              : clampd(kSgrAStarMass * std::pow(totalStars() / kMilkyWayStars, 1.1) * std::exp(rng.range(-1.0, 1.0)), 1.0e5, 2.0e10);
+    info.radius = schwarzschildRadiusKm(info.mass) / kSolarRadiusKm;
+    // Sagittarius A* starves: its disc gives off a few hundred suns (10^36 erg/s). The others are
+    // taken as more active.
+    info.lum = p_.isMilkyWay ? 300.0 : 2.0e4 * std::sqrt(info.mass / 4.0e6);
     info.temp = 15000.0;
     info.spectral = "SMBH";
     info.description = "Supermassive black hole";
@@ -406,7 +412,7 @@ StarInfo describeStar(int level, uint32_t starSeed) {
     info.mass = lerp(r.mLo, r.mHi, t);
     info.description = r.description;
     if (info.cls == StarClass::BlackHole) {
-        info.radius = kSchwarzschildKmPerSolarMass * info.mass / kSolarRadiusKm;
+        info.radius = schwarzschildRadiusKm(info.mass) / kSolarRadiusKm;
         info.spectral = "BH";
         return info;
     }

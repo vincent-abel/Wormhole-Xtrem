@@ -79,11 +79,10 @@ constexpr double kChargeSeconds = 1.5;
 // Entering and leaving hyperspace: how long the window takes to sweep over the view, and its radius
 // (in screen heights) when the drive is charged.
 constexpr double kEnterSeconds = 0.9, kExitSeconds = 1.1, kWindowOpen = 0.13;
-// Black holes, in Schwarzschild radii: gravity is felt inside kPullRadius, and inside kCaptureRadius
-// neither the engines nor the hyperdrive can pull the ship out.
-constexpr double kPullRadius = 15.0;
-constexpr double kCaptureRadius = 3.0;
-constexpr double kHoleArrival = 22.0;      // a jump to a black hole ends this many radii from it
+// Black holes, in Schwarzschild radii: gravity pulls inside the danger radius of the hole (twice its
+// innermost stable orbit, or further out where its tides would tear the ship: see BlackHoleModel), and
+// inside the innermost stable orbit neither the engines nor the hyperdrive can pull the ship out.
+constexpr double kCaptureRadius = kIscoRs;
 constexpr double kFallSeconds = 5.0;
 constexpr double kRecordFps = 30.0;
 // Chase camera: behind and above the ship, in km.
@@ -134,6 +133,7 @@ uniform sampler2D uBloom;  // the glow of bright lights
 uniform float uBloomGain;
 uniform float uFilm;       // 0 in space .. 1 near the ground of a world: how much of the filmic curve is used
 uniform float uFilmExposure;
+uniform float uDither;     // 1: break the smooth gradients (a black hole's disc) into noise finer than a step of 8 bits
 out vec4 oCol;
 float hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 // The stars seen through the walls of a gate's tunnel: they come out of the far end and stream past,
@@ -249,7 +249,7 @@ void main() {
     }
     c = mix(c, vec3(0.80, 0.92, 1.0), uBurst);
     c = mix(c, vec3(1.0), uFlash);
-    oCol = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
+    oCol = vec4(pow(c, vec3(1.0 / 2.2)) + (hash21(gl_FragCoord.xy) - 0.5) * (uDither / 255.0), 1.0);
 })";
 
 std::string fmt(const char* format, ...) {
@@ -309,6 +309,7 @@ private:
     void createTargets(int w, int h);
     void placeScene(const std::string& scene);
     bool findDemoSystem(StarHit& hit, int& planetIndex) const;
+    bool findStellarHole(StarHit& hit) const;
     static int gateWorldAppeal(const Planet& p);
     bool tourDestination(GateAddress& out) const;
     dvec3 landingDirection(int planetIndex) const;
@@ -455,6 +456,9 @@ private:
     dvec3 targetOffsetLy(const Target& t) const;
     double blackHoleRadiusKm() const;
     dvec3 blackHoleDiskNormal() const;
+    BlackHoleModel holeModel(const StarId& id, double mass) const;
+    BlackHoleModel blackHole() const { return holeModel(system_.id, system_.star.mass); }
+    double fallSpeed() const;
     void updateBlackHole(double dt);
     void ejectThroughWormhole();
     std::vector<std::string> galaxyLines(const GalaxyHit& hit);
@@ -695,6 +699,9 @@ private:
     // Black hole capture.
     bool falling_ = false, danger_ = false;
     double fallTime_ = 0, fallStartRs_ = 0, flash_ = 0, time_ = 0;
+    bool holeSkyReady_ = false;         // the cube map of the sky round a black hole has all its faces
+    int holeSkyFaces_ = 0;              // faces of it left to draw again
+    double holeSkyTime_ = 0;            // when it was last begun
 
     // Input
     bool looking_ = false, showHelp_ = false, showDetails_ = false;
@@ -1240,6 +1247,29 @@ int Game::gateWorldAppeal(const Planet& p) {
 
 // Finds, near the default starting point, a star with the planet the scenes need: the type asked with
 // --planet, or else a landable planet with an atmosphere (a terran one if possible).
+// The stellar black hole nearest to the starting point, for the stellarhole scene.
+bool Game::findStellarHole(StarHit& hit) const {
+    const dvec3 from = startPosition();
+    const CellKey center = Galaxy::cellAt(2, from);
+    double best = 1e300;
+    for (int dx = -6; dx <= 6; ++dx)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dz = -6; dz <= 6; ++dz) {
+                const CellKey key{2, center.x + dx, center.y + dy, center.z + dz};
+                const std::vector<Star> cell = galaxy_->generateCell(key);
+                for (uint32_t i = 0; i < cell.size(); ++i) {
+                    const StarId id{key, i};
+                    if (galaxy_->isCentralBlackHole(id) || galaxy_->describe(id, cell[i]).cls != StarClass::BlackHole) continue;
+                    const dvec3 pos = Galaxy::starPosition(key, cell[i]);
+                    if (length(pos - from) < best) {
+                        best = length(pos - from);
+                        hit = {id, cell[i], pos, 0.0, 0.0};
+                    }
+                }
+            }
+    return best < 1e300;
+}
+
 bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
     static const char* const names[] = {"lava", "barren", "desert", "terran", "ocean", "ice", "gas", "icegiant"};
     const bool wantNight = opt_.planetType == "nightcity";
@@ -1519,16 +1549,23 @@ void Game::placeScene(const std::string& scene) {
         rot_ = quatLookAt(best->pos - gal_, dvec3(0, 1, 0));
         return;
     }
-    if (scene == "blackhole" || scene == "capture") {
-        const StarId id{{kLevels - 1, 0, 0, 0}, 0};
-        Star hole{};
-        if (!galaxy_->isCentralBlackHole(id) || !stars_->find(id, hole)) throw std::runtime_error("this galaxy has no central black hole");
-        gal_ = {0, 0, 0};
-        enterSystem({id, hole, dvec3(0, 0, 0), 0.0, 0.0});
+    if (scene == "blackhole" || scene == "capture" || scene == "stellarhole") {
+        StarHit hit{};
+        if (scene == "stellarhole") {
+            if (!findStellarHole(hit)) throw std::runtime_error("no stellar black hole found near the starting point for this seed");
+        } else {
+            hit.id = {{kLevels - 1, 0, 0, 0}, 0};
+            if (!galaxy_->isCentralBlackHole(hit.id) || !stars_->find(hit.id, hit.star)) throw std::runtime_error("this galaxy has no central black hole");
+            hit.pos = {0, 0, 0};
+        }
+        gal_ = hit.pos;
+        enterSystem(hit);
         const dvec3 n = blackHoleDiskNormal();
         const dvec3 side = normalize(cross(n, dvec3(0.2, 0.1, 1.0)));
-        // "capture" starts just inside the point of no return, to watch the fall and the wormhole.
-        sysKm_ = (side * std::cos(0.2) + n * std::sin(0.2)) * ((scene == "capture" ? 2.9 : 24.0) * blackHoleRadiusKm());
+        // "capture" starts just inside the point of no return, to watch the fall and the wormhole; the
+        // others --bh-radii from the centre, by default where a jump to the hole ends.
+        const double radii = scene == "capture" ? 2.9 : (opt_.bhRadii > 0.0 ? std::max(opt_.bhRadii, 1.05) : blackHole().arrivalRs);
+        sysKm_ = (side * std::cos(0.2) + n * std::sin(0.2)) * (radii * blackHoleRadiusKm());
         rot_ = quatLookAt(-sysKm_, n);
         gal_ = system_.starPos + sysKm_ / kLyKm;
         return;
@@ -1712,7 +1749,7 @@ void Game::placeScene(const std::string& scene) {
     // The scenes on foot need a world with a gate and a city, and the tour ends on one.
     if ((footScene || scene == "tour") && opt_.planetType.empty()) opt_.planetType = "city";
     if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour" && !footScene)
-        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, star, orbit, surface, tour, city, gate, gatetour, ship, portrait, outpost, outpost-night, nebula, blackhole, capture or intergalactic)");
+        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, star, orbit, surface, tour, city, gate, gatetour, ship, portrait, outpost, outpost-night, nebula, blackhole, stellarhole, capture or intergalactic)");
     StarHit hit;
     int planetIndex = 0;
     if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no suitable planet found near the starting point for this seed");
@@ -3079,10 +3116,12 @@ void Game::startJump() {
             if (sys.star.cls != StarClass::BlackHole && inSystem_ && system_.id == target_->star.id && length(sysKm_) < 3.0 * arriveKm) arriveKm = starKm * 3.0;
             if (sys.star.cls == StarClass::BlackHole) {
                 // A black hole is too large to be approached on normal engines: light itself takes
-                // minutes to cross what is left. The first jump ends where it fills the view, outside
-                // its pull; each further jump halves the distance, down to twice the point of no return.
-                arriveKm = starKm * kHoleArrival;
-                if (inSystem_ && system_.id == target_->star.id) arriveKm = std::max(starKm * 2.0 * kCaptureRadius, std::min(arriveKm, 0.5 * length(sysKm_)));
+                // minutes to cross what is left. The first jump ends where its disc fills the view, safely
+                // outside its pull and its tides; each further jump halves the distance, down to a
+                // quarter outside the danger zone.
+                const BlackHoleModel model = holeModel(target_->star.id, sys.star.mass);
+                arriveKm = starKm * model.arrivalRs;
+                if (inSystem_ && system_.id == target_->star.id) arriveKm = std::max(starKm * model.closestRs, std::min(arriveKm, 0.5 * length(sysKm_)));
             }
             stop = arriveKm / kLyKm;
             break;
@@ -3099,12 +3138,26 @@ void Game::startJump() {
 
 double Game::blackHoleRadiusKm() const { return system_.star.radius * kSolarRadiusKm; }
 
+BlackHoleModel Game::holeModel(const StarId& id, double mass) const {
+    const bool central = galaxy_->isCentralBlackHole(id);
+    return blackHoleModel(mass, hashCombine(galaxy_->seed(), CellKeyHash{}(id.cell), uint64_t(id.index)), central,
+                          central && galaxy_->params().isMilkyWay);
+}
+
 dvec3 Game::blackHoleDiskNormal() const {
     Rng rng(hashCombine(galaxy_->seed(), CellKeyHash{}(system_.id.cell), uint64_t(system_.id.index), 0x4449534Bull));
     return normalize(dvec3(rng.range(-0.4, 0.4), 1.0, rng.range(-0.4, 0.4)));
 }
 
-// Gravity of the black hole of the current system. Inside kPullRadius the ship drifts inwards, at most
+// Speed of the falling ship, as a fraction of c, past the observers at rest where it is: dropped from
+// rest at fallStartRs_, beta^2 = (1/r - 1/r0) / (1 - 1/r0) (Schwarzschild radii).
+double Game::fallSpeed() const {
+    if (!falling_) return 0.0;
+    const double d = std::max(length(sysKm_) / blackHoleRadiusKm(), 1.0001), from = std::max(fallStartRs_, d + 1e-6);
+    return std::sqrt(std::max(0.0, (1.0 / d - 1.0 / from) / (1.0 - 1.0 / from)));
+}
+
+// Gravity of the black hole of the current system. Inside its danger radius the ship drifts inwards, at most
 // at half the speed of light, so full thrust still escapes. Inside kCaptureRadius it is lost: it
 // spirals down to the horizon and leaves through a wormhole.
 void Game::updateBlackHole(double dt) {
@@ -3121,7 +3174,7 @@ void Game::updateBlackHole(double dt) {
         const dvec3 turned = Quat::axisAngle(blackHoleDiskNormal(), (0.6 + 5.0 * u * u) * dt).rotate(sysKm_);
         sysKm_ = normalize(turned) * (rs * (1.02 + (fallStartRs_ - 1.02) * std::pow(1.0 - u, 1.5)));
         const Basis b = basisFromQuat(rot_);
-        rot_ = quatLookAt(normalize(b.fwd + (normalize(-sysKm_) - b.fwd) * std::min(1.0, 1.5 * dt)), b.up);
+        rot_ = quatLookAt(normalize(b.fwd + (normalize(-sysKm_) - b.fwd) * std::min(1.0, 4.0 * dt)), b.up);
         flash_ = saturate((u - 0.75) / 0.25);
         if (u >= 1.0) ejectThroughWormhole();
     } else if (d < kCaptureRadius) {
@@ -3130,9 +3183,9 @@ void Game::updateBlackHole(double dt) {
         fallStartRs_ = d;
         drive_ = Drive::Normal;
         synth_->trigger(Sound::Capture);
-    } else if (d < kPullRadius) {
+    } else if (const double danger = blackHole().dangerRs; d < danger) {
         danger_ = true;
-        double pullKmS = std::min(0.35 * (kPullRadius - d) / (kPullRadius - kCaptureRadius) * length(sysKm_), 0.5 * kLightSpeedKmS);
+        double pullKmS = std::min(0.35 * (danger - d) / (danger - kCaptureRadius) * length(sysKm_), 0.5 * kLightSpeedKmS);
         sysKm_ -= normalize(sysKm_) * (pullKmS * dt);
     }
 }
@@ -4531,6 +4584,9 @@ void Game::updateShip(double dt) {
         const dvec3 after = inSystem_ ? sysKm_ : gal_ * kLyKm;
         speedKmS_ = length(after - before) / dt;
         if (speedKmS_ > 1e-9) shipVelDir_ = normalize(after - before);
+        // Falling into a black hole, the ship passes the observers at rest ever faster, but never as
+        // fast as light (the picture's swirl round the hole is not its speed).
+        if (falling_) speedKmS_ = fallSpeed() * kLightSpeedKmS;
     }
     updateShipLook(dt);
 }
@@ -4651,7 +4707,7 @@ void Game::updateHover() {
             }
         }
         double dist;
-        const double starKm = system_.star.radius * kSolarRadiusKm * (system_.star.cls == StarClass::BlackHole ? 3.0 : 1.0);
+        const double starKm = system_.star.radius * kSolarRadiusKm * (system_.star.cls == StarClass::BlackHole ? kShadowRs : 1.0);
         if (hoverPlanet_ < 0 && angleTo(-sysKm_, starKm, dist) < 0) overOwnStar = true;
         // Standing on a planet, the ground hides everything below the horizon.
         if (nearPlanet_ >= 0 && altitudeKm_ < 50.0) {
@@ -4732,7 +4788,7 @@ void Game::updateAudio() {
         a.wind = float(saturate((0.08 + speedKmS_ / 1.5) * thickness));
     }
     if (inSystem_ && system_.star.cls == StarClass::BlackHole)
-        a.danger = float(saturate((kPullRadius - length(sysKm_) / blackHoleRadiusKm()) / (kPullRadius - kCaptureRadius)));
+        a.danger = float(saturate((blackHole().dangerRs - length(sysKm_) / blackHoleRadiusKm()) / (blackHole().dangerRs - kCaptureRadius)));
     if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_) {
         // The hum of the open surface and the grinding of the band, both fading with the distance.
         const double nearness = saturate(1.0 - length(toSiteM(sysKm_)) / 120.0);
@@ -4759,13 +4815,19 @@ std::vector<std::string> Game::starLines(const StarHit& hit) const {
     lines.push_back(fmt("Class        %s  (%s)", sys.star.spectral.c_str(), sys.star.description.c_str()));
     lines.push_back(fmt("Coordinates  %.2f  %.2f  %.2f ly", hit.pos.x, hit.pos.y, hit.pos.z));
     lines.push_back("Distance     " + formatDistanceKm(length(hit.pos - gal_) * kLyKm));
-    lines.push_back(fmt("Temperature  %.0f K", sys.star.temp));
+    if (sys.star.cls == StarClass::BlackHole) lines.push_back(fmt("Temperature  %.0f K (hottest ring of the disc, as seen)", holeModel(hit.id, sys.star.mass).discTemp));
+    else lines.push_back(fmt("Temperature  %.0f K", sys.star.temp));
     lines.push_back(fmt("Luminosity   %.4g Lsun", sys.star.lum));
     if (sys.star.cls == StarClass::BlackHole) {
         const double horizonKm = sys.star.radius * kSolarRadiusKm;
+        const BlackHoleModel model = holeModel(hit.id, sys.star.mass);
         lines.push_back(fmt("Mass         %.4g Msun", sys.star.mass));
         lines.push_back("Horizon      " + formatDistanceKm(horizonKm) + " radius");
-        lines.push_back("No return    inside " + formatDistanceKm(horizonKm * kCaptureRadius));
+        lines.push_back("Shadow       " + formatDistanceKm(horizonKm * kShadowRs) + " radius");
+        lines.push_back("Disc         " + formatDistanceKm(horizonKm * model.discInner) + " to " + formatDistanceKm(horizonKm * model.discOuter) +
+                        (model.jets ? ", jets" : ""));
+        lines.push_back("No return    inside " + formatDistanceKm(horizonKm * kCaptureRadius) + " (innermost stable orbit)");
+        if (model.tidalRs > kCaptureRadius) lines.push_back("Tides        tear ships apart inside " + formatDistanceKm(horizonKm * model.tidalRs));
         lines.push_back(galaxy_->isCentralBlackHole(hit.id) ? "Wormhole     leads to another galaxy" : "Wormhole     leads elsewhere in this galaxy");
     } else {
         lines.push_back(fmt("Mass         %.2f Msun    Radius %.3g Rsun", sys.star.mass, sys.star.radius));
@@ -5321,7 +5383,12 @@ void Game::drawHud() {
         } else {
             if (falling_) { message = "CAPTURED BY THE BLACK HOLE"; tone = Tone::Danger; }
             else if (drive_ == Drive::Hyper && hyperForced_) message = "WORMHOLE";
-            else if (danger_) { message = "DANGER - BLACK HOLE GRAVITY - FULL THRUST AWAY OR JUMP"; tone = Tone::Danger; }
+            else if (danger_) {
+                const bool tides = length(sysKm_) < blackHole().tidalRs * blackHoleRadiusKm();
+                message = tides ? "DANGER - TIDAL FORCES - THE HULL IS BEING STRETCHED - FULL THRUST AWAY OR JUMP"
+                                : "DANGER - INNERMOST STABLE ORBIT AHEAD - FULL THRUST AWAY OR JUMP";
+                tone = Tone::Danger;
+            }
             else if (inSystem_ && !onFoot_ && system_.star.cls != StarClass::BlackHole && length(sysKm_) < 1.5 * system_.star.radius * kSolarRadiusKm) {
                 message = "DANGER - STELLAR HEAT - THE HULL HOLDS NO CLOSER THAN THE CORONA";
                 tone = Tone::Danger;
@@ -5701,6 +5768,31 @@ void Game::render() {
     const double exposure = starExposure();
 
     hdrResolved_ = depthResolved_ = false;
+    // A black hole bends the light of the whole sky, also of what is off the screen: the background is
+    // drawn all round the camera into a cube map. The far sky hardly changes: after the first picture,
+    // the six faces are drawn again one a frame every second and a half (they cost as much as the rest
+    // of the frame), for the stars that have come in and the eye that has adapted since.
+    const bool hole = inSystem_ && system_.star.cls == StarClass::BlackHole;
+    const double holeDistRs = hole ? length(sysKm_) / blackHoleRadiusKm() : 0.0;
+    const bool lensing = hole && (einsteinAngle(holeDistRs) * pixelsPerRadian > 0.4 || blackHole().discOuter / holeDistRs * pixelsPerRadian > 1.0);
+    if (lensing && holeSkyReady_ && holeSkyFaces_ == 0 && time_ - holeSkyTime_ > 1.5) {
+        holeSkyFaces_ = 6;
+        holeSkyTime_ = time_;
+    }
+    if (lensing && (!holeSkyReady_ || holeSkyFaces_ > 0)) {
+        if (!holeSkyReady_) {
+            holeSkyFaces_ = 0;
+            holeSkyTime_ = time_;
+        } else {
+            --holeSkyFaces_;
+        }
+        blackHole_->updateSky(BlackHoleRenderer::skySizeFor(pixelsPerRadian), !holeSkyReady_, [&](const Basis& face, const Mat4& vp, double ppr, int size) {
+            far_->draw(frame_, gal_, vp, ppr, eye_);
+            stars_->draw(gal_, vp, exposure, ppr, &system_.id, glowGain());
+            nebulaRenderer_->draw(stars_->nebulae(), gal_, face, 1.0, 1.0, ppr, size, size, 0.45 * eye_);
+        });
+    }
+    holeSkyReady_ = lensing;
     environment_->bind(dvec3(0, 1, 0), 0.0, 0.0);
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
     glViewport(0, 0, fbW_, fbH_);
@@ -5993,16 +6085,46 @@ void Game::render() {
             shadowTex_ = siteRenderer_->cityHeightTex();
         }
         drawParcels(nullptr);
-        // A black hole large enough on screen is drawn by bending the picture; otherwise, like any
-        // star seen from far, as a point of light.
-        const bool hole = system_.star.cls == StarClass::BlackHole;
-        if (hole && blackHoleRadiusKm() / length(sysKm_) * pixelsPerRadian > 0.25) {
-            resolveHdr(false);
+        // A black hole near enough to bend the light of the stars behind it by a part of a pixel is drawn
+        // by following the light round it; from further, like any star, as a point of light with its glare.
+        const dvec3 toStar = -(sysKm_ + cameraOffsetKm);
+        if (lensing) {
+            resolveHdr(true);
             glBindFramebuffer(GL_FRAMEBUFFER, lensFbo_);
-            blackHole_->apply(hdrColor_, {sysKm_ / blackHoleRadiusKm(), basis, tanHalf, aspect, blackHoleDiskNormal(), time_, falling_ ? flash_ : 0.0});
+            const BlackHoleModel model = blackHole();
+            const double rs = blackHoleRadiusKm();
+            BlackHoleView v;
+            v.camRs = -toStar / rs;
+            v.basis = basis;
+            v.tanHalfFovY = tanHalf;
+            v.aspect = aspect;
+            v.pixelsPerRadian = pixelsPerRadian;
+            v.diskNormal = blackHoleDiskNormal();
+            v.discInner = model.discInner;
+            v.discOuter = model.discOuter;
+            v.discTemp = model.discTemp;
+            v.jets = model.jets;
+            // The gas of a giant hole turns as fast as the planets of the game (sixty times its true
+            // speed: half a minute per turn at the inner edge round Sagittarius A*); that of a small one,
+            // which turns hundreds of times a second, no faster than a turn in two seconds.
+            v.discTime = time_ * std::min(60.0 * kLightSpeedKmS / rs, 23.0);
+            v.fallSpeed = fallSpeed();
+            v.whiteout = falling_ ? flash_ : 0.0;
+            v.foregroundKm = std::max(length(toStar) - model.discOuter * rs, 0.0);
+            v.nearKm = kNearKm;
+            blackHole_->apply(hdrColor_, hdrDepth_, v);
             scene = lensColor_;
+        }
+        if (hole) {
+            // The light of its disc while it is a point, too bright to look at, in a glare that is gone once
+            // the hot inner disc (a dozen radii) is a few pixels wide. Most of that light is ultraviolet and
+            // X-rays: a tenth of it is seen.
+            const BlackHoleModel model = blackHole();
+            const double au = std::max(length(toStar) / kAuKm, 1e-9);
+            const double inner = starDiscHalf(12.0 * blackHoleRadiusKm(), length(toStar), tanHalf);
+            const double light = 0.1 * double(system_.star.lum) / (au * au) * (1.0 - smoothstep(0.01, 0.08, inner));
+            if (light > 0.0) stars_->drawGlare(toStar, model.discTemp, light, viewProj, aspect, inner);
         } else {
-            const dvec3 toStar = -(sysKm_ + cameraOffsetKm);
             stars_->drawGlare(toStar, system_.star.temp, starLight(), viewProj, aspect,
                               starDiscHalf(system_.star.radius * kSolarRadiusKm, length(toStar), tanHalf));
         }
@@ -6033,8 +6155,14 @@ void Game::render() {
         occlusion_->compute(hdrDepth_, fbW_, fbH_, ao);
         occlusion_->apply(hdrColor_, hdrDepth_, fbW_, fbH_);
     }
-    const double bloomGain = settings_.bloom && !opt_.noBloom ? lowAir * (0.05 + 0.13 * (1.0 - surfaceDay)) : 0.0;
-    if (bloomGain > 0.0) bloom_->compute(scene, fbW_, fbH_, 1.4 + 1.6 * surfaceDay);
+    double bloomGain = settings_.bloom && !opt_.noBloom ? lowAir * (0.05 + 0.13 * (1.0 - surfaceDay)) : 0.0;
+    double bloomThreshold = 1.4 + 1.6 * surfaceDay;
+    // The hot inner disc of a black hole glows into its surroundings.
+    if (lensing && settings_.bloom && !opt_.noBloom) {
+        bloomGain = std::max(bloomGain, 0.07);
+        bloomThreshold = 2.5;
+    }
+    if (bloomGain > 0.0) bloom_->compute(scene, fbW_, fbH_, bloomThreshold);
 
     glBindFramebuffer(GL_FRAMEBUFFER, ldrFbo_);
     glViewport(0, 0, fbW_, fbH_);
@@ -6052,6 +6180,7 @@ void Game::render() {
     glBindTexture(GL_TEXTURE_2D, scene);
     setInt(tonemapProgram_, "uHdr", 0);
     setFloat(tonemapProgram_, "uFlash", falling_ ? 0.0 : flash_);
+    setFloat(tonemapProgram_, "uDither", lensing ? 1.0 : 0.0);
     // The passage between normal space and hyperspace. While the drive charges, a window on the tunnel
     // opens ahead; the ship then lunges into it, and the window sweeps over the whole view. At the end
     // of the tunnel a window on normal space opens in the same way, and its glare fades once through.

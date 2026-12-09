@@ -89,13 +89,16 @@ black holes.
   type, distance, size and star count, click it and jump. The destination is generated during the jump.
 - Fly up to and through nebulae: emission and reflection nebulae, planetary nebulae, supernova remnants
   and dark clouds.
-- Approach black holes: a supermassive one at the centre of most galaxies, stellar ones among the stars.
-  They bend the light of everything behind them. Inside 15 horizon radii the ship is pulled in; inside 3
-  it is lost, falls to the horizon and comes out of a wormhole somewhere else (elsewhere in the galaxy
-  for a stellar hole, in another galaxy for a supermassive one).
-  Press `G` to target the one at the centre of the galaxy from anywhere, then `J`: the jump ends where
-  it fills the view, outside its pull, and each further `J` halves the distance, down to twice the
-  point of no return.
+- Approach black holes at their true size: a supermassive one at the centre of most galaxies
+  (Sagittarius A* in the Milky Way, 4.3 million suns, a horizon 12.7 million km in radius), stellar
+  ones of five to thirty suns (15 to 89 km) among the stars. They bend the light of everything behind
+  them. Inside twice the innermost stable orbit (6 horizon radii), or further out where the tides of a
+  stellar hole would tear the ship apart, the alarm sounds and the ship is pulled in; inside the
+  innermost stable orbit (3 radii) it is lost, falls to the horizon and comes out of a wormhole
+  somewhere else (elsewhere in the galaxy for a stellar hole, in another galaxy for a supermassive one).
+  Press `G` to target the one at the centre of the galaxy from anywhere, then `J`: the jump ends 20
+  horizon radii from it (one and a half times the danger radius for a stellar hole), where its disc
+  fills the view, and each further `J` halves the distance, down to a quarter outside the danger zone.
 - Fly at realistic speeds: the engines never exceed the speed of light. To cross the distances between
   planets, stars or arms of the galaxy, jump through hyperspace.
 - Hover any star to open an info bubble: name, coordinates, spectral class, temperature, mass, radius,
@@ -185,9 +188,10 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--jump-galaxy X,Y,Z` | Start with a hyperspace jump to the galaxy of this universe cell. |
 | `--galaxy X,Y,Z` | Start in the galaxy of this universe cell instead of the home galaxy. |
 | `--list-galaxies` | Print the galaxies around the home galaxy, with their cell, type and distance, and quit. |
-| `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `star` (in front of a star, the Sun in the home galaxy), `orbit`, `surface`, `tour` (a demonstration: hyperspace to a star, then to a planet, down to the plaza of a city, then on foot to the gate, which is dialled and walked through), `city` (on foot in a city), `gate` (in front of a gate being dialled), `gatetour` (the part of the demonstration that is on foot), `ship` (on foot, looking at the parked ship), `portrait` (on foot, in front of four passers-by), `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
+| `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `star` (in front of a star, the Sun in the home galaxy), `orbit`, `surface`, `tour` (a demonstration: hyperspace to a star, then to a planet, down to the plaza of a city, then on foot to the gate, which is dialled and walked through), `city` (on foot in a city), `gate` (in front of a gate being dialled), `gatetour` (the part of the demonstration that is on foot), `ship` (on foot, looking at the parked ship), `portrait` (on foot, in front of four passers-by), `nebula`, `blackhole` (the black hole at the centre of the galaxy), `stellarhole` (the nearest stellar black hole), `capture` (falling into the central black hole) or `intergalactic`. |
 | `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas`, `icegiant`, `city` (a gate world with a city, seen by day; the `tour` scene's choice when none is given), `nightcity` (a city, at an hour of its night), `gate` (a gate world without one), `ringed` (a giant with rings), or in the Milky Way `jupiter`, `saturn`, `uranus` or `neptune`. |
 | `--star-radii N` | In the `star` scene, the distance to the centre of the star, in radii of that star (default `10`; at `3` its disc takes two thirds of the height of the view). |
+| `--bh-radii N` | In the `blackhole` and `stellarhole` scenes, the distance to the hole, in Schwarzschild (horizon) radii (default: where a jump to it ends, `20` for Sagittarius A*; at `6` the shadow fills the middle of the view, at `1000` it is a point in a small ring of bent stars). |
 | `--orbit-view AZ,EL,D` | In the `orbit` scene, look at the planet from AZ degrees round its axis from the direction of its sun, EL degrees above its equator (and rings), and D planet radii from its centre (for instance `--planet saturn --orbit-view 180,-15,5`: the night side of the rings, towards the Sun). |
 | `--time-of-day H` | Start a scene at hour H by the sun (0 to 24; 6 is about sunrise, 12 noon) at its place: the gate of the scene's world, or the ground under the ship. The `tour` scene takes it as the hour at which it sets off. |
 | `--time-scale X` | Game seconds per real second, when not on a server: planets turn X times faster than real ones. Default 60 (a 24-hour day in 24 minutes); 0 stops the clock. Only the turn of the planets follows it. A `--screenshot` taken once everything is loaded (without `--screenshot-at`) stops it by default, so that the same command always gives the same light. |
@@ -400,8 +404,25 @@ on worker threads), then continues.
   runs, with simpler figures built from code. Everything that moves throws a shadow. Aircars follow circuits round the
   blocks; flags, fountains, trees and birds animate the plaza.
 - **Nebulae.** Each is a sphere of noise-shaped gas, ray-marched per pixel.
-- **Black holes.** The finished picture is bent by integrating the path of light for every pixel, which
-  gives the shadow, the photon ring and an accretion disk that wraps over the hole.
+- **Black holes.** Holes that do not turn (Schwarzschild), at their true size: horizon r_s = 2GM/c^2
+  (2.95 km per solar mass), photon sphere at 1.5 r_s, a shadow 2.6 r_s wide (3 sqrt(3) / 2), the disc
+  from the innermost stable orbit (3 r_s) out to 35 to 140 r_s. A full-screen pass follows the light of
+  every pixel round the hole: in the plane of each ray it integrates d2u/dphi2 = 1.5 u^2 - u
+  (u = r_s / r) with Runge-Kutta steps, finds exactly where the ray crosses the plane of the disc, and
+  sees where it leaves; far from the hole and its disc the weak-field bending (2 r_s / b) is used.
+  The sky behind, off the screen too, is drawn round the camera into a cube map (all six faces at
+  first, then one a frame every second and a half) and read with the blur that the spread of the bent
+  rays asks for, so stars crowd into rings near the shadow without shimmering. The disc radiates as a
+  thin disc does (hottest at 4.1 r_s, dark at its inner edge) in the colours of a black body; the gas
+  orbits at its Keplerian speed, so the side coming towards the viewer is brighter and bluer (Doppler
+  beaming, g^4) and the light climbing out of the hole is reddened; its streaks turn with the gas, in
+  two layers that take turns so that the shear never winds them too thin. The far side of the disc
+  shows over and under the shadow, edged by the thin photon ring; four more rays are traced for each
+  pixel at the edge of the shadow. Active holes blow two jets. From far, the hole is a point of light
+  (the glare of its disc) in a ring of bent stars; close, its shadow fills the view; falling in, the
+  picture is that of a camera falling freely (aberration and blueshift ahead). A jump stops at 20 r_s;
+  tides (more than 1000 m/s^2 over 2 m) make a stellar hole dangerous tens of r_s out, Sagittarius A*
+  only inside its horizon.
 - **Precision.** Positions are kept in light-years in the galaxy and in kilometres relative to the star
   inside a system, and everything is drawn relative to the camera with a reversed depth buffer.
 

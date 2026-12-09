@@ -1,21 +1,32 @@
-// Black hole: bends the finished picture around the hole by integrating the path of light for each
-// pixel, which gives the shadow, the photon ring, the lensed stars and an accretion disk that wraps
-// over and under the hole.
+// Black hole: a full-screen pass that follows, for each pixel, the path of light round a hole that
+// does not turn (Schwarzschild). It gives the shadow and its thin photon ring, the sky bent round the
+// hole (sampled from a cube map of the background drawn round the camera), the accretion disc with the
+// colours of its heat, brighter and bluer on the side that comes towards the viewer and reddened by the
+// pull of the hole, its far side lifted over and under the shadow, and the jets of an active hole.
 #pragma once
 #include <epoxy/gl.h>
+
+#include <functional>
 
 #include "core/math.h"
 
 namespace wx {
 
 struct BlackHoleView {
-    dvec3 camRs;          // camera position relative to the hole, in Schwarzschild radii
+    dvec3 camRs;            // camera position relative to the hole, in Schwarzschild radii
     Basis basis;
     double tanHalfFovY;
     double aspect;
-    dvec3 diskNormal;     // axis of the accretion disk
-    double time;          // seconds, animates the disk
-    double whiteout;      // 0..1, the flash at the end of a fall
+    double pixelsPerRadian;
+    dvec3 diskNormal;       // axis of the accretion disc; the gas turns counter-clockwise round it
+    double discInner, discOuter;   // edges of the disc, in Schwarzschild radii
+    double discTemp;        // kelvin, its hottest ring
+    bool jets;
+    double discTime;        // animates the gas, in units of r_s / c
+    double fallSpeed;       // 0 hovering; else the camera's inward speed, as a fraction of c, past an observer at rest
+    double whiteout;        // 0..1, the flash at the end of a fall
+    double foregroundKm;    // scene pixels nearer than this, along their ray, are in front of the hole and kept
+    double nearKm;          // near plane of the reversed depth of the scene
 };
 
 class BlackHoleRenderer {
@@ -25,11 +36,24 @@ public:
     BlackHoleRenderer(const BlackHoleRenderer&) = delete;
     BlackHoleRenderer& operator=(const BlackHoleRenderer&) = delete;
 
-    // Reads the scene from `sceneTexture` and draws the lensed result into the bound framebuffer.
-    void apply(GLuint sceneTexture, const BlackHoleView& view);
+    // Draws the background (whatever `paint` draws, with the face's axes, view-projection, pixels per
+    // radian and size) into the cube map that the lensing samples. All six faces when `all` or when
+    // the size changes, otherwise the next face in turn: the far sky hardly moves. Leaves the cube's
+    // framebuffer bound; the caller binds its own again.
+    using SkyPainter = std::function<void(const Basis& face, const Mat4& viewProj, double pixelsPerRadian, int size)>;
+    void updateSky(int size, bool all, const SkyPainter& paint);
+
+    // Reads the scene (colour and reversed depth, single-sampled) and draws the lensed result into the
+    // bound framebuffer.
+    void apply(GLuint sceneTexture, GLuint sceneDepth, const BlackHoleView& view);
+
+    // Texels across a face of the sky cube for a view of `pixelsPerRadian`: as sharp as the screen.
+    static int skySizeFor(double pixelsPerRadian);
 
 private:
-    GLuint program_ = 0, vao_ = 0;
+    GLuint program_ = 0, vao_ = 0, noise_ = 0;
+    GLuint sky_ = 0, skyFbo_ = 0, skyDepth_ = 0;
+    int skySize_ = 0, nextFace_ = 0;
 };
 
 }  // namespace wx

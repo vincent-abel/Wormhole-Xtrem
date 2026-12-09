@@ -32,8 +32,11 @@ void main() {
     float intensity = uExposure * aLum / d2;
     if (uFadeRadius > 0.0) intensity *= 1.0 - smoothstep(0.7 * uFadeRadius, uFadeRadius, sqrt(d2));
     if (intensity < 0.003 || aPos == uHide) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 1.0; vCol = vec4(0.0); return; }
-    float size = clamp(2.0 * pow(intensity, 0.3), 1.5, 56.0);
-    float brightness = intensity < 1.0 ? intensity : 1.0 + log(intensity);
+    // A star is a point of light however bright it is: its sprite grows slowly with its brightness
+    // and never becomes a disc, so that a giant far away does not look like a sun close by. The one
+    // star that is near enough to be a disc is drawn apart, with its glare.
+    float size = clamp(1.4 + 1.15 * log(1.0 + intensity), 1.5, 9.0);
+    float brightness = intensity < 1.0 ? intensity : 1.0 + 0.8 * log(intensity);
     vCol = vec4(mix(aCol.rgb, vec3(1.0), 0.15) * brightness, size);
     gl_Position = uViewProj * vec4(w, 1.0);
     gl_PointSize = size;
@@ -49,6 +52,38 @@ void main() {
     float core = exp(-r2 * (2.0 + vCol.a * vCol.a * 0.08));
     float halo = exp(-r2 * 4.0) * 0.35;
     oCol = vec4(vCol.rgb * (core + halo) * (1.0 - r2), 1.0);
+})";
+// The glare of the star of the system the ship is in: a blinding centre, a halo that falls off fast,
+// and the thin spikes a bright point throws in any lens or eye.
+const char* kGlareVs = R"(#version 450 core
+uniform mat4 uViewProj;
+uniform vec3 uPos;      // towards the star
+uniform vec2 uSize;     // half size of the glare on screen, in clip units
+out vec2 vP;
+void main() {
+    vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 2.0 - 1.0;
+    vec4 c = uViewProj * vec4(uPos, 1.0);
+    vP = corner;
+    if (c.w <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+    gl_Position = vec4(c.xy / c.w + corner * uSize, c.z / c.w, 1.0);
+})";
+const char* kGlareFs = R"(#version 450 core
+in vec2 vP;
+uniform vec3 uColor;
+uniform float uStrength;
+out vec4 oCol;
+void main() {
+    float r = length(vP);
+    if (r > 1.0) discard;
+    float edge = 1.0 - smoothstep(0.7, 1.0, r);
+    float core = exp(-r * r * 260.0) * 7.0 + exp(-r * r * 38.0) * 1.6;
+    float away = 1.0 - r;
+    float halo = 0.45 / (1.0 + 60.0 * r * r) * away * away + 0.03 * away * away * away;
+    float angle = atan(vP.y, vP.x);
+    float spikes = (pow(abs(cos(angle)), 220.0) + pow(abs(sin(angle)), 220.0)) * exp(-r * 4.5) * 0.55
+                 + pow(abs(cos(angle * 2.0)), 400.0) * exp(-r * 9.0) * 0.20;
+    vec3 col = mix(uColor, vec3(1.0), 0.35) * (halo + spikes) + vec3(1.0) * core;
+    oCol = vec4(col * uStrength * edge, 1.0);
 })";
 const char* kGlowVs = R"(#version 450 core
 layout(location=0) in vec3 aPos; layout(location=1) in float aRadius; layout(location=2) in float aBright; layout(location=3) in vec4 aCol;
@@ -110,6 +145,8 @@ bool sphereNearRay(const dvec3& center, double radius, const dvec3& ray, double 
 Starfield::Starfield(std::shared_ptr<const GalaxyData> data, JobSystem& jobs) : data_(std::move(data)), jobs_(jobs) {
     starProgram_ = makeProgram("stars", kStarVs, kStarFs);
     glowProgram_ = makeProgram("glow", kGlowVs, kGlowFs);
+    glareProgram_ = makeProgram("glare", kGlareVs, kGlareFs);
+    glGenVertexArrays(1, &glareVao_);
     offsets_.resize(3);
     for (int level = 0; level < 3; ++level) {
         int r = kLoadRadius[level];
@@ -161,6 +198,8 @@ Starfield::~Starfield() {
     glDeleteVertexArrays(1, &singleVao_);
     glDeleteProgram(starProgram_);
     glDeleteProgram(glowProgram_);
+    glDeleteProgram(glareProgram_);
+    glDeleteVertexArrays(1, &glareVao_);
 }
 
 void Starfield::releaseCell(Cell& cell) {
@@ -345,6 +384,35 @@ void Starfield::draw(const dvec3& cam, const Mat4& viewProj, double exposure, do
         if (hasHidden) setVec3(starProgram_, "uHide", nothing);
     }
     glBindVertexArray(0);
+}
+
+void Starfield::drawGlare(const dvec3& relativeKm, double temp, double light, const Mat4& viewProj, double aspect) {
+    if (light <= 0) return;
+    // `light` is what the star sends to where the ship is, 1 being the Sun seen from the Earth. The
+    // eye's answer grows with its fourth root: the glare is already there at the edge of a system and
+    // fills a good part of the view from close by.
+    const double seen = std::min(std::pow(light, 0.25), 2.4);
+    const double half = clampd(0.05 + 0.36 * seen, 0.05, 0.92);
+    float rgb[3];
+    temperatureToRgb(temp, rgb);
+    // Depth-tested against the planets, so a planet or a mountain can hide the star's glare.
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_GREATER);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glUseProgram(glareProgram_);
+    setMat4(glareProgram_, "uViewProj", viewProj);
+    setVec3(glareProgram_, "uPos", normalize(relativeKm) * 1.0e6);
+    glUniform2f(glGetUniformLocation(glareProgram_, "uSize"), float(half / aspect), float(half));
+    glUniform3f(glGetUniformLocation(glareProgram_, "uColor"), rgb[0], rgb[1], rgb[2]);
+    setFloat(glareProgram_, "uStrength", 0.45 + 1.4 * seen);
+    glBindVertexArray(glareVao_);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glBindVertexArray(0);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
 }
 
 void Starfield::drawSingle(const dvec3& relativeKm, double lum, double temp, const Mat4& viewProj, double exposure) {

@@ -21,8 +21,9 @@ public:
     NebulaRenderer(const NebulaRenderer&) = delete;
     NebulaRenderer& operator=(const NebulaRenderer&) = delete;
 
+    // `gain` scales the light of every nebula (1 = seen with eyes used to the dark).
     void draw(const std::vector<Nebula>& nebulae, const dvec3& cam, const Basis& basis, double tanHalfFovY, double aspect,
-              double pixelsPerRadian, int viewportW, int viewportH);
+              double pixelsPerRadian, int viewportW, int viewportH, double gain = 1.0);
     static bool pick(const std::vector<Nebula>& nebulae, const dvec3& cam, const dvec3& ray, double pixelsPerRadian, NebulaHit& out);
 
 private:

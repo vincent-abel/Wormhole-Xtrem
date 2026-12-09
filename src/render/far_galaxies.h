@@ -30,7 +30,8 @@ public:
 
     // `frame` is the galaxy whose frame the ship position is expressed in; it is not drawn here.
     void update(const GalaxyDesc& frame, const dvec3& ship);
-    void draw(const GalaxyDesc& frame, const dvec3& ship, const Mat4& viewProj, double pixelsPerRadian);
+    // `gain` scales their light (1 = seen with eyes used to the dark).
+    void draw(const GalaxyDesc& frame, const dvec3& ship, const Mat4& viewProj, double pixelsPerRadian, double gain = 1.0);
     bool pick(const GalaxyDesc& frame, const dvec3& ship, const dvec3& ray, double pixelsPerRadian, GalaxyHit& out) const;
     // The galaxy, other than `frame`, whose body contains the ship.
     bool containing(const GalaxyDesc& frame, const dvec3& ship, GalaxyHit& out) const;

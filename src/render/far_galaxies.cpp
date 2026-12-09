@@ -180,7 +180,7 @@ void FarGalaxies::update(const GalaxyDesc& frame, const dvec3& ship) {
             }
 }
 
-void FarGalaxies::draw(const GalaxyDesc& frame, const dvec3& ship, const Mat4& viewProj, double pixelsPerRadian) {
+void FarGalaxies::draw(const GalaxyDesc& frame, const dvec3& ship, const Mat4& viewProj, double pixelsPerRadian, double gain) {
     glDisable(GL_DEPTH_TEST);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE);
@@ -200,7 +200,7 @@ void FarGalaxies::draw(const GalaxyDesc& frame, const dvec3& ship, const Mat4& v
             setMat3(cloudProgram_, "uRot", (toFrame * g.desc.rot).normalized());
             setVec3(cloudProgram_, "uOffset", center);
             setFloat(cloudProgram_, "uPixelsPerUnit", pixelsPerRadian);
-            setFloat(cloudProgram_, "uGain", 0.009);
+            setFloat(cloudProgram_, "uGain", 0.009 * gain);
             glBindVertexArray(g.vao);
             glDrawArrays(GL_POINTS, 0, g.count);
         }

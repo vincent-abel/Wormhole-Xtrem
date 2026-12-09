@@ -103,7 +103,7 @@ NebulaRenderer::~NebulaRenderer() {
 }
 
 void NebulaRenderer::draw(const std::vector<Nebula>& nebulae, const dvec3& cam, const Basis& basis, double tanHalfFovY, double aspect,
-                          double pixelsPerRadian, int viewportW, int viewportH) {
+                          double pixelsPerRadian, int viewportW, int viewportH, double gain) {
     struct Item {
         double dist;
         size_t index;
@@ -156,7 +156,10 @@ void NebulaRenderer::draw(const std::vector<Nebula>& nebulae, const dvec3& cam, 
         setInt(program_, "uType", int(n.type));
         setInt(program_, "uSteps", pixels < 40.0 ? 16 : (pixels < 150.0 ? 24 : 40));
         // Too small to show any structure: fade out instead of flickering as a dot.
-        setFloat(program_, "uFade", smoothstep(4.0, 14.0, pixels));
+        // A nebula is faint: it glows fully only from close by, where it fills much of the view, and
+        // from far it is a pale patch that does not stand out among the stars.
+        const double angular = n.radius / std::max(it->dist, n.radius * 0.5);
+        setFloat(program_, "uFade", smoothstep(4.0, 14.0, pixels) * gain * (0.10 + 0.90 * smoothstep(0.03, 0.55, angular)));
         Rng rng(n.seed);
         glUniform3f(glGetUniformLocation(program_, "uSeed"), float(rng.uniform()), float(rng.uniform()), float(rng.uniform()));
         glDrawArrays(GL_TRIANGLES, 0, 3);

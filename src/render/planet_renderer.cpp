@@ -267,7 +267,7 @@ void main() {
                 + texture(uNoise, p * 26.0 + vec3(0.0, 0.0, t * 6.0)).r * 0.22;
     float spots = smoothstep(0.66, 0.74, texture(uNoise, p * 1.3 + 0.37 + vec3(t * 0.3)).r);
     float mu = max(dot(p, -normalize(vRel)), 0.0);
-    vec3 col = uColor * (0.10 + 0.50 * mu) * (0.25 + 1.5 * cells * cells) * (1.0 - 0.75 * spots);
+    vec3 col = uColor * (0.30 + 0.90 * mu) * (0.45 + 1.3 * cells * cells) * (1.0 - 0.65 * spots);
     col *= mix(vec3(1.0, 0.55, 0.30), vec3(1.0), smoothstep(0.0, 0.7, mu));
     oCol = vec4(col, 1.0);
 })";

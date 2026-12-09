@@ -143,6 +143,7 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `H` | Level the ship with the horizon of the nearest planet |
 | `F5` / `F9` | Save the position (with the seed) / load it back |
 | `G` | Target the black hole at the centre of the galaxy |
+| `0` to `9` | In a system: target its star (`0`) or one of its planets (`1` for the first); `J` then jumps there |
 | `[` / `]` | Darker / brighter stars |
 | `V` | Switch between the chase view and the cockpit view |
 | `E` | Landed: leave the ship. On foot: board the ship, or use the gate console, when next to them |
@@ -173,7 +174,9 @@ target, and a window on hyperspace opens ahead of it. The ship lunges through, t
 into streaks, and flies along a tunnel of blue cloud whose walls sweep past it; at the far end a
 window on normal space opens in the same way. A jump lasts at least 12.5 seconds, even between two
 planets of a system, of which more than 10 are spent in the tunnel: about 15 seconds to a nearby
-star, 25 across the galaxy and 31 to another galaxy. A jump to a star ends just outside its outermost planet; a jump
+star, 25 across the galaxy and 31 to another galaxy. A jump to a star ends just outside its outermost planet, where the planets are
+labelled with the key that targets each (`1` to `9`, and `0` for the star); from inside the system, a
+jump to its star ends ten radii from it. A jump
 to a planet ends three radii from its centre; a jump to a galaxy ends outside it, facing it. Moving
 during the charge cancels the jump.
 
@@ -204,7 +207,13 @@ on worker threads), then continues.
   can each be undone, and written with seven symbols out of 36: every valid address names one cell and
   every gate has one address. The ground around a gate is levelled by the terrain function itself, so
   the site is the same at every level of detail.
-- **Exposure.** The picture adapts to where the ship is, as an eye would. Outside a galaxy the
+- **Stars.** A star far away is a point of light, however bright: its sprite grows only slowly with
+  its brightness, so a blue giant a hundred light-years off does not look like a sun close by. The
+  star of the system the ship is in is a textured sphere with a glare (a blinding centre, a halo,
+  thin spikes) that grows with the light it sends to the ship.
+- **Exposure.** The picture adapts to where the ship is, as an eye would. In front of a sun it closes
+  down: the other stars, the nebulae and the galaxies fade as they do by day, and come back in the
+  shadow of a planet. Nebulae are faint unless they fill much of the view. Outside a galaxy the
   exposure rises so that its whole body shows; inside, the glow of its body drops to a faint band and
   vanishes around the ship, where the stars are drawn one by one; where stars crowd, near the centre,
   the exposure drops again, so the sky stays dark between them and other galaxies remain in sight.

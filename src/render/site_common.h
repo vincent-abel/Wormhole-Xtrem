@@ -33,6 +33,15 @@ struct SiteView {
     dvec3 shipM;              // where the ship is, in the site's metres, and the way it points
     dvec3 shipDir{0, 0, 1};
     double shipShadow = 0;    // 0 = no shadow of the ship on the ground .. 1 = the ship stands on it
+    // The gate's machinery and its open surface.
+    double bandTurn = 0;      // how far the band of signs has turned, in turns, clockwise seen from the south
+    float lockMove[kGateLength] = {0, 0, 0, 0, 0, 0, 0};       // each lock: 0 released .. 1 clamped on its sign
+    int keys[kGateLength] = {-1, -1, -1, -1, -1, -1, -1};      // console keys pressed so far
+    double dome = 0;          // glow of the console's dome: 0 idle .. 1 the gate is open
+    double gateAge = 1e9;     // seconds since the surface formed; small values play the eruption
+    double gateClosing = 0;   // 0 open .. 1 the surface has just vanished
+    double rippleAge = 1e9;   // seconds since something crossed the surface
+    float rippleAt[2] = {0, 0};   // where, in metres from the centre of the ring (east, up)
 };
 
 // Every program places a point given in the site's metres the same way.

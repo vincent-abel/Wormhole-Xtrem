@@ -19,10 +19,11 @@ struct AudioState {
     float wind = 0;        // air rushing past
     float danger = 0;      // closeness of a black hole
     float gate = 0;        // an open gate nearby
+    float gateTurn = 0;    // the band of signs of a gate turning
     float music = 1;       // music level
 };
 
-enum class Sound { Click, Target, JumpStart, JumpEnd, Land, Step, Board, GateLock, GateOpen, GateFail, GateTravel, Capture, Warning };
+enum class Sound { Click, Target, JumpStart, JumpEnd, Land, Step, Board, GateLock, GateOpen, GateFail, GateTravel, Capture, Warning, GateClose };
 
 class Synth {
 public:

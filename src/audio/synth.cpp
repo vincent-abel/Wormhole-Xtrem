@@ -77,14 +77,37 @@ float Synth::oneShot(Voice& v, bool& alive) {
         case Sound::Board:
             alive = t < 0.7;
             return sine(140) * decay(0.08) * 0.3f + noise() * decay(0.25) * 0.08f;
-        case Sound::GateLock:
-            alive = t < 1.0;
-            return noise() * decay(0.012) * 0.35f + (sine(196) + 0.7f * sine(293.7) + 0.5f * sine(466.2)) * decay(0.30) * 0.12f;
+        case Sound::GateLock: {
+            // A lock closing: the short whine of the jaws, the thud of the bolt, and the ring of the metal.
+            alive = t < 1.6;
+            const float whine = float(std::sin(kTau * (180.0 + 260.0 * t) * t)) * float(saturate(t * 30.0)) * float(saturate((0.16 - t) * 20.0)) * 0.10f;
+            const double hit = std::max(t - 0.15, 0.0);
+            const float struck = t > 0.15 ? 1.0f : 0.0f;
+            const float thud = float(std::sin(kTau * (72.0 * hit - 38.0 * hit * hit))) * float(std::exp(-hit / 0.14)) * 0.55f;
+            const float clack = noise() * float(std::exp(-hit / 0.014)) * 0.42f;
+            const float ring = float(std::sin(kTau * 523.3 * hit) + 0.6 * std::sin(kTau * 784.9 * hit) + 0.35 * std::sin(kTau * 1318.5 * hit)) * float(std::exp(-hit / 0.55)) * 0.045f;
+            return whine + (thud + clack + ring) * struck;
+        }
         case Sound::GateOpen: {
-            alive = t < 2.6;
-            float rush = noise() * float(std::exp(-std::pow((t - 0.35) / 0.30, 2.0))) * 0.45f;
-            float swell = float(std::sin(kTau * (55.0 + 40.0 * t) * t)) * float(std::exp(-std::pow((t - 0.5) / 0.6, 2.0))) * 0.35f;
-            return rush + swell + sine(110) * decay(0.9) * 0.08f;
+            // The surface closes in with a hiss, bursts out with a roar and a deep boom, then falls
+            // back into a watery shimmer.
+            alive = t < 4.4;
+            const float hiss = noise() * float(saturate(t / 0.25)) * float(std::exp(-std::pow((t - 0.22) / 0.16, 2.0))) * 0.22f;
+            const float roar = noise() * float(std::exp(-std::pow((t - 0.50) / 0.24, 2.0))) * 0.55f;
+            const float boom = float(std::sin(kTau * (46.0 * t - 3.0 * t * t))) * float(std::exp(-std::pow((t - 0.55) / 0.42, 2.0))) * 0.55f;
+            const float fall = noise() * float(t > 0.6 ? std::exp(-(t - 0.6) / 0.65) : 0.0) * float(0.6 + 0.4 * std::sin(kTau * 9.0 * t)) * 0.24f;
+            const float shimmer = float(std::sin(kTau * 587.3 * t) + 0.7 * std::sin(kTau * 880.0 * t + 1.0) + 0.5 * std::sin(kTau * 1174.7 * t + 2.0)) *
+                                  float(saturate((t - 0.8) / 0.8)) * float(std::exp(-std::max(t - 1.6, 0.0) / 0.9)) * float(0.5 + 0.5 * std::sin(kTau * 3.3 * t)) * 0.035f;
+            return hiss + roar + boom + fall + shimmer;
+        }
+        case Sound::GateClose: {
+            // The surface is drawn back into the ring: a falling tone, a rush of air, a soft thump.
+            alive = t < 1.7;
+            const float drawn = float(std::sin(kTau * (330.0 * t - 105.0 * t * t))) * float(saturate(t * 8.0)) * float(saturate((1.2 - t) * 2.0)) * 0.16f;
+            const float air = noise() * float(std::exp(-std::pow((t - 0.95) / 0.28, 2.0))) * 0.30f;
+            const double hit = std::max(t - 1.2, 0.0);
+            const float thump = t > 1.2 ? float(std::sin(kTau * (58.0 * hit - 30.0 * hit * hit))) * float(std::exp(-hit / 0.12)) * 0.45f : 0.0f;
+            return drawn + air + thump;
         }
         case Sound::GateFail:
             alive = t < 0.7;
@@ -168,6 +191,7 @@ void Synth::render(float* out, int frames) {
         state_.wind += (target.wind - state_.wind) * ease;
         state_.danger += (target.danger - state_.danger) * ease;
         state_.gate += (target.gate - state_.gate) * ease;
+        state_.gateTurn += (target.gateTurn - state_.gateTurn) * ease;
         state_.music += (target.music - state_.music) * ease;
 
         float left = 0, right = 0;
@@ -199,7 +223,14 @@ void Synth::render(float* out, int frames) {
         const float gate = (float(std::sin(kTau * phase_[6]) + 0.6 * std::sin(kTau * phase_[7])) * float(0.75 + 0.25 * std::sin(kTau * 1.3 * time_)) * 0.10f +
                             lowpass(filter_[4], white, 420.0, dt_) * 0.25f) * state_.gate;
 
-        const float centre = engine + hyper + wind + rumble + gate;
+        // The band of a gate turning: stone grinding on metal, and the tick of each plate passing a lock.
+        phase_[10] += dt_ * (31.0 + 22.0 * state_.gateTurn);
+        phase_[11] += dt_ * 26.0 * state_.gateTurn;
+        const float tick = phase_[11] - std::floor(phase_[11]) < 0.07 ? white * 0.30f : 0.0f;
+        const float grind = (lowpass(filter_[10], white, 240.0, dt_) * 0.55f + float(std::sin(kTau * phase_[10])) * 0.10f + lowpass(filter_[11], tick, 2600.0, dt_)) *
+                            state_.gateTurn;
+
+        const float centre = engine + hyper + wind + rumble + gate + grind;
         left += centre;
         right += centre;
 

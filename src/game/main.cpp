@@ -28,6 +28,8 @@ void usage() {
         "                      (default: wormhole-xtrem/position.txt in your data directory)\n"
         "  --save-at S         for scripted checks: save the position S seconds after the start\n"
         "  --fly SPEED         for scripted checks: the ship flies straight ahead at SPEED metres per second\n"
+        "  --gate-view E,N,YAW,PITCH  in the scenes on foot, stand E metres east and N metres north of the\n"
+        "                      gate, looking YAW degrees east of north and PITCH degrees up\n"
         "  --record DIR        save every frame into DIR as PPM images, 30 per simulated second\n"
         "  --record-seconds S  length of a recording (default 40)\n"
         "  --galaxy X,Y,Z      start in the galaxy of this universe cell instead of the home galaxy\n"
@@ -73,6 +75,7 @@ int main(int argc, char** argv) {
         else if (a == "--save-file") opt.saveFile = value();
         else if (a == "--save-at") opt.saveAt = std::atof(value().c_str());
         else if (a == "--fly") opt.flyMS = std::atof(value().c_str());
+        else if (a == "--gate-view") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf,%lf", &opt.gateViewEast, &opt.gateViewNorth, &opt.gateViewYaw, &opt.gateViewPitch) != 4) { usage(); return 2; } opt.hasGateView = true; }
         else if (a == "--ship-view") { if (std::sscanf(value().c_str(), "%lf,%lf", &opt.shipViewEast, &opt.shipViewNorth) != 2) { usage(); return 2; } }
         else if (a == "--record") opt.record = value();
         else if (a == "--record-seconds") opt.recordSeconds = std::atof(value().c_str());

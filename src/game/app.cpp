@@ -66,7 +66,10 @@ constexpr double kDescentSeconds = 24.0;
 constexpr double kEyeM = 1.7, kWalkMS = 5.0, kRunMS = 11.0;
 constexpr double kBoardRangeM = 16.0, kConsoleRangeM = 4.5;
 // Gate: seconds between two lock lamps, and how long an opened gate stays open.
-constexpr double kLockSeconds = 0.9, kGateOpenSeconds = 38.0;
+constexpr double kGateOpenSeconds = 38.0;
+// A lock: the band turns for 0.7 to 1.4 s according to the way to go, then the jaws take half a second to
+// close. Crossing a gate is 2.4 s in its tunnel; the far side is reached half-way.
+constexpr double kClampSeconds = 0.5, kTransitSeconds = 2.4;
 
 const char* kBlitVs = R"(#version 450 core
 out vec2 vUv;
@@ -85,6 +88,8 @@ uniform float uPortal;     // radius of that window, in screen heights; 3 or mor
 uniform float uStretch;    // 0..1, how far the stars are drawn out towards the window
 uniform float uBurst;      // 0..1, the blue-white glare when the ship crosses the window
 uniform float uFlash;      // 0..1, the white flash of a wormhole
+uniform float uGate;      // 1 in the tunnel between two gates
+uniform float uRush;      // how far that tunnel has been run through
 uniform float uTime, uAspect;
 out vec4 oCol;
 void main() {
@@ -106,16 +111,18 @@ void main() {
         // bright mouth far ahead, grow and sweep past the ship, twisting slowly.
         float angle = atan(d.y, d.x);
         float depth = 0.30 / r;
-        float twist = angle + depth * 0.22 + uTime * 0.12;
-        vec3 p1 = vec3(cos(twist) * 0.9, sin(twist) * 0.9, depth * 0.55 + uTime * 1.5);
-        vec3 p2 = vec3(cos(twist * 2.0) * 0.7 + 3.1, sin(twist * 2.0) * 0.7, depth * 1.6 + uTime * 2.8);
-        vec3 p3 = vec3(cos(angle * 3.0) * 1.6, sin(angle * 3.0) * 1.6, depth * 0.12 + uTime * 0.8);
+        float flow = uTime + uRush;
+        float twist = angle + depth * 0.22 + flow * 0.12;
+        vec3 p1 = vec3(cos(twist) * 0.9, sin(twist) * 0.9, depth * 0.55 + flow * 1.5);
+        vec3 p2 = vec3(cos(twist * 2.0) * 0.7 + 3.1, sin(twist * 2.0) * 0.7, depth * 1.6 + flow * 2.8);
+        vec3 p3 = vec3(cos(angle * 3.0) * 1.6, sin(angle * 3.0) * 1.6, depth * 0.12 + flow * 0.8);
         float clouds = texture(uNoise, p1).r * 0.62 + texture(uNoise, p2).r * 0.38;
         float billow = smoothstep(0.36, 0.72, clouds);
         float filaments = pow(smoothstep(0.52, 0.80, texture(uNoise, p3).r), 2.0);
         vec3 tunnel = mix(vec3(0.01, 0.03, 0.16), vec3(0.10, 0.36, 0.95), billow);
         tunnel += vec3(0.45, 0.75, 1.0) * billow * billow * 0.35;
-        tunnel += vec3(0.65, 0.88, 1.0) * filaments * 0.14;
+        tunnel += vec3(0.65, 0.88, 1.0) * filaments * (0.14 + 0.55 * uGate);
+        tunnel = mix(tunnel, tunnel.grb * vec3(0.9, 1.25, 1.1) + vec3(0.02, 0.10, 0.16), uGate * 0.55);      // a gate's tunnel is paler and greener
         tunnel *= 0.30 + 0.95 * smoothstep(0.0, 0.55, r);           // the walls nearest the ship are brightest
         tunnel += vec3(0.75, 0.90, 1.0) * exp(-r * r * 55.0) * 1.3;  // the mouth of the tunnel
 
@@ -339,7 +346,16 @@ private:
     std::vector<uint8_t> shownAddress_; // address whose signs are lit on the ring
     double lockFlash_ = 0;              // 1 when a lamp has just locked, fading to 0
     int locks_ = 0;
-    double gateTimer_ = 0, gateOpen_ = 0, gateHold_ = 0;
+    double gateTimer_ = 0, gateOpen_ = 0, gateHold_ = 0;      // gateOpen_: 0 closed .. 1 settled, can be crossed
+    double bandTurn_ = 0, bandFrom_ = 0, bandTravel_ = 0;     // the band of signs, in turns
+    double turnSeconds_ = 1, bandSpeed_ = 0;
+    bool clamping_ = false;             // dialling: the band has stopped and the lock is closing on its sign
+    std::array<float, kGateLength> lockMove_{};   // each lock: 0 released .. 1 clamped
+    double gateAge_ = 1e9;              // seconds since the surface formed
+    bool gateClosing_ = false;          // the surface is tearing up
+    double gateTransit_ = 0;            // seconds left in the tunnel between two gates
+    double rippleAge_ = 1e9;            // seconds since something crossed the surface
+    float rippleAt_[2] = {0, 0};
     GateWorld gateDest_;
     bool gateValid_ = false;
     bool gateIncoming_ = false;         // the open gate is the one just arrived through: it cannot be entered
@@ -353,8 +369,10 @@ private:
     GateAddress tourAddress_;           // address the demonstration dials
     std::vector<KnownGate> addressBook_;
     void dialSymbol(int symbol);
+    void startBandTurn();
     void updateGate(double dt);
     void travelThroughGate();
+    void arriveThroughGate();
     void buildAddressBook();
     void drawGlyph(int symbol, float x, float y, float size, Rgba color);
     void drawDialUi();
@@ -646,7 +664,8 @@ void Game::updateTour(double dt) {
             break;
         case Tour::FootWait:
             footPitch_ += (0.16 - footPitch_) * std::min(1.0, 1.5 * dt);
-            if (gate_ == GateState::Open && gateOpen_ > 0.95 && tourTime_ > 1.5) {
+            // The eruption is watched from the console, then the pool for a moment once it is at rest.
+            if (gate_ == GateState::Open && gateOpen_ > 0.95 && gateAge_ > 5.0) {
                 tourStar_.id = system_.id;      // remembered, to notice the arrival on another world
                 tour_ = Tour::FootThrough;
                 tourTime_ = 0;
@@ -921,10 +940,11 @@ double Game::groundRadiusKm(int planet, const dvec3& posKm) const {
         const dvec3 m = toSiteM(posKm);
         const double r = std::hypot(m.x, m.z);
         if (r < kCityRadiusM + 100.0) {
-            const double floor = solid_.floorUnder(m.x, m.z, m.y - kEyeM);
+            // The platform with its steps and ramp, or a roof that is under the feet.
+            const double floor = std::max(gatePlatformHeightM(m.x, m.z), solid_.floorUnder(m.x, m.z, m.y - kEyeM));
             // Buildings stand on the flat plane of the site, the terrain follows the planet's curve:
             // a roof is as much higher above the ground as the ground has dropped under that plane.
-            const double drop = floor > 1.5 ? r * r / (2.0 * p.radiusKm * 1000.0) : 0.0;
+            const double drop = floor > 2.5 ? r * r / (2.0 * p.radiusKm * 1000.0) : 0.0;
             radius += (floor + drop) / 1000.0;
         }
     }
@@ -1135,70 +1155,141 @@ void Game::dialSymbol(int symbol) {
     gate_ = GateState::Dialling;
     shownAddress_ = dialled_;
     locks_ = 0;
+    startBandTurn();
+}
+
+// Sets the band turning to bring the next sign of the address under the next lock.
+void Game::startBandTurn() {
+    bandFrom_ = bandTurn_ - std::floor(bandTurn_);
+    bandTurn_ = bandFrom_;
+    bandTravel_ = gateBandTravel(bandFrom_, shownAddress_[size_t(locks_)], locks_);
+    turnSeconds_ = 0.7 + 1.2 * std::fabs(bandTravel_);
+    clamping_ = false;
     gateTimer_ = 0;
 }
 
 void Game::updateGate(double dt) {
+    // In the tunnel between two gates: the far side is reached half-way, and the traveller steps out
+    // of it at the end, which sends a ring across the surface.
+    if (gateTransit_ > 0) {
+        const double before = gateTransit_;
+        gateTransit_ = std::max(0.0, gateTransit_ - dt);
+        if (before > kTransitSeconds * 0.5 && gateTransit_ <= kTransitSeconds * 0.5) arriveThroughGate();
+        if (gateTransit_ <= 0) {
+            rippleAge_ = 0;
+            rippleAt_[0] = 0;
+            rippleAt_[1] = float(kGatePlatformM + 1.0 - kGateCentreHeightM);
+        }
+    }
     if (sitePlanet_ < 0) return;
+    if (opt_.hasGateView && onFoot_ && nearPlanet_ == sitePlanet_) {
+        // --gate-view: the walker is put where the option says, once.
+        opt_.hasGateView = false;
+        const SiteFrame f = siteFrame();
+        const double yaw = opt_.gateViewYaw * kPi / 180.0;
+        sysKm_ = fromSiteM({opt_.gateViewEast, gatePlatformHeightM(opt_.gateViewEast, opt_.gateViewNorth) + kEyeM, opt_.gateViewNorth});
+        footHeading_ = normalize(f.north * std::cos(yaw) + f.east * std::sin(yaw));
+        footPitch_ = opt_.gateViewPitch * kPi / 180.0;
+    }
+    gateAge_ += dt;
+    rippleAge_ += dt;
+    const double bandBefore = bandTurn_;
     if (gate_ == GateState::Dialling) {
         gateTimer_ += dt;
-        if (locks_ < kGateLength && gateTimer_ >= kLockSeconds) {
-            gateTimer_ = 0;
-            ++locks_;
-            lockFlash_ = 1.0;
-            synth_->trigger(Sound::GateLock);
-        } else if (locks_ == kGateLength && gateTimer_ >= kLockSeconds) {
-            GateAddress address;
-            for (int i = 0; i < kGateLength; ++i) address.symbol[size_t(i)] = dialled_[size_t(i)];
-            CellKey cell;
-            gateValid_ = decodeGateAddress(address, cell) && gateWorldOfCell(*galaxy_, cell, gateDest_) && !(gateDest_.star == system_.id);
-            if (gateValid_) {
-                gate_ = GateState::Open;
-                gateIncoming_ = false;
-                gateHold_ = kGateOpenSeconds;
-                synth_->trigger(Sound::GateOpen);
-            } else {
-                gate_ = GateState::Idle;
-                locks_ = 0;
-                gateMessage_ = "No lock: this address leads nowhere";
-                gateMessageTime_ = time_;
-                synth_->trigger(Sound::GateFail);
+        if (!clamping_) {
+            // The band starts slowly, runs, and slows down to stop with the sign under its lock.
+            const double u = saturate(gateTimer_ / turnSeconds_);
+            bandTurn_ = bandFrom_ + bandTravel_ * (u * u * u * (u * (u * 6.0 - 15.0) + 10.0));
+            if (u >= 1.0) {
+                clamping_ = true;
+                gateTimer_ = 0;
+                ++locks_;
+                lockFlash_ = 1.0;
+                synth_->trigger(Sound::GateLock);
             }
-            dialled_.clear();
+        } else if (gateTimer_ >= kClampSeconds) {
+            if (locks_ < kGateLength) {
+                startBandTurn();
+            } else {
+                GateAddress address;
+                for (int i = 0; i < kGateLength; ++i) address.symbol[size_t(i)] = dialled_[size_t(i)];
+                CellKey cell;
+                gateValid_ = decodeGateAddress(address, cell) && gateWorldOfCell(*galaxy_, cell, gateDest_) && !(gateDest_.star == system_.id);
+                if (gateValid_) {
+                    gate_ = GateState::Open;
+                    gateIncoming_ = false;
+                    gateClosing_ = false;
+                    gateOpen_ = 0;
+                    gateAge_ = 0;
+                    gateHold_ = kGateOpenSeconds;
+                    synth_->trigger(Sound::GateOpen);
+                } else {
+                    gate_ = GateState::Idle;
+                    locks_ = 0;
+                    gateMessage_ = "No lock: this address leads nowhere";
+                    gateMessageTime_ = time_;
+                    synth_->trigger(Sound::GateFail);
+                }
+                dialled_.clear();
+            }
         }
     } else if (gate_ == GateState::Open) {
         gateHold_ -= dt;
         if (gateHold_ <= 0) {
             gate_ = GateState::Idle;
             locks_ = 0;
+            gateClosing_ = true;
+            synth_->trigger(Sound::GateClose);
         }
     }
-    const double wanted = gate_ == GateState::Open ? 1.0 : 0.0;
-    gateOpen_ += clampd(wanted - gateOpen_, -dt / 0.8, dt / 1.6);
+    // The surface takes a little over three seconds to form, erupt and settle, and one to tear up.
+    if (gate_ == GateState::Open) gateOpen_ = std::min(1.0, gateOpen_ + dt / kGateSettleSeconds);
+    else gateOpen_ = std::max(0.0, gateOpen_ - dt / 1.3);
+    if (gateOpen_ <= 0) gateClosing_ = false;
     lockFlash_ = std::max(0.0, lockFlash_ - dt * 2.5);
+    // A lock bites on its sign to read it, then eases off so that the band can turn again; when the
+    // seventh has read its sign, all seven clamp down and stay so while the gate is open.
+    for (int i = 0; i < kGateLength; ++i) {
+        const bool biting = gate_ == GateState::Open || (clamping_ && i == locks_ - 1);
+        const float wanted = i >= locks_ ? 0.0f : biting ? 1.0f : 0.3f;
+        lockMove_[size_t(i)] += float(clampd(double(wanted) - lockMove_[size_t(i)], -dt / 0.6, dt / (kClampSeconds * 0.7)));
+    }
+    bandSpeed_ = dt > 0 ? std::fabs(bandTurn_ - bandBefore) / dt : 0.0;
+}
+
+// Walking into the open gate: the traveller is taken into the tunnel that joins the two gates.
+void Game::travelThroughGate() {
+    if (gateTransit_ > 0) return;
+    gateTransit_ = kTransitSeconds;
+    const dvec3 at = toSiteM(sysKm_);
+    rippleAge_ = 0;
+    rippleAt_[0] = float(at.x);
+    rippleAt_[1] = float(at.y - 0.7 - kGateCentreHeightM);
+    synth_->trigger(Sound::GateTravel);
 }
 
 // Steps out of the gate of the world that was dialled.
-void Game::travelThroughGate() {
+void Game::arriveThroughGate() {
     const GateWorld dest = gateDest_;
     leaveSystem();
     gal_ = Galaxy::starPosition(dest.star.cell, dest.starData);
     enterSystem({dest.star, dest.starData, gal_, 0.0, 0.0});
     nearPlanet_ = dest.planet;
     const SiteFrame f = siteFrame();
-    sysKm_ = fromSiteM({0.0, 1.2 + kEyeM, -2.5});
+    sysKm_ = fromSiteM({0.0, kGatePlatformM + kEyeM, -2.5});
     footHeading_ = -f.north;
     footPitch_ = 0;
     gal_ = system_.starPos + sysKm_ / kLyKm;
     // The gate behind stays open a moment, then closes.
     gate_ = GateState::Open;
     gateIncoming_ = true;
+    gateClosing_ = false;
     shownAddress_.clear();      // an incoming traveller dialled from the other side
     gateOpen_ = 1.0;
-    gateHold_ = 4.0;
+    gateAge_ = 1e3;             // long open: no eruption on this side
+    gateHold_ = 4.0 + kTransitSeconds * 0.5;
     locks_ = kGateLength;
-    flash_ = 1.0;
-    synth_->trigger(Sound::GateTravel);
+    lockMove_.fill(1.0f);
 }
 
 void Game::onChar(GLFWwindow* w, unsigned int codepoint) {
@@ -1773,8 +1864,12 @@ void Game::updateAudio() {
     }
     if (inSystem_ && system_.star.cls == StarClass::BlackHole)
         a.danger = float(saturate((kPullRadius - length(sysKm_) / blackHoleRadiusKm()) / (kPullRadius - kCaptureRadius)));
-    if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && gateOpen_ > 0)
-        a.gate = float(gateOpen_ * saturate(1.0 - length(toSiteM(sysKm_)) / 120.0));
+    if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_) {
+        // The hum of the open surface and the grinding of the band, both fading with the distance.
+        const double nearness = saturate(1.0 - length(toSiteM(sysKm_)) / 120.0);
+        a.gate = float(gateOpen_ * nearness);
+        a.gateTurn = float(saturate(bandSpeed_ / 0.45) * nearness);
+    }
     synth_->setState(a);
 
     if (landed_ && !wasLanded_) synth_->trigger(Sound::Land);
@@ -2446,7 +2541,19 @@ void Game::render() {
                 const double day = smoothstep(-0.15, 0.25, dot(f.up, sv.sunDir));
                 for (int i = 0; i < 3; ++i) sv.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
                 sv.time = time_;
-                sv.gateOpen = gateOpen_;
+                // The surface is there a quarter of a second after the last lock; it fades as it tears up.
+                sv.gateOpen = gateClosing_ ? gateOpen_ : (gate_ == GateState::Open ? saturate(gateAge_ / 0.25) : 0.0);
+                sv.gateClosing = gateClosing_ ? 1.0 - gateOpen_ : 0.0;
+                sv.gateAge = gateAge_;
+                sv.rippleAge = rippleAge_;
+                sv.rippleAt[0] = rippleAt_[0];
+                sv.rippleAt[1] = rippleAt_[1];
+                sv.bandTurn = bandTurn_;
+                for (int i = 0; i < kGateLength; ++i) sv.lockMove[i] = lockMove_[size_t(i)];
+                // Keys stay down from the moment they are pressed until the gate closes.
+                const std::vector<uint8_t>& pressed = gate_ == GateState::Idle ? dialled_ : shownAddress_;
+                for (int i = 0; i < kGateLength; ++i) sv.keys[i] = i < int(pressed.size()) ? int(pressed[size_t(i)]) : -1;
+                sv.dome = gate_ == GateState::Open ? 1.0 : gate_ == GateState::Dialling ? 0.5 : 0.05 * double(dialled_.size());
                 sv.locks = locks_;
                 sv.planetRadiusM = (p.radiusKm + planets_->terrain(sitePlanet_)->siteHeightKm()) * 1000.0;
                 sv.dial = gate_ == GateState::Dialling ? 1.0 : 0.0;
@@ -2522,6 +2629,21 @@ void Game::render() {
         burst = 0.45 * std::exp(-since * 3.5);
         stretch = 0.4 * std::exp(-since * 3.0);
     }
+    // Between two gates the same tunnel is crossed in a rush: a window opens on it as the traveller
+    // steps into the surface, and another on the far world at the end.
+    const double transit = gateTransit_ > 0 ? 1.0 - gateTransit_ / kTransitSeconds : 0.0;
+    if (gateTransit_ > 0) {
+        portalMode = 1;
+        portal = 3.0;
+        if (transit < 0.2) portal = 0.10 * std::pow(3.0 / 0.10, transit / 0.2);
+        else if (transit > 0.75) {
+            portalMode = 2;
+            portal = 0.012 * std::pow(3.0 / 0.012, (transit - 0.75) / 0.25);
+        }
+        burst = std::max(burst, 0.5 * std::exp(-std::pow((transit - 0.95) / 0.10, 2.0)));
+    }
+    setFloat(tonemapProgram_, "uGate", gateTransit_ > 0 ? 1.0 : 0.0);
+    setFloat(tonemapProgram_, "uRush", transit * kTransitSeconds * 7.0);
     setInt(tonemapProgram_, "uPortalMode", portalMode);
     setFloat(tonemapProgram_, "uPortal", portal);
     setFloat(tonemapProgram_, "uStretch", stretch);

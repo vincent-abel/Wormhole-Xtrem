@@ -71,9 +71,26 @@ Site generateSite(const Planet& planet);
 // Where a walker is at a time, and which way it faces (radians from north towards east).
 void walkerPosition(const Walker& w, double time, float& x, float& z, float& heading);
 
-constexpr double kGateRadiusM = 4.4;          // radius of the ring
-constexpr double kGateCentreHeightM = 5.9;    // of the ring's centre above the ground
+constexpr double kGateRadiusM = 4.4;          // radius of the middle of the ring
+constexpr double kGateBoreM = 3.95;           // radius of the opening, which the open gate's surface fills
+constexpr double kGateCentreHeightM = 5.25;   // of the ring's centre above the ground: the opening starts just above the platform
 constexpr double kConsoleDistanceM = 16.0;    // the dialling console stands this far south of the gate
+constexpr double kGatePlatformM = 1.2;        // height of the platform's top step, on which the ring stands
+
+// Height of what one walks on at a point of the site, above the levelled ground: the three round
+// steps of the gate's platform and the ramp that climbs them from the south.
+double gatePlatformHeightM(double x, double z);
+
+// The ring carries a band of the 36 signs that turns, and seven locks that do not. Positions round
+// the ring are counted in turns from the top, clockwise for someone who faces the gate from the south.
+inline double gateLockTurn(int lock) { return double(lock) / kGateLength; }
+// Where a sign sits on the band when the band is at rest.
+inline double gateSignTurn(int symbol) { return (symbol + 0.5) / kGateSymbols; }
+// How far the band must be turned, in 0..1, for a sign to stand under a lock.
+double gateBandTurnFor(int symbol, int lock);
+// The turn the band makes to get there from `from`: one way then the other like the dial of a safe
+// (clockwise for even locks), unless that way is more than six tenths of a turn.
+double gateBandTravel(double from, int symbol, int lock);
 constexpr double kPlazaRadiusM = 96.0;
 constexpr double kCityRadiusM = 1100.0;
 

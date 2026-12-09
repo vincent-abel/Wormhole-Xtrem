@@ -309,6 +309,29 @@ static void testGateNetwork() {
         CHECK(gateGlyph(s).size() >= 3);
     }
 
+    // The band of signs: turned as asked, every sign comes to stand under every lock, by a turn of
+    // six tenths at most, clockwise for the even locks unless that is the long way round.
+    for (int lock = 0; lock < kGateLength; ++lock)
+        for (int symbol = 0; symbol < kGateSymbols; ++symbol) {
+            const double turn = gateBandTurnFor(symbol, lock);
+            const double at = gateSignTurn(symbol) + turn;
+            CHECK(turn >= 0.0 && turn < 1.0);
+            CHECK(std::fabs(at - std::floor(at) - gateLockTurn(lock)) < 1e-9 || std::fabs(at - std::floor(at) - gateLockTurn(lock) - 1.0) < 1e-9);
+            for (double from : {0.0, 0.37, 0.92}) {
+                const double travel = gateBandTravel(from, symbol, lock);
+                const double end = from + travel - turn;
+                CHECK(std::fabs(travel) <= 0.6 + 1e-9);
+                CHECK(std::fabs(end - std::round(end)) < 1e-9);
+            }
+        }
+    CHECK(gateBandTravel(0.0, 18, 0) > 0.0 && gateBandTravel(0.0, 18, 1) < 0.0);
+    // The platform: three steps, a ramp from the south that reaches the top one, flat ground beyond.
+    CHECK(gatePlatformHeightM(0.0, 0.0) == kGatePlatformM && gatePlatformHeightM(8.0, 0.0) == 0.4 && gatePlatformHeightM(20.0, 5.0) == 0.0);
+    CHECK(gatePlatformHeightM(0.0, -12.7) == 0.0 && std::fabs(gatePlatformHeightM(0.0, -5.95) - kGatePlatformM) < 0.02);
+    for (double z = -12.6; z < -5.9; z += 0.1) CHECK(gatePlatformHeightM(0.0, z + 0.1) >= gatePlatformHeightM(0.0, z) - 1e-12);
+    // The opening of the ring starts just above the platform, so that one can walk through it.
+    CHECK(kGateCentreHeightM - kGateBoreM > kGatePlatformM && kGateCentreHeightM - kGateBoreM < kGatePlatformM + 0.3);
+
     // Gate worlds: found again from their cell, landable, and some of them have a city.
     Galaxy g(42);
     int gates = 0, cities = 0;

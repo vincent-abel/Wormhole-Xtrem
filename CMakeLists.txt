@@ -41,6 +41,7 @@ if(WX_BUILD_GAME)
     src/render/ground_textures.cpp
     src/render/site_renderer.cpp
     src/render/gate_renderer.cpp
+    src/render/gate_textures.cpp
     src/render/crowd_renderer.cpp
     src/audio/output.cpp
     src/game/app.cpp

@@ -16,8 +16,8 @@ black holes.
   scales with the window, so it reads the same at 720p and at 1440p.
   The chase camera lags a little behind the ship; drag with the left button to look round it,
   `Ctrl` + wheel to move it nearer or further, `B` to bring it back, `Tab` to capture the mouse.
-  The cockpit (`V`) is a room built in 3D at the front of the bridge tower: a canopy of struts and
-  glass through which the deck and the bow are in sight, a dashboard whose three screens show the
+  The cockpit (`V`) is a room built in 3D under the canopy on the hull's back: struts and
+  glass that looks out over the nose, a dashboard whose three screens show the
   speed, the throttle, the altitude or range, the target, the hyperdrive, the heading and the horizon,
   side consoles with the throttle and the stick, a seat. The sun comes in through the panes and the
   struts throw their shadows; at night and in space the screens and the keys light the room. The
@@ -365,12 +365,21 @@ on worker threads), then continues.
   below, which metal and glass mirror.
 - **Sound.** Everything is synthesised sample by sample: no audio file is shipped. The gate has its
   own sounds: the turning band, the locks, the eruption, the hum of the open surface and the closing.
-- **Ship.** A patrol cruiser about 47 m long whose mesh is built from code: a slab-sided hull with a
-  chisel bow, a deckhouse, a hangar pod with an open lit bay on each flank, a bridge tower with a
-  turning radar and the pilot's glazed cockpit at its front, an engine block with two large bells,
-  gun turrets, six landing legs and a ramp, all bevelled. The hull leans into its turns, flares and
-  settles on its gear when it lands, and glows when it meets air at speed.
-- **Cockpit.** The inside of that glazed nose is a mesh built from code too, clad in the hull's
+- **Ship.** A long-range courier about 43 m long whose mesh is built from code, as one smooth skin:
+  a lifting body with a rounded nose that blends into a delta wing, a glazed canopy over the pilot,
+  two canted fins, an engine nacelle with its intake on each wing, two large bells and two small
+  ones with their inner cones, three landing legs with struts and braces, and boarding stairs that
+  fold out of a door on the right flank. Vents, hatches, aerials, a turning sensor and a docking ring
+  are part of the mesh; a second, lighter mesh serves far away and in the shadow maps. The shader
+  paints it: white panels with their seams and rivets, an orange band and tips, the hull number, dark
+  heat tiles underneath, wear on the edges, a varnish that mirrors the sky, and red, green and white
+  lights with their glow. The flames are glowing gas drawn sheet by sheet against the scene's depth:
+  a white-blue core with shock discs in air, a violet sheath that spreads wide in vacuum, an orange
+  rim in air, flickering with the thrust. The hull leans into its turns, flares and settles on its
+  gear when it lands, and glows when it meets air at speed. For a scripted check of the flames,
+  `WORMHOLE_SHIP_ENGINES=THRUST[,AIR[,hyper]]` (each from 0 to 1) lights the engines of every ship
+  drawn, even a parked one, and `WORMHOLE_SHIP_STATS=1` prints the size of the two meshes.
+- **Cockpit.** The inside of that canopy is a mesh built from code too, clad in the hull's
   plating and drawn over the finished picture with a depth buffer of its own. Its screens are drawn
   every frame into a small texture; the sun reaches a point of the room if the line to it passes
   through one of the seven panes, which gives the shadows of the struts without a shadow map; the

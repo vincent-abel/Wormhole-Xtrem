@@ -1,5 +1,5 @@
 // The inside of the player's ship, seen from the pilot's seat (kCockpitEye in render/ship_renderer.h):
-// the glazed cockpit at the front of the bridge tower, built from code like the hull and clad in the
+// the glazed canopy on the hull's back, built from code like the hull and clad in the
 // same plating. A canopy of struts and glass, a dashboard under a glare shield with three screens that
 // show the flight (drawn every frame into a texture), side consoles with the throttle and the stick, a
 // seat, a door behind. The sun comes in through the panes and the struts throw their shadows; at night

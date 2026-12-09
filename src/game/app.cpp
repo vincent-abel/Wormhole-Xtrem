@@ -93,7 +93,7 @@ constexpr double kLeaveSeconds = 4.0;                           // the walk away
 constexpr double kHatchRightM = 10.0, kLeaveOutM = 15.0;        // where that walk starts (just clear of the hull) and ends, to the right of the ship's axis
 constexpr double kArriveSeconds = 8.0;                          // the flight of a ship that was called
 // Where the engines end, in the ship's frame (x right, y up, bow towards -z): the exhaust starts there.
-const dvec3 kNozzlesM[3] = {{-2.35, 1.35, 19.4}, {2.35, 1.35, 19.4}, {0.0, 1.35, 19.4}};
+const dvec3 kNozzlesM[3] = {{-kMainNozzleX, kMainNozzleY, kMainNozzleZ}, {kMainNozzleX, kMainNozzleY, kMainNozzleZ}, {0.0, kMainNozzleY, kMainNozzleZ}};
 constexpr double kDescentSeconds = 24.0;
 // On foot.
 constexpr double kEyeM = 1.7, kWalkMS = 5.0, kRunMS = 11.0;

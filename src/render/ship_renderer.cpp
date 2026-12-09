@@ -398,7 +398,9 @@ Frame onFlank(double side, double z, double share) {
 // ---- What stands on the hull ----
 
 // The engines: {x, y, z of the mouth, radius of the mouth}. Two main ones aft, one in each wing's nacelle.
-constexpr double kEngines[4][4] = {{-2.35, 1.35, 19.4, 1.50}, {2.35, 1.35, 19.4, 1.50}, {-5.55, 1.30, 15.3, 0.82}, {5.55, 1.30, 15.3, 0.82}};
+// The main bells are a little narrower than the stern is tall, so that the hull, not its engines, gives the ship its outline from behind.
+constexpr double kEngines[4][4] = {{-kMainNozzleX, kMainNozzleY, kMainNozzleZ, kMainNozzleR}, {kMainNozzleX, kMainNozzleY, kMainNozzleZ, kMainNozzleR},
+                                   {-5.55, 1.30, 15.3, 0.82}, {5.55, 1.30, 15.3, 0.82}};
 constexpr double kNacelleX = 5.55, kNacelleY = 1.30, kNacelleZ0 = 2.3, kNacelleZ1 = 13.9, kNacelleR = 0.96;
 // The canopy over the pilot (kCockpitEye in render/ship_renderer.h): a bubble of glass round the
 // cockpit's room (render/cockpit_renderer.cpp), standing on a coaming that rises out of the hull

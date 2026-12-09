@@ -17,7 +17,7 @@ void usage() {
         "  --mute              no music and no sound effects\n"
         "  --cockpit           start in the cockpit view instead of the chase view\n"
         "  --scene NAME        start at: far, disk, system, orbit, surface, tour, city, gate, gatetour,\n"
-        "                      ship, portrait, nebula, blackhole, capture or intergalactic\n"
+        "                      ship, portrait, outpost, outpost-night, nebula, blackhole, capture or intergalactic\n"
         "                      (portrait: on foot, facing four passers-by from close)\n"
         "                      (tour: a demonstration from interstellar space down to a city, then\n"
         "                      on foot through its gate)\n"

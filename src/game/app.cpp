@@ -1054,11 +1054,153 @@ void Game::placeScene(const std::string& scene) {
         rot_ = quatLookAt(center - gal_, dvec3(0, 1, 0));
         return;
     }
+    if (scene == "outpost" || scene == "outpost-night") {
+        const bool nightScene = scene == "outpost-night";
+        StarHit hit{};
+        int planetIndex = 0;
+        bool haveHit = false;
+        if (galaxy_->params().isMilkyWay) {
+            const std::vector<Star> cell = galaxy_->generateCell(kSolCell);
+            if (!cell.empty()) {
+                hit = {kSolStarId, cell[0], Galaxy::starPosition(kSolCell, cell[0]), 0.0, 0.0};
+                planetIndex = 2;
+                haveHit = true;
+            }
+        }
+        if (!haveHit) {
+            if (opt_.planetType.empty()) opt_.planetType = "terran";
+            if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no suitable planet found for outpost scene");
+        }
+        enterSystem(hit);
+        if (planetIndex < 0 || planetIndex >= int(system_.planets.size())) planetIndex = 0;
+        const Planet& p = system_.planets[size_t(planetIndex)];
+        const Terrain* terrain = planets_->terrain(planetIndex);
+        const dvec3 sunDir = normalize(-p.posKm);
+        const dvec3 wantSun = nightScene ? -sunDir : sunDir;
+        const dvec3 ref = std::abs(wantSun.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0);
+        const dvec3 uAxis = normalize(cross(ref, wantSun));
+        const dvec3 vAxis = cross(wantSun, uAxis);
+
+        dvec3 bestDir = wantSun;
+        double bestSlope = 1e9;
+        dvec3 fallbackDir = wantSun;
+        double fallbackSlope = 1e9;
+        for (int i = 0; i < 240; ++i) {
+            const double cosT = 0.52 + 0.46 * (double(i) / 239.0);
+            const double sinT = std::sqrt(std::max(0.0, 1.0 - cosT * cosT));
+            const double phi = double(i) * 2.399963229728653;
+            const dvec3 dir = normalize(wantSun * cosT + (uAxis * std::cos(phi) + vAxis * std::sin(phi)) * sinT);
+            if (terrain->hasSite()) {
+                const double gateDistM = std::acos(clampd(dot(dir, terrain->siteDir()), -1.0, 1.0)) * p.radiusKm * 1000.0;
+                if (gateDistM <= 500.0) continue;
+            }
+            const double rawH = terrain->rawHeight(dir, kMaxOctaves);
+            const dvec3 rRef = std::abs(dir.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0);
+            const dvec3 tangentA = normalize(cross(rRef, dir));
+            const dvec3 tangentB = cross(dir, tangentA);
+            const double delta = 0.020 / p.radiusKm;
+            const double h0 = terrain->surfaceHeight(dir);
+            const double slope = std::max({std::abs(terrain->surfaceHeight(normalize(dir + tangentA * delta)) - h0),
+                                           std::abs(terrain->surfaceHeight(normalize(dir - tangentA * delta)) - h0),
+                                           std::abs(terrain->surfaceHeight(normalize(dir + tangentB * delta)) - h0),
+                                           std::abs(terrain->surfaceHeight(normalize(dir - tangentB * delta)) - h0)});
+            if (rawH > 0.08 && slope < bestSlope) {
+                bestSlope = slope;
+                bestDir = dir;
+            } else if (rawH >= 0.0 && slope < fallbackSlope) {
+                fallbackSlope = slope;
+                fallbackDir = dir;
+            }
+        }
+        const dvec3 anchorDir = bestSlope < 1e8 ? bestDir : fallbackDir;
+
+        nearPlanet_ = planetIndex;
+        syncCurrentPlanetState();
+
+        ParcelRecord parcel;
+        parcel.id = 1;
+        parcel.planet = currentPlanetKey();
+        parcel.ownerId = localOwnerId();
+        parcel.ownerName = opt_.playerName;
+        parcel.title = "New Geneva Outpost";
+        parcel.anchorDir = anchorDir;
+        parcel.anchorHeightKm = terrain->surfaceHeight(anchorDir);
+        parcel.radiusM = 128.0f;
+        parcel.flags = kParcelPublicVisit | kParcelCommunityBuild;
+        planetParcels_.push_back(parcel);
+
+        uint64_t nextSid = 1;
+        auto addStruct = [&](uint16_t prefabId, float x, float y, float z, float yaw = 0.0f, float scale = 1.0f, int mat = -1) {
+            StructureRecord s;
+            s.id = nextSid++;
+            s.parcelId = parcel.id;
+            s.prefabId = prefabId;
+            s.x = x;
+            s.y = y;
+            s.z = z;
+            s.yaw = yaw;
+            s.scale = scale;
+            const auto* pd = build::getPrefab(prefabId);
+            s.material = mat >= 0 ? uint8_t(mat) : (pd ? pd->defaultMaterial : uint8_t(build::kMatConcrete));
+            s.colorRgba = 0xFFFFFFFFu;
+            s.ownerId = parcel.ownerId;
+            planetStructures_.push_back(s);
+        };
+
+        const float quarter = float(kPi * 0.5);
+        // Foundation terrace (24x16 m, top at y=0.5)
+        for (float fx : {-8.0f, 0.0f, 8.0f}) {
+            for (float fz : {-8.0f, 0.0f}) addStruct(0, fx, 0.0f, fz);
+        }
+        // Glazed pavilion on east deck
+        addStruct(2, 8.0f, 0.5f, -4.0f, 0.0f);
+        addStruct(2, 12.0f, 0.5f, 0.0f, quarter);
+        addStruct(1, 8.0f, 0.5f, 4.0f, 0.0f);
+        addStruct(3, 4.0f, 0.5f, -4.0f);
+        addStruct(3, 4.0f, 0.5f, 4.0f);
+        addStruct(4, 8.0f, 4.5f, 0.0f);
+        // Elevated skybridge & ramp
+        addStruct(5, 0.0f, 0.5f, 8.0f, 0.0f);
+        addStruct(4, 0.0f, 4.5f, 16.0f);
+        addStruct(3, -3.5f, 0.5f, 12.5f);
+        addStruct(3, 3.5f, 0.5f, 12.5f);
+        addStruct(3, -3.5f, 0.5f, 19.5f);
+        addStruct(3, 3.5f, 0.5f, 19.5f);
+        // Stacked habitats & west quarters
+        addStruct(6, -16.0f, 0.0f, 4.0f, 0.0f);
+        addStruct(6, -16.0f, 4.5f, 4.0f, quarter, 1.0f, build::kMatCladding);
+        addStruct(6, -16.0f, 0.0f, 16.0f, 0.0f);
+        // Watchtowers
+        addStruct(7, -8.0f, 0.0f, 18.0f, 0.0f, 1.25f);
+        addStruct(7, 14.0f, 0.0f, 18.0f, 0.0f, 1.0f);
+        // Landing pad & beacons & forecourt decor
+        addStruct(8, 28.0f, 0.0f, -4.0f, 0.0f);
+        addStruct(9, -10.0f, 0.0f, -18.0f);
+        addStruct(9, 10.0f, 0.0f, -18.0f);
+        addStruct(10, 0.0f, 0.5f, -11.5f);
+        addStruct(11, -15.0f, 0.0f, -10.0f);
+        addStruct(11, 15.0f, 0.0f, -10.0f);
+        addStruct(11, -15.0f, 0.0f, -20.0f);
+        addStruct(11, 4.0f, 0.0f, -20.0f);
+
+        rebuildParcelCache();
+        const build::ParcelFrame& f = activeParcels_[0].frame;
+        parked_ = {true, frame_.cell, system_.id, planetIndex, p.posKm + build::parcelToWorldKm(f, {28.0, 2.8, -4.0}),
+                   quatLookAt(normalize(f.north * 0.6 - f.east * 0.8), f.up)};
+        rampDown_ = 1.0;
+        onFoot_ = true;
+        sysKm_ = p.posKm + build::parcelToWorldKm(f, {-8.0, kEyeM, -45.0});
+        footHeading_ = normalize(f.north * 49.0 + f.east * 14.0);
+        footPitch_ = 0.06;
+        gal_ = system_.starPos + sysKm_ / kLyKm;
+        altitudeKm_ = kEyeM / 1000.0;
+        return;
+    }
     const bool footScene = scene == "city" || scene == "gate" || scene == "gatetour" || scene == "ship" || scene == "portrait";
     // The scenes on foot need a world with a gate and a city, and the tour ends on one.
     if ((footScene || scene == "tour") && opt_.planetType.empty()) opt_.planetType = "city";
     if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour" && !footScene)
-        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, orbit, surface, tour, city, gate, gatetour, ship, portrait, nebula, blackhole, capture or intergalactic)");
+        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, orbit, surface, tour, city, gate, gatetour, ship, portrait, outpost, outpost-night, nebula, blackhole, capture or intergalactic)");
     StarHit hit;
     int planetIndex = 0;
     if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no suitable planet found near the starting point for this seed");

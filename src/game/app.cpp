@@ -44,6 +44,9 @@ namespace wx {
 namespace {
 
 constexpr double kFovY = 60.0 * kPi / 180.0;
+// On foot the view is narrower: people stand close, and a wide angle stretches whoever is near the
+// edge of the picture.
+constexpr double kFootFovY = 48.0 * kPi / 180.0;
 constexpr double kNearKm = 0.0005;
 constexpr double kEnterSystemLy = 0.5;        // a system becomes "current" inside this distance
 constexpr double kLeaveSystemLy = 0.6;
@@ -217,6 +220,7 @@ private:
     bool applySave(const SaveGame& s, std::string& error);
     void newUniverse(uint64_t seed);
     // Keys.
+    double fovY() const { return onFoot_ ? kFootFovY : kFovY; }
     bool held(Action action) const;
     void press(Action action);
     // The menu opened with Esc.
@@ -2396,7 +2400,7 @@ void Game::updateShipLook(double dt) {
 
 dvec3 Game::cursorRay() const {
     const Basis b = viewBasis();
-    const double tanY = std::tan(kFovY * 0.5), tanX = tanY * fbW_ / fbH_;
+    const double tanY = std::tan(fovY() * 0.5), tanX = tanY * fbW_ / fbH_;
     double nx = cursorX_ / fbW_ * 2.0 - 1.0, ny = 1.0 - cursorY_ / fbH_ * 2.0;
     return normalize(b.right * (nx * tanX) + b.up * (ny * tanY) + b.fwd);
 }
@@ -2420,7 +2424,7 @@ void Game::updateHover() {
         return;
     }
     const dvec3 ray = cursorRay();
-    const double pixelsPerRadian = fbH_ / (2.0 * std::tan(kFovY * 0.5));
+    const double pixelsPerRadian = fbH_ / (2.0 * std::tan(fovY() * 0.5));
     hoverPlanet_ = -1;
     bool overOwnStar = false, groundBelow = false;
     if (inSystem_) {
@@ -2621,7 +2625,7 @@ bool Game::project(const dvec3& rel, float& x, float& y) const {
     const Basis b = viewBasis();
     double z = dot(rel, b.fwd);
     if (z <= 0) return false;
-    const double tanY = std::tan(kFovY * 0.5), tanX = tanY * fbW_ / fbH_;
+    const double tanY = std::tan(fovY() * 0.5), tanX = tanY * fbW_ / fbH_;
     x = float((dot(rel, b.right) / (z * tanX) * 0.5 + 0.5) * fbW_);
     y = float((0.5 - dot(rel, b.up) / (z * tanY) * 0.5) * fbH_);
     return x > -200 && x < fbW_ + 200 && y > -200 && y < fbH_ + 200;
@@ -2737,7 +2741,7 @@ void Game::drawHud() {
             dvec3 rel = p->posKm - sysKm_;
             double dist = length(rel);
             if (!project(rel, x, y)) continue;
-            double pixels = p->radiusKm / dist * fbH_ / (2.0 * std::tan(kFovY * 0.5));
+            double pixels = p->radiusKm / dist * fbH_ / (2.0 * std::tan(fovY() * 0.5));
             if (pixels > fbH_ * 0.2) continue;
             std::string label = (p->index < 9 ? std::to_string(p->index + 1) + ":" : std::string()) + std::string(1, char('b' + p->index)) + "  " + formatDistanceKm(dist);
             place(x - float(t.textWidth(label)) / 2, y - float(pixels) - lh - 10, label, isLandable(p->type) ? white : dim);
@@ -2747,7 +2751,7 @@ void Game::drawHud() {
 
     const Rgba cyan{0.45f, 0.92f, 1.0f, 0.95f}, faint{0.45f, 0.92f, 1.0f, 0.40f}, label{0.62f, 0.90f, 1.0f, 0.80f}, glass{0.02f, 0.06f, 0.10f, 0.55f};
     const float W = float(fbW_), H = float(fbH_), cx = W / 2, cy = H / 2;
-    const double pixelsPerRadian = fbH_ / (2.0 * std::tan(kFovY * 0.5));
+    const double pixelsPerRadian = fbH_ / (2.0 * std::tan(fovY() * 0.5));
     const Basis basis = viewBasis();     // the instruments show what the camera sees
 
     // On foot: no flight instruments, just where one is and what can be done.
@@ -3207,9 +3211,9 @@ void Game::render() {
     const Basis basis = viewBasis();                 // the camera's axes
     const Basis shipBasis = basisFromQuat(rot_);     // the ship's own
     const double aspect = double(fbW_) / fbH_;
-    const double tanHalf = std::tan(kFovY * 0.5);
+    const double tanHalf = std::tan(fovY() * 0.5);
     const double pixelsPerRadian = fbH_ / (2.0 * tanHalf);
-    const Mat4 viewProj = viewProjection(basis, kFovY, aspect, kNearKm);
+    const Mat4 viewProj = viewProjection(basis, fovY(), aspect, kNearKm);
 
     // The eye takes about a second to close down in front of a sun, and longer to open again.
     {

@@ -445,8 +445,8 @@ private:
     // holds hdrColor_ and hdrDepth_) and into the picture that is shown (outFbo_ holds ldrColor_).
     GLuint msColor_ = 0, msDepth_ = 0, msLdrColor_ = 0, resolveFbo_ = 0, outFbo_ = 0;
     int samples_ = 1;
-    bool hdrResolved_ = false;
-    void resolveHdr();
+    bool hdrResolved_ = false, depthResolved_ = false;
+    void resolveHdr(bool depth);
     int wantedSamples() const;
     GLuint tonemapProgram_ = 0, emptyVao_ = 0, noise_ = 0;
 
@@ -970,14 +970,18 @@ void Game::createTargets(int w, int h) {
 }
 
 // With antialiasing, averages the samples of the scene into the textures the post passes read; the
-// depth keeps one sample per pixel. Leaves the HDR target bound.
-void Game::resolveHdr() {
-    if (samples_ <= 1 || hdrResolved_) return;
+// depth, wanted only by the ambient occlusion, keeps one sample per pixel. Leaves the HDR target bound.
+void Game::resolveHdr(bool depth) {
+    if (samples_ <= 1) return;
+    const bool color = !hdrResolved_;
+    depth = depth && !depthResolved_;
+    if (!color && !depth) return;
     hdrResolved_ = true;
+    depthResolved_ = depthResolved_ || depth;
     glBindFramebuffer(GL_READ_FRAMEBUFFER, hdrFbo_);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFbo_);
-    glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    if (color) glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    if (depth) glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
 }
 
@@ -4672,7 +4676,7 @@ void Game::render() {
     }
     const double exposure = starExposure();
 
-    hdrResolved_ = false;
+    hdrResolved_ = depthResolved_ = false;
     environment_->bind(dvec3(0, 1, 0), 0.0, 0.0);
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
     glViewport(0, 0, fbW_, fbH_);
@@ -4957,7 +4961,7 @@ void Game::render() {
         // star seen from far, as a point of light.
         const bool hole = system_.star.cls == StarClass::BlackHole;
         if (hole && blackHoleRadiusKm() / length(sysKm_) * pixelsPerRadian > 0.25) {
-            resolveHdr();
+            resolveHdr(false);
             glBindFramebuffer(GL_FRAMEBUFFER, lensFbo_);
             blackHole_->apply(hdrColor_, {sysKm_ / blackHoleRadiusKm(), basis, tanHalf, aspect, blackHoleDiskNormal(), time_, falling_ ? flash_ : 0.0});
             scene = lensColor_;
@@ -4966,7 +4970,6 @@ void Game::render() {
         }
     }
 
-    resolveHdr();
     // Near the ground of a world: the darkening of corners, and the glow of bright lights, stronger at
     // night when the lights are what shows.
     double surfaceDay = 1.0, nearGround = 0.0, lowAir = 0.0;
@@ -4979,6 +4982,7 @@ void Game::render() {
         lowAir = 1.0 - smoothstep(20.0, 120.0, altKm);
     }
     const bool occlude = settings_.ambientOcclusion && !opt_.noAmbientOcclusion && nearGround > 0.0 && scene == hdrColor_;
+    resolveHdr(occlude);
     if (occlude) {
         AmbientOcclusion::View ao;
         ao.camera = basis;

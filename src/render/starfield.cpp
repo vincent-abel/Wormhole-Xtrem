@@ -158,12 +158,6 @@ Starfield::Starfield(std::shared_ptr<const GalaxyData> data, JobSystem& jobs) : 
             return a.x * a.x + a.y * a.y + a.z * a.z < b.x * b.x + b.y * b.y + b.z * b.z;
         });
     }
-    glGenVertexArrays(1, &singleVao_);
-    glGenBuffers(1, &singleVbo_);
-    glBindBuffer(GL_ARRAY_BUFFER, singleVbo_);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(StarVertex), nullptr, GL_DYNAMIC_DRAW);
-    setupStarVao(singleVao_, singleVbo_);
-
     brightCount_ = data_->brightVertices.size();
     glGenVertexArrays(1, &brightVao_);
     glGenBuffers(1, &brightVbo_);
@@ -194,8 +188,6 @@ Starfield::~Starfield() {
     glDeleteVertexArrays(1, &brightVao_);
     glDeleteBuffers(1, &glowVbo_);
     glDeleteVertexArrays(1, &glowVao_);
-    glDeleteBuffers(1, &singleVbo_);
-    glDeleteVertexArrays(1, &singleVao_);
     glDeleteProgram(starProgram_);
     glDeleteProgram(glowProgram_);
     glDeleteProgram(glareProgram_);
@@ -412,32 +404,6 @@ void Starfield::drawGlare(const dvec3& relativeKm, double temp, double light, co
     glBindVertexArray(0);
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
-    glDisable(GL_DEPTH_TEST);
-}
-
-void Starfield::drawSingle(const dvec3& relativeKm, double lum, double temp, const Mat4& viewProj, double exposure) {
-    Star s{0, 0, 0, float(lum), float(temp), 0, StarClass::G};
-    StarVertex v = makeVertex(0, 0, 0, s);
-    // Depth-tested against the planets, so a planet or a mountain can hide the star's glare.
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE);
-    glEnable(GL_PROGRAM_POINT_SIZE);
-    glUseProgram(starProgram_);
-    setMat4(starProgram_, "uViewProj", viewProj);
-    setFloat(starProgram_, "uExposure", exposure);
-    setFloat(starProgram_, "uUnit", 1.0 / kLyKm);
-    setVec3(starProgram_, "uOffA", relativeKm);
-    setVec3(starProgram_, "uOffB", dvec3(0, 0, 0));
-    setVec3(starProgram_, "uHide", dvec3(1e30, 1e30, 1e30));
-    setFloat(starProgram_, "uFadeRadius", 0.0);
-    glBindBuffer(GL_ARRAY_BUFFER, singleVbo_);
-    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof v, &v);
-    glBindVertexArray(singleVao_);
-    glDrawArrays(GL_POINTS, 0, 1);
-    glBindVertexArray(0);
-    glDepthMask(GL_TRUE);
     glDisable(GL_DEPTH_TEST);
 }
 

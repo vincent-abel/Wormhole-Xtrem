@@ -17,7 +17,6 @@ public:
     TextRenderer(const TextRenderer&) = delete;
     TextRenderer& operator=(const TextRenderer&) = delete;
 
-    int charWidth() const;
     int lineHeight() const;
     int textWidth(const std::string& s) const;
 

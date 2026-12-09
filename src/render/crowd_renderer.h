@@ -29,9 +29,6 @@ public:
     // Expects the depth test set up by the caller (see SiteRenderer::draw).
     void draw(const SiteView& view);
 
-    // Counts of the last frame, for measurements.
-    int peopleDrawn() const { return peopleDrawn_; }
-
 private:
     struct FigureBuffers {
         GLuint vao = 0, vbo = 0, ibo = 0;

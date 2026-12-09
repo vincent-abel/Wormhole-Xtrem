@@ -9,7 +9,7 @@
 namespace wx {
 
 // Size of the ship, for the code that places the camera and the pilot: metres from the origin.
-constexpr double kShipHalfLength = 23.4, kShipHalfWidth = 9.5, kShipTop = 8.0;
+constexpr double kShipHalfLength = 23.4, kShipHalfWidth = 9.5;
 
 struct ShipView {
     dvec3 positionKm;     // ship's centre relative to the camera

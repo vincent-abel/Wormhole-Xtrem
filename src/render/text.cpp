@@ -55,7 +55,6 @@ TextRenderer::~TextRenderer() {
     glDeleteVertexArrays(1, &vao_);
 }
 
-int TextRenderer::charWidth() const { return font::kCellW; }
 int TextRenderer::lineHeight() const { return font::kCellH; }
 int TextRenderer::textWidth(const std::string& s) const { return int(s.size()) * font::kCellW; }
 

@@ -53,7 +53,9 @@ black holes.
   from the rim, erupts several metres out of the ring, falls back and settles into a pool that
   ripples, bends what is seen through it and lights the platform and the people around. It can be
   crossed once it is at rest: walking through takes you down a tunnel that winds between the stars,
-  its thin walls showing the suns it swerves round, to the other gate. The way is one-way: the gate
+  its walls hardly more than a veil through which space rushes past, the galaxy's band of light, the
+  streaking stars and the suns it swerves round, to the other gate. The crossing lasts with the
+  distance: 3 s to a neighbouring cell, about 13 s across the galaxy. The way is one-way: the gate
   dialled only lets travellers out, and to come back you dial from its own console. On a server,
   players standing at the dialled gate see its locks close one by one and its surface form. It
   tears up when it closes. The console lists the gates nearby; planets and stars show their gate

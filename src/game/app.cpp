@@ -1075,9 +1075,10 @@ void Game::startJumpBy(const dvec3& vectorLy, const std::string& label, bool for
     hyperDone_ = 0;
     driveTime_ = 0;
     hyperForced_ = forced;
-    // Longer jumps last longer, but only a little: 2.5 s inside a system, about 9 s across a galaxy,
-    // up to 14 s to another galaxy.
-    hyperDuration_ = clampd(2.0 + 1.4 * std::log10(1.0 + length(vectorLy)), 2.5, 14.0);
+    // A jump lasts at least 11 s, even between two planets of a system, so that the tunnel itself is on
+    // screen for 10 s or more; it lasts longer with the distance: about 14 s to a nearby star, 24 s
+    // across a galaxy, 29 s to another galaxy.
+    hyperDuration_ = clampd(11.0 + 2.8 * std::log10(1.0 + length(vectorLy)), 11.0, 30.0);
     drive_ = forced ? Drive::Hyper : Drive::Charging;
     if (forced) synth_->trigger(Sound::GateTravel);
 }

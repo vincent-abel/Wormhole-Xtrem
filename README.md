@@ -133,8 +133,9 @@ it slows down by itself to a few metres per second near the ground. The throttle
 
 At light speed the nearest star is years away, so long trips go through hyperspace. Click a star or a
 planet to target it, then press `J`: the drive charges for a second and a half, the ship turns to its
-target and jumps. A jump lasts from 2.5 seconds inside a system to about 9 seconds across the galaxy
-and up to 14 seconds to another galaxy. A jump to a star ends just outside its outermost planet; a jump
+target and jumps. A jump lasts at least 11 seconds, even between two planets of a system, of which at
+least 10 are spent in the tunnel: about 14 seconds to a nearby star, 24 across the galaxy and 29 to
+another galaxy. A jump to a star ends just outside its outermost planet; a jump
 to a planet ends three radii from its centre; a jump to a galaxy ends outside it, facing it. Moving
 during the charge cancels the jump.
 

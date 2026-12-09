@@ -39,26 +39,32 @@ bool pushCircleOutOfRect(double& x, double& z, double radius, double cx, double 
 
 }  // namespace
 
-std::vector<SolidBox> buildingTiers(const Building& b) {
+std::vector<SolidBox> buildingTiers(const Building& b, CivilizationEra era) {
     const double x = b.x, z = b.z, w = b.halfW, d = b.halfD, h = b.height;
-    if (h < 62.0) return {{x, z, w, d, h}};
-    if (h < 125.0) return {{x, z, w, d, h * 0.64}, {x, z, w * 0.72, d * 0.72, h}};
-    return {{x, z, w, d, h * 0.55}, {x, z, w * 0.74, d * 0.74, h * 0.88}, {x, z, w * 0.50, d * 0.50, h * 1.10}, {x, z, 0.5, 0.5, h * 1.32}};
+    // Older towns build one block per lot; the towers of the scifi cities stand on a podium that
+    // fills the lot, and step back as they rise.
+    const bool towers = era == CivilizationEra::SciFi || era == CivilizationEra::None;
+    if (h < 30.0 || !towers) return {{x, z, w, d, h}};
+    if (h < 62.0) return {{x, z, w, d, std::min(9.0, h * 0.25)}, {x, z, w * 0.82, d * 0.82, h}};
+    if (h < 125.0) return {{x, z, w, d, 10.5}, {x, z, w * 0.84, d * 0.84, h * 0.64}, {x, z, w * 0.62, d * 0.62, h}};
+    return {{x, z, w, d, 12.0}, {x, z, w * 0.86, d * 0.86, h * 0.55}, {x, z, w * 0.66, d * 0.66, h * 0.88}, {x, z, w * 0.46, d * 0.46, h * 1.10}, {x, z, 0.5, 0.5, h * 1.32}};
 }
 
 SiteCollision::SiteCollision(const Site& site, bool trees) : city_(site.city) {
-    // What stands on the plaza of a city: a walker goes round the basin, the planter or the pole; the
-    // ship meets the basin's rim, the tree's crown or the pole.
-    if (site.city && site.state != SettlementState::Ruins && site.era != CivilizationEra::Prehistoric)
+    // What stands on the plaza of a city: a walker goes round the basin, the planter, the pole, the
+    // channel or the bench; the ship meets the basin's rim, the tree's crown or the pole.
+    if (hasFormalPlaza(site))
         for (const PlazaThing& thing : plazaThings()) {
             if (thing.kind == PlazaThingKind::Tree && !trees) continue;
             const double r = thing.radius;
-            if (thing.kind == PlazaThingKind::Fountain) posts_.push_back({thing.x, thing.z, r, 1.0, r});
+            if (thing.halfW > 0) rects_.push_back(thing);
+            else if (thing.kind == PlazaThingKind::Fountain) posts_.push_back({thing.x, thing.z, r, 1.0, r});
             else if (thing.kind == PlazaThingKind::Tree) posts_.push_back({thing.x, thing.z, 2.6, 8.5, r});
+            else if (thing.kind == PlazaThingKind::Lamp) posts_.push_back({thing.x, thing.z, r, 6.5, r});
             else posts_.push_back({thing.x, thing.z, 0.25, 11.0, 0.25});
         }
     for (const Building& b : site.buildings)
-        for (const SolidBox& box : buildingTiers(b)) {
+        for (const SolidBox& box : buildingTiers(b, site.era)) {
             lots_[lotKey(lotOf(box.x), lotOf(box.z))].push_back(uint32_t(boxes_.size()));
             boxes_.push_back(box);
         }
@@ -107,6 +113,18 @@ dvec3 SiteCollision::pushWalkerOut(dvec3 pos, double radius, const ShipFootprint
             if (d > 1e-9) { pos.x = post.x + dx / d * keep; pos.z = post.z + dz / d * keep; }
             else pos.x = post.x + keep;
             moved = true;
+        }
+        // Channels, planters and benches: low, but one does not walk through them.
+        for (const PlazaThing& rect : rects_) {
+            if (pos.y >= rect.height) continue;
+            const double c = std::cos(double(rect.yaw)), s = std::sin(double(rect.yaw));
+            const double dx = pos.x - rect.x, dz = pos.z - rect.z;
+            double u = dx * c + dz * s, v = -dx * s + dz * c;
+            if (pushCircleOutOfRect(u, v, radius, 0.0, 0.0, rect.halfW, rect.halfD)) {
+                pos.x = rect.x + u * c - v * s;
+                pos.z = rect.z + u * s + v * c;
+                moved = true;
+            }
         }
         // The console.
         if (pos.y < 1.3) moved = pushCircleOutOfRect(pos.x, pos.z, radius, 0.0, -kConsoleDistanceM, 0.65, 0.50) || moved;

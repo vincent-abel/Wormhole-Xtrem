@@ -16,9 +16,10 @@ struct SolidBox {
     double x, z, halfW, halfD, top;
 };
 
-// The tiers a building is made of: a tall one is a stack of boxes, each narrower than the one below,
-// and the tallest carry a mast. Every box is given from the ground up, so each contains the next.
-std::vector<SolidBox> buildingTiers(const Building& b);
+// The tiers a building is made of: a tall one is a podium that fills its lot, then a stack of boxes,
+// each narrower than the one below, and the tallest carry a mast. In the older eras a building is one
+// block from the ground to its height. Every box is given from the ground up, so each contains the next.
+std::vector<SolidBox> buildingTiers(const Building& b, CivilizationEra era = CivilizationEra::SciFi);
 
 // The parked ship as a walker meets it: a rectangle on the ground.
 struct ShipFootprint {
@@ -77,6 +78,7 @@ private:
         double x, z, radius, height, footRadius;   // footRadius: the ground a walker cannot step on
     };
     std::vector<Post> posts_;
+    std::vector<PlazaThing> rects_;                              // the rectangular things of the plaza
     std::vector<SolidBox> boxes_;
     std::unordered_map<uint64_t, std::vector<uint32_t>> lots_;   // boxes of each 64 m lot
     bool city_ = false;

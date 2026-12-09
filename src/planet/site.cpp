@@ -156,8 +156,37 @@ std::vector<PlazaThing> plazaThings() {
         }
         // Two rows of trees along the avenue.
         for (int k = 0; k < 17; ++k) things.push_back({PlazaThingKind::Tree, float(side * 27.0), float(-112.0 - 18.0 * k), 1.1f});
+        // The walk to the gate: a long water channel in a granite kerb on each side, in line with the
+        // canals of the avenue, raised planters with a bench facing the walk, and lamp posts.
+        const float s = float(side);
+        things.push_back({PlazaThingKind::Channel, s * 18.0f, -62.0f, 0.0f, 2.9f, 31.0f, 0.0f, 0.55f});
+        for (float z : {-38.0f, -58.0f, -78.0f}) {
+            things.push_back({PlazaThingKind::Planter, s * 10.6f, z, 0.0f, 1.2f, 3.0f, 0.0f, 0.8f});
+            things.push_back({PlazaThingKind::Bench, s * 8.5f, z, 0.0f, 0.38f, 2.2f, 0.0f, 0.48f});
+        }
+        for (float z : {-30.0f, -46.0f, -62.0f, -78.0f, -94.0f}) things.push_back({PlazaThingKind::Lamp, s * 13.6f, z, 0.22f});
+    }
+    // Planters and benches round the rest of the plaza, along the paths that circle it.
+    for (double degrees : {0.0, 20.0, 55.0, 90.0, 125.0, 160.0, 180.0}) {
+        const double a = degrees * kPi / 180.0, c = std::cos(a), s = std::sin(a);
+        things.push_back({PlazaThingKind::Planter, float(58.0 * c), float(58.0 * s), 0.0f, 1.2f, 3.2f, float(a), 0.8f});
+        things.push_back({PlazaThingKind::Bench, float(55.9 * c), float(55.9 * s), 0.0f, 0.38f, 2.2f, float(a), 0.48f});
+        const double b = a + 4.6 / 58.0;
+        things.push_back({PlazaThingKind::Lamp, float(58.0 * std::cos(b)), float(58.0 * std::sin(b)), 0.22f});
     }
     return things;
+}
+
+bool hasFormalPlaza(const Site& site) {
+    return site.city && site.state != SettlementState::Ruins && site.era != CivilizationEra::Prehistoric;
+}
+
+double plazaThingDistance(const PlazaThing& thing, double x, double z) {
+    const double dx = x - thing.x, dz = z - thing.z;
+    if (thing.halfW <= 0) return std::max(0.0, std::hypot(dx, dz) - thing.radius);
+    const double c = std::cos(double(thing.yaw)), s = std::sin(double(thing.yaw));
+    const double u = dx * c + dz * s, v = -dx * s + dz * c;
+    return std::hypot(std::max(std::fabs(u) - thing.halfW, 0.0), std::max(std::fabs(v) - thing.halfD, 0.0));
 }
 
 Site generateSite(const Planet& planet, const CivilizationProfile* civ) {
@@ -179,7 +208,7 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ) {
 
     const bool ruins = (site.state == SettlementState::Ruins);
     const bool metro = (site.state == SettlementState::Metropolis);
-    const bool hasFormalPlaza = !ruins && site.era != CivilizationEra::Prehistoric;
+    const bool formal = hasFormalPlaza(site);
 
     double radiusM = kCityRadiusM;
     switch (site.era) {
@@ -312,9 +341,9 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ) {
     auto open = [&](double x, double z, double margin) {
         if (std::hypot(x, z) < 10.5 + margin || std::hypot(x, z + kConsoleDistanceM) < 1.6 + margin) return false;
         if (std::fabs(x) < 3.6 + margin && z < 0 && z > -kConsoleDistanceM - 1.5) return false;      // the way from the console up to the gate
-        if (hasFormalPlaza) {
+        if (formal) {
             for (const PlazaThing& thing : things)
-                if (std::hypot(x - thing.x, z - thing.z) < thing.radius + margin) return false;
+                if (plazaThingDistance(thing, x, z) < margin) return false;
         }
         for (int dx = -1; dx <= 1; ++dx)
             for (int dz = -1; dz <= 1; ++dz) {

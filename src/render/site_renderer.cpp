@@ -4,9 +4,9 @@
 #include <cmath>
 #include <cstddef>
 #include <string>
-#include <unordered_map>
 
 #include "core/hash.h"
+#include "planet/city_parts.h"
 #include "planet/collision.h"
 #include "render/ground_textures.h"
 #include "render/pbr_glsl.h"
@@ -136,20 +136,26 @@ void main() {
             glow += vec3(0.25, 0.60, 1.0) * line(r - 11.5, 0.12)
                   * (ruins ? uOpen * 2.2 : (0.24 + 2.2 * uOpen)) * (0.8 + 0.2 * sin(uTime * 4.0 - angle * 7.0));
         } else {
-            // Sci-Fi luminous cut granite plaza
-            float ring = r / 3.0, ri = floor(ring);
-            float count = max(6.0, floor(ri * 6.2832 * 3.0 / 3.3));
-            float around = (angle / 6.2832 + 0.5) * count + 0.37 * ri;
-            float af = fract(around);
-            float edge = min(min(fract(ring), 1.0 - fract(ring)) * 3.0, min(af, 1.0 - af) * 6.2832 * max(r, 1.0) / count);
-            vec2 slab = vec2(ri, floor(around));
-            float tone = hash(slab);
+            // Sci-Fi cut granite plaza: slabs in running bond, crossed by a lattice of darker granite
+            // bands on the diagonals, each diamond of the lattice laid in its own tone.
+            vec2 cellSize = vec2(2.4, 1.2);
+            float rowI = floor(vSite.y / cellSize.y);
+            vec2 q = vec2(vSite.x / cellSize.x + 0.5 * mod(rowI, 2.0), vSite.y / cellSize.y);
+            vec2 slab = floor(q);
+            vec2 fq = fract(q);
+            float edge = min(min(fq.x, 1.0 - fq.x) * cellSize.x, min(fq.y, 1.0 - fq.y) * cellSize.y);
+            vec2 diag = vec2(vSite.x + vSite.y, vSite.x - vSite.y) / 18.0;
+            vec2 dd = abs(fract(diag) - 0.5) * 18.0 / 1.41421;    // metres to the nearest band of each family
+            float band = 1.0 - smoothstep(0.30, 0.38, min(dd.x, dd.y));
+            float diamond = hash(floor(diag + 0.5) + 0.3);
+            float tone = hash(slab) * 0.6 + diamond * 0.4;
             vec2 uv = vSite / 3.0 + slab * 0.37;
             vec4 stone = builtColour(3.0, uv);
 
-            albedo = builtAlbedo(3.0, stone, vec3(1.16, 1.18, 1.24)) * (0.84 + 0.32 * tone) * (0.80 + 0.38 * stain);
+            albedo = builtAlbedo(3.0, stone, vec3(1.16, 1.18, 1.24)) * (0.80 + 0.30 * tone) * (0.84 + 0.30 * stain);
+            albedo = mix(albedo, builtAlbedo(3.0, stone, vec3(0.50, 0.52, 0.56)) * (0.85 + 0.2 * stain), band * visible(0.4, r) * step(14.0, r));
             bump = builtBump(3.0, uv) + (vec2(hash(slab + 1.3), hash(slab + 2.7)) - 0.5) * 0.05;
-            rough = builtRough(3.0, stone, 0.34);
+            rough = mix(builtRough(3.0, stone, 0.36), 0.30, band);
             float joint = 1.0 - smoothstep(0.012, 0.03, edge);
             hollow = joint * visible(0.06, r);
             albedo *= 1.0 - 0.16 * (1.0 - smoothstep(0.0, 0.25, edge)) * visible(3.0, r);
@@ -190,7 +196,7 @@ void main() {
             bump = builtBump(aveL, uv);
             rough = builtRough(aveL, stone, uEra == 4 ? 0.36 : 0.56);
             hollow = (1.0 - smoothstep(0.012, 0.03, edge)) * visible(0.06, vSite.x);
-            if (uEra == 4 && abs(abs(vSite.x) - 23.0) < 3.4 && !ruins) {
+            if (uEra == 4 && abs(abs(vSite.x) - 18.0) < 2.4 && !ruins) {
                 // Reflective architectural water canals flanking the Sci-Fi boulevard
                 albedo = vec3(0.08, 0.24, 0.36);
                 rough = 0.06;
@@ -419,7 +425,25 @@ void main() {
     vec3 col = vec3(0.0);
     float stain = rich(vec3(vFace.x * 0.9, vFace.y * 0.05, seed * 5.0)) * 0.6 + rich(vec3(vFace * 0.11, seed * 9.0)) * 0.4;
 
-    if (kind == 6) {
+    if (kind == 7) {
+        // Water in a granite channel: ripples that run along it, the sky mirrored, the sun glinting.
+        vec2 w = vLocal.xz;
+        float ripple = sin(dot(w, vec2(0.21, 0.93)) * 3.1 - uTime * 2.4) * 0.5 + 0.3 * sin(dot(w, vec2(-0.8, 0.6)) * 4.7 + uTime * 1.7);
+        vec3 wn = normalize(vec3(0.05 * sin(w.y * 2.3 + uTime * 1.9), 1.0, 0.05 * cos(w.x * 2.9 - uTime * 1.4) + 0.03 * ripple));
+        if (N.y < 0.5) wn = N;
+        float fres = 0.04 + 0.96 * pow(1.0 - max(dot(toEye, wn), 0.0), 5.0);
+        vec3 refl = mirrored(reflect(V, wn), seed);
+        vec3 deep = vec3(0.03, 0.12, 0.16) * (0.4 + dot(uSky, vec3(0.33)));
+        col = mix(deep, refl, clamp(fres + 0.25, 0.0, 1.0));
+        col += pbrLight(vec3(0.0), 0.0, 0.03, wn, toEye, uSunSite, uSunColor * cityShadow(p));
+        col += vec3(0.10, 0.45, 0.65) * 0.15 * uNight * float(!ruins);
+        done = true;
+    } else if (kind == 8) {
+        // The glowing head of a lamp: dim by day, bright at night.
+        albedo = vTint.rgb * 0.8;
+        glow = vTint.rgb * (ruins ? 0.0 : (0.35 + 2.6 * uNight));
+        rough = 0.3;
+    } else if (kind == 6) {
         // Organic foliage cluster (courtyard or sky-garden trees)
         float leafN = texture(uNoise, vLocal * 0.38).r;
         albedo = mix(uLawn * 0.72, uLawn * 1.32, leafN) * vTint.rgb;
@@ -502,7 +526,8 @@ void main() {
         vec3 T = normalize(cross(upRef, N));
         n = normalize(N + T * b.x + cross(N, T) * b.y);
         albedo = builtAlbedo(plinthL, c, vTint.rgb) * (0.82 + 0.34 * stain);
-        rough = builtRough(plinthL, c, (uEra == 4) ? 0.48 : 0.78);
+        if (uEra == 4) albedo = min(albedo * 1.32, vec3(0.92));   // the white ceramic of the towers
+        rough = builtRough(plinthL, c, (uEra == 4) ? 0.40 : 0.78);
         ao = builtPhoto(plinthL) ? 1.0 : 0.78 + 0.22 * c.a;
     } else if (N.y > 0.72) {
         // Flat top face: Sci-Fi clean terrace/helipad vs stone cap
@@ -560,9 +585,9 @@ void main() {
                 layer = (style <= 1) ? (fract(seed * 3.1) < 0.5 ? 2.0 : 10.0) : 23.0;
                 tile = (style <= 1) ? 2.56 : 3.0;
             } else {
-                bayW = (style == 1) ? 1.8 : ((style == 3) ? 4.8 : 3.4);
-                floorH = (style == 1) ? 3.5 : 3.6;
-                depth = (style == 1) ? 0.14 : 0.34;
+                bayW = (style == 1) ? 1.8 : ((style == 3) ? 1.6 : (style == 0 ? 3.0 : (style == 4 ? 6.0 : 3.4)));
+                floorH = (style == 1) ? 3.5 : (style == 4 ? 4.2 : 3.6);
+                depth = (style == 1) ? 0.14 : (style == 0 ? 0.10 : (style == 4 ? 0.22 : 0.34));
                 layer = (style == 1 || style == 3) ? 6.0 : (fract(seed * 4.3) < 0.5 ? 1.0 : 9.0);
                 tile = 4.8;
             }
@@ -590,13 +615,22 @@ void main() {
                 lo = vec2(0.05, 0.05);
                 hi = vec2(bw - 0.05, floorH - 0.05);
             } else if (style == 3) {
-                lo = vec2(0.22, 0.90);
-                hi = vec2(bw - 0.22, 2.85);
+                // Tall narrow panes between slim stone mullions.
+                lo = vec2(0.10, 0.45);
+                hi = vec2(bw - 0.10, floorH - 0.15);
+            } else if (style == 0) {
+                // Curtain wall: glass from bay to bay, a white spandrel band at each floor.
+                lo = vec2(0.04, 0.78);
+                hi = vec2(bw - 0.04, floorH - 0.22);
+            } else if (style == 4) {
+                // Podium: long ribbon windows between deep bands.
+                lo = vec2(0.03, 0.95);
+                hi = vec2(bw - 0.03, floorH - 0.55);
             } else {
                 lo = vec2(0.42, 0.85);
                 hi = vec2(bw - 0.42, 2.95);
             }
-            if (street && style != 1 && uEra >= 3) {
+            if (street && style != 1 && style != 0 && style != 4 && uEra >= 3) {
                 lo = vec2(0.35, 0.30);
                 hi = vec2(bw - 0.35, 2.90);
             }
@@ -643,7 +677,7 @@ void main() {
                 bool framed = frame < 0.045 * (1.0 - 0.7 * farSmooth);
                 bool spandrel = (uEra == 4 && style == 1 && f.y < 0.92);
                 if (framed || spandrel) {
-                    albedo = spandrel ? vTint.rgb * 0.92 : vec3(0.42, 0.48, 0.54);
+                    albedo = spandrel ? vTint.rgb * 0.92 : (uEra == 4 ? vec3(0.72, 0.76, 0.80) : vec3(0.42, 0.48, 0.54));
                     metal = spandrel ? 0.15 : 0.78;
                     rough = spandrel ? 0.28 : 0.34;
                     n = N;
@@ -667,8 +701,11 @@ void main() {
                     float jAmt = 0.025 * (1.0 - farSmooth);
                     vec3 gn = normalize(N + T * (hash(pane + seed) - 0.5) * jAmt + vec3(0.0, 1.0, 0.0) * (hash(pane + seed + 4.7) - 0.5) * jAmt);
                     float fres = 0.14 + 0.86 * pow(1.0 - max(dot(toEye, gn), 0.0), 3.6);
+                    // Coated glass of the scifi towers mirrors more of the sky.
+                    if (uEra == 4) fres = mix(0.38, 1.0, fres);
                     vec3 gTint = (uEra == 4) ? vec3(0.36, 0.68, 0.90) : vec3(0.65, 0.62, 0.58);
                     vec3 reflGlass = mirrored(reflect(V, gn), seed);
+                    if (uEra == 4) reflGlass *= vec3(0.62, 0.84, 1.08);
                     vec3 nearGlass = mix(seen * gTint, reflGlass, fres);
                     vec3 distGlass = mix(vec3(0.20, 0.46, 0.70) * (0.4 + 0.6 * max(dot(N, uSunSite), 0.0)) + lamp * on * 0.28, reflGlass, clamp(fres + 0.25, 0.0, 1.0));
                     col = mix(nearGlass, distGlass, farSmooth * 0.72);
@@ -682,6 +719,7 @@ void main() {
                 vec3 tangent = abs(wallN.y) > 0.5 ? T : (side ? N : T);
                 n = normalize(wallN + tangent * b.x + (abs(wallN.y) > 0.5 ? N : vec3(0.0, 1.0, 0.0)) * b.y);
                 albedo = builtAlbedo(layer, c, vTint.rgb) * (0.78 + 0.36 * stain);
+                if (uEra == 4 && style != 3) albedo = min(albedo * 1.28, vec3(0.92));
                 if (glass && ruins) albedo = vec3(0.08, 0.09, 0.09);
 
                 // Medieval half-timber dark oak beams
@@ -745,10 +783,6 @@ void bindInstanceAttribsAtOffset(GLuint instanceVbo, GLsizei baseInstance) {
     }
 }
 
-uint64_t gridKey(int gx, int gz) {
-    return (uint64_t(uint32_t(gx)) << 32) | uint64_t(uint32_t(gz));
-}
-
 }  // namespace
 
 SiteRenderer::SiteRenderer(const std::string& assetsDirectory) : crowd_(assetsDirectory) {
@@ -807,20 +841,6 @@ void SiteRenderer::setSite(const Site& site) {
     std::vector<float> heights(size_t(kCityMapSize) * kCityMapSize, 0.0f);
     boxCount_ = 0;
 
-    auto addPart = [&](ArchShape shape, float x, float z, float hw, float hd, float bot, float top, float yawRad,
-                       float style, float seed, float kind, bool roof, float r, float g, float bl, float cyl = 0.0f) {
-        if (top <= bot + 0.02f || hw <= 0.01f || hd <= 0.01f) return;
-        const int idx = int(shape);
-        const float c = std::cos(yawRad), s = std::sin(yawRad);
-        buckets[size_t(idx)].insert(buckets[size_t(idx)].end(), {
-            x, z, hw, hd,
-            bot, top, c, s,
-            style, seed, kind, roof ? 1.0f : 0.0f,
-            r, g, bl, cyl,
-        });
-        ++boxCount_;
-    };
-
     auto shade = [&](float x, float z, float hw, float hd, float top) {
         const double scale = kCityMapSize / (2.0 * kCityMapHalfM);
         const int x0 = std::max(0, int(std::ceil((x - hw + kCityMapHalfM) * scale - 0.5)));
@@ -833,346 +853,19 @@ void SiteRenderer::setSite(const Site& site) {
                     std::max(heights[size_t(j) * kCityMapSize + size_t(i)], top);
     };
 
-    const bool ruins = (site_.state == SettlementState::Ruins);
-    std::unordered_map<uint64_t, const Building*> lotGrid;
-    lotGrid.reserve(site_.buildings.size());
-
-    for (const Building& b : site_.buildings) {
-        const int gx = int(std::lround(double(b.x) / 64.0));
-        const int gz = int(std::lround(double(b.z) / 64.0));
-        lotGrid[gridKey(gx, gz)] = &b;
-
-        Rng rng(hashCombine(uint64_t(b.seed), 0x54494552ull));
-        const float seed = float(b.seed % 4096) / 4096.0f;
-        const float style = float(b.style);
-        const float yawCardinal = float(rng.rangeInt(0, 3)) * float(kPi * 0.5);
-
-        switch (site_.era) {
-        case CivilizationEra::Prehistoric: {
-            const float rBase = std::min(b.halfW, b.halfD);
-            auto addHut = [&](float hx, float hz, float hwR, float hh, float phaseSeed) {
-                const float wH = std::clamp(hh * 0.42f, 1.8f, 3.0f);
-                addPart(ArchShape::Cylinder, hx, hz, hwR, hwR, -2.0f, wH, 0.0f, 0.0f, phaseSeed, 0.0f, false,
-                        0.76f, 0.58f, 0.40f, 1.0f);
-                addPart(ArchShape::Cone, hx, hz, hwR * 1.24f, hwR * 1.24f, wH - 0.35f, hh, 0.0f, 0.0f, phaseSeed,
-                        4.0f, true, 0.86f, 0.68f, 0.38f, 1.0f);
-                shade(hx, hz, hwR, hwR, hh);
-            };
-            auto addTree = [&](float tx, float tz, float scaleT) {
-                addPart(ArchShape::TaperBox, tx, tz, 0.42f * scaleT, 0.42f * scaleT, -1.0f, 3.8f * scaleT, 0.0f,
-                        style, seed, 1.0f, false, 0.46f, 0.32f, 0.20f);
-                addPart(ArchShape::Foliage, tx, tz, 2.8f * scaleT, 2.8f * scaleT, 3.0f * scaleT, 7.2f * scaleT,
-                        yawCardinal, style, seed, 6.0f, false, 0.90f, 1.0f, 0.88f);
-            };
-            if (b.style == 0) {
-                const float rWall = std::max(2.8f, rBase * 0.56f);
-                addHut(b.x, b.z, rWall, b.height, seed);
-                addHut(b.x + rWall * 1.6f * std::cos(yawCardinal + 1.2f),
-                       b.z + rWall * 1.6f * std::sin(yawCardinal + 1.2f), rWall * 0.68f, b.height * 0.72f, seed);
-                if (!ruins) {
-                    const float fx = b.x + rWall * 1.45f * std::cos(yawCardinal);
-                    const float fz = b.z + rWall * 1.45f * std::sin(yawCardinal);
-                    addPart(ArchShape::Cylinder, fx, fz, 1.05f, 1.05f, -0.5f, 0.35f, 0.0f, style, seed, 1.0f, false,
-                            0.52f, 0.48f, 0.44f, 1.0f);
-                    addPart(ArchShape::Cone, fx, fz, 0.52f, 0.52f, 0.25f, 1.40f, 0.0f, style, seed, 3.0f, false, 1.0f,
-                            0.52f, 0.14f, 1.0f);
-                }
-            } else if (b.style == 1) {
-                const float w = std::min(b.halfW, b.halfD) * 0.65f;
-                const float d = std::max(b.halfW, b.halfD) * 0.90f;
-                const float wallH = std::clamp(b.height * 0.38f, 1.6f, 2.8f);
-                addPart(ArchShape::BevelBox, b.x, b.z, w, d, -2.0f, wallH, yawCardinal, style, seed, 0.0f, false, 0.68f,
-                        0.52f, 0.36f);
-                addPart(ArchShape::GableRoof, b.x, b.z, w * 1.16f, d * 1.08f, wallH - 0.2f, b.height, yawCardinal, style,
-                        seed, 4.0f, true, 0.82f, 0.64f, 0.34f);
-                shade(b.x, b.z, b.halfW * 0.8f, b.halfD * 0.8f, b.height);
-            } else if (b.style == 2) {
-                addPart(ArchShape::BevelBox, b.x, b.z, rBase * 0.32f, rBase * 0.24f, -1.0f, 0.9f, yawCardinal, style,
-                        seed, 1.0f, true, 0.58f, 0.55f, 0.50f);
-                const int stones = 6;
-                const float rad = std::max(3.5f, rBase * 0.66f);
-                for (int k = 0; k < stones; ++k) {
-                    const float a = float(2.0 * kPi * double(k) / stones) + seed * 3.0f;
-                    const float sx = b.x + rad * std::cos(a), sz = b.z + rad * std::sin(a);
-                    const float sh = b.height * float(rng.range(0.55, 1.0));
-                    addPart(ArchShape::TaperBox, sx, sz, 0.85f, 0.55f, -1.0f, sh, a, style, seed, 1.0f, true, 0.60f,
-                            0.58f, 0.54f);
-                    shade(sx, sz, 0.85f, 0.85f, sh);
-                }
-            } else {
-                const float rMound = std::max(3.2f, rBase * 0.72f);
-                const float moundH = std::max(1.8f, b.height * 0.42f);
-                addPart(ArchShape::TaperBox, b.x, b.z, rMound, rMound, -2.0f, moundH, yawCardinal, style, seed, 1.0f,
-                        false, 0.62f, 0.52f, 0.38f);
-                addPart(ArchShape::Cylinder, b.x, b.z, 0.65f, 0.65f, moundH - 0.3f, b.height * 1.15f, 0.0f, style, seed,
-                        1.0f, true, 0.56f, 0.38f, 0.24f, 1.0f);
-                shade(b.x, b.z, rMound * 0.8f, rMound * 0.8f, b.height);
-            }
-            if (rng.uniform() < 0.75) {
-                addTree(b.x - b.halfW * 1.15f, b.z + b.halfD * 0.95f, float(rng.range(0.85, 1.35)));
-            }
-            break;
-        }
-
-        case CivilizationEra::Medieval: {
-            const float hw = b.halfW * 0.84f, hd = b.halfD * 0.84f;
-            if (b.style == 0) {
-                const float groundH = std::min(3.8f, b.height * 0.34f);
-                const float wallTop = b.height;
-                const float ridgeYaw = (hw > hd) ? yawCardinal + float(kPi * 0.5) : yawCardinal;
-                const float rw = (hw > hd) ? hd : hw, rd = (hw > hd) ? hw : hd;
-                const float roofH = std::clamp(rw * 0.72f, 3.8f, 8.5f);
-                addPart(ArchShape::BevelBox, b.x, b.z, hw * 0.94f, hd * 0.94f, -3.0f, groundH, yawCardinal, 2.0f, seed,
-                        0.0f, false, 0.78f, 0.73f, 0.64f);
-                addPart(ArchShape::BevelBox, b.x, b.z, hw, hd, groundH - 0.15f, wallTop, yawCardinal, 0.0f, seed, 0.0f,
-                        false, 0.92f, 0.87f, 0.76f);
-                const bool redTile = rng.uniform() < 0.70;
-                addPart(ArchShape::GableRoof, b.x, b.z, rw * 1.06f, rd * 1.04f, wallTop - 0.15f, wallTop + roofH,
-                        ridgeYaw, style, seed, 4.0f, true, redTile ? 0.76f : 0.38f, redTile ? 0.36f : 0.42f,
-                        redTile ? 0.24f : 0.48f);
-                addPart(ArchShape::BevelBox, b.x + rw * 0.42f, b.z - rd * 0.30f, 0.65f, 0.65f, wallTop,
-                        wallTop + roofH + 1.8f, 0.0f, style, seed, 1.0f, false, 0.68f, 0.64f, 0.58f);
-                shade(b.x, b.z, hw, hd, wallTop + roofH);
-            } else if (b.style == 1) {
-                const float wallTop = b.height;
-                const float ridgeYaw = (hw > hd) ? float(kPi * 0.5) : 0.0f;
-                const float rw = (hw > hd) ? hd : hw, rd = (hw > hd) ? hw : hd;
-                const float roofH = std::clamp(rw * 0.60f, 3.5f, 7.5f);
-                addPart(ArchShape::BevelBox, b.x, b.z, hw, hd, -3.0f, wallTop, 0.0f, 1.0f, seed, 0.0f, false, 0.88f,
-                        0.82f, 0.72f);
-                addPart(ArchShape::HipRoof, b.x, b.z, rw * 1.06f, rd * 1.06f, wallTop - 0.12f, wallTop + roofH,
-                        ridgeYaw, style, seed, 4.0f, true, 0.64f, 0.34f, 0.24f);
-                const float tx = b.x + hw * 0.78f, tz = b.z + hd * 0.78f;
-                addPart(ArchShape::Cylinder, tx, tz, 2.2f, 2.2f, -2.0f, wallTop + 3.2f, 0.0f, style, seed, 1.0f, false,
-                        0.80f, 0.75f, 0.66f, 1.0f);
-                addPart(ArchShape::Cone, tx, tz, 2.45f, 2.45f, wallTop + 3.1f, wallTop + 7.4f, 0.0f, style, seed, 4.0f,
-                        true, 0.34f, 0.38f, 0.46f, 1.0f);
-                shade(b.x, b.z, hw, hd, wallTop + roofH);
-            } else if (b.style == 2) {
-                // Fortified stone castle keep + 4 corner turrets + arched gatehouse
-                const float kw = hw * 0.74f, kd = hd * 0.74f;
-                addPart(ArchShape::TaperBox, b.x, b.z, kw * 1.15f, kd * 1.15f, -4.0f, 3.5f, 0.0f, style, seed, 1.0f,
-                        false, 0.70f, 0.66f, 0.58f);
-                addPart(ArchShape::BevelBox, b.x, b.z, kw, kd, 3.2f, b.height, 0.0f, 2.0f, seed, 0.0f, true, 0.84f,
-                        0.79f, 0.69f);
-                // Crenellated battlements around keep roof
-                for (int m = -1; m <= 1; m += 2) {
-                    addPart(ArchShape::BevelBox, b.x, b.z + float(m) * (kd - 0.5f), kw * 0.28f, 0.5f, b.height,
-                            b.height + 1.5f, 0.0f, style, seed, 1.0f, false, 0.82f, 0.77f, 0.67f);
-                    addPart(ArchShape::BevelBox, b.x + float(m) * (kw - 0.5f), b.z, 0.5f, kd * 0.28f, b.height,
-                            b.height + 1.5f, 0.0f, style, seed, 1.0f, false, 0.82f, 0.77f, 0.67f);
-                }
-                addPart(ArchShape::Arch, b.x, b.z - kd - 0.4f, std::min(4.2f, kw * 0.48f), 1.4f, 0.0f, 6.2f, 0.0f,
-                        style, seed, 1.0f, false, 0.72f, 0.68f, 0.60f);
-                for (float sx : {-1.0f, 1.0f})
-                    for (float sz : {-1.0f, 1.0f}) {
-                        const float cx = b.x + sx * kw * 0.88f, cz = b.z + sz * kd * 0.88f;
-                        const float th = b.height + 3.6f;
-                        addPart(ArchShape::Cylinder, cx, cz, 2.5f, 2.5f, -2.0f, th, 0.0f, style, seed, 1.0f, false,
-                                0.74f, 0.69f, 0.61f, 1.0f);
-                        addPart(ArchShape::Cone, cx, cz, 2.75f, 2.75f, th - 0.2f, th + 5.2f, 0.0f, style, seed, 4.0f,
-                                true, 0.34f, 0.38f, 0.46f, 1.0f);
-                    }
-                shade(b.x, b.z, kw, kd, b.height + 4.0f);
-            } else {
-                // Gothic Abbey / Bell Spire + Flying Buttresses
-                const float naveH = b.height * 0.55f;
-                addPart(ArchShape::BevelBox, b.x, b.z, hw * 0.76f, hd * 0.88f, -4.0f, naveH, 0.0f, 3.0f, seed, 0.0f,
-                        false, 0.82f, 0.77f, 0.68f);
-                addPart(ArchShape::GableRoof, b.x, b.z, hw * 0.80f, hd * 0.90f, naveH - 0.1f, naveH + 6.0f, 0.0f,
-                        style, seed, 4.0f, false, 0.36f, 0.40f, 0.46f);
-                for (float zf : {-0.45f, 0.45f}) {
-                    addPart(ArchShape::Arch, b.x, b.z + zf * hd, hw * 1.04f, 1.1f, 0.0f, naveH * 0.85f, 0.0f, style,
-                            seed, 1.0f, false, 0.76f, 0.71f, 0.62f);
-                }
-                const float tw = std::min(hw, hd) * 0.42f;
-                const float towerTop = b.height * 0.86f;
-                addPart(ArchShape::BevelBox, b.x, b.z, tw, tw, naveH - 1.0f, towerTop, 0.0f, 3.0f, seed, 0.0f, false,
-                        0.84f, 0.79f, 0.70f);
-                addPart(ArchShape::Cone, b.x, b.z, tw * 1.08f, tw * 1.08f, towerTop - 0.2f, b.height + 11.0f, 0.0f,
-                        style, seed, 4.0f, true, 0.34f, 0.39f, 0.48f, 1.0f);
-                addPart(ArchShape::Cylinder, b.x, b.z, 0.22f, 0.22f, b.height + 10.5f, b.height + 14.5f, 0.0f, style,
-                        seed, 2.0f, false, 0.75f, 0.65f, 0.38f, 1.0f);
-                shade(b.x, b.z, hw * 0.8f, hd * 0.85f, b.height + 8.0f);
-            }
-            break;
-        }
-
-        case CivilizationEra::Industrial: {
-            const float hw = b.halfW * 0.90f, hd = b.halfD * 0.90f;
-            if (b.style == 0) {
-                const float hallH = std::min(b.height, 26.0f);
-                addPart(ArchShape::BevelBox, b.x, b.z, hw, hd, -4.0f, 1.6f, 0.0f, style, seed, 1.0f, false, 0.56f,
-                        0.54f, 0.52f);
-                addPart(ArchShape::BevelBox, b.x, b.z, hw * 0.96f, hd * 0.96f, 1.5f, hallH, 0.0f, 0.0f, seed, 0.0f,
-                        false, 0.88f, 0.44f, 0.32f);
-                addPart(ArchShape::Sawtooth, b.x, b.z, hw * 0.98f, hd * 0.98f, hallH - 0.1f, hallH + 4.8f, yawCardinal,
-                        style, seed, 4.0f, true, 0.48f, 0.54f, 0.60f);
-                const float sx = b.x + hw * 0.68f, sz = b.z + hd * 0.68f;
-                const float stackTop = hallH + 16.0f + seed * 12.0f;
-                addPart(ArchShape::TaperBox, sx, sz, 2.2f, 2.2f, 0.0f, 8.0f, 0.0f, style, seed, 1.0f, false, 0.78f,
-                        0.40f, 0.30f);
-                addPart(ArchShape::Cylinder, sx, sz, 1.45f, 1.45f, 7.5f, stackTop, 0.0f, style, seed, 3.0f, false,
-                        0.52f, 0.32f, 0.26f, 1.0f);
-                shade(b.x, b.z, hw, hd, hallH + 4.5f);
-            } else if (b.style == 1) {
-                const float wallTop = b.height;
-                addPart(ArchShape::BevelBox, b.x, b.z, hw, hd, -4.0f, 4.2f, 0.0f, style, seed, 1.0f, false, 0.76f,
-                        0.72f, 0.65f);
-                addPart(ArchShape::BevelBox, b.x, b.z, hw * 0.94f, hd * 0.94f, 4.0f, wallTop, 0.0f, 1.0f, seed, 0.0f,
-                        false, 0.86f, 0.46f, 0.34f);
-                addPart(ArchShape::HipRoof, b.x, b.z, hw * 0.98f, hd * 0.98f, wallTop - 0.1f, wallTop + 4.5f, 0.0f,
-                        style, seed, 4.0f, true, 0.34f, 0.36f, 0.40f);
-                addPart(ArchShape::Cylinder, b.x - hw * 0.45f, b.z - hd * 0.45f, 1.6f, 1.6f, wallTop + 3.5f,
-                        wallTop + 7.2f, 0.0f, style, seed, 2.0f, false, 0.46f, 0.40f, 0.36f, 1.0f);
-                shade(b.x, b.z, hw, hd, wallTop + 4.5f);
-            } else if (b.style == 2) {
-                const float hallTop = b.height * 0.78f;
-                const float domeR = std::min(hw, hd) * 0.60f;
-                const float drumH = std::clamp(domeR * 0.42f, 2.5f, 5.2f);
-                const float domeH = domeR * 0.82f;
-                addPart(ArchShape::BevelBox, b.x, b.z, hw, hd, -4.0f, hallTop, 0.0f, 2.0f, seed, 0.0f, false, 0.86f,
-                        0.80f, 0.70f);
-                addPart(ArchShape::Arch, b.x, b.z - hd - 0.4f, hw * 0.55f, 1.4f, 0.0f, 7.5f, 0.0f, style, seed, 1.0f,
-                        false, 0.80f, 0.75f, 0.66f);
-                addPart(ArchShape::Cylinder, b.x, b.z, domeR, domeR, hallTop - 0.3f, hallTop + drumH, 0.0f, style, seed,
-                        1.0f, false, 0.84f, 0.78f, 0.68f, 1.0f);
-                addPart(ArchShape::Dome, b.x, b.z, domeR * 0.96f, domeR * 0.96f, hallTop + drumH - 0.2f,
-                        hallTop + drumH + domeH, 0.0f, style, seed, 4.0f, true, 0.36f, 0.74f, 0.58f, 1.0f);
-                addPart(ArchShape::Cylinder, b.x, b.z, 0.6f, 0.6f, hallTop + drumH + domeH - 0.3f,
-                        hallTop + drumH + domeH + 2.8f, 0.0f, style, seed, 2.0f, false, 0.55f, 0.50f, 0.40f, 1.0f);
-                shade(b.x, b.z, hw, hd, hallTop + drumH + domeH * 0.6f);
-            } else {
-                const float rad = std::min(hw, hd) * 0.72f;
-                const float cylTop = b.height * 0.82f;
-                const float capH = rad * 0.34f;
-                addPart(ArchShape::Cylinder, b.x, b.z, rad, rad, -4.0f, cylTop, 0.0f, style, seed, 2.0f, false,
-                        0.38f, 0.42f, 0.46f, 1.0f);
-                addPart(ArchShape::Dome, b.x, b.z, rad * 0.96f, rad * 0.96f, cylTop - 0.2f, cylTop + capH, 0.0f,
-                        style, seed, 2.0f, true, 0.42f, 0.45f, 0.50f, 1.0f);
-                for (int gIdx = 0; gIdx < 6; ++gIdx) {
-                    const float angG = float(2.0 * kPi * double(gIdx) / 6.0);
-                    addPart(ArchShape::BevelBox, b.x + rad * 1.02f * std::cos(angG), b.z + rad * 1.02f * std::sin(angG),
-                            0.45f, 0.45f, 0.0f, cylTop + 1.8f, angG, style, seed, 2.0f, false, 0.30f, 0.34f, 0.38f);
-                }
-                addPart(ArchShape::TaperBox, b.x + rad * 0.85f, b.z - rad * 0.85f, 2.0f, 2.0f, -2.0f, b.height * 1.15f,
-                        0.0f, style, seed, 3.0f, false, 0.56f, 0.34f, 0.28f);
-                shade(b.x, b.z, rad, rad, cylTop);
-            }
-            break;
-        }
-
-        case CivilizationEra::SciFi:
-        case CivilizationEra::None: {
-            const std::vector<SolidBox> solid = buildingTiers(b);
-            float tiers[3][2] = {{1.0f, b.height}, {0, 0}, {0, 0}};
-            const int count = int(std::min<size_t>(3, solid.size()));
-            for (int t = 0; t < count; ++t) {
-                tiers[t][0] = float(solid[size_t(t)].halfW / double(b.halfW));
-                tiers[t][1] = float(solid[size_t(t)].top);
-            }
-            const bool isCyl = (b.style == 1);
-            const bool isBio = (b.style == 2);
-            const bool isMono = (b.style == 3);
-            const float wallStyle = (b.style == 1) ? 1.0f : (b.style == 2 ? 0.0f : (b.style == 3 ? 3.0f : 0.0f));
-            float wr = 0.98f, wg = 0.99f, wb = 1.00f;
-            if (isCyl) { wr = 0.88f; wg = 0.94f; wb = 1.00f; }
-            else if (isBio) { wr = 0.99f; wg = 0.96f; wb = 0.90f; }
-            else if (isMono) { wr = 0.72f; wg = 0.78f; wb = 0.86f; }
-
-            // Ground plinth podium
-            addPart(ArchShape::BevelBox, b.x, b.z, b.halfW + 0.35f, b.halfD + 0.35f, -4.0f, 1.2f, 0.0f, wallStyle, seed,
-                    1.0f, false, 0.74f, 0.80f, 0.88f);
-
-            float bottom = 0.8f;
-            for (int t = 0; t < count; ++t) {
-                const float hw = b.halfW * tiers[t][0], hd = b.halfD * tiers[t][0], top = tiers[t][1];
-                const bool last = (t == count - 1);
-                if (isCyl) {
-                    const float rCyl = std::min(hw, hd) * 0.94f;
-                    addPart(ArchShape::Cylinder, b.x, b.z, rCyl, rCyl, bottom, top, 0.0f, 1.0f, seed, 0.0f, last, wr,
-                            wg, wb, 1.0f);
-                    addPart(ArchShape::Cylinder, b.x, b.z, rCyl * 1.06f, rCyl * 1.06f, top - 0.5f, top + 0.6f, 0.0f,
-                            wallStyle, seed, 1.0f, false, 0.88f, 0.92f, 0.97f, 1.0f);
-                    shade(b.x, b.z, rCyl, rCyl, top);
-                } else {
-                    const ArchShape bodyShape = isBio ? ArchShape::TaperBox : ArchShape::BevelBox;
-                    addPart(bodyShape, b.x, b.z, hw, hd, bottom, top, 0.0f, wallStyle, seed, 0.0f, last, wr, wg, wb);
-                    addPart(ArchShape::BevelBox, b.x, b.z, hw * (isBio ? 0.72f : 1.02f), hd * (isBio ? 0.72f : 1.02f),
-                            top - 0.5f, top + 0.5f, 0.0f, wallStyle, seed, 1.0f, false, 0.82f, 0.87f, 0.94f);
-                    shade(b.x, b.z, hw, hd, top);
-                }
-                if (isBio && !ruins && top < 120.0f) {
-                    addPart(ArchShape::Foliage, b.x + hw * 0.42f, b.z - hd * 0.42f, 2.2f, 2.2f, top + 0.4f, top + 4.4f,
-                            0.0f, style, seed, 6.0f, false, 0.95f, 1.0f, 0.95f);
-                }
-                bottom = top - 0.4f;
-            }
-
-            // Sculptural crowns replacing ugly rooftop machinery cubes
-            const float hw = b.halfW * tiers[count - 1][0], hd = b.halfD * tiers[count - 1][0], roof = tiers[count - 1][1];
-            const float rCrown = std::min(hw, hd);
-            if (b.style == 0) {
-                if (b.height >= 45.0f) {
-                    addPart(ArchShape::Arch, b.x, b.z, rCrown * 0.78f, rCrown * 0.14f, roof, roof + 8.5f, 0.0f, style,
-                            seed, 1.0f, false, 0.92f, 0.95f, 0.99f);
-                    addPart(ArchShape::Arch, b.x, b.z, rCrown * 0.78f, rCrown * 0.14f, roof, roof + 8.5f,
-                            float(kPi * 0.5), style, seed, 1.0f, false, 0.92f, 0.95f, 0.99f);
-                }
-            } else if (b.style == 1) {
-                addPart(ArchShape::Dome, b.x, b.z, rCrown * 0.78f, rCrown * 0.78f, roof + 0.4f,
-                        roof + std::max(3.5f, rCrown * 0.55f), 0.0f, style, seed, 5.0f, false, 0.75f, 0.92f, 1.0f,
-                        1.0f);
-            } else if (b.style == 2) {
-                addPart(ArchShape::Dome, b.x, b.z, rCrown * 0.54f, rCrown * 0.54f, roof + 0.4f,
-                        roof + std::max(3.0f, rCrown * 0.45f), 0.0f, style, seed, 5.0f, false, 0.72f, 0.95f, 0.88f,
-                        1.0f);
-            } else {
-                addPart(ArchShape::SlantRoof, b.x, b.z, hw * 0.64f, hd * 0.64f, roof + 0.2f, roof + 5.5f, yawCardinal,
-                        style, seed, 4.0f, false, 0.28f, 0.46f, 0.72f);
-            }
-
-            if (b.height >= 120.0f) {
-                addPart(ArchShape::Cylinder, b.x, b.z, 0.34f, 0.34f, roof, b.height * 1.32f, 0.0f, style, seed, 3.0f,
-                        false, 0.38f, 0.90f, 1.0f, 1.0f);
-            }
-            break;
-        }
-        }
-    }
-
-    // Sci-Fi suspended glazed skybridges linking adjacent tall towers across city streets
-    if (site_.era == CivilizationEra::SciFi && !ruins) {
-        for (const auto& kv : lotGrid) {
-            const Building& a = *kv.second;
-            if (a.height < 40.0f) continue;
-            const int gx = int(std::lround(double(a.x) / 64.0));
-            const int gz = int(std::lround(double(a.z) / 64.0));
-            const int dirs[2][2] = {{1, 0}, {0, 1}};
-            for (const auto& d : dirs) {
-                const auto it = lotGrid.find(gridKey(gx + d[0], gz + d[1]));
-                if (it == lotGrid.end()) continue;
-                const Building& o = *it->second;
-                if (o.height < 40.0f) continue;
-                // Do not bridge across the open south boulevard
-                if (d[0] == 1 && (a.x < 0.0f) != (o.x < 0.0f) && a.z < 0.0f && a.z > -420.0f) continue;
-                Rng brng(hashCombine(uint64_t(a.seed), uint64_t(o.seed), 0x425249444745ull));
-                if (brng.uniform() > 0.40) continue;
-
-                const float yLow = std::clamp(std::min(a.height, o.height) * float(brng.range(0.45, 0.72)), 18.0f, 75.0f);
-                const float mx = 0.5f * (a.x + o.x), mz = 0.5f * (a.z + o.z);
-                const float dx = o.x - a.x, dz = o.z - a.z;
-                const float spanHalf = std::max(4.0f, 0.5f * std::hypot(dx, dz) - 8.0f);
-                const float angle = std::atan2(dx, dz);
-                const float seedB = float(a.seed % 4096) / 4096.0f;
-
-                addPart(ArchShape::BevelBox, mx, mz, 2.6f, spanHalf, yLow, yLow + 0.55f, angle, 0.0f, seedB, 2.0f, false,
-                        0.72f, 0.78f, 0.86f);
-                addPart(ArchShape::BevelBox, mx, mz, 2.3f, spanHalf, yLow + 0.55f, yLow + 3.25f, angle, 0.0f, seedB,
-                        5.0f, false, 0.75f, 0.92f, 1.0f);
-                addPart(ArchShape::BevelBox, mx, mz, 2.7f, spanHalf, yLow + 3.25f, yLow + 3.75f, angle, 0.0f, seedB,
-                        1.0f, false, 0.92f, 0.95f, 0.99f);
-            }
+    for (const ArchPart& p : cityParts(site_)) {
+        const float c = std::cos(p.yaw), s = std::sin(p.yaw);
+        buckets[size_t(p.shape)].insert(buckets[size_t(p.shape)].end(), {
+            p.x, p.z, p.halfW, p.halfD,
+            p.bottom, p.top, c, s,
+            p.style, p.seed, float(p.kind), p.roof ? 1.0f : 0.0f,
+            p.r, p.g, p.b, p.round ? 1.0f : 0.0f,
+        });
+        ++boxCount_;
+        if (p.shades) {
+            // The footprint of a turned part, as the box round it.
+            const float ex = std::fabs(c) * p.halfW + std::fabs(s) * p.halfD, ez = std::fabs(s) * p.halfW + std::fabs(c) * p.halfD;
+            shade(p.x, p.z, ex, ez, p.top);
         }
     }
 

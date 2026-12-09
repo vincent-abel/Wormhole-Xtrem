@@ -41,7 +41,7 @@ float maxHeight(const Site& s) {
 }  // namespace
 
 int main() {
-    CHECK(kArchShapeCount == 11);
+    CHECK(kArchShapeCount == 17);
 
     const Planet p = sampleGatePlanet();
 

@@ -94,14 +94,22 @@ void walkerPosition(const Walker& w, double time, float& x, float& z, float& hea
 constexpr double kWalkerLaneM = 0.8;          // a walker keeps this far to the right of its segment
 
 // What stands on the plaza and along the avenue of a city besides the gate: fountains, trees in their
-// planters, flag poles. The layout is the same in every city; people walk round these things.
-enum class PlazaThingKind : uint8_t { Fountain, Tree, FlagPole };
+// planters, flag poles, the two water channels that line the walk to the gate, raised planters with
+// their benches, and lamp posts. The layout is the same in every city; people walk round these things.
+enum class PlazaThingKind : uint8_t { Fountain, Tree, FlagPole, Channel, Planter, Bench, Lamp };
 struct PlazaThing {
     PlazaThingKind kind;
     float x, z;
-    float radius;            // of the ground it takes, metres
+    float radius;            // of the ground a round thing takes, metres
+    // A rectangular thing instead, when halfW > 0: its own x axis points along (cos yaw, sin yaw) in
+    // the site's (x, z), and it rises to `height`.
+    float halfW = 0, halfD = 0, yaw = 0, height = 0;
 };
 std::vector<PlazaThing> plazaThings();
+// Whether a city has a formal plaza with these things: not a village, and not in ruins.
+bool hasFormalPlaza(const Site& site);
+// How far a point is outside a thing's footprint, 0 inside it.
+double plazaThingDistance(const PlazaThing& thing, double x, double z);
 
 constexpr double kGateRadiusM = 4.4;          // radius of the middle of the ring
 constexpr double kGateBoreM = 3.95;           // radius of the opening, which the open gate's surface fills

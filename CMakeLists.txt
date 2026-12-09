@@ -25,6 +25,8 @@ add_library(wx_core STATIC
   src/planet/collision.cpp
   src/planet/civilization.cpp
   src/world/address.cpp
+  src/world/arch_mesh.cpp
+  src/planet/city_parts.cpp
   src/build/prefabs.cpp
   src/build/parcel.cpp
   src/build/placement.cpp

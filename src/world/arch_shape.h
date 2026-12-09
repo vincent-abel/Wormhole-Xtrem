@@ -19,7 +19,13 @@ enum class ArchShape : uint8_t {
     Arch = 8,
     Sawtooth = 9,
     Foliage = 10,
-    Count = 11,
+    Brace = 11,      // open frame in the x-y plane, braced by both diagonals: trusses, half-timbering, iron frames
+    Crenel = 12,     // wall along x crowned by five merlons
+    Dormer = 13,     // small gabled dormer, its window towards +z
+    Spire = 14,      // eight-sided needle on a collar, with a ring part-way up
+    Palisade = 15,   // seven pointed stakes in a row along x
+    FinRow = 16,     // ten thin vertical blades across x, standing proud of a facade
+    Count = 17,
 };
 
 inline constexpr int kArchShapeCount = static_cast<int>(ArchShape::Count);

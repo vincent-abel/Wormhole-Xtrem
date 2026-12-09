@@ -332,6 +332,30 @@ private:
     void goToBookmark(size_t index);       // targets it, or the galaxy it is in
     void storeBookmarks();
     std::string bookmarkWhere(const Bookmark& b) const;
+    std::optional<Bookmark> placeHere() const;   // what the bookmark key would take, if anything
+    // The bookmarks on the HUD: a tab in the top right corner, and the list it opens under it. The
+    // list does not pause the game; the mouse and the arrow keys work in it.
+    enum class HudHit { Panel, Tab, Close, Go, Remove, Add };
+    struct HudButton {
+        float x, y, w, h;
+        HudHit hit;
+        int row;          // Go and Remove: the bookmark, in the order of shownBookmarks()
+    };
+    bool bookmarkPanel_ = false;            // the list is open
+    // Neither the tab nor the list is shown at the gate's console or in the demonstration.
+    bool bookmarkHudShown() const { return !dialUi_ && tour_ == Tour::Off; }
+    bool bookmarkListOpen() const { return bookmarkPanel_ && bookmarkHudShown(); }
+    int bookmarkItem_ = 0;                  // the row the keyboard is on; the last one adds this place
+    int bookmarkScroll_ = 0;                // the first bookmark shown when they do not all fit
+    int bookmarkVisible_ = 1;               // how many bookmarks the list had room for last frame
+    std::vector<HudButton> bookmarkButtons_;   // where the tab and the list were drawn last frame
+    void removeBookmark(size_t index);
+    void setBookmarkPanel(bool open);
+    bool bookmarkPanelKey(int key);         // true when the open list took the key
+    bool bookmarkHudClick(double x, double y);   // true when the click was on the tab or the list
+    bool overBookmarkHud(double x, double y) const;
+    void pointerPosition(double& x, double& y) const;   // the cursor, in framebuffer pixels
+    void drawBookmarkHud(float topRight, float topBottom, float bottomLimit);
     void loadGame();
     bool applySave(const SaveGame& s, std::string& error);
     void newUniverse(uint64_t seed);
@@ -782,6 +806,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     else if (opt_.menu == "galaxy") openMenu(Menu::NewGalaxy);
     else if (opt_.menu == "multiplayer") openMenu(Menu::Multiplayer);
     else if (opt_.menu == "bookmarks") openMenu(Menu::Bookmarks);
+    else if (opt_.menu == "hud-bookmarks") setBookmarkPanel(true);
     else if (opt_.menu.rfind("tutorial", 0) == 0) {
         // "tutorial" opens its first page, "tutorial:N" its page N.
         const size_t colon = opt_.menu.find(':');
@@ -789,7 +814,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
         if (colon != std::string::npos) tutorialPage_ = std::clamp(std::atoi(opt_.menu.c_str() + colon + 1) - 1, 0, pages - 1);
         openMenu(Menu::Tutorial);
     } else if (!opt_.menu.empty() && opt_.menu != "title")
-        throw std::runtime_error("unknown menu '" + opt_.menu + "' (expected title, main, audio, keys, galaxy, multiplayer, bookmarks or tutorial[:page])");
+        throw std::runtime_error("unknown menu '" + opt_.menu + "' (expected title, main, audio, keys, galaxy, multiplayer, bookmarks, hud-bookmarks or tutorial[:page])");
     if (opt_.mouseX >= 0) { cursorX_ = opt_.mouseX; cursorY_ = opt_.mouseY; }
     else if (!opt_.screenshot.empty() || !opt_.record.empty()) { opt_.mouseX = opt_.mouseY = 1e9; cursorX_ = cursorY_ = 1e9; }   // no info bubble
     chaseView_ = !opt_.cockpit;
@@ -2694,6 +2719,10 @@ double Game::referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const {
 void Game::onScroll(GLFWwindow* w, double, double dy) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
     if (g->menu_ != Menu::Closed || g->chatInput_) return;
+    if (g->bookmarkListOpen() && g->overBookmarkHud(g->cursorX_, g->cursorY_)) {   // the wheel scrolls the list
+        g->bookmarkScroll_ = std::max(0, g->bookmarkScroll_ - (dy > 0 ? 1 : (dy < 0 ? -1 : 0)));
+        return;
+    }
     if (g->buildMode_ && g->onFoot_ && !g->dialUi_) {
         const int step = dy > 0 ? 1 : (dy < 0 ? -1 : 0);
         g->buildPrefab_ = uint16_t((int(g->buildPrefab_) + step + kPrefabCount) % kPrefabCount);
@@ -2736,6 +2765,11 @@ void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
         }
         return;
     }
+    if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) {
+        double x, y;
+        g->pointerPosition(x, y);
+        if (g->bookmarkHudClick(x, y)) return;
+    }
     if (button == GLFW_MOUSE_BUTTON_RIGHT) {
         // Held: the mouse steers the ship, or the walker's look.
         g->looking_ = action == GLFW_PRESS;
@@ -2769,6 +2803,7 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         g->menuKey(key);
         return;
     }
+    if (g->bookmarkListOpen() && g->bookmarkPanelKey(key)) return;
     // Keys that are not the player's to change: Esc, the digits and Backspace.
     if (key == GLFW_KEY_ESCAPE) {
         if (g->dialUi_) g->dialUi_ = false;
@@ -2788,8 +2823,13 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         if (g->mouseLook_) g->setMouseLook(false);
         return;
     }
+    if (!g->dialUi_ && bound(Action::BookmarksList)) {
+        g->setBookmarkPanel(!g->bookmarkPanel_);
+        return;
+    }
     if (!g->dialUi_ && bound(Action::Directory)) {
         g->showDirectory_ = !g->showDirectory_;
+        if (g->showDirectory_) g->setBookmarkPanel(false);   // they share the right of the screen
         if (g->showDirectory_ && g->netClient_ && g->netClient_->state() == net::ConnectionState::Connected) {
             g->netClient_->requestDirectory(24);
         }
@@ -2907,17 +2947,15 @@ void Game::storeBookmarks() {
     if (!writeBookmarks(bookmarksPath_, bookmarks_, error)) notify("Bookmarks not saved: " + error);
 }
 
-void Game::addBookmark() {
-    if (!inWorld_ || !inSystem_) {
-        notify("Fly into a star system to bookmark it");
-        return;
-    }
+// The place the ship is at, as a bookmark: the planet it is at (landed, on foot, or within a few
+// radii), else the system. None between the stars.
+std::optional<Bookmark> Game::placeHere() const {
+    if (!inWorld_ || !inSystem_) return std::nullopt;
     Bookmark b;
     b.seed = universe_.seed();
     b.galaxy = frame_.cell;
     b.star = system_.id;
     b.name = system_.name;
-    // The planet the ship is at (landed, on foot, or within a few radii), else the system.
     if (nearPlanet_ >= 0) {
         const Planet& p = system_.planets[size_t(nearPlanet_)];
         if (onFoot_ || landed_ || altitudeKm_ < p.radiusKm * 5.0) {
@@ -2925,19 +2963,30 @@ void Game::addBookmark() {
             b.name = planetDisplayName(p);
         }
     }
+    return b;
+}
+
+void Game::addBookmark() {
+    const std::optional<Bookmark> here = placeHere();
+    if (!here) {
+        notify("Fly into a star system to bookmark it");
+        return;
+    }
+    const Bookmark& b = *here;
     for (const Bookmark& old : bookmarks_)
         if (samePlace(old, b)) {
             notify("Already bookmarked: " + old.name);
             return;
         }
     if (shownBookmarks().size() >= kMaxBookmarks || bookmarks_.size() >= kMaxBookmarksInFile) {
-        notify(fmt("Bookmarks full (%d in this universe): remove one in Esc > Bookmarks", int(kMaxBookmarks)));
+        notify(fmt("Bookmarks full (%d in this universe): remove one in the list (%s)", int(kMaxBookmarks),
+                   keyName(settings_.key[int(Action::BookmarksList)]).c_str()));
         return;
     }
     bookmarks_.push_back(b);
     storeBookmarks();
     synth_->trigger(Sound::Target);
-    notify("Bookmarked: " + b.name + "  -  Esc > Bookmarks to come back");
+    notify("Bookmarked: " + b.name + "  -  " + keyName(settings_.key[int(Action::BookmarksList)]) + " lists the bookmarks");
 }
 
 // Where a bookmark is, as seen from here: in this system, so many light-years away, in another
@@ -3014,6 +3063,234 @@ void Game::goToBookmark(size_t index) {
     closeMenu();
     synth_->trigger(Sound::Target);
     notify(b.name + " targeted  -  " + jump + " to jump" + (b.planet >= 0 ? " to its star, then again to the planet" : ""));
+}
+
+// ---- Bookmarks on the HUD ---------------------------------------------------------------------
+
+void Game::removeBookmark(size_t index) {
+    if (index >= bookmarks_.size()) return;
+    notify("Bookmark removed: " + bookmarks_[index].name);
+    bookmarks_.erase(bookmarks_.begin() + long(index));
+    storeBookmarks();
+}
+
+void Game::setBookmarkPanel(bool open) {
+    if (open && (!inWorld_ || !bookmarkHudShown())) return;
+    bookmarkPanel_ = open;
+    if (!open) return;
+    showDirectory_ = false;                  // they share the right of the screen
+    if (mouseLook_) setMouseLook(false);     // the list wants the cursor
+}
+
+// The keys of the open list: Up and Down choose, Enter goes (or adds this place), Delete removes,
+// Esc closes. The others go on to the game, which keeps running.
+bool Game::bookmarkPanelKey(int key) {
+    const std::vector<size_t> shown = shownBookmarks();
+    const int count = int(shown.size()) + 1;      // the bookmarks, then "Bookmark this place"
+    bookmarkItem_ = std::clamp(bookmarkItem_, 0, count - 1);
+    switch (key) {
+        case GLFW_KEY_ESCAPE: setBookmarkPanel(false); return true;
+        case GLFW_KEY_UP:
+        case GLFW_KEY_DOWN:
+            bookmarkItem_ = (bookmarkItem_ + (key == GLFW_KEY_UP ? count - 1 : 1)) % count;
+            if (bookmarkItem_ < count - 1) {      // keep it in sight
+                if (bookmarkItem_ < bookmarkScroll_) bookmarkScroll_ = bookmarkItem_;
+                if (bookmarkItem_ >= bookmarkScroll_ + bookmarkVisible_) bookmarkScroll_ = bookmarkItem_ - bookmarkVisible_ + 1;
+            }
+            return true;
+        case GLFW_KEY_ENTER:
+        case GLFW_KEY_KP_ENTER:
+            if (bookmarkItem_ < count - 1) {
+                setBookmarkPanel(false);
+                goToBookmark(shown[size_t(bookmarkItem_)]);
+            } else {
+                addBookmark();
+                bookmarkItem_ = int(shownBookmarks().size());    // stays on this row
+            }
+            return true;
+        case GLFW_KEY_DELETE:
+        case GLFW_KEY_BACKSPACE:
+            if (bookmarkItem_ < count - 1) removeBookmark(shown[size_t(bookmarkItem_)]);
+            return true;
+        default: return false;
+    }
+}
+
+bool Game::overBookmarkHud(double x, double y) const {
+    for (const HudButton& b : bookmarkButtons_)
+        if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) return true;
+    return false;
+}
+
+void Game::pointerPosition(double& x, double& y) const {
+    if (opt_.mouseX >= 0 || mouseLook_) {     // a scripted cursor, or the middle of the picture
+        x = cursorX_;
+        y = cursorY_;
+        return;
+    }
+    double wx, wy;
+    glfwGetCursorPos(window_, &wx, &wy);
+    int winW, winH;
+    glfwGetWindowSize(window_, &winW, &winH);
+    x = wx * fbW_ / std::max(winW, 1);
+    y = wy * fbH_ / std::max(winH, 1);
+}
+
+// A click on the tab opens or closes the list; on a bookmark it targets it and closes the list.
+bool Game::bookmarkHudClick(double x, double y) {
+    for (auto it = bookmarkButtons_.rbegin(); it != bookmarkButtons_.rend(); ++it) {     // the topmost first
+        const HudButton b = *it;
+        if (!(x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h)) continue;
+        const std::vector<size_t> shown = shownBookmarks();
+        const bool valid = b.row >= 0 && b.row < int(shown.size());
+        switch (b.hit) {
+            case HudHit::Panel: break;
+            case HudHit::Tab: setBookmarkPanel(!bookmarkPanel_); break;
+            case HudHit::Close: setBookmarkPanel(false); break;
+            case HudHit::Go:
+                if (valid) {
+                    setBookmarkPanel(false);
+                    goToBookmark(shown[size_t(b.row)]);
+                }
+                break;
+            case HudHit::Remove:
+                if (valid) {
+                    bookmarkItem_ = b.row;
+                    removeBookmark(shown[size_t(b.row)]);
+                }
+                break;
+            case HudHit::Add:
+                addBookmark();
+                bookmarkItem_ = int(shownBookmarks().size());    // stays on this row
+                break;
+        }
+        return true;
+    }
+    return false;
+}
+
+// The tab in the top right corner and, when open, the list under it. topRight and topBottom: the
+// right edge and the bottom of the place's name at the top, not to be covered; bottomLimit: where
+// the list must stop (the range gauge in flight).
+void Game::drawBookmarkHud(float topRight, float topBottom, float bottomLimit) {
+    bookmarkButtons_.clear();
+    if (!bookmarkHudShown()) return;
+    TextRenderer& t = *text_;
+    const Rgba white{0.86f, 0.92f, 1.0f, 1.0f}, dim{0.55f, 0.68f, 0.82f, 1.0f}, amber{1.0f, 0.85f, 0.45f, 1.0f},
+               cyan{0.45f, 0.92f, 1.0f, 0.95f}, faint{0.45f, 0.92f, 1.0f, 0.40f}, label{0.62f, 0.90f, 1.0f, 0.80f},
+               glass{0.02f, 0.06f, 0.10f, 0.55f}, hotBack{0.07f, 0.20f, 0.28f, 0.88f}, chosenBack{0.10f, 0.32f, 0.44f, 0.92f};
+    const float W = float(fbW_), lh = float(t.lineHeight()), margin = 8, tabH = lh + 10;
+    const std::vector<size_t> shown = shownBookmarks();
+    const int count = int(shown.size());
+    const std::string keyText = "[" + keyName(settings_.key[int(Action::BookmarksList)]) + "]";
+    const std::string title = fmt("BOOKMARKS  %d", count);
+    auto hovered = [&](float x, float y, float w, float h) {
+        return !mouseLook_ && !looking_ && cursorX_ >= x && cursorX_ < x + w && cursorY_ >= y && cursorY_ < y + h;
+    };
+    // A small four-pointed star, the sign of the bookmarks.
+    auto star = [&](float x, float y, float r, Rgba c) {
+        t.shape(x, y - r, x + r * 0.3f, y, x, y + r, x - r * 0.3f, y, c);
+        t.shape(x - r, y, x, y - r * 0.3f, x + r, y, x, y + r * 0.3f, c);
+    };
+
+    if (!bookmarkPanel_) {
+        const float w = 30 + float(t.textWidth(title)) + 14 + float(t.textWidth(keyText)) + 12;
+        const float x = W - margin - w, y = x < topRight + 8 ? topBottom + 6 : 10;
+        const bool hot = hovered(x, y, w, tabH);
+        t.rect(x, y, w, tabH, hot ? hotBack : glass);
+        t.rect(x, y, w, 1, faint);
+        star(x + 16, y + tabH / 2, 7, amber);
+        t.text(x + 30, y + 5, title, hot ? white : cyan);
+        t.text(x + w - 12 - float(t.textWidth(keyText)), y + 5, keyText, label);
+        bookmarkButtons_.push_back({x, y, w, tabH, HudHit::Tab, -1});
+        return;
+    }
+
+    // Open: as wide as a third of the screen, kept clear of the place's name.
+    float width = std::clamp(W * 0.30f, 360.0f, 460.0f), x = W - margin - width, y = 10;
+    if (x < topRight + 8) {
+        if (W - margin - (topRight + 8) >= 340) {
+            x = topRight + 8;
+            width = W - margin - x;
+        } else y = topBottom + 6;
+    }
+    const float rowH = lh + 6, rowsTop = y + tabH + 4;
+    // As many bookmarks as fit above the limit, with room for the last row and the hint; on a small
+    // screen the hint gives its room to the bookmarks.
+    const int withHint = int((bottomLimit - rowsTop - rowH - lh - 10) / rowH), withoutHint = int((bottomLimit - rowsTop - rowH - 6) / rowH);
+    const bool showHint = withHint >= 4 || withHint >= count;
+    bookmarkVisible_ = std::max(2, showHint ? withHint : withoutHint);
+    const int visible = std::min(count, bookmarkVisible_);
+    bookmarkItem_ = std::clamp(bookmarkItem_, 0, count);
+    bookmarkScroll_ = std::clamp(bookmarkScroll_, 0, std::max(0, count - visible));
+    const int listed = std::max(visible, 1);     // an empty list still takes a row, to say so
+    const float addY = rowsTop + float(listed) * rowH, hintY = addY + rowH + 2, height = (showHint ? hintY + lh + 6 : addY + rowH + 3) - y;
+
+    t.rect(x, y, width, height, {0.02f, 0.06f, 0.10f, 0.82f});
+    t.rect(x, y, width, 2, cyan);
+    bookmarkButtons_.push_back({x, y, width, height, HudHit::Panel, -1});
+    // The heading: the sign, the count, which ones are shown when they do not all fit, and a close button.
+    star(x + 16, y + tabH / 2, 7, amber);
+    t.text(x + 30, y + 5, title, cyan);
+    const float closeW = 26, closeX = x + width - 6 - closeW;
+    const bool closeHot = hovered(closeX, y + 3, closeW, tabH - 6);
+    if (closeHot) t.rect(closeX, y + 3, closeW, tabH - 6, hotBack);
+    t.text(closeX + (closeW - float(t.textWidth("x"))) / 2, y + 5, "x", closeHot ? white : label);
+    bookmarkButtons_.push_back({closeX, y + 3, closeW, tabH - 6, HudHit::Close, -1});
+    std::string range = keyText;
+    if (count > visible) range = fmt("%d-%d of %d   ", bookmarkScroll_ + 1, bookmarkScroll_ + visible, count) + keyText;
+    t.text(closeX - 8 - float(t.textWidth(range)), y + 5, range, label);
+
+    // The bookmarks: the name, where it is, Go and x (remove). The one of this place is in amber.
+    const std::optional<Bookmark> here = placeHere();
+    auto fit = [&](std::string text, float room) {
+        if (float(t.textWidth(text)) <= room) return text;
+        while (!text.empty() && float(t.textWidth(text + "..")) > room) text.pop_back();
+        return text + "..";
+    };
+    if (count == 0) t.text(x + 14, rowsTop + 4, "No bookmarks in this universe yet", dim);
+    for (int r = 0; r < visible; ++r) {
+        const int i = bookmarkScroll_ + r;
+        const Bookmark& b = bookmarks_[shown[size_t(i)]];
+        const float ry = rowsTop + float(r) * rowH, rh = rowH - 3;
+        const bool chosen = i == bookmarkItem_, isHere = here && samePlace(b, *here);
+        const float removeW = 24, removeX = x + width - 8 - removeW, goW = 34, goX = removeX - 4 - goW;
+        const bool rowHot = hovered(x + 6, ry, goX + goW - (x + 6), rh), removeHot = hovered(removeX, ry, removeW, rh);
+        t.rect(x + 6, ry, width - 12, rh, chosen ? chosenBack : (rowHot ? hotBack : Rgba{0.05f, 0.11f, 0.16f, 0.80f}));
+        if (chosen) t.rect(x + 6, ry, 3, rh, cyan);
+        const float ty = ry + (rh - lh) / 2;
+        const std::string where = isHere ? "here" : bookmarkWhere(b);
+        const float whereX = goX - 10 - float(t.textWidth(where));
+        t.text(x + 16, ty, fit(b.name, whereX - 10 - (x + 16)), isHere ? amber : (chosen || rowHot ? white : dim));
+        t.text(whereX, ty, where, isHere ? amber : label);
+        t.rect(goX, ry + 2, goW, rh - 4, rowHot || chosen ? Rgba{0.15f, 0.42f, 0.55f, 0.95f} : Rgba{0.08f, 0.18f, 0.25f, 0.9f});
+        t.text(goX + (goW - float(t.textWidth("Go"))) / 2, ty, "Go", rowHot || chosen ? white : cyan);
+        t.rect(removeX, ry + 2, removeW, rh - 4, removeHot ? Rgba{0.45f, 0.20f, 0.10f, 0.95f} : Rgba{0.08f, 0.18f, 0.25f, 0.9f});
+        t.text(removeX + (removeW - float(t.textWidth("x"))) / 2, ty, "x", removeHot ? white : label);
+        bookmarkButtons_.push_back({x + 6, ry, goX + goW - (x + 6), rh, HudHit::Go, i});
+        bookmarkButtons_.push_back({removeX, ry, removeW, rh, HudHit::Remove, i});
+    }
+    // A thin bar on the right when the list scrolls.
+    if (count > visible) {
+        const float barH = float(listed) * rowH - 3, top = rowsTop + barH * float(bookmarkScroll_) / float(count);
+        t.rect(x + width - 4, rowsTop, 2, barH, faint);
+        t.rect(x + width - 4, top, 2, barH * float(visible) / float(count), cyan);
+    }
+
+    // The last row adds this place.
+    {
+        const bool chosen = bookmarkItem_ == count, hot = hovered(x + 6, addY, width - 12, rowH - 3);
+        const bool known = here && std::any_of(shown.begin(), shown.end(), [&](size_t i) { return samePlace(bookmarks_[i], *here); });
+        const std::string value = !here ? "no system here" : (known ? "bookmarked" : keyName(settings_.key[int(Action::Bookmark)]));
+        t.rect(x + 6, addY, width - 12, rowH - 3, chosen ? chosenBack : (hot ? hotBack : Rgba{0.05f, 0.11f, 0.16f, 0.80f}));
+        if (chosen) t.rect(x + 6, addY, 3, rowH - 3, cyan);
+        const float ty = addY + (rowH - 3 - lh) / 2;
+        t.text(x + 16, ty, "+  Add this place", here && !known ? (chosen || hot ? white : cyan) : dim);
+        t.text(x + width - 14 - float(t.textWidth(value)), ty, value, label);
+        bookmarkButtons_.push_back({x + 6, addY, width - 12, rowH - 3, HudHit::Add, -1});
+    }
+    const std::string hint = "Enter: go   Del: remove   Esc: close";
+    if (showHint) t.text(x + (width - float(t.textWidth(hint))) / 2, hintY, hint, dim);
 }
 
 // ---- The menu (Esc) ----------------------------------------------------------------------------
@@ -3120,7 +3397,8 @@ std::vector<Game::TutorialPage> Game::tutorialPages() const {
           "Load the saved position, in the title menu, starts from there.",
           "New galaxy from a seed starts again in another universe: the same seed",
           "always gives the same universe, so you can share one with friends.",
-          k(Action::Bookmark) + " bookmarks the system or planet you are at; Esc > Bookmarks targets it again.",
+          k(Action::Bookmark) + " bookmarks the system or planet you are at. " + k(Action::BookmarksList) + ", or the BOOKMARKS tab",
+          "at the top right, lists them: click one, or Enter, to target it again.",
           "",
           "Other galaxies are visible from afar: hover one, click it and jump.",
           "Enjoy the trip."}},
@@ -3347,10 +3625,7 @@ void Game::menuKey(int key) {
         return;
     }
     if (menu_ == Menu::Bookmarks && (key == GLFW_KEY_DELETE || key == GLFW_KEY_BACKSPACE) && menuItem_ < int(shownBookmarks().size())) {
-        const size_t index = shownBookmarks()[size_t(menuItem_)];
-        notify("Bookmark removed: " + bookmarks_[index].name);
-        bookmarks_.erase(bookmarks_.begin() + long(index));
-        storeBookmarks();
+        removeBookmark(shownBookmarks()[size_t(menuItem_)]);
         menuItem_ = std::min(menuItem_, int(menuRows().size()) - 1);
         return;
     }
@@ -3550,8 +3825,10 @@ void Game::handleInput(double dt) {
         if (down(GLFW_KEY_LEFT)) yaw += turn;
         if (down(GLFW_KEY_RIGHT)) yaw -= turn;
     }
-    if (down(GLFW_KEY_UP)) pitch += turn;
-    if (down(GLFW_KEY_DOWN)) pitch -= turn;
+    if (!bookmarkListOpen()) {    // the open bookmarks list takes Up and Down
+        if (down(GLFW_KEY_UP)) pitch += turn;
+        if (down(GLFW_KEY_DOWN)) pitch -= turn;
+    }
     if (held(Action::RollLeft)) roll += turn;
     if (held(Action::RollRight)) roll -= turn;
     if (onFoot_) {
@@ -3795,7 +4072,7 @@ void Game::updateHover() {
         }
         return;
     }
-    if (looking_ || orbiting_ || cursorX_ < 0 || cursorY_ < 0 || cursorX_ >= fbW_ || cursorY_ >= fbH_) {
+    if (looking_ || orbiting_ || cursorX_ < 0 || cursorY_ < 0 || cursorX_ >= fbW_ || cursorY_ >= fbH_ || overBookmarkHud(cursorX_, cursorY_)) {
         hoverStar_.reset();
         hoverGalaxy_.reset();
         hoverNebula_.reset();
@@ -4165,6 +4442,7 @@ void Game::drawHud() {
         t.rect(cx - w / 2, 10, w, 1, faint);
         t.text(cx - float(t.textWidth(where)) / 2, 16, where, cyan);
         t.text(cx - float(t.textWidth(second)) / 2, 16 + lh, second, label);
+        drawBookmarkHud(cx + w / 2, 10 + 2 * lh + 12, H * 0.40f - 8);
         t.rect(cx - 1, cy - 1, 3, 3, cyan);
         const std::string prompt = footPrompt();
         const float pw = float(t.textWidth(prompt)) + 28;
@@ -4317,6 +4595,8 @@ void Game::drawHud() {
         t.rect(cx - w / 2, 10, w, 1, faint);
         t.text(cx - float(t.textWidth(where)) / 2, 16, where, cyan);
         t.text(cx - float(t.textWidth(galaxyLine)) / 2, 16 + lh, galaxyLine, label);
+        // The bookmarks, in the top right corner, above the range gauge.
+        drawBookmarkHud(cx + w / 2, 10 + 2 * lh + 12, H * 0.30f - lh - 22);
     }
 
     // Bottom: the hyperdrive and the target.
@@ -4382,9 +4662,9 @@ void Game::drawHud() {
     if (showHelp_) {
         // The keys as they are bound now, two to a line, then what the mouse does.
         std::vector<std::string> lines = {"Controls  (" + keyName(settings_.key[int(Action::Help)]) + " hides this, Esc opens the menu to change the keys)"};
-        for (int i = 0; i + 1 < kActionCount; i += 2) {
+        for (int i = 0; i < kActionCount; i += 2) {
             auto entry = [&](int k) { return fmt("%-27s %-11s", actionInfo(Action(k)).label, keyName(settings_.key[k]).c_str()); };
-            lines.push_back(entry(i) + "  " + entry(i + 1));
+            lines.push_back(entry(i) + (i + 1 < kActionCount ? "  " + entry(i + 1) : std::string()));
         }
         lines.push_back("Right drag or arrows: steer    Left drag: look round the ship    Ctrl + wheel: camera distance");
         lines.push_back("Mouse wheel: throttle    Hover a star, planet, nebula or galaxy for details, click to target");

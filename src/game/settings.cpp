@@ -40,6 +40,7 @@ const ActionInfo kActions[kActionCount] = {
     {"save", "Save the position", kF1 + 4},
     {"load", "Load the position", kF1 + 8},
     {"bookmark", "Bookmark this place", 'N'},
+    {"bookmarks_list", "Bookmarks list", 'O'},
     {"chat", "Open the chat", 'T'},
     {"directory", "Public beacons list", 'L'},
     {"claim_parcel", "Claim a parcel (on foot)", 'P'},

@@ -27,10 +27,13 @@ black holes.
   server and you keep playing alone. A server is started with
   `./build/wormhole-server --port 7777 --db wormhole-server.db`; it and the players must use the
   same seed (42 unless `--seed` is given to both).
-- Bookmark the system or the planet you are at with `N`. Esc > Bookmarks lists them, with how far
-  each is; pick one and it becomes the target, so `J` takes you there (its star first when it is in
-  another system, then the planet; its galaxy first when it is in another galaxy). `Delete` removes
-  one. Each universe (seed) shows only its own bookmarks, up to 30; all are kept in `bookmarks.txt`
+- Bookmark the system or the planet you are at with `N`. The BOOKMARKS tab at the top right of the
+  HUD (or `O`) opens the list beside the view, without pausing the game: each bookmark with how far
+  it is (the one of the place you are at in amber), Go and x (remove) buttons, and "Add this place".
+  Click a bookmark or Go, or choose it with Up / Down and press Enter; `Delete` removes the chosen
+  one, Esc or `O` closes the list. Esc > Bookmarks shows the same list in the menu. A bookmark
+  picked becomes the target, so `J` takes you there (its star first when it is in another system,
+  then the planet; its galaxy first when it is in another galaxy). Each universe (seed) shows only its own bookmarks, up to 30; all are kept in `bookmarks.txt`
   beside the saved position.
 - Read the Tutorial, in the title menu or the game's menu: eight pages, from flying and hyperspace
   to landing, the gates, claiming land, building and playing together, with your own keys.
@@ -164,7 +167,7 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--save-at S` | For scripted checks: save the position S seconds after the start. |
 | `--gate-view E,N,YAW,PITCH` | In the scenes on foot, stand E metres east and N metres north of the gate, looking YAW degrees east of north and PITCH degrees up. |
 | `--settings-file PATH` | File where the sound levels and the keys are kept. Default: `wormhole-xtrem/settings.txt` in your configuration directory (`$XDG_CONFIG_HOME`, or `~/.config`). |
-| `--menu NAME` | For scripted checks: start with a menu open (`title`, `main`, `audio`, `keys`, `galaxy` or `multiplayer`). |
+| `--menu NAME` | For scripted checks: start with a menu open (`title`, `main`, `audio`, `keys`, `galaxy`, `multiplayer`, `bookmarks`, `tutorial` or `tutorial:N`; `hud-bookmarks` opens the bookmarks list of the HUD). |
 | `--walk SPEED` | For scripted checks: on foot, walk straight ahead at SPEED metres per second. |
 | `--fly SPEED` | For scripted checks: the ship flies straight ahead at SPEED metres per second (for instance into a building, with `--scene surface --planet city`). |
 | `--record DIR` | Save every frame into `DIR` as PPM images, 30 per simulated second, each one taken once everything in view has loaded, with the soundtrack in `DIR/sound.wav`. `--record-seconds S` sets the length (default 40). |
@@ -199,7 +202,8 @@ changed in the menu.
 | `X` | Abort the jump (the ship drops out where it is), or clear the target |
 | `H` | Level the ship with the horizon of the nearest planet |
 | `F5` / `F9` | Save the position (with the seed) / load it back |
-| `N` | Bookmark the system or planet you are at (Esc > Bookmarks to come back) |
+| `N` | Bookmark the system or planet you are at |
+| `O` | Open or close the bookmarks list on the HUD (also the BOOKMARKS tab, top right, or Esc > Bookmarks) |
 | `G` | Target the black hole at the centre of the galaxy |
 | `0` to `9` | In a system: target its star (`0`) or one of its planets (`1` for the first); `J` then jumps there |
 | `[` / `]` | Darker / brighter stars |

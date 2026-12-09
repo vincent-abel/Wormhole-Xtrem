@@ -22,6 +22,8 @@ struct Options {
     double walkMS = 0;            // for scripted checks: on foot, walk straight ahead at this speed, in metres per second
     std::string menu;             // open this menu at the start: main, audio, keys or galaxy (for scripted checks)
     std::string settingsFile;     // file the sound levels and the keys are kept in; empty: the user's configuration directory
+    int portraitWho = -1;         // the `portrait` scene: which of the four figures to stand in front of (-1: all of them)
+    double portraitDistance = 1.2;   // and how far from them, in metres
     double flyMS = 0;             // for scripted checks: fly straight ahead at this speed, in metres per second
     std::string planetType;       // planet wanted by the system, orbit, surface and tour scenes (e.g. "lava")
     std::string record;           // save every frame of the run into this directory (30 per simulated second)

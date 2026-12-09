@@ -14,6 +14,13 @@
 
 namespace wx {
 
+// The `portrait` scene: the four kinds of figure stand in a row at a place of the site, facing the
+// way given (radians from north towards east), for a close look at them.
+struct SitePortrait {
+    bool on = false;
+    double x = 0, z = 0, heading = 0;
+};
+
 struct SiteView {
     dvec3 originKm;           // the ground at the gate, relative to the camera
     dvec3 east, up, north;    // the site's axes in world space
@@ -45,6 +52,7 @@ struct SiteView {
     // Filled by SiteRenderer::draw before it calls the other renderers: the map of the city's roof
     // heights (0 when there is no city), which cityShadow() and cityOcclusion() read.
     unsigned cityHeightTex = 0;
+    SitePortrait portrait;
 };
 
 // Half the side of the square of ground that the map of the city's heights covers, in metres.

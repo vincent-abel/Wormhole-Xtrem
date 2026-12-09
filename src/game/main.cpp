@@ -17,7 +17,8 @@ void usage() {
         "  --mute              no music and no sound effects\n"
         "  --cockpit           start in the cockpit view instead of the chase view\n"
         "  --scene NAME        start at: far, disk, system, orbit, surface, tour, city, gate, gatetour,\n"
-        "                      ship, nebula, blackhole, capture or intergalactic\n"
+        "                      ship, portrait, nebula, blackhole, capture or intergalactic\n"
+        "                      (portrait: on foot, facing the four kinds of passer-by from close)\n"
         "                      (tour: a demonstration from interstellar space down to a city, then\n"
         "                      on foot through its gate)\n"
         "  --planet TYPE       planet used by the system, orbit, surface and tour scenes:\n"
@@ -31,6 +32,7 @@ void usage() {
         "  --settings-file PATH  file where the sound levels and the keys are kept\n"
         "                      (default: wormhole-xtrem/settings.txt in your configuration directory)\n"
         "  --menu NAME         for scripted checks: start with a menu open (main, audio, keys or galaxy)\n"
+        "  --portrait-view WHO,D  in the portrait scene, stand D metres in front of figure WHO (0 to 3)\n"
         "  --fly SPEED         for scripted checks: the ship flies straight ahead at SPEED metres per second\n"
         "  --gate-view E,N,YAW,PITCH  in the scenes on foot, stand E metres east and N metres north of the\n"
         "                      gate, looking YAW degrees east of north and PITCH degrees up\n"
@@ -81,6 +83,7 @@ int main(int argc, char** argv) {
         else if (a == "--walk") opt.walkMS = std::atof(value().c_str());
         else if (a == "--menu") opt.menu = value();
         else if (a == "--settings-file") opt.settingsFile = value();
+        else if (a == "--portrait-view") { if (std::sscanf(value().c_str(), "%d,%lf", &opt.portraitWho, &opt.portraitDistance) != 2) { usage(); return 2; } }
         else if (a == "--fly") opt.flyMS = std::atof(value().c_str());
         else if (a == "--gate-view") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf,%lf", &opt.gateViewEast, &opt.gateViewNorth, &opt.gateViewYaw, &opt.gateViewPitch) != 4) { usage(); return 2; } opt.hasGateView = true; }
         else if (a == "--ship-view") { if (std::sscanf(value().c_str(), "%lf,%lf", &opt.shipViewEast, &opt.shipViewNorth) != 2) { usage(); return 2; } }

@@ -443,6 +443,7 @@ private:
     SiteCollision solid_;               // what is solid on the gate site of the current system
     SiteView shadowSite_;               // the site drawn this frame, and its map of roof heights (0: none)
     GLuint shadowTex_ = 0;
+    SitePortrait portrait_;             // the figures of the `portrait` scene
     double eye_ = 1.0;                  // 0..1, how much of the faint sky the eye lets through (1 in the dark)
     double eyeTime_ = -1e9;             // when it was last updated
     double tourClearKm_ = 0;            // height the demonstration's glide keeps, to pass over the roofs
@@ -940,11 +941,11 @@ void Game::placeScene(const std::string& scene) {
         rot_ = quatLookAt(center - gal_, dvec3(0, 1, 0));
         return;
     }
-    const bool footScene = scene == "city" || scene == "gate" || scene == "gatetour" || scene == "ship";
+    const bool footScene = scene == "city" || scene == "gate" || scene == "gatetour" || scene == "ship" || scene == "portrait";
     // The scenes on foot need a world with a gate and a city, and the tour ends on one.
     if ((footScene || scene == "tour") && opt_.planetType.empty()) opt_.planetType = "city";
     if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour" && !footScene)
-        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, orbit, surface, tour, city, gate, gatetour, ship, nebula, blackhole, capture or intergalactic)");
+        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, orbit, surface, tour, city, gate, gatetour, ship, portrait, nebula, blackhole, capture or intergalactic)");
     StarHit hit;
     int planetIndex = 0;
     if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no suitable planet found near the starting point for this seed");
@@ -970,6 +971,20 @@ void Game::placeScene(const std::string& scene) {
         if (scene == "city") {
             sysKm_ = fromSiteM({-26.0, kEyeM, -64.0});
             footHeading_ = normalize(f.north * 0.9 + f.east * 0.35);
+        } else if (scene == "portrait") {
+            // Four passers-by stand in a row on the plaza, turned three quarters to the sun; the pilot
+            // faces them from a little over a metre.
+            const dvec3 sun = normalize(-system_.planets[size_t(sitePlanet_)].posKm);
+            const double toSun = std::atan2(dot(sun, f.east), dot(sun, f.north));
+            portrait_ = {true, -30.0, -52.0, toSun + 0.6};
+            const dvec3 facing = f.east * std::sin(portrait_.heading) + f.north * std::cos(portrait_.heading);
+            const dvec3 along = f.east * std::cos(portrait_.heading) - f.north * std::sin(portrait_.heading);
+            // In front of the whole row, or of one of the four, whose head is a little above or below the eyes.
+            const int who = opt_.portraitWho;
+            const double across = who >= 0 ? (who - 1.5) * 0.62 : 0.0, far = std::max(opt_.portraitDistance, 0.25);
+            sysKm_ = fromSiteM({portrait_.x, kEyeM, portrait_.z}) + (facing * far + along * across) / 1000.0;
+            footHeading_ = -facing;
+            footPitch_ = who >= 0 ? std::atan2((who >= 2 ? 1.57 : 1.69) - kEyeM, far) : -0.04;
         } else if (scene == "ship") {
             // In front of the parked ship, a little to one side.
             sysKm_ = fromSiteM({46.0 + opt_.shipViewEast, kEyeM, -30.0 + opt_.shipViewNorth});
@@ -3297,6 +3312,7 @@ void Game::render() {
                     sv.shipShadow = day * (1.0 - smoothstep(4.0, 60.0, sv.shipM.y));
                 }
                 sv.cameraM = toSiteM(view.camKm);
+                sv.portrait = portrait_;
                 siteRenderer_->draw(sv);
                 // Kept for the ship, on which the same towers throw their shadows.
                 shadowSite_ = sv;

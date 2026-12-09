@@ -16,14 +16,14 @@ namespace wx {
 
 namespace {
 
-// People are drawn in full within the first distance, simplified up to the second, as a few hundred
-// triangles up to the third, and not at all beyond.
-constexpr double kLodM[kFigureLods] = {24.0, 90.0, 430.0};
+// People are drawn with a face for a close look within the first distance, in full within the second,
+// simplified up to the third, as a few hundred triangles up to the fourth, and not at all beyond.
+constexpr double kLodM[kFigureLods] = {4.5, 24.0, 90.0, 430.0};
 constexpr int kMaxPeople = 1024;
 // The ground a ship on the plaza takes, with room to walk round it: half its width and half its length.
 constexpr double kShipHalfWidthM = 12.5, kShipHalfLengthM = 27.0;
-// One row of the bone texture per person: three texels per bone, then five texels of looks.
-constexpr int kLookTexel = kFigureBones * 3, kRowTexels = kLookTexel + 5;
+// One row of the bone texture per person: three texels per bone, then six texels of looks.
+constexpr int kLookTexel = kFigureBones * 3, kRowTexels = kLookTexel + 6;
 
 const char* kPeopleVs = R"(
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal;
@@ -33,7 +33,7 @@ uniform sampler2D uBones;            // one row per person
 uniform int uRow0;
 uniform vec3 uJoints[13];
 out vec3 vRel; out vec3 vNormal; out vec3 vBody; out vec3 vExtra;
-flat out int vMaterial; flat out vec4 vTop; flat out vec4 vLegs; flat out vec4 vHair; flat out vec4 vLook;
+flat out int vMaterial; flat out vec4 vTop; flat out vec4 vLegs; flat out vec4 vHair; flat out vec4 vLook; flat out vec4 vFace;
 vec4 texel(int index) { return texelFetch(uBones, ivec2(index, uRow0 + gl_InstanceID), 0); }
 void carry(int bone, vec3 p, vec3 n, out vec3 q, out vec3 m) {
     vec4 a = texel(bone * 3), b = texel(bone * 3 + 1), c = texel(bone * 3 + 2);
@@ -62,13 +62,14 @@ void main() {
     vTop = texel(41);
     vLegs = texel(42);
     vHair = texel(43);
+    vFace = texel(44);
     vLook = look;
     gl_Position = uViewProj * vec4(vRel, 1.0);
 })";
 
 const char* kPeopleFs = R"(
 in vec3 vRel; in vec3 vNormal; in vec3 vBody; in vec3 vExtra;
-flat in int vMaterial; flat in vec4 vTop; flat in vec4 vLegs; flat in vec4 vHair; flat in vec4 vLook;
+flat in int vMaterial; flat in vec4 vTop; flat in vec4 vLegs; flat in vec4 vHair; flat in vec4 vLook; flat in vec4 vFace;
 uniform float uCast, uShadowLight;
 uniform int uVariant, uLod;
 out vec4 oCol;
@@ -83,6 +84,48 @@ vec3 bumped(vec3 n, float height) {
     vec3 grad = sign(det) * (dh1 * r1 + dh2 * r2);
     return normalize(abs(det) * n - grad);
 }
+// A soft bump at a place of the face (see figure_mesh.cpp for the places), and the same on both sides.
+float spot(vec2 p, vec2 c, vec2 s) { vec2 e = (p - c) / s; return exp(-0.5 * dot(e, e)); }
+float spots(vec2 p, vec2 c, vec2 s) { return spot(vec2(abs(p.x), p.y), c, s); }
+// The way a quantity grows along the surface, in world axes.
+vec3 uphill(vec3 n, float f) {
+    vec3 p = vRel * 1000.0;
+    vec3 dp1 = dFdx(p), dp2 = dFdy(p);
+    vec3 r1 = cross(dp2, n), r2 = cross(n, dp1);
+    vec3 g = (dFdx(f) * r1 + dFdy(f) * r2) * sign(dot(dp1, r1));
+    return dot(g, g) > 1e-24 ? normalize(g) : vec3(0.0);
+}
+// How far inside the hairline a direction of the head is (negative: bare skin). The line is high on
+// the forehead, higher still at the temples, comes down in front of the ear, passes over it and goes
+// down to the nape. `recede` raises it in front, `fringe` brings it down to the brows.
+float hairEdge(vec3 d, float recede, float fringe, float sideburn) {
+    float a = abs(atan(d.x, d.z));
+    float front = 0.59 + 0.15 * recede - 0.34 * fringe * (1.0 - smoothstep(0.45, 0.80, a));
+    float edge = mix(front, front + 0.02 + 0.12 * recede, smoothstep(0.30, 0.80, a));
+    edge = mix(edge, 0.16, smoothstep(0.85, 1.08, a));
+    edge = mix(edge, sideburn, smoothstep(1.08, 1.26, a));
+    edge = mix(edge, 0.30, smoothstep(1.30, 1.50, a));
+    edge = mix(edge, 0.12, smoothstep(1.75, 2.05, a));
+    edge = mix(edge, -0.42, smoothstep(2.05, 2.65, a));
+    return d.y - edge;
+}
+// Where a strand lies on the scalp: `s` names the strand and `l` runs along it from its root. Hair
+// leaves the crown in all directions; in front of it, where it is combed, it leaves a parting to the
+// sides instead (`combed` tells how much).
+void hairFlow(vec3 d, vec3 pole, float comb, float partPhi, out float s, out float l, out float theta, out float combed, out float from) {
+    vec3 ahead = normalize(vec3(0.0, 0.35, 1.0) - pole * dot(vec3(0.0, 0.35, 1.0), pole));
+    vec3 side = cross(pole, ahead);
+    theta = acos(clamp(dot(d, pole), -1.0, 1.0));
+    float phi = atan(dot(d, side), dot(d, ahead));
+    from = phi - partPhi;
+    combed = comb * (1.0 - smoothstep(1.2, 2.3, abs(from))) * smoothstep(0.05, 0.35, theta);
+    s = mix(phi, theta * 1.6 + 5.0 * step(0.0, from), combed);
+    l = mix(theta, abs(from), combed);
+}
+// Strands: streaks of the noise drawn out along their length, 0..1.
+float strands(float s, float l, float which) {
+    return rich(vec3(s * 2.6, l * 0.35, which)) * 0.62 + rich(vec3(s * 8.3, l * 0.9, which + 0.37)) * 0.38;
+}
 void main() {
     if (uCast > 0.5) { oCol = vec4(0.0, 0.0, 0.0, uShadowLight); return; }
     vec3 n = normalize(vNormal);
@@ -94,6 +137,23 @@ void main() {
     skin = mix(skin, vec3(0.78, 0.60, 0.42), 0.35 * (1.0 - abs(vLook.z * 2.0 - 1.0)));
     vec3 albedo = skin;
     float gloss = 0.12, shine = 24.0, wrap = 0.0;
+    bool woman = uVariant >= 2;
+    float age = vFace.x, cut = vFace.y, groomed = vFace.z;
+    float close = 1.0 - smoothstep(2.5, 9.0, dist);            // what only shows from very near
+    // Hair: its colour, greying with age; its cut; and how it lies on the head.
+    vec3 hairColour = vHair.rgb;
+    float grey = smoothstep(0.62, 0.98, age);
+    float recede = woman ? 0.0 : smoothstep(0.40, 0.95, age) * (0.4 + 0.6 * step(0.5, cut));
+    float bald = woman ? 0.0 : smoothstep(0.70, 0.95, age) * step(0.55, cut);
+    float crop = woman ? 0.0 : step(cut, 0.22);
+    float fringe = !woman ? 0.0 : (uVariant == 2 ? step(0.30, cut) * step(cut, 0.50) + step(0.80, cut) : step(0.60, cut));
+    float sideburn = woman ? 0.02 : -0.10 - 0.12 * step(0.6, groomed);
+    vec3 pole = uVariant == 3 ? normalize(vec3(0.0, 0.42, -0.90)) : normalize(vec3(0.0, 0.90, -0.42));
+    float comb = uVariant == 3 ? 0.0 : (woman ? 1.0 : (cut > 0.22 && cut < 0.62 ? 1.0 : 0.0));
+    float partPhi = woman ? (cut < 0.5 ? 0.0 : 0.55) : (groomed < 0.5 ? -0.60 : 0.60);
+    bool hair = false, eye = false;
+    vec3 strandWay = vec3(0.0);                                // along the strands, in world axes
+    float strandShift = 0.0;
     float height = 0.0;                                       // of folds and the like, metres
     bool coat = uVariant == 1, dress = uVariant == 3;
     int material = vMaterial;
@@ -104,44 +164,138 @@ void main() {
     if (material == 0 || material == 5) {
         wrap = 0.35;
         gloss = 0.10;
-        albedo *= 0.92 + 0.12 * rich(vBody * 23.0);
+        // Skin is not one colour: mottled, with pores that catch the light from close.
+        albedo *= 0.90 + 0.14 * rich(vBody * 23.0) + 0.05 * (rich(vBody * 140.0) - 0.5) * close;
+        height = (rich(vBody * 420.0) - 0.5) * 0.00010 * close;
         if (material == 5) {
             // The face. Directions from the centre of the head, as the mesh was built.
             vec3 d = normalize(vBody - kHeadCentre);
             if (d.z > 0.0) {
                 float side = d.x > 0.0 ? 1.0 : -1.0;
-                vec2 eye = (d.xy - vec2(side * 0.335, 0.075)) / vec2(0.105, 0.048);
-                float white = 1.0 - smoothstep(0.80, 1.05, length(eye));
-                vec2 centre = (d.xy - vec2(side * 0.335, 0.072)) / 0.048;
-                float iris = 1.0 - smoothstep(0.78, 0.95, length(centre));
-                float pupil = 1.0 - smoothstep(0.30, 0.42, length(centre));
-                vec3 irisColour = mix(vec3(0.20, 0.12, 0.06), vec3(0.25, 0.38, 0.45), step(0.72, vHair.w));
-                albedo = mix(albedo, vec3(0.86, 0.85, 0.82), white);
-                albedo = mix(albedo, irisColour * (0.6 + 0.6 * length(centre)), white * iris);
-                albedo = mix(albedo, vec3(0.02), white * pupil);
-                // Lashes over the eye, brow above it.
-                float lash = (1.0 - smoothstep(0.0, 0.14, abs(length(eye) - 0.98))) * step(0.0, eye.y) * 0.45 * near;
-                albedo = mix(albedo, vec3(0.05, 0.04, 0.04), lash);
-                vec2 brow = vec2((abs(d.x) - 0.33) / 0.17, (d.y - 0.185 - 0.03 * (1.0 - pow((abs(d.x) - 0.33) / 0.17, 2.0))) / 0.022);
-                float browMask = (1.0 - smoothstep(0.7, 1.1, abs(brow.x))) * (1.0 - smoothstep(0.6, 1.2, abs(brow.y)));
-                albedo = mix(albedo, vHair.rgb * 0.8, browMask * 0.85);
-                // Lips, darker where they meet; a little colour on the cheeks; a shadow of beard on some men.
-                vec2 lip = vec2(d.x / 0.19, (d.y + 0.505) / 0.055);
-                float lips = 1.0 - smoothstep(0.75, 1.05, length(lip));
-                vec3 lipColour = mix(skin * vec3(0.80, 0.52, 0.52), vec3(0.62, 0.14, 0.18), uVariant >= 2 ? 0.55 * vTop.w : 0.0);
-                albedo = mix(albedo, lipColour, lips);
-                albedo *= 1.0 - 0.45 * lips * (1.0 - smoothstep(0.0, 0.16, abs(lip.y - 0.1)));
-                albedo = mix(albedo, albedo * vec3(1.10, 0.86, 0.84), 0.6 * exp(-dot((d.xy - vec2(side * 0.48, -0.20)) / 0.2, (d.xy - vec2(side * 0.48, -0.20)) / 0.2)));
-                if (uVariant < 2 && vLegs.w > 0.6) albedo = mix(albedo, vHair.rgb * 0.7 + 0.08, 0.38 * smoothstep(-0.25, -0.5, d.y) * (0.7 + 0.3 * rich(vBody * 160.0)));
-                gloss = mix(gloss, 0.9, white);
-                shine = mix(shine, 120.0, white);
+                float front = smoothstep(0.2, 0.62, d.z);
+                // The opening of the eye: an almond, `m` is 1 on its edge (as in the mesh).
+                vec2 e = (d.xy - vec2(side * 0.335, 0.068)) / vec2(0.165, 0.066);
+                float span = max(1.0 - e.x * e.x, 0.0);
+                float lid = e.y > 0.0 ? pow(span, 0.75) : 0.72 * pow(span, 0.9);
+                float m = abs(e.y) / max(lid, 1e-3);
+                float inEye = step(abs(e.x), 1.0) * (1.0 - smoothstep(0.90, 1.04, m));
+                // Blood under the skin: cheeks, nose and chin are redder, the forehead paler.
+                float flush = 0.55 * spots(d.xy, vec2(0.47, -0.22), vec2(0.20, 0.17)) + 0.35 * spot(d.xy, vec2(0.0, -0.25), vec2(0.10, 0.10))
+                            + 0.20 * spot(d.xy, vec2(0.0, -0.78), vec2(0.16, 0.10));
+                albedo = mix(albedo, albedo * vec3(1.10, 0.84, 0.82), front * flush * (woman ? 1.0 : 0.7));
+                albedo *= 1.0 + 0.05 * front * spot(d.xy, vec2(0.0, 0.40), vec2(0.40, 0.16));
+                // Freckles, on some of the fair ones.
+                if (vFace.w > 0.72 && vLook.z > 0.45) {
+                    float dots = smoothstep(0.70, 0.78, rich(vBody * 61.0)) * (spots(d.xy, vec2(0.36, -0.14), vec2(0.26, 0.14)) + spot(d.xy, vec2(0.0, -0.12), vec2(0.12, 0.12)));
+                    albedo = mix(albedo, albedo * vec3(0.72, 0.55, 0.42), 0.55 * dots * front * (1.0 - smoothstep(4.0, 12.0, dist)));
+                }
+                // Where the light does not get: the hollows of the eyes, under the nose, the corners of
+                // the mouth, under the lower lip.
+                float hollow = 0.26 * spots(d.xy, vec2(0.335, 0.085), vec2(0.17, 0.095)) + 0.16 * spots(d.xy, vec2(0.20, 0.03), vec2(0.06, 0.07))
+                             + 0.30 * spot(d.xy, vec2(0.0, -0.365), vec2(0.13, 0.028)) + 0.60 * spots(d.xy, vec2(0.060, -0.338), vec2(0.032, 0.020))
+                             + 0.20 * spot(d.xy, vec2(0.0, -0.640), vec2(0.15, 0.040)) + 0.18 * spots(d.xy, vec2(0.240, -0.505), vec2(0.03, 0.03));
+                // Age: bags under the eyes, the folds from the nose to the corners of the mouth, lines on
+                // the forehead and at the corners of the eyes.
+                float old = smoothstep(0.45, 0.95, age);
+                hollow += (0.06 + 0.16 * old) * spots(d.xy, vec2(0.33, -0.035), vec2(0.13, 0.030));
+                vec2 foldA = vec2(0.135, -0.290), foldB = vec2(0.275, -0.540), q = vec2(abs(d.x), d.y);
+                float along = clamp(dot(q - foldA, foldB - foldA) / dot(foldB - foldA, foldB - foldA), 0.0, 1.0);
+                float fold = exp(-pow(length(q - mix(foldA, foldB, along)) / 0.022, 2.0));
+                hollow += (0.05 + 0.20 * old) * fold;
+                float lines = old * close * (0.5 + 0.5 * sin(d.y * 95.0 + rich(vec3(d.x * 2.0, 0.3, vLook.z)) * 5.0)) * spot(d.xy, vec2(0.0, 0.40), vec2(0.34, 0.10));
+                lines += old * close * (0.5 + 0.5 * sin((d.y - 0.07) * 150.0 / (1.0 + 2.0 * (abs(d.x) - 0.50)))) * spots(d.xy, vec2(0.545, 0.070), vec2(0.045, 0.06));
+                hollow += 0.10 * lines;
+                height -= 0.00022 * lines + 0.0004 * fold * old;
+                albedo *= 1.0 - min(hollow, 0.8) * front;
+                // Brows: short hairs that lean outwards, thicker on men, thinning towards the temple.
+                vec2 bq = vec2((abs(d.x) - 0.335) / 0.205, 0.0);
+                float arch = 0.192 + 0.030 * (1.0 - bq.x * bq.x) - 0.018 * smoothstep(0.2, 1.0, bq.x);
+                bq.y = (d.y - arch) / ((woman ? 0.017 : 0.026) * (1.0 - 0.45 * smoothstep(0.0, 1.0, bq.x)));
+                float browHairs = 0.55 + 0.45 * rich(vec3((d.x * side - d.y * 0.5) * 9.0, (d.y + d.x * side * 0.6) * 55.0, vLook.z));
+                float brow = (1.0 - smoothstep(0.85, 1.05, abs(bq.x))) * (1.0 - smoothstep(0.45, 1.05, abs(bq.y))) * mix(1.0, browHairs, close);
+                albedo = mix(albedo, mix(hairColour, vec3(0.45), 0.6 * grey) * 0.75, brow * 0.9 * front);
+                // Lips: their own colour, darker where they meet, creased across; painted on some women.
+                float lx = d.x / 0.245;
+                float wide = max(1.0 - lx * lx, 0.0);
+                float upper = -0.503 + (0.046 - 0.010 * exp(-pow(d.x / 0.030, 2.0))) * pow(wide, 0.55);
+                float lower = -0.503 - 0.060 * pow(wide, 0.75);
+                float lips = step(abs(lx), 1.0) * smoothstep(lower - 0.006, lower + 0.006, d.y) * (1.0 - smoothstep(upper - 0.006, upper + 0.006, d.y));
+                float painted = woman ? smoothstep(0.45, 0.60, groomed) : 0.0;
+                vec3 paint = mix(vec3(0.62, 0.10, 0.14), vec3(0.75, 0.32, 0.36), fract(vTop.w * 7.0));
+                vec3 lipColour = mix(mix(skin, vec3(0.62, 0.28, 0.27), 0.55), paint, 0.85 * painted);
+                albedo = mix(albedo, lipColour, lips * 0.92);
+                albedo *= 1.0 - 0.60 * lips * exp(-pow((d.y + 0.503) / 0.0075, 2.0));
+                albedo *= 1.0 - 0.45 * step(abs(lx), 0.98) * exp(-pow((d.y + 0.503) / 0.0045, 2.0)) * front;
+                height += lips * (rich(vec3(d.x * 26.0, d.y * 3.0, 0.4)) - 0.5) * 0.00030 * close;
+                gloss = mix(gloss, 0.45 + 0.35 * painted, lips);
+                shine = mix(shine, 70.0, lips);
+                // A man's beard: none, the shadow of a day, or a short full beard, with a moustache.
+                if (!woman && groomed > 0.35) {
+                    float jaw = smoothstep(-0.26, -0.46, d.y) * (1.0 - 0.75 * spot(d.xy, vec2(0.0, -0.63), vec2(0.10, 0.05))) + 0.9 * spot(d.xy, vec2(0.0, -0.415), vec2(0.20, 0.032));
+                    jaw *= 1.0 - lips;
+                    float full = smoothstep(0.68, 0.74, groomed);
+                    float bristle = 0.6 + 0.4 * rich(vBody * 190.0);
+                    albedo = mix(albedo, mix(hairColour, vec3(0.50), 0.7 * grey) * 0.8 + 0.03, clamp(jaw, 0.0, 1.0) * mix(0.30, 0.88, full) * mix(1.0, bristle, close));
+                    height += jaw * full * (rich(vBody * 260.0) - 0.5) * 0.0006 * close;
+                    gloss *= 1.0 - 0.6 * clamp(jaw, 0.0, 1.0) * full;
+                }
+                // The edge of the lids: lashes, a line of paint on some women, and colour on the lid.
+                float rim = step(abs(e.x), 1.08) * smoothstep(0.86, 1.00, m) * (1.0 - smoothstep(1.06, 1.30 + 0.25 * painted, m));
+                float lashes = rim * (e.y > 0.0 ? 0.85 : 0.30) * (0.75 + 0.25 * rich(vec3(d.x * 120.0, d.y * 20.0, 0.2)));
+                albedo = mix(albedo, vec3(0.045, 0.035, 0.03), clamp(lashes, 0.0, 1.0) * front);
+                if (painted > 0.0 && e.y > 0.0) {
+                    vec3 shadow = mix(vec3(0.38, 0.28, 0.30), vec3(0.25, 0.30, 0.42), step(0.5, fract(vTop.w * 13.0)));
+                    albedo = mix(albedo, shadow, 0.40 * painted * step(abs(e.x), 1.15) * smoothstep(1.0, 1.3, m) * (1.0 - smoothstep(1.9, 2.9, e.y)));
+                }
+                if (uLod > 0) {
+                    // No eyeball at this distance: the eye is drawn on the skin.
+                    vec2 c = (d.xy - vec2(side * 0.335, 0.066)) / 0.047;
+                    float iris = 1.0 - smoothstep(0.80, 0.98, length(c));
+                    float pupil = 1.0 - smoothstep(0.28, 0.42, length(c));
+                    vec3 irisColour = mix(vec3(0.20, 0.12, 0.06), vec3(0.25, 0.38, 0.45), step(0.72, vHair.w));
+                    albedo = mix(albedo, vec3(0.80, 0.79, 0.76) * (0.75 + 0.25 * smoothstep(1.0, 0.0, e.y)), inEye);
+                    albedo = mix(albedo, irisColour * (0.6 + 0.6 * length(c)), inEye * iris);
+                    albedo = mix(albedo, vec3(0.02), inEye * pupil);
+                    gloss = mix(gloss, 0.9, inEye);
+                    shine = mix(shine, 120.0, inEye);
+                } else {
+                    // Behind the eyeball the skin is dark and wet.
+                    albedo = mix(albedo, vec3(0.30, 0.10, 0.09), inEye);
+                }
+                // A little oil on the forehead, the nose and the chin.
+                gloss += 0.20 * front * (spot(d.xy, vec2(0.0, 0.36), vec2(0.30, 0.14)) + spot(d.xy, vec2(0.0, -0.20), vec2(0.06, 0.14)) + 0.6 * spot(d.xy, vec2(0.0, -0.80), vec2(0.12, 0.08))
+                                         + 0.5 * spots(d.xy, vec2(0.50, -0.12), vec2(0.14, 0.10)));
             }
-            // From far there is no shell of hair: the scalp itself is coloured.
-            if (uLod == 2) {
-                float line = 0.02 + 0.50 * smoothstep(-0.2, 0.6, d.z) - 0.42 * smoothstep(0.1, -0.8, d.z);
-                albedo = mix(albedo, vHair.rgb, step(line, d.y));
-            }
+            // The scalp under the hair takes its colour, so no skin shows between the strands.
+            float edge = hairEdge(d, recede, fringe, sideburn);
+            float crown = dot(d, normalize(vec3(0.0, 0.93, -0.30)));
+            float cover = smoothstep(-0.01, 0.07, edge + (rich(vec3(atan(d.x, d.z) * 3.0, d.y * 3.0, vLook.z)) - 0.5) * 0.05 * near);
+            cover *= 1.0 - bald * smoothstep(0.70, 0.86, crown);
+            albedo = mix(albedo, mix(hairColour, vec3(0.50), 0.6 * grey) * 0.55, cover * (uLod == 3 ? 1.0 : 0.80));
+            if (uLod == 3 && uVariant >= 2) albedo = mix(albedo, hairColour, step(0.0, edge));
+        } else if (vBody.y > 1.58 && abs(vBody.x) > 0.055) {
+            // Ears: thin, so the light comes through them a little.
+            albedo = mix(albedo, albedo * vec3(1.12, 0.80, 0.78), 0.5);
         }
+    }
+    if (material == 9) {
+        // An eyeball: the white, veined towards the corners; the iris, streaked from the pupil outwards
+        // with a darker ring round it; the pupil; all of it wet. `turn` is the angle from where it looks.
+        eye = true;
+        float turn = vExtra.y, about = vExtra.z * 6.2832;
+        vec2 on = sin(turn) * vec2(cos(about), sin(about));
+        vec3 white = vec3(0.86, 0.84, 0.80) - vec3(0.02, 0.10, 0.10) * smoothstep(0.50, 1.00, turn) * (0.5 + 0.9 * smoothstep(0.55, 0.75, rich(vec3(on * 9.0, 0.3))));
+        float kind = vHair.w;
+        vec3 irisA = kind < 0.50 ? vec3(0.23, 0.12, 0.05) : (kind < 0.66 ? vec3(0.32, 0.24, 0.10) : (kind < 0.80 ? vec3(0.20, 0.33, 0.20) : (kind < 0.93 ? vec3(0.20, 0.36, 0.55) : vec3(0.40, 0.45, 0.48))));
+        float ring = turn / 0.47;
+        float streaks = rich(vec3(about * 2.2, ring * 0.6, kind * 5.0)) * 0.6 + rich(vec3(about * 6.5, ring * 1.3, 0.5)) * 0.4;
+        vec3 iris = irisA * (0.55 + 0.95 * streaks) * (1.0 - 0.55 * smoothstep(0.72, 1.0, ring));
+        iris = mix(iris, irisA * vec3(1.6, 1.35, 0.9) + 0.03, 0.55 * (1.0 - smoothstep(0.36, 0.60, ring)) * streaks);
+        albedo = mix(white, iris, 1.0 - smoothstep(0.96, 1.03, ring));
+        albedo = mix(albedo, vec3(0.012), 1.0 - smoothstep(0.30, 0.37, ring));
+        // The upper lid and its lashes keep the light off the top of the eye.
+        albedo *= 1.0 - 0.55 * smoothstep(0.02, 0.24, on.y) - 0.15 * smoothstep(0.30, 0.55, abs(on.x));
+        gloss = 1.6; shine = 380.0; wrap = 0.25;
     }
     if (material == 1 || material == 8) {
         // Shirt, coat or dress. Cloth: a weave, folds that run round the trunk and down what hangs.
@@ -196,10 +350,49 @@ void main() {
         gloss = 0.55; shine = 50.0;
     }
     if (material == 4) {
-        // Hair: locks that catch the light along their length.
-        albedo = vHair.rgb * (0.85 + 0.3 * rich(vec3(vExtra.z * 37.0, vExtra.y * 3.0, vLook.z)));
-        height = sin(vExtra.z * 300.0 + rich(vec3(vExtra.z * 9.0, vExtra.y * 5.0, 0.3)) * 6.0) * 0.0005 * near + rich(vec3(vExtra.z * 21.0, vExtra.y * 2.0, 0.7)) * 0.003;
-        gloss = 0.45; shine = 26.0;
+        // Hair on the scalp, one of several layers: is there a strand of this layer here? The layers
+        // next to the skin are full; the outer ones are loose strands, fewer towards the hairline.
+        hair = true;
+        vec3 d = normalize(vBody - kHeadCentre);
+        float layer = vExtra.y;
+        float s, l, theta, combed, from;
+        hairFlow(d, pole, comb, partPhi, s, l, theta, combed, from);
+        float st = strands(s, l, vLook.z * 7.0 + layer * 3.1);
+        float fine = 1.0 - smoothstep(7.0, 16.0, dist);
+        float edge = hairEdge(d, recede, fringe, sideburn) + (st - 0.5) * 0.10 * fine - layer * 0.07;
+        if (edge < 0.0) discard;
+        if (crop > 0.5 && layer > 0.3) discard;                 // cropped: only what lies on the skin
+        if (bald > 0.0 && dot(d, normalize(vec3(0.0, 0.93, -0.30))) > 0.86 - 0.16 * bald + (st - 0.5) * 0.06) discard;
+        // A woman's hair drawn back to a bun, or a man's cropped hair, has no loose outer layers on top.
+        float loose = mix(0.0, 0.60, layer) + 0.30 * (1.0 - smoothstep(0.0, 0.16, edge));
+        if (st < loose * fine) discard;
+        // The parting: a line of scalp where the comb divided the hair.
+        float parted = comb * (1.0 - smoothstep(0.0, 0.035 + 0.05 * layer, abs(from))) * smoothstep(0.10, 0.30, theta) * (1.0 - smoothstep(1.25, 1.6, theta));
+        if (parted > 0.5 && layer > 0.1) discard;
+        float tone = rich(vec3(s * 8.3, l * 0.2, vLook.z + 0.9));
+        // Grey comes strand by strand, finely mixed: never in stripes.
+        albedo = mix(hairColour, vec3(0.60, 0.60, 0.58), clamp(grey * (0.75 + 0.5 * tone), 0.0, 1.0)) * (0.88 + 0.22 * st) * (0.70 + 0.30 * layer);
+        albedo = mix(albedo, skin * 0.8, parted * 0.6);
+        vec3 down = uphill(n, theta);
+        strandWay = normalize(mix(down, cross(n, down) * sign(from), combed) + n * 1e-4);
+        strandShift = (st - 0.5) * 0.5;
+        height = (st - 0.5) * 0.0010 * near;
+        gloss = 0.5; shine = 60.0;
+    }
+    if (material == 10) {
+        // Hair that hangs, or is tied: strands run along the sheet; its end frays into separate strands.
+        hair = true;
+        float along = vExtra.y, across = fract(vExtra.z), layer = floor(vExtra.z);
+        float st = strands(across * 5.0 + layer * 1.7, along * 1.4, vLook.z * 7.0 + layer * 2.3);
+        float fine = 1.0 - smoothstep(7.0, 16.0, dist);
+        float fray = uVariant == 2 ? smoothstep(0.72, 1.0, along) * 0.95 + 0.20 * layer + 0.35 * (1.0 - smoothstep(0.0, 0.05, min(across, 1.0 - across))) : 0.0;
+        if (st < fray * fine) discard;
+        float tone = rich(vec3(across * 40.0, along * 0.3, vLook.z + 0.9));
+        albedo = mix(hairColour, vec3(0.60, 0.60, 0.58), clamp(grey * (0.75 + 0.5 * tone), 0.0, 1.0)) * (0.88 + 0.22 * st);
+        strandWay = uphill(n, along);
+        strandShift = (st - 0.5) * 0.5;
+        height = (st - 0.5) * 0.0012 * near;
+        gloss = 0.5; shine = 60.0;
     }
     // The palette is written as colours look on a screen; light works on what they reflect.
     albedo = pow(albedo, vec3(1.7));
@@ -208,16 +401,40 @@ void main() {
     // light does not reach well (under the arms, between the legs, under the chin).
     float sun = dot(n, uSunDir);
     float direct = max(mix(sun, sun * 0.5 + 0.5, wrap), 0.0);
-    float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
+    float grey2 = dot(uSky, vec3(0.3, 0.5, 0.2));
     float upward = 0.5 + 0.5 * dot(n, uAxesUp);
-    vec3 ambient = mix(vec3(grey), uSky, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward);
+    vec3 ambient = mix(vec3(grey2), uSky, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey2 * (1.0 - upward);
     float open = vExtra.x;
-    vec3 col = albedo * (direct * uSunColor * (0.55 + 0.45 * open) + ambient * open + 0.02);
-    if (wrap > 0.0) col += albedo * vec3(0.30, 0.08, 0.04) * uSunColor * max(0.0, 0.5 - abs(sun)) * 0.6;       // the red of thin skin
     vec3 h = normalize(uSunDir + view);
     float fresnel = pow(1.0 - max(dot(n, view), 0.0), 4.0);
-    col += uSunColor * pow(max(dot(n, h), 0.0), shine) * gloss * step(0.0, sun) * open;
-    col += ambient * fresnel * 0.25 * open;
+    vec3 col;
+    if (hair) {
+        // A strand is lit across its length and shines in a band that runs across the strands: one
+        // white band, and a wider one of its own colour a little further along.
+        vec3 t1 = normalize(strandWay + n * (strandShift - 0.10)), t2 = normalize(strandWay + n * (strandShift + 0.22));
+        float lit = sqrt(max(1.0 - pow(dot(strandWay, uSunDir), 2.0), 0.0));
+        float facing = smoothstep(-0.35, 0.45, sun);
+        col = albedo * ((0.30 + 0.70 * lit) * facing * uSunColor * (0.55 + 0.45 * open) + ambient * open + 0.02);
+        float band1 = pow(sqrt(max(1.0 - pow(dot(t1, h), 2.0), 0.0)), 140.0), band2 = pow(sqrt(max(1.0 - pow(dot(t2, h), 2.0), 0.0)), 26.0);
+        col += uSunColor * facing * open * (band1 * 0.20 + band2 * 0.55 * albedo * 3.0) * (0.3 + 0.7 * near);
+        col += ambient * fresnel * 0.20 * open;
+    } else {
+        col = albedo * (direct * uSunColor * (0.55 + 0.45 * open) + ambient * open + 0.02);
+        if (wrap > 0.0) {
+            // The red of thin skin, where the light turns into shadow and where it comes through.
+            col += albedo * vec3(0.36, 0.10, 0.05) * uSunColor * max(0.0, 0.5 - abs(sun)) * 0.7 * open;
+            col += albedo * vec3(0.10, 0.02, 0.01) * uSunColor * smoothstep(0.0, -0.6, sun) * max(dot(-view, uSunDir), 0.0) * 0.6;
+        }
+        col += uSunColor * pow(max(dot(n, h), 0.0), shine) * gloss * step(0.0, sun) * open;
+        if (material == 0 || material == 5) col += uSunColor * pow(max(dot(n, h), 0.0), 9.0) * gloss * 0.25 * step(0.0, sun) * open;     // the wide sheen of skin
+        col += ambient * fresnel * 0.25 * open;
+        if (eye) {
+            // An eye always holds a light: the sky, mirrored as a small window above the pupil.
+            vec3 mirror = reflect(-view, n);
+            float window = smoothstep(0.88, 0.93, dot(mirror, normalize(uAxesUp * 0.75 + view * 0.66)));
+            col += (mix(vec3(grey2), uSky, 0.5) * 1.1 + 0.05) * window + ambient * fresnel * 0.6;
+        }
+    }
     oCol = vec4(haze(col, length(vRel)), 1.0);
 })";
 
@@ -323,6 +540,31 @@ void CrowdRenderer::setSite(const Site& site) {
     life_->setSite(site);
 }
 
+namespace {
+
+// The looks of a person, after the bones in their row of the texture: where they stand, their build,
+// the colours they wear and are, and what tells one face from another. Everything is drawn from the
+// person's own generator, in a fixed order.
+void writeLooks(float* out, Rng& rng, int variant, double x, double groundY, double z, double heading, double scale, double girth) {
+    const Rgb top = variant == 1 ? pick(kCoats, rng) : pick(kTops, rng), legs = pick(kLegs, rng);
+    const double age = rng.uniform();
+    Rgb hair = pick(kHairs, rng);
+    if (age < 0.6 && hair.r > 0.4 && hair.b > 0.4) hair = kHairs[1];        // grey hair is for the old
+    const float skin = float(rng.uniform()), shortSleeves = rng.uniform() < 0.35 ? 1.0f : 0.0f, pattern = float(rng.uniform());
+    const float shoes = float(rng.uniform()), eyes = float(rng.uniform());
+    // The face: how old, which cut of hair, how much beard or make-up, how many freckles.
+    const float cut = float(rng.uniform()), groomed = float(rng.uniform()), freckles = float(rng.uniform());
+    const float looks[24] = {float(x), float(groundY), float(z), float(heading),
+                             float(scale), float(girth), skin, shortSleeves,
+                             top.r, top.g, top.b, pattern,
+                             legs.r, legs.g, legs.b, shoes,
+                             hair.r, hair.g, hair.b, eyes,
+                             float(age), cut, groomed, freckles};
+    std::copy(looks, looks + 24, out);
+}
+
+}  // namespace
+
 // Works out where everyone near the camera is and what each bone does, and writes one row of the bone
 // texture per person, grouped by kind of figure and level of detail.
 void CrowdRenderer::updatePeople(const SiteView& view) {
@@ -364,7 +606,7 @@ void CrowdRenderer::updatePeople(const SiteView& view) {
         Rng rng(hashCombine(uint64_t(w.seed), 0x4C4F4F4Bull));
         Entry e;
         e.variant = rng.rangeInt(0, kFigureVariants - 1);
-        e.lod = dist < kLodM[0] ? 0 : (dist < kLodM[1] ? 1 : 2);
+        e.lod = dist < kLodM[0] ? 0 : (dist < kLodM[1] ? 1 : (dist < kLodM[2] ? 2 : 3));
         const bool woman = e.variant >= 2;
         const double scale = (woman ? rng.range(1.54, 1.76) : rng.range(1.66, 1.92)) / 1.75;
         const double girth = rng.range(0.90, 1.22);
@@ -406,20 +648,40 @@ void CrowdRenderer::updatePeople(const SiteView& view) {
                                  float(b.x.z), float(b.y.z), float(b.z.z), float(b.t.z)};
             out = std::copy(m, m + 12, out);
         }
-        const Rgb top = e.variant == 1 ? pick(kCoats, rng) : pick(kTops, rng), legs = pick(kLegs, rng);
-        const double age = rng.uniform();
-        Rgb hair = pick(kHairs, rng);
-        if (age < 0.6 && hair.r > 0.4 && hair.b > 0.4) hair = kHairs[1];        // grey hair is for the old
-        const float skin = float(rng.uniform()), shortSleeves = rng.uniform() < 0.35 ? 1.0f : 0.0f, pattern = float(rng.uniform());
-        const float shoes = float(rng.uniform()), eyes = float(rng.uniform());
-        const double groundY = -(x * x + z * z) / (2.0 * view.planetRadiusM);
-        const float looks[20] = {float(x), float(groundY), float(z), float(heading),
-                                 float(scale), float(girth), skin, shortSleeves,
-                                 top.r, top.g, top.b, pattern,
-                                 legs.r, legs.g, legs.b, shoes,
-                                 hair.r, hair.g, hair.b, eyes};
-        std::copy(looks, looks + 20, out);
+        writeLooks(out, rng, e.variant, x, -(x * x + z * z) / (2.0 * view.planetRadiusM), z, heading, scale, girth);
         entries.push_back(e);
+    }
+    // The portrait scene: one figure of each kind in a row, turning their heads slowly; who they are
+    // changes every few seconds.
+    if (view.portrait.on) {
+        const double h = view.portrait.heading, c = std::cos(h), sn = std::sin(h);
+        for (int i = 0; i < kFigureVariants && int(entries.size()) < kMaxPeople; ++i) {
+            Rng rng(hashCombine(uint64_t(i), uint64_t(std::floor(view.time / 5.0)), 0x504F5254ull));
+            Entry e;
+            e.variant = i;
+            e.lod = 0;
+            const double across = (i - 1.5) * 0.62;
+            const double x = view.portrait.x + c * across, z = view.portrait.z - sn * across;
+            const double scale = (i >= 2 ? rng.range(1.62, 1.72) : rng.range(1.74, 1.84)) / 1.75;
+            const double girth = rng.range(0.92, 1.12);
+            FigureMotion motion;
+            motion.act = FigureAct::Watches;
+            motion.moving = 0;
+            motion.time = view.time + i * 1.7;
+            motion.seed = uint32_t(i + 1);
+            motion.lookYaw = 0.55 * std::sin(view.time * 0.5 + i * 1.3);
+            motion.lookPitch = 0.10 * std::sin(view.time * 0.37 + i);
+            motion.looking = 1.0;
+            const FigurePose pose = figurePose(motion);
+            float* out = e.row;
+            for (const BoneTransform& b : pose.bones) {
+                const float m[12] = {float(b.x.x), float(b.y.x), float(b.z.x), float(b.t.x), float(b.x.y), float(b.y.y), float(b.z.y), float(b.t.y),
+                                     float(b.x.z), float(b.y.z), float(b.z.z), float(b.t.z)};
+                out = std::copy(m, m + 12, out);
+            }
+            writeLooks(out, rng, i, x, -(x * x + z * z) / (2.0 * view.planetRadiusM), z, h, scale, girth);
+            entries.push_back(e);
+        }
     }
     // Rows in the order they are drawn: one run per kind and level.
     rows_.resize(entries.size() * size_t(kRowTexels) * 4);
@@ -464,7 +726,7 @@ void CrowdRenderer::drawPeople(const SiteView& view, bool shadows) {
             const Group& g = groups_[variant][lod];
             if (g.count == 0) continue;
             // A shadow does not need the finest mesh.
-            const FigureBuffers& f = figures_[variant][shadows ? std::max(lod, 1) : lod];
+            const FigureBuffers& f = figures_[variant][shadows ? std::max(lod, 2) : lod];
             setInt(peopleProgram_, "uRow0", g.row0);
             setInt(peopleProgram_, "uVariant", variant);
             setInt(peopleProgram_, "uLod", lod);

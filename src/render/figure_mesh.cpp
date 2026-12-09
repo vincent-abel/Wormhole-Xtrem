@@ -108,7 +108,8 @@ void frame(const dvec3& axis, dvec3& side, dvec3& fore) {
 FigureMesh buildFigure(int variant, int lod) {
     const bool woman = variant >= 2, coat = variant == 1, dress = variant == 3, longHair = variant == 2;
     // Detail: columns round a part and rows along it, per level.
-    const double detail = lod == 0 ? 1.0 : (lod == 1 ? 0.5 : 0.22);
+    const double detail = lod <= 1 ? 1.0 : (lod == 2 ? 0.5 : 0.22);
+    const bool fine = lod == 0, face = lod <= 1;      // a head for a close look; a face with its small features
     auto count = [&](int full, int least) { return std::max(least, int(std::lround(full * detail))); };
     Builder b;
     const double two_pi = 2 * kPi;
@@ -117,12 +118,12 @@ FigureMesh buildFigure(int variant, int lod) {
     const Profile trunk = woman
         ? Profile{{{0.795, 0.015, 0.015, 0.015}, {0.82, 0.100, 0.070, 0.085}, {0.86, 0.156, 0.096, 0.118}, {0.93, 0.172, 0.100, 0.124},
                    {1.00, 0.150, 0.096, 0.104}, {1.06, 0.126, 0.092, 0.088}, {1.15, 0.136, 0.100, 0.090}, {1.25, 0.154, 0.128, 0.098},
-                   {1.31, 0.170, 0.124, 0.102}, {1.38, 0.184, 0.098, 0.100}, {1.42, 0.182, 0.086, 0.094}, {1.445, 0.130, 0.070, 0.084},
-                   {1.47, 0.070, 0.054, 0.066}, {1.50, 0.049, 0.048, 0.054}, {1.55, 0.046, 0.046, 0.050}}}
+                   {1.31, 0.170, 0.124, 0.102}, {1.38, 0.184, 0.098, 0.100}, {1.42, 0.182, 0.086, 0.094}, {1.445, 0.150, 0.074, 0.088},
+                   {1.47, 0.104, 0.062, 0.076}, {1.495, 0.068, 0.054, 0.064}, {1.52, 0.055, 0.052, 0.058}, {1.55, 0.053, 0.052, 0.056}}}
         : Profile{{{0.795, 0.015, 0.015, 0.015}, {0.82, 0.100, 0.070, 0.080}, {0.86, 0.150, 0.098, 0.112}, {0.93, 0.165, 0.104, 0.120},
                    {1.00, 0.158, 0.104, 0.108}, {1.07, 0.150, 0.106, 0.098}, {1.16, 0.160, 0.112, 0.100}, {1.26, 0.178, 0.122, 0.108},
-                   {1.34, 0.190, 0.118, 0.112}, {1.40, 0.192, 0.100, 0.108}, {1.44, 0.150, 0.080, 0.095}, {1.47, 0.085, 0.062, 0.075},
-                   {1.50, 0.056, 0.054, 0.060}, {1.55, 0.052, 0.052, 0.056}}};
+                   {1.34, 0.190, 0.118, 0.112}, {1.40, 0.192, 0.100, 0.108}, {1.44, 0.172, 0.086, 0.100}, {1.47, 0.124, 0.070, 0.086},
+                   {1.495, 0.082, 0.062, 0.072}, {1.52, 0.064, 0.060, 0.066}, {1.55, 0.062, 0.060, 0.064}}};
     const double beltY = dress ? 0.0 : 0.985, pad = coat ? 0.014 : 0.0;
     b.sheet(count(44, 9), count(40, 10), true,
             [&](double t, double a) {
@@ -137,123 +138,227 @@ FigureMesh buildFigure(int variant, int lod) {
                 q.p = p;
                 q.skin = y < 1.46 ? Skin{kPelvis, kChest, smooth(0.98, 1.16, y)} : Skin{kChest, kHead, smooth(1.46, 1.55, y)};
                 q.material = y > 1.468 ? kSkin : (y < beltY ? kLegwear : kTop);
-                q.shade = 1.0 - 0.28 * smooth(0.12, 0.17, std::fabs(p.x)) * smooth(1.40, 1.30, y) * smooth(1.02, 1.12, y) - 0.25 * smooth(1.50, 1.46, y) * smooth(1.42, 1.46, y);
+                q.shade = 1.0 - 0.28 * smooth(0.12, 0.17, std::fabs(p.x)) * smooth(1.40, 1.30, y) * smooth(1.02, 1.12, y) - 0.25 * smooth(1.50, 1.46, y) * smooth(1.42, 1.46, y) - 0.30 * smooth(1.485, 1.535, y);       // the shadow of the jaw on the neck
                 q.u = y;
                 q.v = a * two_pi * 0.15;
                 return q;
             },
             [](double t) { return dvec3(0, 0.82 + 0.70 * t, 0); });
 
-    // Head. Directions are measured from its centre: d.z > 0 is the face.
+    // Head. Directions are measured from its centre: d.z > 0 is the face. Its features are places of the
+    // face given as (d.x, d.y): the eyes at (+-0.335, 0.068), the tip of the nose at (0, -0.27), the
+    // mouth at (0, -0.50), the chin at (0, -0.80).
     const double headScale = woman ? 0.955 : 1.0;
-    auto headRadius = [&](const dvec3& d) {
-        double rx = 0.076, ry = 0.112, rz = 0.094;
+    const double eyeX = 0.335, eyeY = 0.068, eyeHalfW = 0.165, eyeHalfH = 0.066;
+    const double eyeballR = 0.0122, eyeballBack = 0.0012;      // radius of an eyeball; how far its front lies behind the lids
+    // `openEyes`: with the hollow each eyeball sits in, behind the opening of the lids.
+    auto headRadius = [&](const dvec3& d, bool openEyes) {
+        double rx = 0.0745, ry = 0.112, rz = 0.095;
         // Jaw: the head narrows below the cheeks, less so for a man; the chin comes forward a little.
-        const double low = smooth(0.0, -0.9, d.y);
-        rx *= 1.0 - (woman ? 0.36 : 0.28) * low;
-        rz *= 1.0 - 0.10 * low * (d.z < 0 ? 1.0 : 0.3);
-        if (d.z < 0) rz *= 1.06;                                  // the back of the skull
+        const double low = smooth(-0.30, -0.95, d.y);
+        rx *= 1.0 - (woman ? 0.20 : 0.12) * low;
+        rz *= 1.0 - 0.10 * low * (d.z < 0 ? 1.0 : 0.25);
+        if (d.z < 0) rz *= 1.05;                                  // the back of the skull
         const double base = 1.0 / std::sqrt(d.x * d.x / (rx * rx) + d.y * d.y / (ry * ry) + d.z * d.z / (rz * rz));
         double r = base;
+        auto bump = [&](double x, double y, double sx, double sy) {
+            const double ex = (d.x - x) / sx, ey = (d.y - y) / sy;
+            return std::exp(-0.5 * (ex * ex + ey * ey));
+        };
+        auto both = [&](double x, double y, double sx, double sy) { return bump(x, y, sx, sy) + bump(-x, y, sx, sy); };
         if (d.z > 0) {
-            auto bump = [&](double x, double y, double sx, double sy) {
-                const double ex = (d.x - x) / sx, ey = (d.y - y) / sy;
-                return std::exp(-0.5 * (ex * ex + ey * ey));
-            };
-            const double face = smooth(0.25, 0.7, d.z);
-            r += face * (0.0200 * bump(0, -0.16, 0.10, 0.20) * (woman ? 0.8 : 1.0)      // nose
-                         + 0.0055 * bump(0, -0.30, 0.13, 0.07)                           // tip and nostrils
-                         + 0.0040 * bump(0, 0.20, 0.55, 0.07) * (woman ? 0.5 : 1.0)     // brow
-                         - 0.0060 * (bump(0.33, 0.06, 0.13, 0.09) + bump(-0.33, 0.06, 0.13, 0.09))   // eye sockets
-                         + 0.0045 * bump(0, -0.50, 0.20, 0.06)                           // lips
-                         - 0.0025 * bump(0, -0.62, 0.22, 0.05)                           // under the lip
-                         + 0.0050 * bump(0, -0.80, 0.22, 0.12)                           // chin
-                         + 0.0030 * (bump(0.52, -0.12, 0.18, 0.14) + bump(-0.52, -0.12, 0.18, 0.14)));   // cheekbones
+            const double front = smooth(0.2, 0.62, d.z);
+            double f = 0;
+            // Brow ridge, with the dip between the brows; the hollows of the eyes.
+            f += (woman ? 0.0016 : 0.0034) * bump(0, 0.185, 0.46, 0.055) - 0.0012 * bump(0, 0.150, 0.07, 0.06);
+            f -= 0.0068 * both(eyeX, eyeY - 0.003, 0.165, 0.095);
+            // Nose: a ridge that rises from between the eyes to the tip and stops short under it, the
+            // ball of the tip, the wings, and the nostrils under them.
+            const double along = smooth(0.14, -0.27, d.y);
+            const double ridge = std::exp(-0.5 * std::pow(d.x / (0.050 + 0.035 * along), 2));
+            f += ridge * (0.0035 + (woman ? 0.0150 : 0.0175) * std::pow(along, 1.25)) * smooth(-0.350, -0.285, d.y);
+            f += 0.0045 * bump(0, -0.275, 0.065, 0.055);
+            f += 0.0060 * both(0.112, -0.288, 0.050, 0.048);
+            if (face) f -= (fine ? 0.0046 : 0.0026) * both(0.060, -0.338, 0.030, 0.018);
+            // Mouth: the groove under the nose, the two lips and the line where they part, the corners,
+            // the hollow under the lower lip, the chin.
+            if (face) f -= 0.0010 * bump(0, -0.400, 0.028, 0.050);
+            f += (woman ? 0.0046 : 0.0038) * bump(0, -0.462, 0.170, 0.030) + (woman ? 0.0054 : 0.0046) * bump(0, -0.548, 0.140, 0.034);
+            if (face) f -= (fine ? 0.0034 : 0.0020) * bump(0, -0.503, 0.21, fine ? 0.0085 : 0.014);
+            f -= 0.0014 * both(0.235, -0.505, 0.035, 0.035);
+            f -= 0.0030 * bump(0, -0.640, 0.160, 0.045);
+            f += 0.0062 * bump(0, -0.800, 0.200, 0.110);
+            // Cheekbones and the flesh of the cheeks.
+            f += 0.0036 * both(0.540, -0.100, 0.180, 0.140);
+            f += (woman ? 0.0022 : 0.0010) * both(0.420, -0.360, 0.200, 0.170);
+            r += front * f;
+            if (fine) {
+                for (double side : {-1.0, 1.0}) {
+                    // The opening between the lids is an almond: the upper lid arches more than the lower,
+                    // and the corners are pointed. `m` is 1 on its edge, less inside.
+                    const double ex = (d.x - side * eyeX) / eyeHalfW, ey = (d.y - eyeY) / eyeHalfH;
+                    if (std::fabs(ex) > 1.6 || std::fabs(ey) > 3.5) continue;
+                    const double span = std::max(1.0 - ex * ex, 0.0);
+                    const double lid = ey > 0 ? std::pow(span, 0.75) : 0.72 * std::pow(span, 0.9);
+                    const double m = std::fabs(ey) / std::max(lid, 1e-3);
+                    if (openEyes && std::fabs(ex) < 1.0) {
+                        // Behind the opening, the skin follows the eyeball at a small distance.
+                        const double rho = std::hypot(d.x - side * eyeX, d.y - eyeY) * base;
+                        const double bowl = eyeballBack + 0.0012 + eyeballR - std::sqrt(std::max(eyeballR * eyeballR - rho * rho, 4e-6));
+                        r -= smooth(1.06, 0.88, m) * bowl;
+                    }
+                    // The rims of the lids, the upper one thicker, and the fold above the upper lid.
+                    const double near = std::exp(-0.5 * std::pow(std::max(std::fabs(ex) - 1.0, 0.0) / 0.12, 2));
+                    r += 0.0010 * (ey > 0 ? 1.3 : 0.7) * std::exp(-0.5 * std::pow((m - 1.14) / 0.15, 2)) * near * smooth(1.25, 0.9, std::fabs(ex));
+                    if (ey > 0) r -= 0.0008 * std::exp(-0.5 * std::pow((ey - 2.05) / 0.28, 2)) * std::exp(-0.8 * ex * ex);
+                }
+            }
         }
-        // Ears.
-        const double ear = std::exp(-0.5 * (std::pow((std::fabs(d.x) - 0.985) / 0.10, 2) + std::pow((d.y + 0.03) / 0.20, 2) + std::pow((d.z + 0.10) / 0.16, 2)));
-        r += 0.016 * ear;
+        // Ears: from far, a swelling; from near they are modelled apart.
+        if (!face) {
+            const double ear = std::exp(-0.5 * (std::pow((std::fabs(d.x) - 0.985) / 0.10, 2) + std::pow((d.y + 0.03) / 0.20, 2) + std::pow((d.z + 0.10) / 0.16, 2)));
+            r += 0.016 * ear;
+        }
         return r * headScale;
     };
-    auto headPoint = [&](double t, double a, double grow) {
-        const double lat = -kPi / 2 + kPi * t, lon = a * two_pi;
-        const dvec3 d(std::cos(lat) * std::sin(lon), std::sin(lat), std::cos(lat) * std::cos(lon));
-        return std::pair<dvec3, dvec3>(kFigureHeadCentre + d * (headRadius(d) + grow), d);
+    // A direction of the head from two numbers 0..1, up the head and round it. For a close look the
+    // points crowd on the face, between the brows and the chin.
+    auto headDirection = [&](double t, double a) {
+        double lat = -kPi / 2 + kPi * t, lon = a * two_pi;
+        if (face) {
+            const double w = fine ? 0.62 : 0.40, c = 0.47;
+            auto g = [&](double x) { return x - (fine ? 0.34 : 0.22) / two_pi * std::sin(two_pi * (x - c)); };
+            lat = -kPi / 2 + kPi * (g(t) - g(0.0)) / (g(1.0) - g(0.0));
+            lon = two_pi * a - w * std::sin(two_pi * a);
+        }
+        return dvec3(std::cos(lat) * std::sin(lon), std::sin(lat), std::cos(lat) * std::cos(lon));
     };
-    b.sheet(count(34, 6), count(44, 8), true,
+    const int headRows = fine ? 170 : (face ? 56 : count(34, 6)), headColumns = fine ? 220 : (face ? 68 : count(44, 8));
+    b.sheet(headRows, headColumns, true,
             [&](double t, double a) {
-                const auto [p, d] = headPoint(t, a, 0.0);
+                const dvec3 d = headDirection(t, a);
                 Point q;
-                q.p = p;
+                q.p = kFigureHeadCentre + d * headRadius(d, true);
                 q.skin = {kHead, kHead, 0};
                 q.material = kFace;
                 q.shade = 1.0 - 0.30 * smooth(-0.55, -0.95, d.y);
                 return q;
             },
             [](double) { return kFigureHeadCentre; });
-    // Hair: a shell over the scalp, above a hairline that is high on the forehead, runs over the ears
-    // and comes down on the nape; its thickness varies, as locks do.
-    auto hairline = [&](const dvec3& d) {
-        const double front = smooth(-0.2, 0.6, d.z);
-        return 0.02 + 0.50 * front - 0.42 * smooth(0.1, -0.8, d.z) + (longHair || dress ? -0.05 : 0.0);
-    };
-    if (lod < 2) {
-        b.sheet(count(34, 6), count(44, 8), true,
-                [&](double t, double a) {
-                    auto [p, d] = headPoint(t, a, 0.0);
-                    const double in = smooth(hairline(d) - 0.10, hairline(d) + 0.10, d.y);
-                    const double locks = 0.5 + 0.5 * std::sin(a * two_pi * 23.0 + std::sin(t * 31.0) * 2.0);
-                    const double thick = (woman ? 0.016 : 0.011) + 0.004 * locks;
-                    p = kFigureHeadCentre + d * (headRadius(d) + thick * in - 0.006 * (1.0 - in));
-                    Point q;
-                    q.p = p;
-                    q.skin = {kHead, kHead, 0};
-                    q.material = kHair;
-                    q.u = t;
-                    q.v = a;
-                    return q;
-                },
-                [](double) { return kFigureHeadCentre; });
-        if (longHair) {
-            // Long hair: a curtain from the crown down to the shoulder blades, round the back and the sides.
-            b.sheet(count(22, 5), count(34, 8), false,
+    if (fine) {
+        // Eyeballs, set in their hollows: the part that can be seen between the lids, and a little more.
+        for (double side : {-1.0, 1.0}) {
+            const dvec3 d = normalize(dvec3(side * eyeX, eyeY, std::sqrt(1.0 - eyeX * eyeX - eyeY * eyeY)));
+            const dvec3 centre = kFigureHeadCentre + d * (headRadius(d, false) - (eyeballBack + eyeballR) * headScale);
+            b.sheet(14, 20, true,
                     [&](double t, double a) {
-                        const double across = (a - 0.5) * 2.0;                         // -1 and 1 at the temples, 0 at the nape
-                        const double lon = kPi + across * 1.62;
-                        // Longest down the middle of the back, shorter towards the face, where it frames the cheeks.
-                        const double fall = (0.25 + 0.13 * (1.0 - across * across)) * t;
-                        const double y = 1.715 - fall;
-                        const double locks = 0.5 + 0.5 * std::sin(a * 61.0 + t * 3.0);
-                        const double wave = 0.004 * std::sin(t * 11.0 + a * 9.0) * smooth(0.2, 0.6, t);
-                        const double spread = 0.094 + 0.026 * smooth(0.0, 0.5, t) + 0.004 * locks + wave - 0.020 * smooth(0.72, 1.0, t);
-                        dvec3 p(std::sin(lon) * spread * 0.92, y, std::cos(lon) * spread + 0.005);
-                        p.z -= 0.035 * smooth(0.45, 1.0, t) * smooth(0.0, 1.0, -std::cos(lon));     // it lies on the back
+                        const double theta = 1.75 * t, phi = a * two_pi;
                         Point q;
-                        q.p = p;
-                        q.skin = {kHead, kChest, 0.75 * smooth(0.45, 1.0, t)};
-                        q.material = kHair;
-                        q.shade = 1.0 - 0.2 * t;
-                        q.u = t;
+                        q.p = centre + dvec3(std::sin(theta) * std::cos(phi), std::sin(theta) * std::sin(phi), std::cos(theta)) * (eyeballR * headScale);
+                        q.skin = {kHead, kHead, 0};
+                        q.material = kEye;
+                        q.u = theta;
                         q.v = a;
                         return q;
                     },
-                    [](double t) { return dvec3(0, 1.715 - 0.30 * t, 0.01); });
+                    [&](double) { return centre; });
+        }
+    }
+    if (face) {
+        // Ears: a thin shell that leans back and out from the side of the head, hollowed on its outer
+        // face, with the rim left standing round the hollow.
+        for (double side : {-1.0, 1.0}) {
+            const dvec3 outward = normalize(dvec3(side * 0.90, 0.0, 0.43));
+            const dvec3 upward = normalize(dvec3(side * 0.05, 0.97, -0.24) - outward * dot(dvec3(side * 0.05, 0.97, -0.24), outward));
+            const dvec3 backward = normalize(cross(outward, upward)) * (side > 0 ? 1.0 : -1.0);
+            const dvec3 rearward = backward.z > 0 ? -backward : backward;
+            const dvec3 centre = kFigureHeadCentre + (dvec3(side * 0.0725, -0.006, -0.012) + rearward * 0.011 + outward * 0.0035) * headScale;
+            b.sheet(fine ? 20 : 8, fine ? 28 : 10, true,
+                    [&](double t, double a) {
+                        const double lat = -kPi / 2 + kPi * t, lon = a * two_pi;
+                        const double o = std::cos(lat) * std::cos(lon), r = std::cos(lat) * std::sin(lon), u = std::sin(lat);
+                        // The hollow: in the fore half of the outer face, a little below the middle.
+                        const double hollow = o > 0 ? std::exp(-0.5 * (std::pow((r + 0.15) / 0.42, 2) + std::pow((u + 0.12) / 0.48, 2))) : 0.0;
+                        // The ear is wider at the top than at the lobe.
+                        const double width = 0.0165 * (0.80 + 0.28 * smooth(-0.9, 0.5, u));
+                        Point q;
+                        q.p = centre + (outward * (o * 0.0052 * (1.0 - 1.25 * hollow)) + rearward * (r * width) + upward * (u * 0.0305)) * headScale;
+                        q.skin = {kHead, kHead, 0};
+                        q.material = kSkin;
+                        q.shade = 1.0 - 0.55 * hollow;
+                        return q;
+                    },
+                    [&](double) { return centre; });
+        }
+    }
+    // Hair on the scalp: layers that follow the skull, each a little further out. The shader decides
+    // where there is hair on each (the hairline, the cut, strand by strand on the outer layers), so
+    // the layers cover all the scalp could ever carry: down to the brows, the jaw and the nape.
+    const int layers = lod == 0 ? 5 : (lod == 1 ? 2 : (lod == 2 ? 1 : 0));
+    const double volume = woman ? 0.019 : 0.013;
+    for (int k = 0; k < layers; ++k) {
+        const double share = double(k + 1) / layers;
+        b.sheet(fine ? 56 : (face ? 30 : count(30, 6)), fine ? 84 : (face ? 44 : count(44, 8)), true,
+                [&](double t, double a) {
+                    const double lat = -0.72 + (kPi / 2 + 0.72) * t, lon = a * two_pi;
+                    const dvec3 d(std::cos(lat) * std::sin(lon), std::sin(lat), std::cos(lat) * std::cos(lon));
+                    // Thinner on the forehead, in front of the ears and on the nape than on the crown.
+                    const double lift = 0.30 + 0.70 * smooth(-0.45, 0.35, d.y) * (1.0 - 0.45 * smooth(0.35, 0.9, d.z) * smooth(0.6, 0.1, d.y));
+                    Point q;
+                    q.p = kFigureHeadCentre + d * (headRadius(d, false) + std::max(0.0016, volume * share * lift) * headScale);
+                    q.skin = {kHead, kHead, 0};
+                    q.material = kHair;
+                    q.u = layers > 1 ? double(k) / (layers - 1) : 0.0;
+                    q.v = a;
+                    q.shade = 0.55 + 0.45 * share;
+                    return q;
+                },
+                [](double) { return kFigureHeadCentre; });
+    }
+    if (lod < 3) {
+        const int falls = lod == 0 ? 3 : (lod == 1 ? 2 : 1);
+        if (longHair) {
+            // Long hair: curtains from the crown down to the shoulder blades, round the back and the
+            // sides, one over the other.
+            for (int k = 0; k < falls; ++k)
+                b.sheet(count(26, 5), count(40, 8), false,
+                        [&](double t, double a) {
+                            const double across = (a - 0.5) * 2.0;                         // -1 and 1 at the temples, 0 at the nape
+                            const double lon = kPi + across * 1.62;
+                            // Longest down the middle of the back, shorter towards the face, where it frames the cheeks.
+                            const double fall = (0.25 + 0.13 * (1.0 - across * across)) * t * (1.0 - 0.05 * k);
+                            const double y = 1.715 - fall;
+                            const double locks = 0.5 + 0.5 * std::sin(a * 61.0 + t * 3.0 + k * 1.9);
+                            const double wave = 0.004 * std::sin(t * 11.0 + a * 9.0 + k * 2.3) * smooth(0.2, 0.6, t);
+                            const double spread = 0.094 + 0.026 * smooth(0.0, 0.5, t) + 0.004 * locks + wave - 0.020 * smooth(0.72, 1.0, t) + 0.0045 * k;
+                            dvec3 p(std::sin(lon) * spread * 0.92, y, std::cos(lon) * spread + 0.005);
+                            p.z -= 0.035 * smooth(0.45, 1.0, t) * smooth(0.0, 1.0, -std::cos(lon));     // it lies on the back
+                            Point q;
+                            q.p = p;
+                            q.skin = {kHead, kChest, 0.75 * smooth(0.45, 1.0, t)};
+                            q.material = kHairFall;
+                            q.shade = (1.0 - 0.2 * t) * (0.7 + 0.3 * (k + 1.0) / falls);
+                            q.u = t;
+                            q.v = a + k;
+                            return q;
+                        },
+                        [](double t) { return dvec3(0, 1.715 - 0.30 * t, 0.01); });
         }
         if (dress) {
             // A bun at the back of the head.
-            b.sheet(count(12, 4), count(16, 6), true,
+            b.sheet(count(14, 4), count(20, 6), true,
                     [&](double t, double a) {
                         const double lat = -kPi / 2 + kPi * t, lon = a * two_pi;
                         const dvec3 d(std::cos(lat) * std::sin(lon), std::sin(lat), std::cos(lat) * std::cos(lon));
                         Point q;
-                        q.p = dvec3(0, 1.715, -0.088) + d * (0.044 + 0.003 * std::sin(lon * 9.0 + lat * 5.0));
+                        q.p = dvec3(0, 1.705, -0.096) + d * (0.042 + 0.003 * std::sin(lon * 9.0 + lat * 5.0));
                         q.skin = {kHead, kHead, 0};
-                        q.material = kHair;
-                        q.u = t;
-                        q.v = a;
+                        q.material = kHairFall;
+                        q.u = a;
+                        q.v = t;
                         return q;
                     },
-                    [](double) { return dvec3(0, 1.715, -0.088); });
+                    [](double) { return dvec3(0, 1.705, -0.096); });
         }
     }
 
@@ -317,7 +422,7 @@ FigureMesh buildFigure(int variant, int lod) {
                  q.shade = 1.0 - 0.18 * smooth(0.0, 0.03, -ring.x * sx);
              });
         // Hand: the palm faces the thigh; four fingers a little curled, and the thumb in front.
-        if (lod < 2) {
+        if (lod < 3) {
             const dvec3 down = foreAxis, palm(-sx, 0, 0), width = normalize(cross(palm, down) * sx);   // width points forward
             auto ellipsoid = [&](const dvec3& centre, double thick, double wide, double longR, int rows, int columns) {
                 b.sheet(rows, columns, true,
@@ -335,7 +440,7 @@ FigureMesh buildFigure(int variant, int lod) {
                 tube(from, to, Profile{{{0.0, r0, r0}, {0.8, r1, r1}, {1.0, r1 * 0.9, r1 * 0.9}}}, rows, columns, false, true,
                      [&](double, double, const dvec3&, Point& q) { q.skin = {fore, fore, 0}; q.material = kSkin; });
             };
-            if (lod == 0) {
+            if (lod <= 1) {
                 ellipsoid(wrist + down * 0.048, 0.0125 * cuff, 0.040 * cuff, 0.050, 10, 16);
                 const double offsets[4] = {0.028, 0.0095, -0.009, -0.0265}, lengths[4] = {0.058, 0.068, 0.064, 0.050};
                 for (int f = 0; f < 4; ++f) {

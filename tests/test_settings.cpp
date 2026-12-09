@@ -29,6 +29,7 @@ int main() {
     Settings d;
     CHECK(d.master == 1.0f && d.music == 1.0f && d.effects == 1.0f);
     CHECK(d.shadows && d.ambientOcclusion && d.bloom);
+    CHECK(d.server.empty() && d.playerName == "Pilot");
     std::set<std::string> ids, labels;
     for (int i = 0; i < kActionCount; ++i) {
         const ActionInfo& info = actionInfo(Action(i));
@@ -46,6 +47,8 @@ int main() {
     s.key[int(Action::Forward)] = 265;      // the Up arrow
     s.key[int(Action::Jump)] = 32;          // Space
     s.shadows = false; s.bloom = false;
+    s.server = "example.com:7778";
+    s.playerName = "Nova";
     std::string error;
     CHECK(writeSettings(path, s, error));
     Settings r;
@@ -53,6 +56,7 @@ int main() {
     CHECK(r.master == 0.5f && r.music == 0.25f && r.effects == 0.0f);
     for (int i = 0; i < kActionCount; ++i) CHECK(r.key[i] == s.key[i]);
     CHECK(!r.shadows && r.ambientOcclusion && !r.bloom);
+    CHECK(r.server == "example.com:7778" && r.playerName == "Nova");
 
     // A file that says little, and some nonsense: the rest keeps its defaults, levels stay in range.
     std::ofstream(path, std::ios::trunc) << "wormhole-xtrem settings 1\nvolume_music 7\nkey_jump 75\nkey_nothing 80\nkey_back 5\ngarbage\nkey_left x\n";

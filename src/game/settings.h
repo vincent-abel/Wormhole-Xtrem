@@ -29,6 +29,10 @@ struct Settings {
     // Lighting effects, each of which can be turned off on a slow card: the sun's shadow maps, the
     // darkening of corners (ambient occlusion) and the glow round bright lights (bloom).
     bool shadows = true, ambientOcclusion = true, bloom = true;
+    // The multiplayer server last joined from the menu ("host" or "host:port") and the name shown to
+    // the other players. Empty server: none yet.
+    std::string server;
+    std::string playerName = "Pilot";
     Settings();
 };
 

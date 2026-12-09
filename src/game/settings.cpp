@@ -121,6 +121,8 @@ bool writeSettings(const std::string& path, const Settings& s, std::string& erro
     out << "graphics_shadows " << (s.shadows ? 1 : 0) << "\n";
     out << "graphics_ambient_occlusion " << (s.ambientOcclusion ? 1 : 0) << "\n";
     out << "graphics_bloom " << (s.bloom ? 1 : 0) << "\n";
+    if (!s.server.empty()) out << "multiplayer_server " << s.server << "\n";
+    if (!s.playerName.empty()) out << "multiplayer_name " << s.playerName << "\n";
     out.flush();
     if (!out) {
         error = "cannot write " + path;
@@ -140,8 +142,15 @@ bool readSettings(const std::string& path, Settings& s, std::string& error) {
     while (std::getline(in, line)) {
         std::istringstream words(line);
         std::string name;
+        if (!(words >> name)) continue;
+        if (name == "multiplayer_server" || name == "multiplayer_name") {
+            std::string text;
+            words >> text;      // one word: neither an address nor a name holds spaces
+            (name == "multiplayer_server" ? s.server : s.playerName) = text;
+            continue;
+        }
         double value = 0;
-        if (!(words >> name >> value)) continue;
+        if (!(words >> value)) continue;
         if (name == "volume_master") s.master = level(value);
         else if (name == "volume_music") s.music = level(value);
         else if (name == "volume_effects") s.effects = level(value);

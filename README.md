@@ -18,10 +18,19 @@ black holes.
 - Save your position with `F5` and come back to it with `F9`, or at the next start with `--load`. The
   save holds the seed of the universe, so it brings you back to the same place whatever seed the
   game was started with.
-- Press `Esc` for the menu, which pauses the game: sound levels (master, music, effects), key
-  bindings (click an action, press its new key), save, load, a new galaxy from a seed you type or
-  draw at random, and quit. The sound levels and the keys are kept in
-  `wormhole-xtrem/settings.txt` in your configuration directory.
+- The game opens on its title menu, with nothing loaded yet: Play, Multiplayer, load the saved
+  position, a new galaxy from a seed, sound levels, key bindings, Quit. The galaxy is built only
+  once you choose. Any place asked on the command line (`--scene`, `--load`, `--pos`,
+  `--server`...) skips the title menu.
+- Multiplayer, from the title menu or from the game's menu: type the server's address
+  (`host` or `host:port`, port 7777 by default) and your name, then Connect; Disconnect leaves the
+  server and you keep playing alone. A server is started with
+  `./build/wormhole-server --port 7777 --db wormhole-server.db`; it and the players must use the
+  same seed (42 unless `--seed` is given to both).
+- Press `Esc` for the menu, which pauses the game: multiplayer, sound levels (master, music,
+  effects), key bindings (click an action, press its new key), save, load, a new galaxy from a
+  seed you type or draw at random, and quit. The sound levels, the keys, the last server and your
+  name are kept in `wormhole-xtrem/settings.txt` in your configuration directory.
 - Leave the ship on foot once landed: the pilot walks out from the hull. Walk around, and call the
   ship to you when it is far: it flies in and lands on open ground. Engines raise dust near the ground,
   hot exhaust shimmers in air, and a fast entry wraps the hull in plasma.
@@ -121,7 +130,7 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--save-at S` | For scripted checks: save the position S seconds after the start. |
 | `--gate-view E,N,YAW,PITCH` | In the scenes on foot, stand E metres east and N metres north of the gate, looking YAW degrees east of north and PITCH degrees up. |
 | `--settings-file PATH` | File where the sound levels and the keys are kept. Default: `wormhole-xtrem/settings.txt` in your configuration directory (`$XDG_CONFIG_HOME`, or `~/.config`). |
-| `--menu NAME` | For scripted checks: start with a menu open (`main`, `audio`, `keys` or `galaxy`). |
+| `--menu NAME` | For scripted checks: start with a menu open (`title`, `main`, `audio`, `keys`, `galaxy` or `multiplayer`). |
 | `--walk SPEED` | For scripted checks: on foot, walk straight ahead at SPEED metres per second. |
 | `--fly SPEED` | For scripted checks: the ship flies straight ahead at SPEED metres per second (for instance into a building, with `--scene surface --planet city`). |
 | `--record DIR` | Save every frame into `DIR` as PPM images, 30 per simulated second, each one taken once everything in view has loaded, with the soundtrack in `DIR/sound.wav`. `--record-seconds S` sets the length (default 40). |
@@ -164,7 +173,7 @@ changed in the menu.
 | `C` | On foot: call the ship, which lands a few steps ahead |
 | `F1` | Show or hide the controls |
 | `F2` | Show or hide the flight details panel |
-| `Esc` | Open the menu (audio, key bindings, save, load, new galaxy, quit); close the gate console |
+| `Esc` | Open the menu (multiplayer, audio, key bindings, save, load, new galaxy, quit); close the gate console |
 
 To make a film of the demonstration (the folder must exist; the recording stops by itself when the
 demonstration ends, after a little under two minutes):

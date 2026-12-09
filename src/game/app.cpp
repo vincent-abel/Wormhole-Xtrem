@@ -4,6 +4,7 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -269,7 +270,7 @@ private:
     bool held(Action action) const;
     void press(Action action);
     // The menu opened with Esc.
-    enum class Menu { Closed, Main, Audio, Keys, NewGalaxy };
+    enum class Menu { Closed, Main, Audio, Keys, NewGalaxy, Multiplayer };
     enum class RowKind { Button, Slider, Key, Text };
     struct MenuRow {
         std::string label, value;
@@ -280,6 +281,12 @@ private:
         float x, y, w, h;
     };
     void openMenu(Menu menu);
+    void startWorld();                      // builds the galaxy and puts the player in it (from the title menu)
+    void connectToServer();                 // joins the server named in the menu or on the command line
+    void disconnectFromServer();
+    std::string serverStatus() const;
+    bool inWorld_ = false;                  // false while the title menu is shown and nothing is loaded
+    std::string serverText_, nameText_;     // the Multiplayer page's fields while they are typed
     void closeMenu();
     void storeSettings();
     std::vector<MenuRow> menuRows() const;
@@ -641,6 +648,41 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
 
     jobs_ = std::make_unique<JobSystem>(std::max(2u, std::thread::hardware_concurrency() - 1));
     text_ = std::make_unique<TextRenderer>();
+    synth_ = std::make_unique<Synth>(opt_.seed);
+    if (!opt_.hidden && !opt_.mute) audio_ = std::make_unique<AudioOutput>(*synth_);
+    // The player's settings; scripted runs keep the defaults unless a file is named.
+    settingsPath_ = !opt_.settingsFile.empty() ? opt_.settingsFile : (opt_.hidden ? std::string() : defaultSettingsPath());
+    if (!settingsPath_.empty()) {
+        std::string error;
+        readSettings(settingsPath_, settings_, error);
+    }
+    if (!opt_.serverHost.empty()) {
+        // --server and --name fill the Multiplayer page; the connection is made once in the world.
+        settings_.server = opt_.serverHost + (opt_.serverPort != 7777 ? fmt(":%u", unsigned(opt_.serverPort)) : std::string());
+        if (opt_.playerName != "Pilot" || settings_.playerName.empty()) settings_.playerName = opt_.playerName;
+    }
+    // A plain start opens the title menu with nothing loaded; anything asked on the command line
+    // (a scene, a position, a save, a recording...) goes straight into the world as before.
+    const bool asked = !opt_.scene.empty() || opt_.load || opt_.hasPosition || opt_.hasGalaxy || opt_.hasJump || opt_.hasJumpGalaxy ||
+                       !opt_.record.empty() || !opt_.serverHost.empty() || (!opt_.menu.empty() && opt_.menu != "title");
+    if (asked) startWorld();
+    else openMenu(Menu::Main);
+    if (opt_.menu == "main") openMenu(Menu::Main);
+    else if (opt_.menu == "audio") openMenu(Menu::Audio);
+    else if (opt_.menu == "keys") openMenu(Menu::Keys);
+    else if (opt_.menu == "galaxy") openMenu(Menu::NewGalaxy);
+    else if (opt_.menu == "multiplayer") openMenu(Menu::Multiplayer);
+    else if (!opt_.menu.empty() && opt_.menu != "title") throw std::runtime_error("unknown menu '" + opt_.menu + "' (expected title, main, audio, keys, galaxy or multiplayer)");
+    if (opt_.mouseX >= 0) { cursorX_ = opt_.mouseX; cursorY_ = opt_.mouseY; }
+    else if (!opt_.screenshot.empty() || !opt_.record.empty()) { opt_.mouseX = opt_.mouseY = 1e9; cursorX_ = cursorY_ = 1e9; }   // no info bubble
+    chaseView_ = !opt_.cockpit;
+}
+
+// The galaxy, its renderers and the starting place. Built once, when the player leaves the title
+// menu (or at once when the command line asks for a place).
+void Game::startWorld() {
+    if (inWorld_) return;
+    inWorld_ = true;
     frame_ = universe_.home();
     if (opt_.hasGalaxy) {
         auto desc = universe_.galaxyAt({opt_.galaxyX, opt_.galaxyY, opt_.galaxyZ});
@@ -657,8 +699,6 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     effects_ = std::make_unique<EffectsRenderer>();
     siteRenderer_ = std::make_unique<SiteRenderer>(findAssetsDirectory(opt_.assetsDir));
     buildRenderer_ = std::make_unique<build::BuildRenderer>();
-    synth_ = std::make_unique<Synth>(opt_.seed);
-    if (!opt_.hidden && !opt_.mute) audio_ = std::make_unique<AudioOutput>(*synth_);
 
     gal_ = startPosition();
     rot_ = quatLookAt(dvec3(-1, 0, 0), dvec3(0, 1, 0));
@@ -667,17 +707,6 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     if (opt_.hasPosition) gal_ = {opt_.posX, opt_.posY, opt_.posZ};
     if (!opt_.scene.empty()) placeScene(opt_.scene);
     if (opt_.load) loadGame();
-    // The player's settings; scripted runs keep the defaults unless a file is named.
-    settingsPath_ = !opt_.settingsFile.empty() ? opt_.settingsFile : (opt_.hidden ? std::string() : defaultSettingsPath());
-    if (!settingsPath_.empty()) {
-        std::string error;
-        readSettings(settingsPath_, settings_, error);
-    }
-    if (opt_.menu == "main") openMenu(Menu::Main);
-    else if (opt_.menu == "audio") openMenu(Menu::Audio);
-    else if (opt_.menu == "keys") openMenu(Menu::Keys);
-    else if (opt_.menu == "galaxy") openMenu(Menu::NewGalaxy);
-    else if (!opt_.menu.empty()) throw std::runtime_error("unknown menu '" + opt_.menu + "' (expected main, audio, keys or galaxy)");
     if (opt_.hasJumpGalaxy) {
         auto desc = universe_.galaxyAt({opt_.jumpGalaxyX, opt_.jumpGalaxyY, opt_.jumpGalaxyZ});
         if (!desc) throw std::runtime_error(fmt("universe cell %lld,%lld,%lld holds no galaxy (try --list-galaxies)", opt_.jumpGalaxyX, opt_.jumpGalaxyY, opt_.jumpGalaxyZ));
@@ -689,15 +718,44 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
         startJump();
     }
     if (opt_.hasJump) startJumpBy(dvec3(opt_.jumpX, opt_.jumpY, opt_.jumpZ) - gal_, fmt("%.0f  %.0f  %.0f", opt_.jumpX, opt_.jumpY, opt_.jumpZ));
-    if (opt_.mouseX >= 0) { cursorX_ = opt_.mouseX; cursorY_ = opt_.mouseY; }
-    else if (!opt_.screenshot.empty() || !opt_.record.empty()) { opt_.mouseX = opt_.mouseY = 1e9; cursorX_ = cursorY_ = 1e9; }   // no info bubble
-    chaseView_ = !opt_.cockpit;
-    if (!opt_.serverHost.empty() && !opt_.offline && !opt_.hidden) {
-        netClient_ = std::make_unique<net::NetClient>();
-        std::string err;
-        if (!netClient_->connect(opt_.serverHost, opt_.serverPort, opt_.playerName, 0, err)) {
-            notify("Offline: " + err);
-        }
+    if (!opt_.serverHost.empty() && !opt_.offline) connectToServer();
+}
+
+void Game::connectToServer() {
+    if (opt_.hidden) return;        // scripted runs stay alone
+    std::string host = settings_.server;
+    uint16_t port = 7777;
+    const size_t colon = host.rfind(':');
+    if (colon != std::string::npos) {
+        port = uint16_t(std::strtoul(host.c_str() + colon + 1, nullptr, 10));
+        host.resize(colon);
+    }
+    if (host.empty() || port == 0) {
+        notify("No server address");
+        return;
+    }
+    disconnectFromServer();
+    opt_.serverHost = host;
+    opt_.serverPort = port;
+    opt_.playerName = settings_.playerName.empty() ? std::string("Pilot") : settings_.playerName;
+    netClient_ = std::make_unique<net::NetClient>();
+    std::string err;
+    if (!netClient_->connect(opt_.serverHost, opt_.serverPort, opt_.playerName, 0, err)) notify("Offline: " + err);
+}
+
+void Game::disconnectFromServer() {
+    if (!netClient_) return;
+    netClient_->disconnect();
+    netClient_.reset();
+    notify("Disconnected");
+}
+
+std::string Game::serverStatus() const {
+    if (!netClient_) return "offline";
+    switch (netClient_->state()) {
+        case net::ConnectionState::Connected: return "connected";
+        case net::ConnectionState::Connecting: return "connecting...";
+        default: return "not connected";
     }
 }
 
@@ -2135,6 +2193,14 @@ void Game::onChar(GLFWwindow* w, unsigned int codepoint) {
         g->swallowNextChar_ = false;
         return;
     }
+    if (g->menu_ == Menu::Multiplayer && g->menuItem_ <= 1) {
+        // The address takes letters, digits, dots, colons and dashes; the name no spaces.
+        std::string& field = g->menuItem_ == 0 ? g->serverText_ : g->nameText_;
+        const bool fits = g->menuItem_ == 0 ? (std::isalnum(int(codepoint)) || codepoint == '.' || codepoint == ':' || codepoint == '-')
+                                            : (codepoint > 32 && codepoint <= 126);
+        if (codepoint < 128 && fits && field.size() < 40) field += char(codepoint);
+        return;
+    }
     if (g->chatInput_) {
         if (g->menu_ == Menu::Closed && codepoint >= 32 && codepoint <= 126 && g->chatDraft_.size() < kMaxChatLen) {
             g->chatDraft_ += char(codepoint);
@@ -2568,9 +2634,14 @@ void Game::openMenu(Menu menu) {
     menuItem_ = 0;
     rebind_ = -1;
     if (menu == Menu::NewGalaxy) seedText_ = std::to_string(universe_.seed());
+    if (menu == Menu::Multiplayer) {
+        serverText_ = settings_.server;
+        nameText_ = settings_.playerName;
+    }
 }
 
 void Game::closeMenu() {
+    if (!inWorld_) return;      // the title menu stays until the player picks a way into the game
     menu_ = Menu::Closed;
     rebind_ = -1;
     glfwGetCursorPos(window_, &lastX_, &lastY_);
@@ -2586,10 +2657,25 @@ std::vector<Game::MenuRow> Game::menuRows() const {
     auto percent = [](float v) { return fmt("%3d %%", int(std::lround(v * 100.0f))); };
     switch (menu_) {
         case Menu::Main:
-            return {{"Resume", "", RowKind::Button, 0}, {"Audio", "", RowKind::Button, 0}, {"Key bindings", "", RowKind::Button, 0},
+            if (!inWorld_)
+                return {{"Play", "", RowKind::Button, 0}, {"Multiplayer", settings_.server, RowKind::Button, 0},
+                        {"Load the saved position", "", RowKind::Button, 0}, {"New galaxy from a seed", "", RowKind::Button, 0},
+                        {"Audio", "", RowKind::Button, 0}, {"Key bindings", "", RowKind::Button, 0}, {"Quit", "", RowKind::Button, 0}};
+            return {{"Resume", "", RowKind::Button, 0}, {"Multiplayer", serverStatus(), RowKind::Button, 0},
+                    {"Audio", "", RowKind::Button, 0}, {"Key bindings", "", RowKind::Button, 0},
                     {"Save the position", keyName(settings_.key[int(Action::Save)]), RowKind::Button, 0},
                     {"Load the position", keyName(settings_.key[int(Action::Load)]), RowKind::Button, 0},
                     {"New galaxy from a seed", "", RowKind::Button, 0}, {"Quit", "", RowKind::Button, 0}};
+        case Menu::Multiplayer: {
+            const bool blink = std::fmod(glfwGetTime(), 1.0) < 0.5;
+            auto field = [&](const std::string& text, int row) { return text + (menuItem_ == row && blink ? "_" : " "); };
+            const bool online = netClient_ != nullptr;
+            return {{"Server (address:port)", field(serverText_, 0), RowKind::Text, 0},
+                    {"Your name", field(nameText_, 1), RowKind::Text, 0},
+                    {online ? "Reconnect" : "Connect", inWorld_ ? serverStatus() : "", RowKind::Button, 0},
+                    {"Disconnect", "", RowKind::Button, 0},
+                    {"Back", "", RowKind::Button, 0}};
+        }
         case Menu::Audio:
             return {{"Master volume", percent(settings_.master), RowKind::Slider, settings_.master},
                     {"Music", percent(settings_.music), RowKind::Slider, settings_.music},
@@ -2648,13 +2734,36 @@ void Game::menuActivate(int row) {
     }
     switch (menu_) {
         case Menu::Main:
+            if (!inWorld_) {
+                if (row == 0) { startWorld(); closeMenu(); }
+                else if (row == 1) openMenu(Menu::Multiplayer);
+                else if (row == 2) { startWorld(); closeMenu(); loadGame(); }
+                else if (row == 3) openMenu(Menu::NewGalaxy);
+                else if (row == 4) openMenu(Menu::Audio);
+                else if (row == 5) openMenu(Menu::Keys);
+                else if (row == 6) glfwSetWindowShouldClose(window_, GLFW_TRUE);
+                break;
+            }
             if (row == 0) closeMenu();
-            else if (row == 1) openMenu(Menu::Audio);
-            else if (row == 2) openMenu(Menu::Keys);
-            else if (row == 3) { closeMenu(); saveGame(); }
-            else if (row == 4) { closeMenu(); loadGame(); }
-            else if (row == 5) openMenu(Menu::NewGalaxy);
-            else if (row == 6) glfwSetWindowShouldClose(window_, GLFW_TRUE);
+            else if (row == 1) openMenu(Menu::Multiplayer);
+            else if (row == 2) openMenu(Menu::Audio);
+            else if (row == 3) openMenu(Menu::Keys);
+            else if (row == 4) { closeMenu(); saveGame(); }
+            else if (row == 5) { closeMenu(); loadGame(); }
+            else if (row == 6) openMenu(Menu::NewGalaxy);
+            else if (row == 7) glfwSetWindowShouldClose(window_, GLFW_TRUE);
+            break;
+        case Menu::Multiplayer:
+            if (row == 2) {
+                settings_.server = serverText_;
+                settings_.playerName = nameText_.empty() ? std::string("Pilot") : nameText_;
+                storeSettings();
+                startWorld();
+                closeMenu();
+                connectToServer();
+            } else if (row == 3) {
+                disconnectFromServer();
+            }
             break;
         case Menu::Keys:
             if (row < kActionCount) rebind_ = row;
@@ -2670,6 +2779,7 @@ void Game::menuActivate(int row) {
                 seedText_ = std::to_string(uint64_t(random()) % 1000000ull * 1000000ull + uint64_t(random()) % 1000000ull);
             } else if (row == 2 && !seedText_.empty()) {
                 const uint64_t seed = std::strtoull(seedText_.c_str(), nullptr, 10);
+                startWorld();
                 closeMenu();
                 newUniverse(seed);
             }
@@ -2690,6 +2800,11 @@ void Game::menuKey(int key) {
         rebind_ = -1;
         return;
     }
+    if (menu_ == Menu::Multiplayer && menuItem_ <= 1 && key == GLFW_KEY_BACKSPACE) {
+        std::string& field = menuItem_ == 0 ? serverText_ : nameText_;
+        if (!field.empty()) field.pop_back();
+        return;
+    }
     if (menu_ == Menu::NewGalaxy) {
         const int digit = key >= GLFW_KEY_0 && key <= GLFW_KEY_9 ? key - GLFW_KEY_0 : (key >= GLFW_KEY_KP_0 && key <= GLFW_KEY_KP_9 ? key - GLFW_KEY_KP_0 : -1);
         if (digit >= 0 && seedText_.size() < 19) {
@@ -2704,6 +2819,7 @@ void Game::menuKey(int key) {
     const int perColumn = menu_ == Menu::Keys ? (count + 1) / 2 : count;
     switch (key) {
         case GLFW_KEY_ESCAPE: if (menu_ == Menu::Main) closeMenu(); else openMenu(Menu::Main); break;
+        case GLFW_KEY_TAB: menuItem_ = (menuItem_ + 1) % count; break;
         case GLFW_KEY_UP: menuItem_ = (menuItem_ + count - 1) % count; break;
         case GLFW_KEY_DOWN: menuItem_ = (menuItem_ + 1) % count; break;
         case GLFW_KEY_LEFT:
@@ -2718,7 +2834,8 @@ void Game::menuKey(int key) {
         case GLFW_KEY_ENTER:
         case GLFW_KEY_KP_ENTER:
         case GLFW_KEY_SPACE:
-            menuActivate(menuItem_ == 0 && menu_ == Menu::NewGalaxy ? 2 : menuItem_);
+            if (menu_ == Menu::Multiplayer && menuItem_ <= 1 && key == GLFW_KEY_SPACE) break;   // typed, not a click
+            menuActivate(menuItem_ == 0 && menu_ == Menu::NewGalaxy ? 2 : (menu_ == Menu::Multiplayer && menuItem_ <= 1 ? 2 : menuItem_));
             break;
         default: break;
     }
@@ -2765,12 +2882,14 @@ void Game::drawMenu() {
     const std::vector<MenuRow> rows = menuRows();
     const int count = int(rows.size());
     const MenuBox first = menuBox(0, count), last = menuBox(count - 1, count);
-    const char* titles[] = {"", "WORMHOLE XTREM  -  PAUSED", "AUDIO", "KEY BINDINGS", "NEW GALAXY"};
-    const std::string title = titles[int(menu_)];
+    const char* titles[] = {"", "WORMHOLE XTREM  -  PAUSED", "AUDIO", "KEY BINDINGS", "NEW GALAXY", "MULTIPLAYER"};
+    const std::string title = menu_ == Menu::Main && !inWorld_ ? "WORMHOLE XTREM" : titles[int(menu_)];
     std::string hint = "Arrows or mouse: choose    Enter or click: select    Esc: back";
     if (menu_ == Menu::Audio) hint = "Left / Right or click on the bar: change the level    Esc: back";
     if (menu_ == Menu::Keys) hint = rebind_ >= 0 ? "Press the new key    Esc: keep the old one" : "Enter or click: change a key    Esc: back";
     if (menu_ == Menu::NewGalaxy) hint = "Type the digits of a seed    Enter: start    Esc: back";
+    if (menu_ == Menu::Multiplayer) hint = "Type in the fields    Tab: next    Enter: connect    Esc: back";
+    if (menu_ == Menu::Main && !inWorld_) hint = "Arrows or mouse: choose    Enter or click: select";
     const float panelW = std::max(last.x + last.w + 22 - (first.x - 22), float(t.textWidth(hint)) + 44.0f), panelX = (W - panelW) / 2;
     float bottom = first.y;
     for (int i = 0; i < count; ++i) bottom = std::max(bottom, menuBox(i, count).y + menuBox(i, count).h);
@@ -4461,6 +4580,31 @@ int Game::run() {
         double dt = std::min(std::chrono::duration<double>(now - last).count(), 0.1);
         last = now;
         if (!opt_.record.empty()) dt = 1.0 / kRecordFps;   // a recording advances by its own clock
+
+        if (!inWorld_) {
+            // The title menu: nothing of the galaxy exists yet.
+            menuPointer();
+            glBindFramebuffer(GL_FRAMEBUFFER, ldrFbo_);
+            glViewport(0, 0, fbW_, fbH_);
+            glClearColor(0.004f, 0.008f, 0.02f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            drawMenu();
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, ldrFbo_);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+            glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glfwSwapBuffers(window_);
+            ++frameCount_;
+            if (!opt_.screenshot.empty()) {
+                const double elapsed = std::chrono::duration<double>(now - start).count();
+                if (elapsed >= std::max(opt_.screenshotAt, 0.5)) {
+                    saveScreenshot(opt_.screenshot);
+                    std::printf("screenshot written to %s after %.1f s (title menu)\n", opt_.screenshot.c_str(), elapsed);
+                    return 0;
+                }
+            }
+            continue;
+        }
 
         if (menu_ != Menu::Closed) {
             menuPointer();      // the game stands still behind the menu

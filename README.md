@@ -17,7 +17,7 @@ black holes.
   The chase camera lags a little behind the ship; drag with the left button to look round it,
   `Ctrl` + wheel to move it nearer or further, `B` to bring it back, `Tab` to capture the mouse.
   The cockpit (`V`) is a room built in 3D under the canopy on the hull's back: struts and
-  glass through which the long nose is in sight, a dashboard whose three screens show the
+  glass that looks out over the nose, a dashboard whose three screens show the
   speed, the throttle, the altitude or range, the target, the hyperdrive, the heading and the horizon,
   side consoles with the throttle and the stick, a seat. The sun comes in through the panes and the
   struts throw their shadows; at night and in space the screens and the keys light the room. The

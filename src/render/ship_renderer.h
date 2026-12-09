@@ -14,9 +14,9 @@ namespace wx {
 // Size of the ship, for the code that places the camera and the pilot: metres from the origin.
 constexpr double kShipHalfLength = 23.4, kShipHalfWidth = 9.5;
 // Where the pilot's eyes are at rest, in the ship's frame (metres: x right, y up, bow towards -z): under
-// the glazed canopy on the hull's back, 7.5 m behind the nose and 2 m above it. The canopy's panes and
+// the glazed canopy on the hull's back, 7.5 m behind the nose and 2.3 m above it. The canopy's panes and
 // struts are those of the room drawn by render/cockpit_renderer.cpp, which is built round this point.
-constexpr double kCockpitEyeX = 0.0, kCockpitEyeY = 3.04, kCockpitEyeZ = -15.9;
+constexpr double kCockpitEyeX = 0.0, kCockpitEyeY = 3.30, kCockpitEyeZ = -15.9;
 
 struct ShipView {
     dvec3 positionKm;     // ship's centre relative to the camera

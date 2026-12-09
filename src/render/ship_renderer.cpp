@@ -299,8 +299,8 @@ double smoothMin(double a, double b, double k) { return -smoothMax(-a, -b, k); }
 
 constexpr double kBowZ = -23.4, kSternZ = 16.9;
 // {z, height of the chine, half width, height above the chine, depth below it}
-constexpr double kBody[][5] = {{-23.40, 0.95, 0.00, 0.00, 0.00}, {-23.35, 0.95, 0.21, 0.13, 0.10}, {-23.20, 0.95, 0.42, 0.26, 0.20}, {-22.80, 0.96, 0.72, 0.44, 0.33},
-                               {-22.00, 0.97, 1.06, 0.66, 0.46}, {-20.50, 1.00, 1.52, 0.95, 0.60}, {-18.00, 1.07, 2.12, 1.30, 0.72}, {-14.50, 1.17, 2.78, 1.68, 0.79},
+constexpr double kBody[][5] = {{-23.40, 0.95, 0.00, 0.00, 0.00}, {-23.35, 0.95, 0.21, 0.13, 0.10}, {-23.20, 0.95, 0.42, 0.26, 0.20}, {-22.80, 0.96, 0.72, 0.40, 0.33},
+                               {-22.00, 0.97, 1.06, 0.58, 0.46}, {-20.50, 1.00, 1.52, 0.82, 0.60}, {-18.00, 1.07, 2.12, 1.17, 0.72}, {-14.50, 1.17, 2.78, 1.62, 0.79},
                                {-10.00, 1.26, 3.36, 2.00, 0.80}, {-5.00, 1.33, 3.86, 2.22, 0.80},  {1.00, 1.35, 4.24, 2.36, 0.82},   {8.00, 1.35, 4.52, 2.46, 0.88},
                                {13.00, 1.35, 4.58, 2.36, 0.98},  {16.40, 1.35, 4.40, 2.02, 1.06},  {16.90, 1.35, 4.14, 1.80, 0.94}};
 struct Section {
@@ -988,7 +988,7 @@ void main() {
     float metal = 0.0, rough = 0.5, ao = 1.0, relief = 0.0, coat = 0.0, pane = 0.0, lit = 0.0, doorway = 0.0;
     float grime = vnoise(P.zy * vec2(0.22, 1.4) + P.x) * 0.6 + vnoise(P.zx * vec2(0.9, 2.3)) * 0.4;
     float chips = vnoise(P.zy * 9.0 + P.x * 5.0) * 0.6 + vnoise(P.xz * 23.0 + P.y * 11.0) * 0.4;
-    float edge = smoothstep(1.2, 5.0, bend);
+    float edge = smoothstep(2.5, 9.0, bend);
     if (hull || glass || dish || accent) {
         // Painted plating: the livery first, then the joints of the plates, the wear and the dirt.
         float zone = glass || dish || accent ? 1.0 : vExtra.w;
@@ -1131,7 +1131,7 @@ void main() {
         float soot = smoothstep(14.6, 17.0, P.z) * (0.45 + 0.55 * vnoise(P.xy * 1.7));
         albedo *= 1.0 - 0.55 * soot;
         // Paint gone from the edges that stand out and along some joints: the metal shows.
-        float worn = max(edge * smoothstep(0.36, 0.62, chips), (1.0 - smoothstep(0.0, 0.06, joint.x)) * smoothstep(0.66, 0.78, chips)) * near;
+        float worn = max(edge * smoothstep(0.50, 0.70, chips), (1.0 - smoothstep(0.0, 0.04, joint.x)) * smoothstep(0.72, 0.82, chips)) * near;
         albedo = mix(albedo, vec3(0.46, 0.47, 0.49), worn);
         metal = worn;
         rough = clamp(mix(sheen + 0.22 * grime * grime + 0.3 * soot, 0.30, worn), 0.16, 0.95);

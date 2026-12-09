@@ -157,7 +157,7 @@ StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& st
             best->gate = true;
             best->city = best->atmosphere && best->type != PlanetType::Lava && best->type != PlanetType::Barren;
             // The builders also wanted days and nights at their gate: no world that lies on its side.
-            best->axialTiltRad = std::min(best->axialTiltRad, kGateWorldMaxTiltRad);
+            capObliquity(*best, kGateWorldMaxTiltRad);
         }
     }
     return sys;

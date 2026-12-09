@@ -8,7 +8,9 @@
 // given in it. planetSpin() is the rotation from the second to the first at a given time.
 //
 // The world's clock counts game seconds, which pass kGameSecondsPerSecond times faster than real
-// ones: a planet whose day is 24 hours long turns once in 24 minutes.
+// ones: a planet whose day is 24 hours long turns once in 2 minutes, one of 6 hours in 30 seconds,
+// one of 60 hours in 5 minutes. Only the turn of the planets, and so day and night, reads this
+// clock: everything else in the game keeps real seconds.
 #pragma once
 #include <cstdint>
 
@@ -16,11 +18,15 @@
 
 namespace wx {
 
-constexpr double kGameSecondsPerSecond = 60.0;
+constexpr double kGameSecondsPerSecond = 720.0;
 constexpr double kGateWorldMaxTiltRad = 0.45;   // a gate world leans no further than this (about 26 degrees)
 
-// The planet's north pole, a unit vector in the frame of the system.
-dvec3 planetAxis(const Planet& p);
+// The planet's north pole in the frame of the system: the axis it turns about.
+inline dvec3 planetAxis(const Planet& p) { return p.axis; }
+// How far the axis leans from the vertical of the system, 0 to pi; more than a right angle turns backwards.
+double planetObliquity(const Planet& p);
+// The axis that leans by `obliquity` from the vertical, towards `azimuth` round it.
+dvec3 tiltedAxis(double obliquity, double azimuth);
 
 // Game seconds the sun takes to come back to the same place in the planet's sky. Planets do not move
 // along their orbit, so the turn that counts is the one seen from the sun: the planet's own turn
@@ -55,6 +61,10 @@ double carriedShare(const Planet& p, double altitudeKm);
 // Gives a planet its tilt, the direction it leans to and its phase, drawn from a hash of its seed
 // that nothing else uses: the rest of the system comes out as it did before planets turned.
 void assignSpin(Planet& p);
+// Stands the axis up to `most` when it leans further, and leans it by `obliquity`, both without
+// changing the side it leans to.
+void capObliquity(Planet& p, double most);
+void setObliquity(Planet& p, double obliquity);
 
 // The clock of a shared universe: game seconds since the start of 2025 (UTC), from the time of day
 // of the machine that runs the server.

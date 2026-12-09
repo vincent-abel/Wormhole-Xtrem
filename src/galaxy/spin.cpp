@@ -15,16 +15,27 @@ constexpr double kUnixMsAtEpoch = 1735689600000.0;   // 2025-01-01T00:00:00Z
 dvec3 sunDirection(const Planet& p) { return normalize(-p.posKm); }
 
 // The lean of the axis: the rotation that takes the vertical of the system to the planet's pole.
+// It is the shortest one: about the horizontal line at right angles to the way the axis leans.
 Quat tiltOf(const Planet& p) {
-    return Quat::axisAngle({std::sin(p.axisAzimuthRad), 0.0, -std::cos(p.axisAzimuthRad)}, p.axialTiltRad);
+    const double lean = std::hypot(p.axis.x, p.axis.z);
+    if (lean < 1e-12) return p.axis.y >= 0.0 ? Quat{} : Quat::axisAngle({1, 0, 0}, kPi);
+    return Quat::axisAngle({p.axis.z / lean, 0.0, -p.axis.x / lean}, std::atan2(lean, p.axis.y));
 }
 
 }  // namespace
 
-dvec3 planetAxis(const Planet& p) {
-    const double s = std::sin(p.axialTiltRad);
-    return {s * std::cos(p.axisAzimuthRad), std::cos(p.axialTiltRad), s * std::sin(p.axisAzimuthRad)};
+dvec3 tiltedAxis(double obliquity, double azimuth) {
+    const double s = std::sin(obliquity);
+    return {s * std::cos(azimuth), std::cos(obliquity), s * std::sin(azimuth)};
 }
+
+double planetObliquity(const Planet& p) { return std::acos(std::clamp(p.axis.y, -1.0, 1.0)); }
+
+void capObliquity(Planet& p, double most) {
+    if (planetObliquity(p) > most) p.axis = tiltedAxis(most, std::atan2(p.axis.z, p.axis.x));
+}
+
+void setObliquity(Planet& p, double obliquity) { p.axis = tiltedAxis(obliquity, std::atan2(p.axis.z, p.axis.x)); }
 
 double solarDaySeconds(const Planet& p) {
     const double infinite = std::numeric_limits<double>::infinity();
@@ -32,7 +43,7 @@ double solarDaySeconds(const Planet& p) {
     const double own = p.dayHours * 3600.0;
     // Turns per second as seen from the sun. A planet that leans turns less against its orbit.
     const double year = p.periodDays * 86400.0;
-    const double rate = 1.0 / own - (year > 0.0 ? std::cos(p.axialTiltRad) / year : 0.0);
+    const double rate = 1.0 / own - (year > 0.0 ? p.axis.y / year : 0.0);
     // Locked to its sun: what is left of the turn is the rounding of the figures it was given with.
     if (std::fabs(rate * own) < 0.02) return infinite;
     return 1.0 / rate;
@@ -98,8 +109,8 @@ void assignSpin(Planet& p) {
     Rng rng(hashCombine(p.seed, 0x5350494Eull));
     // Most planets stand nearly upright; some lean far over, and a few turn backwards.
     const double kind = rng.uniform();
-    p.axialTiltRad = kind < 0.80 ? rng.range(0.0, 0.5) : kind < 0.95 ? rng.range(0.5, 1.3) : kPi - rng.range(0.0, 0.5);
-    p.axisAzimuthRad = rng.range(0.0, 2.0 * kPi);
+    const double obliquity = kind < 0.80 ? rng.range(0.0, 0.5) : kind < 0.95 ? rng.range(0.5, 1.3) : kPi - rng.range(0.0, 0.5);
+    p.axis = tiltedAxis(obliquity, rng.range(0.0, 2.0 * kPi));
     p.spinPhaseRad = rng.range(0.0, 2.0 * kPi);
 }
 

@@ -382,14 +382,14 @@ void testLoopbackServerAndClients() {
     CHECK(alice.hubPlanet() == server.hubPlanet());
     {
         // The server's clock, which turns the planets, reached both: they read the same hour, the one
-        // the time of day gives, and it goes on at a game minute per second.
+        // the time of day gives, and it goes on at the pace of the game's clock.
         using namespace std::chrono;
         const double now = worldClockAtUnixMs(uint64_t(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count()));
-        CHECK(alice.worldClock() > 0.0 && std::fabs(alice.worldClock() - bob.worldClock()) < 60.0);
-        CHECK(std::fabs(alice.worldClock() - now) < 120.0);
+        CHECK(alice.worldClock() > 0.0 && std::fabs(alice.worldClock() - bob.worldClock()) < 2.0 * kGameSecondsPerSecond);
+        CHECK(std::fabs(alice.worldClock() - now) < 5.0 * kGameSecondsPerSecond);
         const double read = alice.worldClock();
         std::this_thread::sleep_for(milliseconds(60));
-        CHECK(alice.worldClock() > read + 3.0 && alice.worldClock() < read + 600.0);
+        CHECK(alice.worldClock() > read + 0.05 * kGameSecondsPerSecond && alice.worldClock() < read + 10.0 * kGameSecondsPerSecond);
     }
 
     const PlanetKey hub = server.hubPlanet();

@@ -11,6 +11,7 @@
 
 #include "core/jobs.h"
 #include "galaxy/system.h"
+#include "planet/spun_terrain.h"
 #include "planet/terrain.h"
 #include "render/ground_textures.h"
 
@@ -35,12 +36,21 @@ public:
 
     // Switches to another system (or to none), dropping every chunk of the previous one.
     void setSystem(const StarSystem* system);
+    // The world's clock (see galaxy/spin.h): every planet is drawn, and answers, turned as far as
+    // its spin has it at that time.
+    void setClock(double clock);
     void draw(const FrameView& view);
     bool idle() const;
 
-    // Height of a point above the ground (or the cloud tops of a giant), in km.
+    // Height of a point above the ground (or the cloud tops of a giant), in km. `posKm` is in the
+    // frame of the system, like everything asked of the renderer.
     double altitude(int planet, const dvec3& posKm) const;
+    // A planet's terrain in its own frame, which turns with it; null without one.
     const Terrain* terrain(int planet) const;
+    // The same turned as it stands now, for questions asked with directions of the system frame.
+    SpunTerrain ground(int planet) const;
+    // The rotation from a planet's own frame to the frame of the system, now.
+    Quat spin(int planet) const;
 
 private:
     struct ChunkKey {
@@ -83,6 +93,8 @@ private:
     bool hasSystem_ = false;
     StarSystem system_;
     std::vector<std::shared_ptr<Terrain>> terrains_;
+    std::vector<Quat> spins_;        // of each planet at clock_
+    double clock_ = 0;
     std::unordered_map<ChunkKey, Chunk, ChunkKeyHash> chunks_;
     std::unordered_set<ChunkKey, ChunkKeyHash> pending_;
     uint64_t generation_ = 0, frame_ = 0;

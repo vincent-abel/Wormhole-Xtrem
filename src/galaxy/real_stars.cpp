@@ -235,7 +235,7 @@ void applyGateSelectionRule(const StarId& id, std::vector<Planet>& planets) {
     if (best) {
         best->gate = true;
         best->city = best->atmosphere && best->type != PlanetType::Lava && best->type != PlanetType::Barren;
-        best->axialTiltRad = std::min(best->axialTiltRad, kGateWorldMaxTiltRad);
+        capObliquity(*best, kGateWorldMaxTiltRad);
     }
 }
 
@@ -357,7 +357,7 @@ bool buildRealSystem(const Galaxy& galaxy, const StarId& id, const Star& star, S
         // The planets of the Sun lean as the real ones do, in degrees: Venus turns backwards, Uranus
         // lies on its side.
         static const double kTiltDeg[] = {0.03, 177.36, 23.44, 25.19, 3.13, 26.73, 97.77, 28.32};
-        for (size_t i = 0; i < outSys.planets.size() && i < std::size(kTiltDeg); ++i) outSys.planets[i].axialTiltRad = kTiltDeg[i] * kPi / 180.0;
+        for (size_t i = 0; i < outSys.planets.size() && i < std::size(kTiltDeg); ++i) setObliquity(outSys.planets[i], kTiltDeg[i] * kPi / 180.0);
     }
     applyGateSelectionRule(id, outSys.planets);
     return true;

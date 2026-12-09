@@ -49,11 +49,11 @@ int main() {
                 CHECK(a.planets.size() == b.planets.size());
                 for (size_t k = 0; k < a.planets.size() && k < b.planets.size(); ++k) {
                     const Planet &pa = a.planets[k], &pb = b.planets[k];
-                    CHECK(pa.axialTiltRad == pb.axialTiltRad && pa.axisAzimuthRad == pb.axisAzimuthRad && pa.spinPhaseRad == pb.spinPhaseRad);
-                    CHECK(pa.axialTiltRad >= 0.0 && pa.axialTiltRad <= kPi && pa.spinPhaseRad >= 0.0 && pa.spinPhaseRad < 2.0 * kPi);
+                    CHECK(pa.axis.x == pb.axis.x && pa.axis.y == pb.axis.y && pa.axis.z == pb.axis.z && pa.spinPhaseRad == pb.spinPhaseRad);
+                    CHECK(pa.spinPhaseRad >= 0.0 && pa.spinPhaseRad < 2.0 * kPi);
                     CHECK(std::fabs(length(planetAxis(pa)) - 1.0) < 1e-12);
                     // A gate world has days and nights: it does not lie on its side.
-                    if (pa.gate) CHECK(pa.axialTiltRad <= kGateWorldMaxTiltRad);
+                    if (pa.gate) CHECK(planetObliquity(pa) <= kGateWorldMaxTiltRad + 1e-9);
                     // The same clock, the same turn, to the last bit; another clock, another turn.
                     CHECK(same(planetSpin(pa, 123456.789), planetSpin(pb, 123456.789)));
                     if (std::isfinite(solarDaySeconds(pa))) CHECK(!same(planetSpin(pa, 0.0), planetSpin(pa, 0.25 * std::fabs(solarDaySeconds(pa)))));
@@ -62,8 +62,8 @@ int main() {
                     assignSpin(again);
                     CHECK(again.radiusKm == pa.radiusKm && again.dayHours == pa.dayHours && again.posKm.x == pa.posKm.x && again.seed == pa.seed);
                     ++planets;
-                    if (pa.axialTiltRad > 0.05) ++tilted;
-                    if (pa.axialTiltRad > 0.5 * kPi) ++backwards;
+                    if (planetObliquity(pa) > 0.05) ++tilted;
+                    if (planetObliquity(pa) > 0.5 * kPi) ++backwards;
                 }
             }
         }
@@ -74,11 +74,10 @@ int main() {
     // pole stays put, and a whole day brings every point back.
     {
         Planet p = earthLike();
-        p.axialTiltRad = 23.44 * kPi / 180.0;
-        p.axisAzimuthRad = 1.1;
+        p.axis = tiltedAxis(23.44 * kPi / 180.0, 1.1);
         p.spinPhaseRad = 0.7;
         const dvec3 axis = planetAxis(p);
-        CHECK(std::fabs(angleBetween(axis, {0, 1, 0}) - p.axialTiltRad) < 1e-12);
+        CHECK(std::fabs(angleBetween(axis, {0, 1, 0}) - 23.44 * kPi / 180.0) < 1e-12 && std::fabs(planetObliquity(p) - 23.44 * kPi / 180.0) < 1e-12);
         const double day = solarDaySeconds(p);
         CHECK(std::fabs(day - 86400.0) < 1.0);
         const dvec3 point = normalize(dvec3(0.3, 0.5, -0.8));
@@ -142,8 +141,7 @@ int main() {
     // can be set to any hour of a place.
     {
         Planet p = earthLike();
-        p.axialTiltRad = 0.3;
-        p.axisAzimuthRad = 2.0;
+        p.axis = tiltedAxis(0.3, 2.0);
         p.spinPhaseRad = 4.0;
         const dvec3 place = normalize(dvec3(0.6, 0.35, 0.5));
         double lowest, highest;
@@ -181,9 +179,9 @@ int main() {
             CHECK(sol.planets.size() == 8);
             if (sol.planets.size() == 8) {
                 const Planet &venus = sol.planets[1], &earth = sol.planets[2], &uranus = sol.planets[6];
-                CHECK(std::fabs(earth.axialTiltRad * 180.0 / kPi - 23.44) < 0.01);
+                CHECK(std::fabs(planetObliquity(earth) * 180.0 / kPi - 23.44) < 0.01);
                 CHECK(std::fabs(solarDaySeconds(earth) / 3600.0 - 24.0) < 0.1);
-                CHECK(venus.axialTiltRad > 0.5 * kPi && uranus.axialTiltRad > 0.5 * kPi);
+                CHECK(planetObliquity(venus) > 0.5 * kPi && planetObliquity(uranus) > 0.5 * kPi);
                 // Venus: 5832.5 hours to turn once, backwards, against a year of 224.7 days: the sun
                 // comes back after about 2800 hours.
                 CHECK(std::fabs(solarDaySeconds(venus) / 3600.0 - 2802.0) < 15.0);

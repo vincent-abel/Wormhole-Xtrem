@@ -108,6 +108,8 @@ constexpr double kClampSeconds = 0.8;
 // window on the far world opens in the last ones.
 constexpr double kTransitMinSeconds = 3.0, kTransitSpanSeconds = 10.0, kTransitMaxSeconds = 15.0;
 constexpr double kTransitEnterSeconds = 0.55, kTransitExitSeconds = 1.1;
+// How long "You have arrived" stays at the bottom once out of the gate.
+constexpr double kArrivedNoticeSeconds = 4.0;
 
 const char* kBlitVs = R"(#version 450 core
 out vec2 vUv;
@@ -676,6 +678,7 @@ private:
     bool gateIncoming_ = false;         // the open gate is the one just arrived through: it cannot be entered
     std::string gateMessage_;
     double gateMessageTime_ = -100;
+    double gateExitTime_ = -1e9;        // when the traveller last stepped out of a gate
     struct KnownGate {
         GateAddress address;
         std::string name;
@@ -2587,7 +2590,11 @@ std::string Game::footPrompt() const {
                    unsigned(buildPrefab_ + 1), pName.c_str(), builtMaterialName(buildMaterial_), status.c_str(),
                    keyName(settings_.key[int(Action::BuildMode)]).c_str());
     }
-    if (gate_ == GateState::Open) return gateIncoming_ ? "You have arrived" : "The gate is open - walk through it";
+    // In the tunnel there is nothing to do; out of it, the arrival is told for a few seconds, and a
+    // gate opened from the far side for someone else has nothing to say to the walker.
+    if (gateTransit_ > 0) return "";
+    if (gate_ == GateState::Open && gateIncoming_ && time_ - gateExitTime_ < kArrivedNoticeSeconds) return "You have arrived";
+    if (gate_ == GateState::Open && !gateIncoming_) return "The gate is open - walk through it";
     if (gate_ == GateState::Dialling) return "Dialling...";
     if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && length(toSiteM(sysKm_) - dvec3(0, kEyeM, -kConsoleDistanceM - 1.2)) < kConsoleRangeM)
         return use + ": use the dialling console" + land;
@@ -2872,6 +2879,7 @@ void Game::updateGate(double dt) {
                 GateAddress address;
                 for (int i = 0; i < kGateLength; ++i) address.symbol[size_t(i)] = dialled_[size_t(i)];
                 CellKey cell;
+            gateExitTime_ = time_;
                 gateValid_ = decodeGateAddress(address, cell) && gateWorldOfCell(*galaxy_, cell, gateDest_) && !(gateDest_.star == system_.id);
                 if (gateValid_) {
                     gate_ = GateState::Open;
@@ -5125,10 +5133,12 @@ void Game::drawHud() {
         t.disc(cx, cy, std::max(1.5f, 2.0f * ui.scale()), ui.tone(Tone::Accent));
         // What can be done here, at the bottom.
         const std::string prompt = footPrompt();
-        const float pw = ui.hintsWidth(prompt) + 2 * ui.px(24), ph = lhSmall + ui.px(20);
-        const ui::Rect bar{std::round(cx - pw / 2), H - ph - ui.px(18), pw, ph};
-        ui.panel(bar, 0.68f);
-        ui.hints(cx, bar.y + ui.px(10), prompt, Align::Centre);
+        if (!prompt.empty()) {
+            const float pw = ui.hintsWidth(prompt) + 2 * ui.px(24), ph = lhSmall + ui.px(20);
+            const ui::Rect bar{std::round(cx - pw / 2), H - ph - ui.px(18), pw, ph};
+            ui.panel(bar, 0.68f);
+            ui.hints(cx, bar.y + ui.px(10), prompt, Align::Centre);
+        }
         ui.notice(cx, H * 0.16f, gateMessage_, noticeTone(gateMessage_), noticeVisible(time_ - gateMessageTime_, 4.0));
         // A marker over the parked ship.
         float x, y;

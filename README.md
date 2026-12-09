@@ -379,7 +379,10 @@ on worker threads), then continues.
   heat tiles underneath, wear on the edges, a varnish that mirrors the sky, and red, green and white
   lights with their glow. The flames are glowing gas drawn sheet by sheet against the scene's depth:
   a white-blue core with shock discs in air, a violet sheath that spreads wide in vacuum, an orange
-  rim in air, flickering with the thrust. The hull leans into its turns, flares and settles on its
+  rim in air, flickering with the thrust. Hull, flames and lights are drawn into the HDR picture with
+  antialiasing, before the tone mapping, so the flames and lights bloom like the rest of the scene;
+  only when the picture is remade round the ship (hyperspace, a black hole's lensing) is it drawn over
+  the finished picture. The hull leans into its turns, flares and settles on its
   gear when it lands, and glows when it meets air at speed. For a scripted check of the flames,
   `WORMHOLE_SHIP_ENGINES=THRUST[,AIR[,hyper]]` (each from 0 to 1) lights the engines of every ship
   drawn, even a parked one, and `WORMHOLE_SHIP_STATS=1` prints the size of the two meshes.

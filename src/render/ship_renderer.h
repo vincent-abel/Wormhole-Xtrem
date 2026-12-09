@@ -42,6 +42,13 @@ struct ShipView {
     // the site it belongs to, its origin given relative to the camera.
     unsigned cityHeightTex = 0;
     dvec3 siteOriginKm, siteEast{1, 0, 0}, siteUp{0, 1, 0}, siteNorth{0, 0, 1};
+    // Where it is drawn. Normally into the HDR picture, before the tone mapping, like the rest of the
+    // scene: its flames and lights then glow with the picture's bloom, and `bloom` (0 none .. 1 full)
+    // says how much of it there is, so that their own halos give way to it. When the picture is remade
+    // round the ship afterwards (hyperspace, a black hole's light), it is drawn over the finished
+    // picture instead, tone-mapped by itself (`overPicture`).
+    bool overPicture = false;
+    double bloom = 0;
 };
 
 class ShipRenderer {
@@ -51,8 +58,8 @@ public:
     ShipRenderer(const ShipRenderer&) = delete;
     ShipRenderer& operator=(const ShipRenderer&) = delete;
 
-    // Draws into the bound framebuffer, which already holds the finished (tone-mapped) picture and
-    // the scene's depth, so mountains can hide the ship. While the sun's shadow maps are being drawn
+    // Draws into the bound framebuffer, which holds the scene's depth, so mountains can hide the ship:
+    // the HDR picture, or the finished one with `overPicture`. While the sun's shadow maps are being drawn
     // (sunShadowState().drawing), only the hull's depth is drawn, from a lighter mesh.
     void draw(const ShipView& view);
 

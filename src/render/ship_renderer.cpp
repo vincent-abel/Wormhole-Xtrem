@@ -907,6 +907,7 @@ in vec3 vNormal; in vec3 vRel; in vec3 vCol; in vec3 vModel; in vec3 vModelN; in
 uniform mat3 uShip;
 uniform vec3 uSunDir, uSunColor, uEngine, uVelDir, uSkyUp, uSkyAbove, uSkyBelow;
 uniform float uGear, uRamp, uTime, uHeat, uThrust;
+uniform float uOverPicture;    // 1: drawn over the finished picture, tone-mapped here; 0: into the HDR picture
 uniform sampler2DArray uAlbedo, uNormalMap;
 uniform sampler2D uMarks;      // the hull's number, as the distance to its strokes
 uniform vec3 uSiteOrigin;      // km, relative to the camera
@@ -1260,8 +1261,8 @@ void main() {
         else if (mode > 2.5) on = step(0.5, uGear);
         col = vCol * (0.10 + 3.2 * on) + vec3(0.25) * pow(max(dot(n, normalize(view + uSunDir)), 0.0), 40.0);
     }
-    col = 1.0 - exp(-col * 1.15);
-    oCol = vec4(pow(col, vec3(1.0 / 2.2)), 1.0);
+    if (uOverPicture > 0.5) col = pow(1.0 - exp(-col * 1.15), vec3(1.0 / 2.2));
+    oCol = vec4(col, 1.0);
 })";
 
 // The flames: each is a box of glowing gas behind a nozzle, drawn as a stack of sheets that face
@@ -1292,6 +1293,8 @@ uniform vec3 uDepth;
 uniform vec4 uNozzle;      // the mouth (x, y, z) and its radius, metres in the ship's frame
 uniform vec2 uBox;         // half the width and the length of the box, in radii
 uniform float uTime, uThrust, uAir, uHyper, uPower, uSeed;
+uniform float uOverPicture;    // 1: laid over the finished picture; 0: added to the HDR picture
+uniform float uHalo;           // how much of the gas's own glow is drawn: less where the picture's bloom spreads it
 uniform sampler3D uNoise;
 out vec4 oCol;
 // The light sent by the gas at q (radii: z downstream of the mouth).
@@ -1324,7 +1327,7 @@ vec3 gas(vec3 q) {
     vec3 sheathCol = mix(blue, tail, smoothstep(0.08, 0.6, u + 0.12 * churn));
     // Nothing reaches the walls of the box.
     float kept = (1.0 - smoothstep(0.55 * uBox.x, 0.97 * uBox.x, rho)) * (1.0 - smoothstep(0.85, 1.0, u));
-    return (coreCol * core * 3.4 + vec3(1.0, 0.92, 0.78) * disc * 8.0 + sheathCol * sheath * 1.0 + sheathCol * halo * 0.06) * kept;
+    return (coreCol * core * 3.4 + vec3(1.0, 0.92, 0.78) * disc * 8.0 + sheathCol * sheath * 1.0 + sheathCol * halo * 0.06 * uHalo) * kept;
 }
 void main() {
     float thick = (uDepth.y - uDepth.x) / uDepth.z, depth = dot(vRel, uCamFwd);
@@ -1334,7 +1337,13 @@ void main() {
     vec3 q = (transpose(uShip) * (at - uPosition * 1000.0) - uNozzle.xyz) / uNozzle.w;
     if (abs(q.x) > uBox.x || abs(q.y) > uBox.x || q.z < 0.0 || q.z > uBox.y) discard;
     float path = thick * length(vRel) / depth / uNozzle.w;
-    vec3 col = 1.0 - exp(-gas(q) * path * uPower);
+    vec3 light = gas(q) * path * uPower;
+    if (uOverPicture < 0.5) {
+        // Light added to the scene's, which the tone mapping brightens where it is faint.
+        oCol = vec4(light * 0.6, 1.0);
+        return;
+    }
+    vec3 col = 1.0 - exp(-light);
     // The picture keeps 256 levels: a faint sheet is rounded up for some pixels and down for others,
     // in turn from sheet to sheet, so that their sum is right.
     col += (fract(grain + vSheet * 0.6180340) - 0.5) / 255.0;
@@ -1348,7 +1357,7 @@ uniform mat4 uViewProj;
 uniform mat3 uShip;
 uniform vec3 uPosition, uEngine;
 uniform float uTime, uGear, uBurn, uDay;
-out vec2 vCorner; out vec3 vColor;
+out vec2 vCorner; out vec3 vColor; out float vSize;
 void main() {
     int corner = gl_VertexID % 6;
     vec2 q = vec2(corner == 1 || corner == 2 || corner == 4 ? 1.0 : -1.0, corner == 2 || corner == 4 || corner == 5 ? 1.0 : -1.0);
@@ -1371,16 +1380,25 @@ void main() {
     c += toEye * min(0.4 * aHow.x, 0.5 * dist) * 0.001;
     vec3 right = normalize(vec3(uViewProj[0][0], uViewProj[1][0], uViewProj[2][0])), up = normalize(vec3(uViewProj[0][1], uViewProj[1][1], uViewProj[2][1]));
     vCorner = q;
+    vSize = size;
     vColor = colour * on * min(1.0, aHow.x / max(dist * 0.0022, 1e-6) + 0.35) * (1.0 - 0.6 * uDay);
     gl_Position = uViewProj * vec4(c + (right * q.x + up * q.y) * size * 0.001, 1.0);
 })";
 const char* kLampFs = R"(#version 450 core
-in vec2 vCorner; in vec3 vColor;
+in vec2 vCorner; in vec3 vColor; in float vSize;
+uniform float uOverPicture, uHalo;
 out vec4 oCol;
 void main() {
     float r2 = dot(vCorner, vCorner);
     if (r2 >= 1.0) discard;
-    float a = 0.85 * exp(-r2 * 26.0) + 0.22 * exp(-r2 * 4.0) * (1.0 - r2) * (1.0 - r2);
+    float core = 0.85 * exp(-r2 * 26.0), halo = 0.22 * exp(-r2 * 4.0) * (1.0 - r2) * (1.0 - r2);
+    if (uOverPicture < 0.5) {
+        // Into the HDR picture: a hot core that the bloom spreads, and the halo where it does not.
+        vec3 col = vColor * (core * 2.4 + halo * 0.55 * uHalo) + vec3(core * core) * 1.2 * max(vColor.r, max(vColor.g, vColor.b));
+        oCol = vec4(col, 1.0);
+        return;
+    }
+    float a = core + halo;
     vec3 col = vColor * a + vec3(a * a) * 0.6 * max(vColor.r, max(vColor.g, vColor.b));
     col += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
     oCol = vec4(max(col, 0.0), 1.0);
@@ -1579,6 +1597,7 @@ void ShipRenderer::draw(const ShipView& shown) {
         else glUniform3f(glGetUniformLocation(program, "uEngine"), float(0.5 * burn), float(1.1 * burn), float(2.6 * burn));
         setFloat(program, "uTime", std::fmod(view.time, 3600.0));
         setFloat(program, "uHeat", view.heat);
+        setFloat(program, "uOverPicture", view.overPicture ? 1.0 : 0.0);
         setFloat(program, "uThrust", !view.enginesOn ? 0.0 : (view.hyperspace ? 1.0 : view.thrust));
         setVec3(program, "uVelDir", view.velDir);
         setVec3(program, "uSkyUp", view.skyUp);
@@ -1611,9 +1630,11 @@ void ShipRenderer::draw(const ShipView& shown) {
     glBindVertexArray(vao_);
     glDrawArrays(GL_TRIANGLES, first_[mesh], count_[mesh] - (mesh == 0 && view.cockpitOpen ? canopyCount_ : 0));
     if (!shadow) {
-        // Flames and glows are light, not matter: laid over the picture, without hiding anything.
+        // Flames and glows are light, not matter: added to the picture, without hiding anything (over
+        // the finished picture, screened so that they never go past white).
         glEnable(GL_BLEND);
-        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR);
+        if (view.overPicture) glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR);
+        else glBlendFunc(GL_ONE, GL_ONE);
         glDepthMask(GL_FALSE);
         if (burn > 0.0) drawFlames(view, axes, burn);
         drawLamps(view, axes, burn);
@@ -1643,6 +1664,8 @@ void ShipRenderer::drawFlames(const ShipView& view, const float* shipAxes, doubl
     setFloat(p, "uThrust", thrust);
     setFloat(p, "uAir", view.air);
     setFloat(p, "uHyper", view.hyperspace ? 1.0 : 0.0);
+    setFloat(p, "uOverPicture", view.overPicture ? 1.0 : 0.0);
+    setFloat(p, "uHalo", view.overPicture ? 1.0 : 1.0 - 0.8 * saturate(view.bloom));
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_3D, noise_);
     setInt(p, "uNoise", 0);
@@ -1699,6 +1722,8 @@ void ShipRenderer::drawLamps(const ShipView& view, const float* shipAxes, double
     setVec3(p, "uPosition", view.positionKm);
     setFloat(p, "uTime", std::fmod(view.time, 3600.0));
     setFloat(p, "uGear", view.gear);
+    setFloat(p, "uOverPicture", view.overPicture ? 1.0 : 0.0);
+    setFloat(p, "uHalo", view.overPicture ? 1.0 : 1.0 - 0.8 * saturate(view.bloom));
     setFloat(p, "uBurn", burn <= 0.0 ? 0.0 : 0.10 + 0.75 * burn);
     const double sky = std::max(view.skyAbove[0], std::max(view.skyAbove[1], view.skyAbove[2]));
     setFloat(p, "uDay", smoothstep(0.04, 0.35, sky));

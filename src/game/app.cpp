@@ -48,6 +48,9 @@ constexpr double kLightSpeedKmS = 299792.458;
 constexpr double kHoverPixels = 14.0;
 constexpr double kLightSpeedLyS = kLightSpeedKmS / kLyKm;
 constexpr double kChargeSeconds = 1.5;
+// Entering and leaving hyperspace: how long the window takes to sweep over the view, and its radius
+// (in screen heights) when the drive is charged.
+constexpr double kEnterSeconds = 0.9, kExitSeconds = 1.1, kWindowOpen = 0.13;
 // Black holes, in Schwarzschild radii: gravity is felt inside kPullRadius, and inside kCaptureRadius
 // neither the engines nor the hyperdrive can pull the ship out.
 constexpr double kPullRadius = 15.0;
@@ -74,24 +77,37 @@ const char* kTonemapFs = R"(#version 450 core
 in vec2 vUv;
 uniform sampler2D uHdr;
 uniform sampler3D uNoise;
-uniform float uHyper;     // 0 in normal space, up to 1 in the middle of a hyperspace jump
-uniform float uFlash;     // 0..1, the white flash of a wormhole
+uniform int uPortalMode;   // 0: normal space. 1: a window on hyperspace opens ahead (the tunnel shows inside
+                           // its circle). 2: a window on normal space opens at the end of the tunnel.
+uniform float uPortal;     // radius of that window, in screen heights; 3 or more covers the screen
+uniform float uStretch;    // 0..1, how far the stars are drawn out towards the window
+uniform float uBurst;      // 0..1, the blue-white glare when the ship crosses the window
+uniform float uFlash;      // 0..1, the white flash of a wormhole
 uniform float uTime, uAspect;
 out vec4 oCol;
 void main() {
-    vec3 c = texture(uHdr, vUv).rgb;
+    vec2 d = (vUv - 0.5) * vec2(uAspect, 1.0);
+    float r = length(d) + 1e-4;
+    // Normal space. When the ship lunges at the window, or has just dropped out of one, every light is
+    // drawn out into a streak that points at the middle of the screen.
+    vec3 c = vec3(0.0);
+    if (uStretch > 0.001) {
+        float reach = uStretch * 0.45 * smoothstep(0.0, 0.5, r);
+        for (int i = 0; i < 12; ++i) c += texture(uHdr, 0.5 + (vUv - 0.5) * (1.0 - reach * float(i) / 11.0)).rgb;
+        c *= (1.0 + 0.9 * uStretch) / 12.0;
+    } else {
+        c = texture(uHdr, vUv).rgb;
+    }
     c = 1.0 - exp(-c * 1.15);
-    if (uHyper > 0.0) {
-        // Hyperspace is a tunnel of slow blue cloud that the ship falls through: the walls drift past,
-        // twisting, towards a bright mouth far ahead.
-        vec2 d = (vUv - 0.5) * vec2(uAspect, 1.0);
-        float r = length(d) + 1e-4;
+    if (uPortalMode != 0) {
+        // Hyperspace is a tunnel of blue cloud that the ship flies along: its walls come out of the
+        // bright mouth far ahead, grow and sweep past the ship, twisting slowly.
         float angle = atan(d.y, d.x);
         float depth = 0.30 / r;
         float twist = angle + depth * 0.22 + uTime * 0.12;
-        vec3 p1 = vec3(cos(twist) * 0.9, sin(twist) * 0.9, depth * 0.55 - uTime * 1.3);
-        vec3 p2 = vec3(cos(twist * 2.0) * 0.7 + 3.1, sin(twist * 2.0) * 0.7, depth * 1.6 - uTime * 2.4);
-        vec3 p3 = vec3(cos(angle * 3.0) * 1.6, sin(angle * 3.0) * 1.6, depth * 0.12 - uTime * 0.7);
+        vec3 p1 = vec3(cos(twist) * 0.9, sin(twist) * 0.9, depth * 0.55 + uTime * 1.5);
+        vec3 p2 = vec3(cos(twist * 2.0) * 0.7 + 3.1, sin(twist * 2.0) * 0.7, depth * 1.6 + uTime * 2.8);
+        vec3 p3 = vec3(cos(angle * 3.0) * 1.6, sin(angle * 3.0) * 1.6, depth * 0.12 + uTime * 0.8);
         float clouds = texture(uNoise, p1).r * 0.62 + texture(uNoise, p2).r * 0.38;
         float billow = smoothstep(0.36, 0.72, clouds);
         float filaments = pow(smoothstep(0.52, 0.80, texture(uNoise, p3).r), 2.0);
@@ -100,11 +116,22 @@ void main() {
         tunnel += vec3(0.65, 0.88, 1.0) * filaments * 0.14;
         tunnel *= 0.30 + 0.95 * smoothstep(0.0, 0.55, r);           // the walls nearest the ship are brightest
         tunnel += vec3(0.75, 0.90, 1.0) * exp(-r * r * 55.0) * 1.3;  // the mouth of the tunnel
-        float inside = smoothstep(0.22, 0.50, uHyper);
-        // Entering and leaving, space flashes white-blue.
-        float flash = exp(-pow((uHyper - 0.30) / 0.09, 2.0));
-        c = mix(c * (1.0 + 2.0 * uHyper), tunnel, inside) + vec3(0.7, 0.85, 1.0) * flash * 0.9;
+
+        // The window between the two spaces: a circle with a ragged, turning, burning edge.
+        float ragged = texture(uNoise, vec3(cos(angle) * 0.9, sin(angle) * 0.9, uTime * 0.5)).r - 0.5;
+        float lobes = texture(uNoise, vec3(cos(angle + uTime * 0.8) * 0.35, sin(angle + uTime * 0.8) * 0.35, uTime * 0.2 + 0.5)).r - 0.5;
+        float radius = uPortal * (1.0 + 0.30 * ragged + 0.25 * lobes);
+        float soft = 0.05 * radius + 0.003;
+        float inside = 1.0 - smoothstep(radius - soft, radius + soft, r);
+        float inTunnel = uPortalMode == 1 ? inside : 1.0 - inside;
+        float rim = exp(-pow((r - radius) / (0.10 * radius + 0.006), 2.0));
+        // Its light spills on the side of normal space.
+        float spill = uPortalMode == 1 ? exp(-max(r - radius, 0.0) / (0.55 * radius + 0.01)) * (1.0 - inside)
+                                       : exp(-max(radius - r, 0.0) / (0.55 * radius + 0.01)) * inside;
+        c = mix(c, tunnel, inTunnel);
+        c += vec3(0.55, 0.80, 1.0) * (rim * (1.3 + 0.8 * ragged) + spill * 0.35) * step(uPortal, 2.9);
     }
+    c = mix(c, vec3(0.80, 0.92, 1.0), uBurst);
     c = mix(c, vec3(1.0), uFlash);
     oCol = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
 })";
@@ -245,6 +272,8 @@ private:
     enum class Drive { Normal, Charging, Hyper };
     Drive drive_ = Drive::Normal;
     double driveTime_ = 0, hyperDuration_ = 0, hyperDone_ = 0;
+    Drive lastDrive_ = Drive::Normal;   // drive state at the last frame drawn
+    double hyperExitTime_ = -1e9;       // when the ship last dropped out of hyperspace
     dvec3 hyperVector_;                 // light-years, from the ship's position when the jump was armed
     std::string hyperLabel_;
     double freeJumpLy_ = 100.0;
@@ -1183,10 +1212,10 @@ void Game::startJumpBy(const dvec3& vectorLy, const std::string& label, bool for
     hyperDone_ = 0;
     driveTime_ = 0;
     hyperForced_ = forced;
-    // A jump lasts at least 11 s, even between two planets of a system, so that the tunnel itself is on
-    // screen for 10 s or more; it lasts longer with the distance: about 14 s to a nearby star, 24 s
-    // across a galaxy, 29 s to another galaxy.
-    hyperDuration_ = clampd(11.0 + 2.8 * std::log10(1.0 + length(vectorLy)), 11.0, 30.0);
+    // A jump lasts at least 12.5 s, even between two planets of a system: about one second to enter the
+    // tunnel, one to leave it, and more than 10 s inside. It lasts longer with the distance: about 15 s
+    // to a nearby star, 25 s across a galaxy, 31 s to another galaxy.
+    hyperDuration_ = clampd(12.5 + 2.8 * std::log10(1.0 + length(vectorLy)), 12.5, 31.5);
     drive_ = forced ? Drive::Hyper : Drive::Charging;
     if (forced) synth_->trigger(Sound::GateTravel);
 }
@@ -2278,10 +2307,44 @@ void Game::render() {
     glBindTexture(GL_TEXTURE_2D, scene);
     setInt(tonemapProgram_, "uHdr", 0);
     setFloat(tonemapProgram_, "uFlash", falling_ ? 0.0 : flash_);
-    double hyper = 0.0;
-    if (drive_ == Drive::Charging) hyper = 0.25 * driveTime_ / kChargeSeconds;
-    else if (drive_ == Drive::Hyper) hyper = 0.25 + 0.75 * std::sin(kPi * std::min(driveTime_ / hyperDuration_, 1.0));
-    setFloat(tonemapProgram_, "uHyper", hyper);
+    // The passage between normal space and hyperspace. While the drive charges, a window on the tunnel
+    // opens ahead; the ship then lunges into it, and the window sweeps over the whole view. At the end
+    // of the tunnel a window on normal space opens in the same way, and its glare fades once through.
+    int portalMode = 0;
+    double portal = 0.0, stretch = 0.0, burst = 0.0;
+    if (drive_ == Drive::Charging) {
+        const double u = driveTime_ / kChargeSeconds;
+        portalMode = 1;
+        portal = kWindowOpen * u * u * (3.0 - 2.0 * u);
+        stretch = 0.15 * u;
+    } else if (drive_ == Drive::Hyper) {
+        const double left = hyperDuration_ - driveTime_;
+        portalMode = 1;
+        portal = 3.0;
+        if (driveTime_ < kEnterSeconds) {
+            const double e = driveTime_ / kEnterSeconds;
+            portal = kWindowOpen * std::pow(3.0 / kWindowOpen, e);
+            stretch = 0.15 + 0.85 * e;
+            burst = 0.75 * std::exp(-std::pow((e - 0.80) / 0.22, 2.0));
+        } else if (left < kExitSeconds) {
+            const double e = 1.0 - left / kExitSeconds;
+            portalMode = 2;
+            portal = 0.012 * std::pow(3.0 / 0.012, e);
+            stretch = 1.0 - 0.6 * e;
+            burst = 0.55 * std::exp(-std::pow((e - 0.85) / 0.20, 2.0));
+        }
+    }
+    if (drive_ != Drive::Hyper && lastDrive_ == Drive::Hyper) hyperExitTime_ = time_;
+    lastDrive_ = drive_;
+    if (drive_ == Drive::Normal) {
+        const double since = time_ - hyperExitTime_;
+        burst = 0.45 * std::exp(-since * 3.5);
+        stretch = 0.4 * std::exp(-since * 3.0);
+    }
+    setInt(tonemapProgram_, "uPortalMode", portalMode);
+    setFloat(tonemapProgram_, "uPortal", portal);
+    setFloat(tonemapProgram_, "uStretch", stretch);
+    setFloat(tonemapProgram_, "uBurst", burst);
     setFloat(tonemapProgram_, "uTime", time_);
     setFloat(tonemapProgram_, "uAspect", aspect);
     glActiveTexture(GL_TEXTURE1);

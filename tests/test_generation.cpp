@@ -323,6 +323,13 @@ static void testGateNetwork() {
             int marked = 0;
             for (const Planet& q : sys.planets) marked += q.gate;
             CHECK(marked == 1);
+            // The gate stands on the most hospitable ground of its system: never on bare rock or lava
+            // when a world with a milder climate can be landed on, never off a terran world when there is one.
+            for (const Planet& q : sys.planets) {
+                if (q.type == PlanetType::Terran) CHECK(p.type == PlanetType::Terran);
+                const bool mild = isLandable(q.type) && q.atmosphere && q.type != PlanetType::Lava && q.type != PlanetType::Barren;
+                if (mild) CHECK(p.city);
+            }
             if (!p.city) continue;
             ++cities;
             Site site = generateSite(p), again = generateSite(p);

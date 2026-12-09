@@ -121,11 +121,14 @@ bool gateWorldOfCell(const Galaxy& galaxy, const CellKey& cell, GateWorld& out) 
 Site generateSite(const Planet& planet) {
     Site site;
     site.city = planet.city;
+    site.seed = planet.seed;
     if (!planet.city) return site;
     Rng rng(hashCombine(planet.seed, 0x43495459ull));
     const int reach = int(kCityRadiusM / kBlock) + 1;
     // The outline of the city wobbles: a few lobes around the average radius.
     const double lobeA = rng.range(0, 2 * kPi), lobeB = rng.range(0, 2 * kPi);
+    site.lobeA = float(lobeA);
+    site.lobeB = float(lobeB);
     for (int gx = -reach; gx <= reach; ++gx)
         for (int gz = -reach; gz <= reach; ++gz) {
             Rng lot(hashCombine(planet.seed, uint64_t(uint32_t(gx)), uint64_t(uint32_t(gz)), 0x4C4F54ull));

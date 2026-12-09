@@ -1,7 +1,7 @@
 // The gate network and the settlements around the gates.
 //
-// A gate stands on at most one world per 64-light-year cell of a galaxy: the first landable planet of
-// the cell's first star. Its address is that cell's coordinates, scrambled and written with seven
+// A gate stands on at most one world per 64-light-year cell of a galaxy: the most hospitable landable
+// planet of the cell's first star. Its address is that cell's coordinates, scrambled and written with seven
 // symbols out of 36, so every valid address names exactly one cell and every gate has exactly one
 // address. Worlds with air also carry a city around their gate.
 #pragma once
@@ -62,6 +62,8 @@ struct Walker {
 struct Site {
     bool city = false;
     int population = 0;
+    uint64_t seed = 0;
+    float lobeA = 0, lobeB = 0;   // phases of the two waves that shape the city's outline
     std::vector<Building> buildings;
     std::vector<Walker> walkers;
 };

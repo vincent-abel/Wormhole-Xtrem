@@ -60,7 +60,7 @@ constexpr double kDescentSeconds = 24.0;
 constexpr double kEyeM = 1.7, kWalkMS = 5.0, kRunMS = 11.0;
 constexpr double kBoardRangeM = 16.0, kConsoleRangeM = 4.5;
 // Gate: seconds between two lock lamps, and how long an opened gate stays open.
-constexpr double kLockSeconds = 0.55, kGateOpenSeconds = 38.0;
+constexpr double kLockSeconds = 0.9, kGateOpenSeconds = 38.0;
 
 const char* kBlitVs = R"(#version 450 core
 out vec2 vUv;
@@ -150,9 +150,12 @@ private:
     void createTargets(int w, int h);
     void placeScene(const std::string& scene);
     bool findDemoSystem(StarHit& hit, int& planetIndex) const;
+    static int gateWorldAppeal(const Planet& p);
+    bool tourDestination(GateAddress& out) const;
     dvec3 landingDirection(int planetIndex) const;
     Quat groundView(int planetIndex, const dvec3& dir) const;
     void updateTour(double dt);
+    void updateShipLook(double dt);
     void enterSystem(const StarHit& hit);
     void leaveSystem();
     void handleInput(double dt);
@@ -246,7 +249,7 @@ private:
     bool hyperForced_ = false;          // a wormhole: cannot be aborted
 
     // Demonstration flight (scene "tour"): jump to a star, jump to one of its planets, go down and land.
-    enum class Tour { Off, Start, ToStar, AtStar, ToPlanet, AtPlanet, Descent, Done, FootStart, FootToConsole, FootDial, FootWait, FootThrough, FootArrived };
+    enum class Tour { Off, Start, ToStar, AtStar, ToPlanet, AtPlanet, Descent, Landed, Done, FootStart, FootToConsole, FootDial, FootWait, FootThrough, FootArrived };
     Tour tour_ = Tour::Off;
     StarHit tourStar_;
     int tourPlanet_ = 0;
@@ -292,6 +295,8 @@ private:
     GateState gate_ = GateState::Idle;
     bool dialUi_ = false;
     std::vector<uint8_t> dialled_;      // symbols entered so far
+    std::vector<uint8_t> shownAddress_; // address whose signs are lit on the ring
+    double lockFlash_ = 0;              // 1 when a lamp has just locked, fading to 0
     int locks_ = 0;
     double gateTimer_ = 0, gateOpen_ = 0, gateHold_ = 0;
     GateWorld gateDest_;
@@ -304,7 +309,7 @@ private:
         std::string name;
         bool city, daylight;
     };
-    size_t tourGate_ = 0;               // entry of the address list the demonstration dials
+    GateAddress tourAddress_;           // address the demonstration dials
     std::vector<KnownGate> addressBook_;
     void dialSymbol(int symbol);
     void updateGate(double dt);
@@ -323,6 +328,11 @@ private:
     bool looking_ = false, showHelp_ = false, showDetails_ = false;
     bool chaseView_ = true;             // false: cockpit view
     double thrust_ = 0;                 // 0..1, smoothed, for the engine glow
+    double leanRoll_ = 0, leanPitch_ = 0;   // radians: how far the hull leans into the current turn
+    Quat lastRot_;                      // attitude one frame ago, to measure the turn
+    double shipHeat_ = 0;               // 0..1, glow of the hull rubbing against the air
+    dvec3 shipVelDir_{0, 0, -1};
+    double rampDown_ = 0;               // 0..1, boarding ramp of the parked ship
     double lastX_ = 0, lastY_ = 0, cursorX_ = 0, cursorY_ = 0;
     bool clickPending_ = false;
     std::optional<StarHit> hoverStar_;
@@ -468,7 +478,14 @@ void Game::createTargets(int w, int h) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-// Finds, near the default starting point, a star that has a landable planet with an atmosphere.
+// How good a gate world looks to a visitor, from 1 to 3: is it day at the gate, and is the sky blue?
+int Game::gateWorldAppeal(const Planet& p) {
+    const Terrain there(p);
+    const double sun = dot(there.siteDir(), normalize(-p.posKm));
+    if (sun < 0.25) return 1;
+    return p.type == PlanetType::Terran || p.type == PlanetType::Ocean ? 3 : 2;
+}
+
 // Finds, near the default starting point, a star with the planet the scenes need: the type asked with
 // --planet, or else a landable planet with an atmosphere (a terran one if possible).
 bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
@@ -480,18 +497,21 @@ bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
     if (!opt_.planetType.empty() && wanted < 0)
         throw std::runtime_error("unknown planet type '" + opt_.planetType + "' (expected lava, barren, desert, terran, ocean, ice, gas, icegiant, city or gate)");
     const CellKey center = Galaxy::cellAt(1, startPosition());
-    const int reach = wanted >= 0 ? 4 : 1;
+    // Gates stand only on a world of the first star of a cell, so those are looked for further away.
+    const bool site = wantCity || wantGate;
+    const int reach = site ? 8 : (wanted >= 0 ? 4 : 1);
     int bestRank = 0;
     for (int dx = -reach; dx <= reach; ++dx)
         for (int dz = -reach; dz <= reach; ++dz) {
             CellKey key{1, center.x + dx, center.y, center.z + dz};
             auto cell = galaxy_->generateCell(key);
-            for (uint32_t i = 0; i < cell.size(); ++i) {
+            for (uint32_t i = 0; i < (site ? std::min<uint32_t>(1, uint32_t(cell.size())) : uint32_t(cell.size())); ++i) {
                 StarSystem sys = generateSystem(*galaxy_, {key, i}, cell[i]);
                 for (const Planet& p : sys.planets) {
                     int rank = p.type == PlanetType::Terran ? 3 : (isLandable(p.type) && p.atmosphere ? 2 : (isLandable(p.type) ? 1 : 0));
                     if (wanted >= 0) rank = int(p.type) == wanted ? 3 : 0;
-                    if (wantCity) rank = p.city ? 3 : 0;
+                    // Any city will do, but one in daylight is the better sight, and best under a blue sky.
+                    if (wantCity) rank = p.city ? gateWorldAppeal(p) : 0;
                     if (wantGate) rank = p.gate && !p.city ? 3 : 0;
                     if (rank > bestRank) {
                         bestRank = rank;
@@ -549,16 +569,12 @@ void Game::updateTour(double dt) {
             if (left > 0.4) {
                 const dvec3 wish = normalize(f.east * to.x + f.north * to.z);
                 footHeading_ = normalize(footHeading_ + (wish - footHeading_) * std::min(1.0, 3.5 * dt));
-                sysKm_ += footHeading_ * (std::min(kWalkMS * 0.75 * dt, left) / 1000.0);
+                // A brisk pace across the plaza, a slower one for the last steps.
+                const double pace = kWalkMS * (left > 22.0 ? 1.5 : 0.75);
+                sysKm_ += footHeading_ * (std::min(pace * dt, left) / 1000.0);
             } else if (tour_ == Tour::FootToConsole) {
                 footHeading_ = normalize(footHeading_ + (f.north - footHeading_) * std::min(1.0, 3.0 * dt));
-                if (tourTime_ > 1.0 && !addressBook_.empty()) {
-                    // Prefer a city in daylight, then any gate in daylight.
-                    tourGate_ = 0;
-                    for (size_t i = addressBook_.size(); i-- > 0;)
-                        if (addressBook_[i].daylight && !addressBook_[i].city) tourGate_ = i;
-                    for (size_t i = addressBook_.size(); i-- > 0;)
-                        if (addressBook_[i].daylight && addressBook_[i].city) tourGate_ = i;
+                if (tourTime_ > 1.0 && tourDestination(tourAddress_)) {
                     dialUi_ = true;
                     dialled_.clear();
                     tour_ = Tour::FootDial;
@@ -576,8 +592,8 @@ void Game::updateTour(double dt) {
         }
         case Tour::FootDial:
             // One symbol every half second, as a player would.
-            if (tourTime_ > 0.5 && dialUi_ && !addressBook_.empty()) {
-                dialSymbol(addressBook_[tourGate_].address.symbol[dialled_.size()]);
+            if (tourTime_ > 0.5 && dialUi_) {
+                dialSymbol(tourAddress_.symbol[dialled_.size()]);
                 tourTime_ = 0;
             }
             if (!dialUi_) { tour_ = Tour::FootWait; tourTime_ = 0; }
@@ -632,11 +648,15 @@ void Game::updateTour(double dt) {
         case Tour::Descent: {
             const Planet& p = system_.planets[size_t(tourPlanet_)];
             const double u = std::min(tourTime_ / kDescentSeconds, 1.0);
-            // The altitude shrinks by the same factor every second; the ship slides round the planet
-            // towards the landing point during the first two thirds of the way down.
+            // The altitude shrinks by the same factor every second, while the ship slides round the
+            // planet towards the landing point.
             const double alt = tourStartAltKm_ * std::pow(kEyeHeightKm / tourStartAltKm_, smoothstep(0.0, 1.0, u));
-            const double slide = smoothstep(0.0, 0.66, u);
-            const dvec3 dir = normalize(tourStartDir_ * (1.0 - slide) + tourEndDir_ * slide);
+            // It is over the landing ground by mid-course, then glides to it, three metres forward for
+            // one down, so that the place comes into sight ahead and grows.
+            const double slide = smoothstep(0.0, 0.5, u);
+            const Basis landing = basisFromQuat(groundView(tourPlanet_, tourEndDir_));
+            const double glideKm = 3.0 * std::min(alt, 6.0) * slide;
+            const dvec3 dir = normalize(tourStartDir_ * (1.0 - slide) + tourEndDir_ * slide - landing.fwd * (glideKm / p.radiusKm));
             const double ground = planets_->terrain(tourPlanet_)->surfaceHeight(dir);
             sysKm_ = p.posKm + dir * (p.radiusKm + ground + alt);
             gal_ = system_.starPos + sysKm_ / kLyKm;
@@ -646,9 +666,21 @@ void Game::updateTour(double dt) {
             const dvec3 fwd = normalize(-dir * (1.0 - level) + ground_.fwd * level);
             const dvec3 up = normalize(ground_.fwd * (1.0 - level) + dir * level);
             rot_ = quatLookAt(fwd, up);
-            if (u >= 1.0) { tour_ = Tour::Done; tourTime_ = 0; }
+            if (u >= 1.0) { tour_ = Tour::Landed; tourTime_ = 0; }
             break;
         }
+        case Tour::Landed:
+            // On a gate world the pilot gets out and goes to dial; elsewhere the flight ends here.
+            if (tourTime_ > 2.5) {
+                tourTime_ = 0;
+                if (sitePlanet_ == tourPlanet_ && landed_) {
+                    leaveShip();
+                    tour_ = Tour::FootStart;
+                } else {
+                    tour_ = Tour::Done;
+                }
+            }
+            break;
     }
 }
 
@@ -714,10 +746,11 @@ void Game::placeScene(const std::string& scene) {
         rot_ = quatLookAt(center - gal_, dvec3(0, 1, 0));
         return;
     }
-    const bool footScene = scene == "city" || scene == "gate" || scene == "gatetour";
-    if (footScene && opt_.planetType.empty()) opt_.planetType = scene == "city" ? "city" : "city";
+    const bool footScene = scene == "city" || scene == "gate" || scene == "gatetour" || scene == "ship";
+    // The scenes on foot need a world with a gate and a city, and the tour ends on one.
+    if ((footScene || scene == "tour") && opt_.planetType.empty()) opt_.planetType = "city";
     if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour" && !footScene)
-        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, orbit, surface, tour, city, gate, gatetour, nebula, blackhole, capture or intergalactic)");
+        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, orbit, surface, tour, city, gate, gatetour, ship, nebula, blackhole, capture or intergalactic)");
     StarHit hit;
     int planetIndex = 0;
     if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no suitable planet found near the starting point for this seed");
@@ -743,6 +776,12 @@ void Game::placeScene(const std::string& scene) {
         if (scene == "city") {
             sysKm_ = fromSiteM({-26.0, kEyeM, -64.0});
             footHeading_ = normalize(f.north * 0.9 + f.east * 0.35);
+        } else if (scene == "ship") {
+            // In front of the parked ship, a little to one side.
+            sysKm_ = fromSiteM({46.0 + opt_.shipViewEast, kEyeM, -44.0 + opt_.shipViewNorth});
+            footHeading_ = normalize(-(f.east * opt_.shipViewEast + f.north * opt_.shipViewNorth));
+            footPitch_ = 0.0;
+            rampDown_ = 1.0;
         } else {
             sysKm_ = fromSiteM({scene == "gate" ? 3.5 : 26.0, kEyeM, scene == "gate" ? -27.0 : -62.0});
             footHeading_ = normalize(f.north + f.east * (scene == "gate" ? -0.12 : 0.35));
@@ -979,6 +1018,26 @@ void Game::buildAddressBook() {
             }
 }
 
+// Where the demonstration goes through the gate: the best-looking city within reach, a different
+// kind of world from this one if possible.
+bool Game::tourDestination(GateAddress& out) const {
+    const CellKey here = system_.id.cell;
+    const PlanetType now = system_.planets[size_t(sitePlanet_)].type;
+    int best = 0;
+    for (int dx = -8; dx <= 8; ++dx)
+        for (int dz = -8; dz <= 8; ++dz) {
+            const CellKey cell{1, here.x + dx, here.y, here.z + dz};
+            GateWorld w;
+            GateAddress a;
+            if ((dx == 0 && dz == 0) || !gateWorldOfCell(*galaxy_, cell, w) || !encodeGateAddress(cell, a)) continue;
+            const StarSystem sys = generateSystem(*galaxy_, w.star, w.starData);
+            const Planet& planet = sys.planets[size_t(w.planet)];
+            const int rank = (planet.city ? 10 : 1) * gateWorldAppeal(planet) + (planet.type != now ? 5 : 0);
+            if (rank > best) { best = rank; out = a; }
+        }
+    return best > 0;
+}
+
 void Game::dialSymbol(int symbol) {
     if (!dialUi_ || gate_ != GateState::Idle || int(dialled_.size()) >= kGateLength) return;
     dialled_.push_back(uint8_t(symbol));
@@ -987,6 +1046,7 @@ void Game::dialSymbol(int symbol) {
     // Seven symbols: the gate starts locking them one by one.
     dialUi_ = false;
     gate_ = GateState::Dialling;
+    shownAddress_ = dialled_;
     locks_ = 0;
     gateTimer_ = 0;
 }
@@ -998,6 +1058,7 @@ void Game::updateGate(double dt) {
         if (locks_ < kGateLength && gateTimer_ >= kLockSeconds) {
             gateTimer_ = 0;
             ++locks_;
+            lockFlash_ = 1.0;
             synth_->trigger(Sound::GateLock);
         } else if (locks_ == kGateLength && gateTimer_ >= kLockSeconds) {
             GateAddress address;
@@ -1026,7 +1087,8 @@ void Game::updateGate(double dt) {
         }
     }
     const double wanted = gate_ == GateState::Open ? 1.0 : 0.0;
-    gateOpen_ += clampd(wanted - gateOpen_, -dt / 0.8, dt / 0.9);
+    gateOpen_ += clampd(wanted - gateOpen_, -dt / 0.8, dt / 1.6);
+    lockFlash_ = std::max(0.0, lockFlash_ - dt * 2.5);
 }
 
 // Steps out of the gate of the world that was dialled.
@@ -1044,6 +1106,7 @@ void Game::travelThroughGate() {
     // The gate behind stays open a moment, then closes.
     gate_ = GateState::Open;
     gateIncoming_ = true;
+    shownAddress_.clear();      // an incoming traveller dialled from the other side
     gateOpen_ = 1.0;
     gateHold_ = 4.0;
     locks_ = kGateLength;
@@ -1368,6 +1431,7 @@ void Game::updateShip(double dt) {
     if (onFoot_ && inSystem_ && nearPlanet_ >= 0) {
         updateTour(dt);
         updateOnFoot(dt);
+        updateShipLook(dt);
         return;
     }
 
@@ -1452,7 +1516,32 @@ void Game::updateShip(double dt) {
     if (wasInSystem == inSystem_ && frameBefore == frame_.cell && dt > 0) {
         const dvec3 after = inSystem_ ? sysKm_ : gal_ * kLyKm;
         speedKmS_ = length(after - before) / dt;
+        if (speedKmS_ > 1e-9) shipVelDir_ = normalize(after - before);
     }
+    updateShipLook(dt);
+}
+
+// What the hull shows of the flight: it leans into its turns, glows when it rubs against air, and
+// lowers its ramp once the pilot is out.
+void Game::updateShipLook(double dt) {
+    rampDown_ = clampd(rampDown_ + (onFoot_ ? dt : -dt) / 1.6, 0.0, 1.0);
+    if (dt <= 0) return;
+    // Turn made during the frame, in the ship's own axes: x = nose up, y = nose left, z = roll.
+    const Quat turn = lastRot_.conjugate() * rot_;
+    lastRot_ = rot_;
+    const double sign = turn.w < 0 ? -1.0 : 1.0;
+    const double pitchRate = 2.0 * sign * turn.x / dt, yawRate = 2.0 * sign * turn.y / dt;
+    const bool steady = onFoot_ || drive_ == Drive::Hyper;
+    const double roll = steady ? 0.0 : clampd(yawRate * 0.45, -0.55, 0.55), pitch = steady ? 0.0 : clampd(pitchRate * 0.25, -0.22, 0.22);
+    leanRoll_ += (roll - leanRoll_) * std::min(1.0, 3.5 * dt);
+    leanPitch_ += (pitch - leanPitch_) * std::min(1.0, 3.5 * dt);
+    // Friction: the product of the air's density and the square of the speed, with a ceiling.
+    double heat = 0.0;
+    if (!onFoot_ && inSystem_ && nearPlanet_ >= 0 && system_.planets[size_t(nearPlanet_)].atmosphere && drive_ == Drive::Normal) {
+        const double density = std::exp(-std::max(altitudeKm_, 0.0) / 9.0);
+        heat = saturate(density * speedKmS_ * speedKmS_ / 9.0);
+    }
+    shipHeat_ += (heat - shipHeat_) * std::min(1.0, 2.5 * dt);
 }
 
 dvec3 Game::cursorRay() const {
@@ -2100,6 +2189,22 @@ void Game::render() {
                 sv.time = time_;
                 sv.gateOpen = gateOpen_;
                 sv.locks = locks_;
+                sv.planetRadiusM = (p.radiusKm + planets_->terrain(sitePlanet_)->siteHeightKm()) * 1000.0;
+                sv.dial = gate_ == GateState::Dialling ? 1.0 : 0.0;
+                sv.lockFlash = lockFlash_;
+                // The signs of the address light up one after the other, each with its lamp.
+                for (int i = 0; i < kGateLength; ++i) sv.dialled[i] = i < locks_ && i < int(shownAddress_.size()) ? int(shownAddress_[size_t(i)]) : -1;
+                const float lawn[3][3] = {{0.16f, 0.30f, 0.10f}, {0.50f, 0.39f, 0.26f}, {0.72f, 0.76f, 0.80f}};
+                const int ground = p.type == PlanetType::Desert ? 1 : (p.type == PlanetType::Ice ? 2 : 0);
+                for (int i = 0; i < 3; ++i) sv.lawn[i] = lawn[ground][i];
+                // The ship's shadow: under the parked ship, or under the one in flight when it is low.
+                if (onFoot_ ? shipIsHere() : nearPlanet_ == sitePlanet_) {
+                    const dvec3 at = onFoot_ ? parked_.posKm : sysKm_;
+                    const Basis hull = basisFromQuat(onFoot_ ? parked_.rot : rot_);
+                    sv.shipM = toSiteM(at);
+                    sv.shipDir = {dot(hull.fwd, f.east), 0.0, dot(hull.fwd, f.north)};
+                    sv.shipShadow = day * (1.0 - smoothstep(4.0, 60.0, sv.shipM.y));
+                }
                 sv.cameraM = toSiteM(view.camKm);
                 siteRenderer_->draw(sv);
             }
@@ -2151,6 +2256,15 @@ void Game::render() {
         ship.thrust = parkedInSight ? 0.0 : thrust_;
         ship.hyperspace = !parkedInSight && drive_ == Drive::Hyper;
         ship.gear = parkedInSight ? 1.0 : (inSystem_ && nearPlanet_ >= 0 ? 1.0 - smoothstep(0.02, 0.08, altitudeKm_) : 0.0);
+        ship.ramp = parkedInSight ? rampDown_ : 0.0;
+        ship.time = time_;
+        ship.heat = parkedInSight ? 0.0 : shipHeat_;
+        ship.velDir = shipVelDir_;
+        if (!parkedInSight) {
+            // The hull leans into its turns and noses up or down a little ahead of the camera.
+            const Quat lean = Quat::axisAngle(basis.fwd, leanRoll_) * Quat::axisAngle(basis.right, leanPitch_);
+            ship.ship = {lean.rotate(basis.right), lean.rotate(basis.up), lean.rotate(basis.fwd)};
+        }
         ship_->draw(ship);
     }
     drawHud();

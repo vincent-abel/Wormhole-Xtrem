@@ -13,6 +13,7 @@ struct Options {
     bool cockpit = false;         // start in the cockpit view instead of the chase view
     bool hidden = false;          // no visible window (for screenshots)
     std::string scene;            // optional starting point: far, disk, system, orbit, surface, tour, city, gate, gatetour, nebula, blackhole, capture, intergalactic
+    double shipViewEast = 26.0, shipViewNorth = 24.0;   // where the "ship" scene stands, in metres from the ship
     std::string planetType;       // planet wanted by the system, orbit, surface and tour scenes (e.g. "lava")
     std::string record;           // save every frame of the run into this directory (30 per simulated second)
     double recordSeconds = 40;    // length of a recording

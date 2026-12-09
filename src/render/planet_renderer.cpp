@@ -182,7 +182,12 @@ const char* kSkyFsHead = R"(#version 450 core
 in vec2 vNdc;
 uniform vec3 uRight, uUp, uFwd;
 uniform vec2 uTan;
+uniform sampler3D uNoise;
+uniform vec3 uSeed, uSunColor;
+uniform float uTime, uClouds;
 out vec4 oCol;
+const float kCloudAlt = 6.0;     // km: height of the cloud layer seen from the ground
+float noise(vec3 p) { return texture(uNoise, p).r - 0.5; }
 )";
 const char* kSkyFsBody = R"(
 void main() {
@@ -198,7 +203,31 @@ void main() {
     vec3 point = uPlanetUp * uCamR + dir * (range.x + range.y) * 0.5;
     vec3 col = skyColor(point);
     float lit = max(max(col.r, col.g), col.b);
-    oCol = vec4(col, alpha * smoothstep(0.0, 0.25, lit));
+    alpha *= smoothstep(0.0, 0.25, lit);
+    if (uClouds > 0.0 && uAlt < kCloudAlt && mu > -0.02) {
+        // Clouds, seen from under their layer: the same field the terrain shows from above, with finer
+        // detail, drifting with the wind. Thick parts are grey underneath; all of it fades into the haze
+        // towards the horizon.
+        float rc = uPlanetR + kCloudAlt;
+        float c = (uCamR - rc) * (uCamR + rc);
+        float t = -c / (b + sqrt(max(b * b - c, 0.0)));
+        vec3 at = normalize(uPlanetUp * uCamR + dir * t);
+        vec3 q = at * 2.3 + uSeed + vec3(uTime * 0.0006, 0.0, 0.0);
+        float fine = exp(-t / 45.0);
+        float d = noise(q) * 0.6 + noise(q * 2.7 + 0.4) * 0.3 + noise(q * 7.9 + 0.8) * 0.15 + noise(q * 23.0) * 0.07
+                + (noise(q * 90.0 + uTime * 0.004) * 0.06 + noise(q * 350.0 - uTime * 0.012) * 0.035 + noise(q * 1300.0 + uTime * 0.03) * 0.015) * fine;
+        // From the ground the small clouds count as much as the large ones: there are always a few.
+        float puffs = (noise(q * 61.0 + 0.3) * 0.5 + noise(q * 190.0 - uTime * 0.008) * 0.3 + noise(q * 610.0 + uTime * 0.02) * 0.2) * fine;
+        d = max(d, puffs * 0.9 - 0.02);
+        float cover = smoothstep(0.02, 0.11, d);
+        float belly = mix(1.0, 0.50, smoothstep(0.08, 0.32, d));
+        float sun = max(dot(at, uSunDir), 0.0);
+        vec3 cloud = belly * (pow(sun, 0.6) * uSunColor + skyColor(at) * 0.30);
+        float amount = cover * 0.92 * exp(-t / 110.0) * (1.0 - smoothstep(kCloudAlt * 0.55, kCloudAlt, uAlt)) * uClouds * smoothstep(-0.02, 0.03, mu);
+        col = mix(col, cloud, amount);
+        alpha = max(alpha, amount * smoothstep(-0.2, 0.1, dot(at, uSunDir)));
+    }
+    oCol = vec4(col, alpha);
 })";
 
 const char* kSphereVs = R"(#version 450 core
@@ -215,10 +244,21 @@ void main() {
 const char* kSphereFs = R"(#version 450 core
 in vec3 vNormal; in vec3 vRel;
 uniform vec3 uColor;
+uniform sampler3D uNoise;
+uniform float uTime;
 out vec4 oCol;
 void main() {
-    float mu = max(dot(normalize(vNormal), -normalize(vRel)), 0.0);
-    oCol = vec4(uColor * (0.45 + 0.55 * mu), 1.0);
+    // The surface of the star: boiling cells at three sizes that slide past each other, a few dark
+    // spots, and a rim that is dimmer and redder than the middle of the disc.
+    vec3 p = normalize(vNormal);
+    float t = uTime * 0.012;
+    float cells = texture(uNoise, p * 2.0 + vec3(t, 0.0, 0.0)).r * 0.45 + texture(uNoise, p * 7.0 - vec3(0.0, t * 2.5, 0.0)).r * 0.33
+                + texture(uNoise, p * 26.0 + vec3(0.0, 0.0, t * 6.0)).r * 0.22;
+    float spots = smoothstep(0.66, 0.74, texture(uNoise, p * 1.3 + 0.37 + vec3(t * 0.3)).r);
+    float mu = max(dot(p, -normalize(vRel)), 0.0);
+    vec3 col = uColor * (0.10 + 0.50 * mu) * (0.25 + 1.5 * cells * cells) * (1.0 - 0.75 * spots);
+    col *= mix(vec3(1.0, 0.55, 0.30), vec3(1.0), smoothstep(0.0, 0.7, mu));
+    oCol = vec4(col, 1.0);
 })";
 
 const char* kDotVs = R"(#version 450 core
@@ -527,12 +567,22 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& view) {
         setFloat(prog, "uAtmStrength", atm.strength);
     };
 
+    const double clouds = planet.type == PlanetType::Terran || planet.type == PlanetType::Ocean ? 1.0 : 0.0;
+    Rng seedRng(planet.seed);
+    const float seed[3] = {float(seedRng.uniform()), float(seedRng.uniform()), float(seedRng.uniform())};
     if (atm.strength > 0.0f) {
         glDisable(GL_DEPTH_TEST);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glUseProgram(skyProgram_);
         setAtmosphere(skyProgram_);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_3D, noise_);
+        setInt(skyProgram_, "uNoise", 0);
+        glUniform3f(glGetUniformLocation(skyProgram_, "uSeed"), seed[0], seed[1], seed[2]);
+        glUniform3f(glGetUniformLocation(skyProgram_, "uSunColor"), 0.6f + 0.4f * sunRgb[0], 0.6f + 0.4f * sunRgb[1], 0.6f + 0.4f * sunRgb[2]);
+        setFloat(skyProgram_, "uTime", view.time);
+        setFloat(skyProgram_, "uClouds", clouds);
         setVec3(skyProgram_, "uRight", view.basis.right);
         setVec3(skyProgram_, "uUp", view.basis.up);
         setVec3(skyProgram_, "uFwd", view.basis.fwd);
@@ -582,9 +632,8 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& view) {
     }
     setInt(terrainProgram_, "uGiant", terrain.solid() ? 0 : 1);
     setFloat(terrainProgram_, "uTime", view.time);
-    setFloat(terrainProgram_, "uClouds", planet.type == PlanetType::Terran || planet.type == PlanetType::Ocean ? 1.0 : 0.0);
-    Rng seedRng(planet.seed);
-    glUniform3f(glGetUniformLocation(terrainProgram_, "uSeed"), float(seedRng.uniform()), float(seedRng.uniform()), float(seedRng.uniform()));
+    setFloat(terrainProgram_, "uClouds", clouds);
+    glUniform3f(glGetUniformLocation(terrainProgram_, "uSeed"), seed[0], seed[1], seed[2]);
     const GLint offsetLoc = glGetUniformLocation(terrainProgram_, "uOffset");
     const GLint tileLoc[3] = {glGetUniformLocation(terrainProgram_, "uTile0"), glGetUniformLocation(terrainProgram_, "uTile1"),
                               glGetUniformLocation(terrainProgram_, "uTile2")};
@@ -619,6 +668,10 @@ void PlanetRenderer::drawStar(const FrameView& view) {
     setVec3(sphereProgram_, "uCenter", center);
     setFloat(sphereProgram_, "uRadius", radius);
     glUniform3f(glGetUniformLocation(sphereProgram_, "uColor"), (0.5f + 0.5f * rgb[0]) * 9.0f, (0.5f + 0.5f * rgb[1]) * 9.0f, (0.5f + 0.5f * rgb[2]) * 9.0f);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_3D, noise_);
+    setInt(sphereProgram_, "uNoise", 0);
+    setFloat(sphereProgram_, "uTime", view.time);
     glBindVertexArray(sphereVao_);
     glDrawElements(GL_TRIANGLES, sphereIndexCount_, GL_UNSIGNED_INT, nullptr);
     glBindVertexArray(0);

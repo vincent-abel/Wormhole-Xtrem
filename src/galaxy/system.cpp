@@ -137,13 +137,21 @@ StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& st
         p.posKm = {a * std::cos(phase), a * std::sin(inclination) * std::sin(phase), a * std::sin(phase)};
         sys.planets.push_back(p);
     }
-    // The gate network: the first landable planet of the first star of each 64-light-year cell.
+    // The gate network: one gate per 64-light-year cell, on a world of the cell's first star. Its
+    // builders chose the most hospitable ground they could land on: a terran world before an ocean
+    // one, then any world with air, then bare rock; the inner one of two equals.
     if (id.cell.level == 1 && id.index == 0) {
+        Planet* best = nullptr;
+        int bestScore = 0;
         for (Planet& p : sys.planets) {
             if (!isLandable(p.type)) continue;
-            p.gate = true;
-            p.city = p.atmosphere && p.type != PlanetType::Lava && p.type != PlanetType::Barren;
-            break;
+            const bool harsh = p.type == PlanetType::Lava || p.type == PlanetType::Barren;
+            const int score = p.type == PlanetType::Terran ? 5 : p.type == PlanetType::Ocean ? 4 : (p.atmosphere && !harsh) ? 3 : p.atmosphere ? 2 : 1;
+            if (score > bestScore) { bestScore = score; best = &p; }
+        }
+        if (best) {
+            best->gate = true;
+            best->city = best->atmosphere && best->type != PlanetType::Lava && best->type != PlanetType::Barren;
         }
     }
     return sys;

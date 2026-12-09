@@ -15,11 +15,12 @@ black holes.
 
 - Leave the ship on foot once landed, walk around, and call the ship to you when it is far.
 - Use the gate network: a ring gate stands on one world of every 64-light-year cell that has a suitable
-  planet. Walk to its console, dial a seven-symbol address (by clicking the symbols or typing their
-  keys), watch the seven lamps lock, and walk through to the other world. The console lists the gates
+  planet, the most hospitable one of the cell's first star. Walk to its console, dial a seven-symbol
+  address (by clicking the symbols or typing their keys), watch the signs of the address light up on
+  the ring as the seven lamps lock, and walk through to the other world. The console lists the gates
   nearby; planets and stars show their gate address in their info bubble.
-- Visit the cities that surround the gates on worlds with air: hundreds of buildings and people walking
-  the streets and the plaza.
+- Visit the cities that surround the gates on worlds with air: a paved plaza, streets with their
+  markings, hundreds of buildings, people walking, aircars flying over the streets.
 - See the whole galaxy from outside, then fly into it.
 - Travel to other galaxies, without limit: spirals, barred spirals, ellipticals, lenticulars, irregulars,
   ring galaxies and dwarfs. They are visible from afar with their real shape; hover one for its name,
@@ -82,8 +83,9 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--jump-galaxy X,Y,Z` | Start with a hyperspace jump to the galaxy of this universe cell. |
 | `--galaxy X,Y,Z` | Start in the galaxy of this universe cell instead of the home galaxy. |
 | `--list-galaxies` | Print the galaxies around the home galaxy, with their cell, type and distance, and quit. |
-| `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit`, `surface`, `tour` (a demonstration flight: hyperspace to a star, then to a planet, then down to the ground), `city` (on foot in a city), `gate` (in front of a gate being dialled), `gatetour` (a demonstration on foot: dialling a gate and walking through), `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
-| `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas`, `icegiant`, `city` (a gate world with a city) or `gate` (a gate world without one). |
+| `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit`, `surface`, `tour` (a demonstration: hyperspace to a star, then to a planet, down to the plaza of a city, then on foot to the gate, which is dialled and walked through), `city` (on foot in a city), `gate` (in front of a gate being dialled), `gatetour` (the part of the demonstration that is on foot), `ship` (on foot, looking at the parked ship), `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
+| `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas`, `icegiant`, `city` (a gate world with a city; the `tour` scene's choice when none is given) or `gate` (a gate world without one). |
+| `--ship-view E,N` | Where the `ship` scene stands, in metres east and north of the ship (default `26,24`). |
 | `--record DIR` | Save every frame into `DIR` as PPM images, 30 per simulated second, each one taken once everything in view has loaded, with the soundtrack in `DIR/sound.wav`. `--record-seconds S` sets the length (default 40). |
 | `--size WxH` | Window size (default 1600x900). |
 | `--fullscreen` | Use the whole primary monitor. |
@@ -116,10 +118,11 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `F2` | Show or hide the flight details panel |
 | `Esc` | Quit |
 
-To make a film of the demonstration flight (the folder must exist):
+To make a film of the demonstration (the folder must exist; the recording stops by itself when the
+demonstration ends, after a little under two minutes):
 
 ```bash
-./build/wormhole --hidden --scene tour --record frames --record-seconds 70
+./build/wormhole --hidden --scene tour --record frames --record-seconds 200
 ```
 
 ```bash
@@ -159,7 +162,9 @@ on worker threads), then continues.
 - **Planets.** A planet is a cube projected onto a sphere, cut into a quadtree of terrain chunks that
   refine around the ship. Heights come from layered noise evaluated in double precision. On top of the
   mesh, the shader adds grain and relief at three sizes on the ground, planet-wide markings, waves on
-  liquids, clouds seen from above and turbulent bands on gas giants.
+  liquids, clouds and turbulent bands on gas giants. Clouds are one field of noise, drawn on the ground
+  from above their layer and in the sky from below it, where they drift with the wind. The star's
+  disc shows boiling cells and dark spots.
 - **Gates.** A gate's address is its cell's coordinates packed into 36 bits, scrambled by steps that
   can each be undone, and written with seven symbols out of 36: every valid address names one cell and
   every gate has one address. The ground around a gate is levelled by the terrain function itself, so
@@ -168,8 +173,15 @@ on worker threads), then continues.
   with normal maps are generated at start-up and projected on the terrain along three axes, at two
   sizes, blended by the share of each material at each point.
 - **Sound.** Everything is synthesised sample by sample: no audio file is shipped.
-- **Ship.** The ship's mesh is built from code (lofted fuselage, wings, fins, engines) and drawn over
-  the finished picture with the scene's depth.
+- **Ship.** A survey corvette whose mesh is built from code: a broad hull with a blunt bow, a bridge,
+  two fuel tanks, three engine bells, landing legs and a boarding ramp. Its shader lays the plating
+  (seams, fasteners, heat-shield tiles, portholes, grime) from the model's own coordinates. The sensor
+  dish turns, the position lights blink, the flames flicker, the hull leans into its turns and glows
+  when it meets air at speed, and the ramp comes down when the pilot steps out.
+- **Sites.** The ground of a gate site is a disc laid over the levelled terrain, on which a shader
+  draws the slabs of the plaza, the roadways, the pavements and the lots. Buildings are boxes stacked
+  in tiers, with facades, shop fronts, roofs and lights drawn by their shader; lit windows change
+  through the night. Walkers are jointed figures whose legs and arms are moved in the vertex shader.
 - **Nebulae.** Each is a sphere of noise-shaped gas, ray-marched per pixel.
 - **Black holes.** The finished picture is bent by integrating the path of light for every pixel, which
   gives the shadow, the photon ring and an accretion disk that wraps over the hole.

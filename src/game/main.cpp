@@ -17,10 +17,12 @@ void usage() {
         "  --mute              no music and no sound effects\n"
         "  --cockpit           start in the cockpit view instead of the chase view\n"
         "  --scene NAME        start at: far, disk, system, orbit, surface, tour, city, gate, gatetour,\n"
-        "                      nebula, blackhole, capture or intergalactic\n"
-        "                      (tour: a demonstration flight from interstellar space down to the ground)\n"
+        "                      ship, nebula, blackhole, capture or intergalactic\n"
+        "                      (tour: a demonstration from interstellar space down to a city, then\n"
+        "                      on foot through its gate)\n"
         "  --planet TYPE       planet used by the system, orbit, surface and tour scenes:\n"
         "                      lava, barren, desert, terran, ocean, ice, gas, icegiant, city or gate\n"
+        "  --ship-view E,N     where the ship scene stands, in metres east and north of the ship\n"
         "  --record DIR        save every frame into DIR as PPM images, 30 per simulated second\n"
         "  --record-seconds S  length of a recording (default 40)\n"
         "  --galaxy X,Y,Z      start in the galaxy of this universe cell instead of the home galaxy\n"
@@ -62,6 +64,7 @@ int main(int argc, char** argv) {
         else if (a == "--jump-galaxy") { if (std::sscanf(value().c_str(), "%lld,%lld,%lld", &opt.jumpGalaxyX, &opt.jumpGalaxyY, &opt.jumpGalaxyZ) != 3) { usage(); return 2; } opt.hasJumpGalaxy = true; }
         else if (a == "--list-galaxies") listGalaxies = true;
         else if (a == "--planet") opt.planetType = value();
+        else if (a == "--ship-view") { if (std::sscanf(value().c_str(), "%lf,%lf", &opt.shipViewEast, &opt.shipViewNorth) != 2) { usage(); return 2; } }
         else if (a == "--record") opt.record = value();
         else if (a == "--record-seconds") opt.recordSeconds = std::atof(value().c_str());
         else if (a == "--screenshot-at") opt.screenshotAt = std::atof(value().c_str());

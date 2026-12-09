@@ -108,43 +108,61 @@ void main() {
             glow += vec3(1.0, 0.48, 0.14) * exp(-pow((r - 24.0) / 7.5, 2.0)) * max(0.0, sin(angle * 4.0)) * nightLit * 0.55;
         }
     } else if (r < kPlaza) {
-        // Era-styled central plaza around the Stargate
-        float ring = r / 3.0, ri = floor(ring);
-        float count = max(6.0, floor(ri * 6.2832 * 3.0 / 3.3));
-        float around = (angle / 6.2832 + 0.5) * count + 0.37 * ri;
-        float af = fract(around);
-        float edge = min(min(fract(ring), 1.0 - fract(ring)) * 3.0, min(af, 1.0 - af) * 6.2832 * max(r, 1.0) / count);
-        vec2 slab = vec2(ri, floor(around));
-        float tone = hash(slab);
-        vec2 uv = vSite / 3.0 + slab * 0.37;
-        vec4 stone = builtColour(3.0, uv);
+        if (uEra == 2 || uEra == 3) {
+            // Medieval sandstone cobbles / Industrial granite cobbles across outer plaza
+            float scaleCob = (uEra == 2) ? 1.8 : 2.1;
+            vec2 uv = vSite / scaleCob;
+            vec4 cob = builtColour(5.0, uv);
+            vec3 cTint = (uEra == 2) ? vec3(0.76, 0.68, 0.54) : vec3(0.44, 0.45, 0.47);
+            albedo = balancedTex(cob.rgb, cTint) * (0.78 + 0.42 * stain);
+            bump = builtBump(5.0, uv) * 1.4;
+            rough = (uEra == 2) ? 0.76 : 0.54;
+            // Inner stone circle right around the gate
+            float innerMask = 1.0 - smoothstep(13.0, 15.5, r);
+            if (innerMask > 0.01) {
+                vec4 st = builtColour(3.0, vSite / 3.0);
+                albedo = mix(albedo, balancedTex(st.rgb, vec3(0.84, 0.78, 0.68)), innerMask);
+                rough = mix(rough, 0.52, innerMask);
+            }
+            float walk = step(abs(vSite.x), 1.8) * step(vSite.y, -9.0) * step(-32.0, vSite.y);
+            albedo = mix(albedo, albedo * 1.18, walk);
+            float inlay = max(line(r - 11.5, 0.30), line(r - 94.5, 0.6));
+            albedo = mix(albedo, vec3(0.10, 0.10, 0.11), inlay * 0.85);
+            glow += vec3(0.25, 0.60, 1.0) * line(r - 11.5, 0.12)
+                  * (ruins ? uOpen * 2.2 : (0.24 + 2.2 * uOpen)) * (0.8 + 0.2 * sin(uTime * 4.0 - angle * 7.0));
+        } else {
+            // Sci-Fi luminous cut granite plaza
+            float ring = r / 3.0, ri = floor(ring);
+            float count = max(6.0, floor(ri * 6.2832 * 3.0 / 3.3));
+            float around = (angle / 6.2832 + 0.5) * count + 0.37 * ri;
+            float af = fract(around);
+            float edge = min(min(fract(ring), 1.0 - fract(ring)) * 3.0, min(af, 1.0 - af) * 6.2832 * max(r, 1.0) / count);
+            vec2 slab = vec2(ri, floor(around));
+            float tone = hash(slab);
+            vec2 uv = vSite / 3.0 + slab * 0.37;
+            vec4 stone = builtColour(3.0, uv);
 
-        vec3 plazaTint = uEra == 2 ? vec3(0.84, 0.76, 0.64)
-                       : uEra == 3 ? vec3(0.60, 0.58, 0.56)
-                                   : vec3(1.16, 1.18, 1.24);
-        albedo = balancedTex(stone.rgb, plazaTint) * (0.84 + 0.32 * tone) * (0.80 + 0.38 * stain);
-        bump = builtBump(3.0, uv) + (vec2(hash(slab + 1.3), hash(slab + 2.7)) - 0.5) * 0.05;
-        rough = (uEra == 4) ? 0.34 : 0.58;
-        float joint = 1.0 - smoothstep(0.012, 0.03, edge);
-        hollow = joint * visible(0.06, r);
-        albedo *= 1.0 - 0.16 * (1.0 - smoothstep(0.0, 0.25, edge)) * visible(3.0, r);
+            albedo = balancedTex(stone.rgb, vec3(1.16, 1.18, 1.24)) * (0.84 + 0.32 * tone) * (0.80 + 0.38 * stain);
+            bump = builtBump(3.0, uv) + (vec2(hash(slab + 1.3), hash(slab + 2.7)) - 0.5) * 0.05;
+            rough = 0.34;
+            float joint = 1.0 - smoothstep(0.012, 0.03, edge);
+            hollow = joint * visible(0.06, r);
+            albedo *= 1.0 - 0.16 * (1.0 - smoothstep(0.0, 0.25, edge)) * visible(3.0, r);
 
-        float inlay = max(max(line(r - 11.5, 0.30), line(r - 30.0, 0.22)), line(r - 60.0, 0.22));
-        float ray = line(sin((angle - 1.5708) * 3.5) * r * 0.2857, 0.16) * step(11.5, r) * step(r, 30.0);
-        float dark = max(inlay, ray);
-        vec3 inlayCol = (uEra == 4) ? vec3(0.18, 0.26, 0.36) : vec3(0.08, 0.08, 0.09);
-        albedo = mix(albedo, inlayCol * (0.7 + 0.5 * tone), dark * 0.90);
-        rough = mix(rough, 0.22, dark);
-        float walk = step(abs(vSite.x), 1.8) * step(vSite.y, -9.0) * step(-32.0, vSite.y);
-        albedo = mix(albedo, albedo * 1.16, walk);
-        float trim = line(abs(vSite.x) - 1.8, 0.08) * step(vSite.y, -9.0) * step(-32.0, vSite.y);
-        albedo = mix(albedo, uEra == 4 ? vec3(0.32, 0.78, 0.92) : vec3(0.55, 0.40, 0.16), trim);
-        glow += (uEra == 4 ? vec3(0.25, 0.68, 1.0) : vec3(0.25, 0.60, 1.0)) * line(r - 11.5, 0.12)
-              * (ruins ? uOpen * 2.2 : (0.28 + 2.2 * uOpen)) * (0.8 + 0.2 * sin(uTime * 4.0 - angle * 7.0));
-        if (uEra == 4 && !ruins) {
-            glow += vec3(0.16, 0.74, 0.96) * line(r - 94.5, 0.18) * (0.35 + 0.8 * uNight);
+            float inlay = max(max(line(r - 11.5, 0.30), line(r - 30.0, 0.22)), line(r - 60.0, 0.22));
+            float ray = line(sin((angle - 1.5708) * 3.5) * r * 0.2857, 0.16) * step(11.5, r) * step(r, 30.0);
+            float dark = max(inlay, ray);
+            albedo = mix(albedo, vec3(0.18, 0.26, 0.36) * (0.7 + 0.5 * tone), dark * 0.90);
+            rough = mix(rough, 0.22, dark);
+            float walk = step(abs(vSite.x), 1.8) * step(vSite.y, -9.0) * step(-32.0, vSite.y);
+            albedo = mix(albedo, albedo * 1.16, walk);
+            float trim = line(abs(vSite.x) - 1.8, 0.08) * step(vSite.y, -9.0) * step(-32.0, vSite.y);
+            albedo = mix(albedo, vec3(0.32, 0.78, 0.92), trim);
+            glow += vec3(0.25, 0.68, 1.0) * line(r - 11.5, 0.12)
+                  * (ruins ? uOpen * 2.2 : (0.28 + 2.2 * uOpen)) * (0.8 + 0.2 * sin(uTime * 4.0 - angle * 7.0));
+            if (!ruins) glow += vec3(0.16, 0.74, 0.96) * line(r - 94.5, 0.18) * (0.35 + 0.8 * uNight);
+            albedo = mix(albedo, vec3(0.06, 0.07, 0.09), line(r - 94.5, 0.6));
         }
-        albedo = mix(albedo, vec3(0.06, 0.07, 0.09), line(r - 94.5, 0.6));
     } else {
         vec2 g = vSite / kBlock;
         vec2 lot = floor(g + 0.5);
@@ -305,6 +323,7 @@ out vec3 vRel;
 out vec3 vLocal;
 out vec3 vN;
 out vec3 vLocalN;
+out vec3 vUnitPos;
 out vec2 vFace;
 out vec2 vTop;
 flat out vec4 vInfo;
@@ -327,17 +346,12 @@ void main() {
     vec3 localN = normalize(nScaled);
     vN = normalize(vec3(localN.x * c - localN.z * s, localN.y, localN.x * s + localN.z * c));
     vLocalN = localN;
+    vUnitPos = aPos;
 
-    if (aTint.w > 0.5 && length(localN.xz) > 0.2) {
-        float circum = 6.2831853 * 0.5 * (aBox.z + aBox.w);
-        float ang = atan(localN.x, localN.z);
-        vFace = vec2(ang * 0.5 * (aBox.z + aBox.w), ly);
-        vLen = max(2.0, circum);
-    } else {
-        bool alongZ = abs(localN.x) > abs(localN.z);
-        vFace = vec2(alongZ ? lz : lx, ly);
-        vLen = 2.0 * (alongZ ? aBox.w : aBox.z);
-    }
+    bool alongZ = abs(localN.x) > abs(localN.z);
+    vFace = vec2(alongZ ? lz : lx, ly);
+    vLen = (aTint.w > 0.5) ? max(2.0, 6.2831853 * 0.5 * (aBox.z + aBox.w))
+                           : 2.0 * (alongZ ? aBox.w : aBox.z);
     vTop = vec2(lx, lz);
     vHalf = vec4(aBox.zw, c, s);
     vInfo = aInfo;
@@ -351,6 +365,7 @@ in vec3 vRel;
 in vec3 vLocal;
 in vec3 vN;
 in vec3 vLocalN;
+in vec3 vUnitPos;
 in vec2 vFace;
 in vec2 vTop;
 flat in vec4 vInfo;
@@ -538,7 +553,12 @@ void main() {
 
             float bays = max(1.0, floor(vLen / bayW + 0.5));
             float bw = vLen / bays;
-            vec2 q = vec2(vFace.x + vLen * 0.5, vFace.y);
+            vec2 curFace = vFace;
+            if (vTint.w > 0.5 && length(vUnitPos.xz) > 0.15) {
+                float uCirc = atan(vUnitPos.x, vUnitPos.z) / 6.2831853 + 0.5;
+                curFace.x = (uCirc - 0.5) * vLen;
+            }
+            vec2 q = vec2(curFace.x + vLen * 0.5, curFace.y);
             vec2 cell = vec2(floor(q.x / bw), floor(q.y / floorH));
             vec2 f = vec2(q.x - cell.x * bw, q.y - cell.y * floorH);
             bool street = cell.y < 0.5;
@@ -600,15 +620,16 @@ void main() {
 
             if (glass && !ruins) {
                 vec2 size = hi - lo, w = at - lo;
+                float farSmooth = smoothstep(55.0, 220.0, dist);
                 float panes = (uEra == 4 && style == 1) ? 1.0 : max(1.0, floor(size.x / 1.2));
                 float px = fract(w.x / size.x * panes) * size.x / panes;
                 float frame = min(min(px, size.x / panes - px), min(w.y, size.y - w.y));
-                bool framed = frame < 0.045;
+                bool framed = frame < 0.045 * (1.0 - 0.7 * farSmooth);
                 bool spandrel = (uEra == 4 && style == 1 && f.y < 0.92);
                 if (framed || spandrel) {
-                    albedo = spandrel ? vTint.rgb * 0.42 : vec3(0.20, 0.24, 0.28);
-                    metal = spandrel ? 0.25 : 0.92;
-                    rough = spandrel ? 0.20 : 0.36;
+                    albedo = spandrel ? vTint.rgb * 0.92 : vec3(0.42, 0.48, 0.54);
+                    metal = spandrel ? 0.15 : 0.78;
+                    rough = spandrel ? 0.28 : 0.34;
                     n = N;
                 } else {
                     float roomD = 4.5;
@@ -618,20 +639,23 @@ void main() {
                     float tz = roomD / d.z;
                     float t = min(tx, min(ty, tz));
                     vec3 hit = o + d * t;
-                    float room = hash(cell * 0.71 + seed * 3.3 + T.x);
-                    vec3 inside = (ty <= tx && ty <= tz && d.y > 0.0) ? vec3(0.78) : vec3(0.50, 0.48, 0.44);
+                    vec3 inside = (ty <= tx && ty <= tz && d.y > 0.0) ? vec3(0.86) : vec3(0.62, 0.64, 0.68);
                     float chance = hash(cell + seed * 13.7 + floor(uTime / 14.0 + h1 * 11.0) * 0.61);
                     float on = step(1.0 - 0.12 - (uEra == 2 ? 0.35 : 0.58) * nightLit, chance);
                     vec3 lamp = uEra == 4
                         ? (h2 > 0.55 ? vec3(0.45, 0.85, 1.0) : vec3(1.0, 0.92, 0.78))
                         : vec3(1.0, 0.64, 0.28);
-                    float daylight = (0.14 + 0.50 * exp(-hit.z * 0.55)) * (1.0 - uNight) * (0.4 + 0.6 * dot(uSky, vec3(0.33)));
-                    vec3 seen = inside * (daylight + lamp * on * 0.78);
+                    float daylight = (0.20 + 0.55 * exp(-hit.z * 0.55)) * (1.0 - uNight) * (0.5 + 0.5 * dot(uSky, vec3(0.33)));
+                    vec3 seen = inside * (daylight + lamp * on * 0.85);
                     vec2 pane = cell * 7.0 + floor(w.x / size.x * panes);
-                    vec3 gn = normalize(N + T * (hash(pane + seed) - 0.5) * 0.03 + vec3(0.0, 1.0, 0.0) * (hash(pane + seed + 4.7) - 0.5) * 0.03);
-                    float fres = 0.06 + 0.94 * pow(1.0 - max(dot(toEye, gn), 0.0), 4.6);
-                    vec3 gTint = (uEra == 4) ? vec3(0.68, 0.86, 0.96) : vec3(0.65, 0.62, 0.58);
-                    col = mirrored(reflect(V, gn), seed) * fres + seen * gTint * (1.0 - fres);
+                    float jAmt = 0.025 * (1.0 - farSmooth);
+                    vec3 gn = normalize(N + T * (hash(pane + seed) - 0.5) * jAmt + vec3(0.0, 1.0, 0.0) * (hash(pane + seed + 4.7) - 0.5) * jAmt);
+                    float fres = 0.14 + 0.86 * pow(1.0 - max(dot(toEye, gn), 0.0), 3.6);
+                    vec3 gTint = (uEra == 4) ? vec3(0.36, 0.68, 0.90) : vec3(0.65, 0.62, 0.58);
+                    vec3 reflGlass = mirrored(reflect(V, gn), seed);
+                    vec3 nearGlass = mix(seen * gTint, reflGlass, fres);
+                    vec3 distGlass = mix(vec3(0.20, 0.46, 0.70) * (0.4 + 0.6 * max(dot(N, uSunSite), 0.0)) + lamp * on * 0.28, reflGlass, clamp(fres + 0.25, 0.0, 1.0));
+                    col = mix(nearGlass, distGlass, farSmooth * 0.72);
                     col += pbrLight(vec3(0.0), 0.0, 0.04, gn, toEye, uSunSite, uSunColor * cityShadow(p) * sunShare);
                     done = true;
                 }
@@ -808,53 +832,66 @@ void SiteRenderer::setSite(const Site& site) {
         switch (site_.era) {
         case CivilizationEra::Prehistoric: {
             const float rBase = std::min(b.halfW, b.halfD);
+            auto addHut = [&](float hx, float hz, float hwR, float hh, float phaseSeed) {
+                const float wH = std::clamp(hh * 0.42f, 1.8f, 3.0f);
+                addPart(ArchShape::Cylinder, hx, hz, hwR, hwR, -2.0f, wH, 0.0f, 0.0f, phaseSeed, 0.0f, false,
+                        0.76f, 0.58f, 0.40f, 1.0f);
+                addPart(ArchShape::Cone, hx, hz, hwR * 1.24f, hwR * 1.24f, wH - 0.35f, hh, 0.0f, 0.0f, phaseSeed,
+                        4.0f, true, 0.86f, 0.68f, 0.38f, 1.0f);
+                shade(hx, hz, hwR, hwR, hh);
+            };
+            auto addTree = [&](float tx, float tz, float scaleT) {
+                addPart(ArchShape::TaperBox, tx, tz, 0.42f * scaleT, 0.42f * scaleT, -1.0f, 3.8f * scaleT, 0.0f,
+                        style, seed, 1.0f, false, 0.46f, 0.32f, 0.20f);
+                addPart(ArchShape::Foliage, tx, tz, 2.8f * scaleT, 2.8f * scaleT, 3.0f * scaleT, 7.2f * scaleT,
+                        yawCardinal, style, seed, 6.0f, false, 0.90f, 1.0f, 0.88f);
+            };
             if (b.style == 0) {
-                const float rWall = std::max(2.6f, rBase * 0.58f);
-                const float wallH = std::clamp(b.height * 0.42f, 1.8f, 3.0f);
-                addPart(ArchShape::Cylinder, b.x, b.z, rWall, rWall, -2.0f, wallH, 0.0f, style, seed, 0.0f, false,
-                        0.74f, 0.58f, 0.40f, 1.0f);
-                addPart(ArchShape::Cone, b.x, b.z, rWall * 1.24f, rWall * 1.24f, wallH - 0.35f, b.height, 0.0f, style,
-                        seed, 4.0f, true, 0.84f, 0.68f, 0.38f, 1.0f);
-                shade(b.x, b.z, rWall, rWall, b.height);
+                const float rWall = std::max(2.8f, rBase * 0.56f);
+                addHut(b.x, b.z, rWall, b.height, seed);
+                addHut(b.x + rWall * 1.6f * std::cos(yawCardinal + 1.2f),
+                       b.z + rWall * 1.6f * std::sin(yawCardinal + 1.2f), rWall * 0.68f, b.height * 0.72f, seed);
                 if (!ruins) {
                     const float fx = b.x + rWall * 1.45f * std::cos(yawCardinal);
                     const float fz = b.z + rWall * 1.45f * std::sin(yawCardinal);
                     addPart(ArchShape::Cylinder, fx, fz, 1.05f, 1.05f, -0.5f, 0.35f, 0.0f, style, seed, 1.0f, false,
                             0.52f, 0.48f, 0.44f, 1.0f);
-                    addPart(ArchShape::Cone, fx, fz, 0.48f, 0.48f, 0.25f, 1.25f, 0.0f, style, seed, 3.0f, false, 1.0f,
+                    addPart(ArchShape::Cone, fx, fz, 0.52f, 0.52f, 0.25f, 1.40f, 0.0f, style, seed, 3.0f, false, 1.0f,
                             0.52f, 0.14f, 1.0f);
                 }
             } else if (b.style == 1) {
                 const float w = std::min(b.halfW, b.halfD) * 0.65f;
                 const float d = std::max(b.halfW, b.halfD) * 0.90f;
                 const float wallH = std::clamp(b.height * 0.38f, 1.6f, 2.8f);
-                addPart(ArchShape::BevelBox, b.x, b.z, w, d, -2.0f, wallH, yawCardinal, style, seed, 0.0f, false, 0.66f,
-                        0.50f, 0.34f);
+                addPart(ArchShape::BevelBox, b.x, b.z, w, d, -2.0f, wallH, yawCardinal, style, seed, 0.0f, false, 0.68f,
+                        0.52f, 0.36f);
                 addPart(ArchShape::GableRoof, b.x, b.z, w * 1.16f, d * 1.08f, wallH - 0.2f, b.height, yawCardinal, style,
-                        seed, 4.0f, true, 0.78f, 0.62f, 0.34f);
+                        seed, 4.0f, true, 0.82f, 0.64f, 0.34f);
                 shade(b.x, b.z, b.halfW * 0.8f, b.halfD * 0.8f, b.height);
             } else if (b.style == 2) {
-                // Sacred megalith stone circle
                 addPart(ArchShape::BevelBox, b.x, b.z, rBase * 0.32f, rBase * 0.24f, -1.0f, 0.9f, yawCardinal, style,
-                        seed, 1.0f, true, 0.56f, 0.53f, 0.48f);
+                        seed, 1.0f, true, 0.58f, 0.55f, 0.50f);
                 const int stones = 6;
                 const float rad = std::max(3.5f, rBase * 0.66f);
                 for (int k = 0; k < stones; ++k) {
                     const float a = float(2.0 * kPi * double(k) / stones) + seed * 3.0f;
                     const float sx = b.x + rad * std::cos(a), sz = b.z + rad * std::sin(a);
                     const float sh = b.height * float(rng.range(0.55, 1.0));
-                    addPart(ArchShape::TaperBox, sx, sz, 0.85f, 0.55f, -1.0f, sh, a, style, seed, 1.0f, true, 0.58f,
-                            0.56f, 0.52f);
+                    addPart(ArchShape::TaperBox, sx, sz, 0.85f, 0.55f, -1.0f, sh, a, style, seed, 1.0f, true, 0.60f,
+                            0.58f, 0.54f);
                     shade(sx, sz, 0.85f, 0.85f, sh);
                 }
             } else {
                 const float rMound = std::max(3.2f, rBase * 0.72f);
                 const float moundH = std::max(1.8f, b.height * 0.42f);
                 addPart(ArchShape::TaperBox, b.x, b.z, rMound, rMound, -2.0f, moundH, yawCardinal, style, seed, 1.0f,
-                        false, 0.60f, 0.50f, 0.38f);
+                        false, 0.62f, 0.52f, 0.38f);
                 addPart(ArchShape::Cylinder, b.x, b.z, 0.65f, 0.65f, moundH - 0.3f, b.height * 1.15f, 0.0f, style, seed,
-                        1.0f, true, 0.54f, 0.36f, 0.22f, 1.0f);
+                        1.0f, true, 0.56f, 0.38f, 0.24f, 1.0f);
                 shade(b.x, b.z, rMound * 0.8f, rMound * 0.8f, b.height);
+            }
+            if (rng.uniform() < 0.75) {
+                addTree(b.x - b.halfW * 1.15f, b.z + b.halfD * 0.95f, float(rng.range(0.85, 1.35)));
             }
             break;
         }
@@ -898,8 +935,15 @@ void SiteRenderer::setSite(const Site& site) {
                 const float kw = hw * 0.74f, kd = hd * 0.74f;
                 addPart(ArchShape::TaperBox, b.x, b.z, kw * 1.15f, kd * 1.15f, -4.0f, 3.5f, 0.0f, style, seed, 1.0f,
                         false, 0.70f, 0.66f, 0.58f);
-                addPart(ArchShape::BevelBox, b.x, b.z, kw, kd, 3.2f, b.height, 0.0f, 2.0f, seed, 0.0f, true, 0.78f,
-                        0.73f, 0.64f);
+                addPart(ArchShape::BevelBox, b.x, b.z, kw, kd, 3.2f, b.height, 0.0f, 2.0f, seed, 0.0f, true, 0.84f,
+                        0.79f, 0.69f);
+                // Crenellated battlements around keep roof
+                for (int m = -1; m <= 1; m += 2) {
+                    addPart(ArchShape::BevelBox, b.x, b.z + float(m) * (kd - 0.5f), kw * 0.28f, 0.5f, b.height,
+                            b.height + 1.5f, 0.0f, style, seed, 1.0f, false, 0.82f, 0.77f, 0.67f);
+                    addPart(ArchShape::BevelBox, b.x + float(m) * (kw - 0.5f), b.z, 0.5f, kd * 0.28f, b.height,
+                            b.height + 1.5f, 0.0f, style, seed, 1.0f, false, 0.82f, 0.77f, 0.67f);
+                }
                 addPart(ArchShape::Arch, b.x, b.z - kd - 0.4f, std::min(4.2f, kw * 0.48f), 1.4f, 0.0f, 6.2f, 0.0f,
                         style, seed, 1.0f, false, 0.72f, 0.68f, 0.60f);
                 for (float sx : {-1.0f, 1.0f})
@@ -965,26 +1009,37 @@ void SiteRenderer::setSite(const Site& site) {
                         wallTop + 7.2f, 0.0f, style, seed, 2.0f, false, 0.46f, 0.40f, 0.36f, 1.0f);
                 shade(b.x, b.z, hw, hd, wallTop + 4.5f);
             } else if (b.style == 2) {
-                const float hallTop = b.height * 0.72f;
-                const float domeR = std::min(hw, hd) * 0.62f;
+                const float hallTop = b.height * 0.78f;
+                const float domeR = std::min(hw, hd) * 0.60f;
+                const float drumH = std::clamp(domeR * 0.42f, 2.5f, 5.2f);
+                const float domeH = domeR * 0.82f;
                 addPart(ArchShape::BevelBox, b.x, b.z, hw, hd, -4.0f, hallTop, 0.0f, 2.0f, seed, 0.0f, false, 0.86f,
                         0.80f, 0.70f);
                 addPart(ArchShape::Arch, b.x, b.z - hd - 0.4f, hw * 0.55f, 1.4f, 0.0f, 7.5f, 0.0f, style, seed, 1.0f,
                         false, 0.80f, 0.75f, 0.66f);
-                addPart(ArchShape::Cylinder, b.x, b.z, domeR, domeR, hallTop - 0.3f, hallTop + 5.0f, 0.0f, style, seed,
+                addPart(ArchShape::Cylinder, b.x, b.z, domeR, domeR, hallTop - 0.3f, hallTop + drumH, 0.0f, style, seed,
                         1.0f, false, 0.84f, 0.78f, 0.68f, 1.0f);
-                addPart(ArchShape::Dome, b.x, b.z, domeR * 0.96f, domeR * 0.96f, hallTop + 4.8f, b.height + 6.0f, 0.0f,
-                        style, seed, 4.0f, true, 0.36f, 0.74f, 0.58f, 1.0f);
-                shade(b.x, b.z, hw, hd, b.height + 6.0f);
+                addPart(ArchShape::Dome, b.x, b.z, domeR * 0.96f, domeR * 0.96f, hallTop + drumH - 0.2f,
+                        hallTop + drumH + domeH, 0.0f, style, seed, 4.0f, true, 0.36f, 0.74f, 0.58f, 1.0f);
+                addPart(ArchShape::Cylinder, b.x, b.z, 0.6f, 0.6f, hallTop + drumH + domeH - 0.3f,
+                        hallTop + drumH + domeH + 2.8f, 0.0f, style, seed, 2.0f, false, 0.55f, 0.50f, 0.40f, 1.0f);
+                shade(b.x, b.z, hw, hd, hallTop + drumH + domeH * 0.6f);
             } else {
-                const float rad = std::min(hw, hd) * 0.76f;
-                addPart(ArchShape::Cylinder, b.x, b.z, rad, rad, -4.0f, b.height * 0.82f, 0.0f, style, seed, 2.0f, false,
+                const float rad = std::min(hw, hd) * 0.72f;
+                const float cylTop = b.height * 0.82f;
+                const float capH = rad * 0.34f;
+                addPart(ArchShape::Cylinder, b.x, b.z, rad, rad, -4.0f, cylTop, 0.0f, style, seed, 2.0f, false,
                         0.38f, 0.42f, 0.46f, 1.0f);
-                addPart(ArchShape::Dome, b.x, b.z, rad * 0.96f, rad * 0.96f, b.height * 0.80f, b.height * 0.96f, 0.0f,
+                addPart(ArchShape::Dome, b.x, b.z, rad * 0.96f, rad * 0.96f, cylTop - 0.2f, cylTop + capH, 0.0f,
                         style, seed, 2.0f, true, 0.42f, 0.45f, 0.50f, 1.0f);
-                addPart(ArchShape::TaperBox, b.x + rad * 0.78f, b.z - rad * 0.78f, 2.2f, 2.2f, -2.0f, b.height * 1.12f,
+                for (int gIdx = 0; gIdx < 6; ++gIdx) {
+                    const float angG = float(2.0 * kPi * double(gIdx) / 6.0);
+                    addPart(ArchShape::BevelBox, b.x + rad * 1.02f * std::cos(angG), b.z + rad * 1.02f * std::sin(angG),
+                            0.45f, 0.45f, 0.0f, cylTop + 1.8f, angG, style, seed, 2.0f, false, 0.30f, 0.34f, 0.38f);
+                }
+                addPart(ArchShape::TaperBox, b.x + rad * 0.85f, b.z - rad * 0.85f, 2.0f, 2.0f, -2.0f, b.height * 1.15f,
                         0.0f, style, seed, 3.0f, false, 0.56f, 0.34f, 0.28f);
-                shade(b.x, b.z, rad, rad, b.height);
+                shade(b.x, b.z, rad, rad, cylTop);
             }
             break;
         }
@@ -1002,10 +1057,10 @@ void SiteRenderer::setSite(const Site& site) {
             const bool isBio = (b.style == 2);
             const bool isMono = (b.style == 3);
             const float wallStyle = (b.style == 1) ? 1.0f : (b.style == 2 ? 0.0f : (b.style == 3 ? 3.0f : 0.0f));
-            float wr = 0.94f, wg = 0.96f, wb = 0.99f;
-            if (isCyl) { wr = 0.78f; wg = 0.88f; wb = 0.96f; }
-            else if (isBio) { wr = 0.96f; wg = 0.93f; wb = 0.87f; }
-            else if (isMono) { wr = 0.46f; wg = 0.52f; wb = 0.60f; }
+            float wr = 0.98f, wg = 0.99f, wb = 1.00f;
+            if (isCyl) { wr = 0.88f; wg = 0.94f; wb = 1.00f; }
+            else if (isBio) { wr = 0.99f; wg = 0.96f; wb = 0.90f; }
+            else if (isMono) { wr = 0.72f; wg = 0.78f; wb = 0.86f; }
 
             // Ground plinth podium
             addPart(ArchShape::BevelBox, b.x, b.z, b.halfW + 0.35f, b.halfD + 0.35f, -4.0f, 1.2f, 0.0f, wallStyle, seed,

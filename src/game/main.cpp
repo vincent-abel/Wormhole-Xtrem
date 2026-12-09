@@ -5,6 +5,7 @@
 
 #include "galaxy/universe.h"
 #include "game/app.h"
+#include "planet/civilization.h"
 
 namespace {
 void usage() {
@@ -31,6 +32,9 @@ void usage() {
         "  --walk SPEED        for scripted checks: on foot, walk straight ahead at SPEED metres per second\n"
         "  --settings-file PATH  file where the sound levels and the keys are kept\n"
         "  --assets DIR          where the game's files are (default: $WORMHOLE_ASSETS, or assets near the program)\n"
+        "  --era ERA             on the world of the gate, show this era instead of its own:\n"
+        "                        prehistoric, medieval, industrial or scifi\n"
+        "  --state STATE         and this state: wild, ruins, outpost or metropolis\n"
         "  --portrait-first N    in the portrait scene, the figure of the cast that stands first in the row\n"
         "                      (default: wormhole-xtrem/settings.txt in your configuration directory)\n"
         "  --menu NAME         for scripted checks: start with a menu open (main, audio, keys or galaxy)\n"
@@ -89,6 +93,17 @@ int main(int argc, char** argv) {
         else if (a == "--menu") opt.menu = value();
         else if (a == "--settings-file") opt.settingsFile = value();
         else if (a == "--assets") opt.assetsDir = value();
+        else if (a == "--era" || a == "--state") {
+            const std::string v = value();
+            wx::CivilizationEra era;
+            wx::SettlementState state;
+            if (a == "--era" ? !wx::parseCivilizationEra(v.c_str(), era) : !wx::parseSettlementState(v.c_str(), state)) {
+                std::fprintf(stderr, "unknown %s '%s' (expected %s)\n", a.c_str() + 2, v.c_str(),
+                             a == "--era" ? "prehistoric, medieval, industrial or scifi" : "wild, ruins, outpost or metropolis");
+                return 2;
+            }
+            (a == "--era" ? opt.era : opt.state) = v;
+        }
         else if (a == "--portrait-first") opt.portraitFirst = std::atoi(value().c_str());
         else if (a == "--portrait-view") { if (std::sscanf(value().c_str(), "%d,%lf", &opt.portraitWho, &opt.portraitDistance) != 2) { usage(); return 2; } }
         else if (a == "--fly") opt.flyMS = std::atof(value().c_str());

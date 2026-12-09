@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "core/hash.h"
 #include "core/math.h"
@@ -88,17 +89,16 @@ CivilizationProfile classifyPlanet(const Planet& planet, bool isOfficialHub) {
     const bool mild = planet.atmosphere && planet.type != PlanetType::Lava && planet.type != PlanetType::Barren;
 
     if (planet.gate) {
-        if (!mild) {
-            prof.state = (rng.uniform() < 0.75) ? SettlementState::Wild : SettlementState::Ruins;
-            prof.era = (prof.state == SettlementState::Ruins) ? CivilizationEra::SciFi : CivilizationEra::None;
+        // The ground round a gate is levelled for a city only on a world marked as having one
+        // (generateSystem); elsewhere the gate stands alone in the wild.
+        if (!planet.city) {
             fillSignalsAndGlow(planet, prof);
             return prof;
         }
 
         const double uState = rng.uniform();
-        if (uState < 0.55) prof.state = SettlementState::Wild;
-        else if (uState < 0.75) prof.state = SettlementState::Ruins;
-        else if (uState < 0.90) prof.state = SettlementState::Outpost;
+        if (uState < 0.35) prof.state = SettlementState::Ruins;
+        else if (uState < 0.75) prof.state = SettlementState::Outpost;
         else prof.state = SettlementState::Metropolis;
 
         const double uEra = rng.uniform();
@@ -108,7 +108,7 @@ CivilizationProfile classifyPlanet(const Planet& planet, bool isOfficialHub) {
         else prof.era = CivilizationEra::SciFi;
 
         if (prof.era == CivilizationEra::Prehistoric && prof.state == SettlementState::Ruins) {
-            prof.state = SettlementState::Wild;
+            prof.state = SettlementState::Outpost;
         }
         fillSignalsAndGlow(planet, prof);
         return prof;
@@ -135,6 +135,32 @@ CivilizationProfile classifyPlanet(const Planet& planet, bool isOfficialHub) {
     prof.state = SettlementState::Wild;
     fillSignalsAndGlow(planet, prof);
     return prof;
+}
+
+CivilizationProfile civilizationProfile(const Planet& planet, CivilizationEra era, SettlementState state) {
+    CivilizationProfile prof;
+    prof.era = era;
+    prof.state = state;
+    fillSignalsAndGlow(planet, prof);
+    return prof;
+}
+
+bool parseCivilizationEra(const char* name, CivilizationEra& era) {
+    static const struct { const char* name; CivilizationEra era; } kEras[] = {
+        {"prehistoric", CivilizationEra::Prehistoric}, {"medieval", CivilizationEra::Medieval},
+        {"industrial", CivilizationEra::Industrial}, {"scifi", CivilizationEra::SciFi}};
+    for (const auto& e : kEras)
+        if (std::strcmp(name, e.name) == 0) { era = e.era; return true; }
+    return false;
+}
+
+bool parseSettlementState(const char* name, SettlementState& state) {
+    static const struct { const char* name; SettlementState state; } kStates[] = {
+        {"wild", SettlementState::Wild}, {"ruins", SettlementState::Ruins},
+        {"outpost", SettlementState::Outpost}, {"metropolis", SettlementState::Metropolis}};
+    for (const auto& s : kStates)
+        if (std::strcmp(name, s.name) == 0) { state = s.state; return true; }
+    return false;
 }
 
 const char* civilizationEraName(CivilizationEra era) {

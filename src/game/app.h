@@ -25,6 +25,8 @@ struct Options {
     int portraitWho = -1;         // the `portrait` scene: which of the four figures to stand in front of (-1: all of them)
     double portraitDistance = 1.2;   // and how far from them, in metres
     int portraitFirst = 0;        // and which figure of the cast is the first of the row
+    std::string era;              // on the world of the gate, this era instead of its own: prehistoric, medieval, industrial or scifi
+    std::string state;            // and this state: wild, ruins, outpost or metropolis
     std::string assetsDir;        // where the game's files are; empty: $WORMHOLE_ASSETS, or `assets` near the program
     double flyMS = 0;             // for scripted checks: fly straight ahead at this speed, in metres per second
     std::string planetType;       // planet wanted by the system, orbit, surface and tour scenes (e.g. "lava")

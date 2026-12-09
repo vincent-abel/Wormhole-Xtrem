@@ -107,6 +107,10 @@ add_executable(test_real_stars tests/test_real_stars.cpp)
 target_link_libraries(test_real_stars PRIVATE wx_core)
 add_test(NAME real_stars COMMAND test_real_stars)
 
+add_executable(test_era_cities tests/test_era_cities.cpp)
+target_link_libraries(test_era_cities PRIVATE wx_core)
+add_test(NAME era_cities COMMAND test_era_cities)
+
 if(WX_BUILD_SERVER)
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)

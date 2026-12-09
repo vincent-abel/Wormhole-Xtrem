@@ -38,8 +38,14 @@ struct CivilizationProfile {
 };
 
 CivilizationProfile classifyPlanet(const Planet& planet, bool isOfficialHub = false);
+// The profile of a planet given its era and state (signals and night glow follow from them).
+CivilizationProfile civilizationProfile(const Planet& planet, CivilizationEra era, SettlementState state);
 const char* civilizationEraName(CivilizationEra era);
 const char* settlementStateName(SettlementState state);
+// Parses the lower-case names used on the command line ("prehistoric", "medieval", "industrial", "scifi";
+// "wild", "ruins", "outpost", "metropolis"). False when the name is unknown.
+bool parseCivilizationEra(const char* name, CivilizationEra& era);
+bool parseSettlementState(const char* name, SettlementState& state);
 
 // Computes effective urban sky-glow factor in [0, 1] given ground distance from the city centre,
 // ship/camera altitude, and night factor (0 day .. 1 night).

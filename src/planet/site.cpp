@@ -206,8 +206,8 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ) {
     site.lobeA = float(lobeA);
     site.lobeB = float(lobeB);
 
-    const double minR = (site.era == CivilizationEra::Prehistoric) ? 84.0 : (kPlazaRadiusM + 30.0);
-    const double avenueHalfW = (site.era == CivilizationEra::Prehistoric) ? 24.0 : 40.0;
+    const double minR = (site.era == CivilizationEra::Prehistoric) ? 38.0 : (kPlazaRadiusM + 30.0);
+    const double avenueHalfW = (site.era == CivilizationEra::Prehistoric) ? 18.0 : 40.0;
     const double avenueLen = std::min(420.0, radiusM * 0.45);
     const double ruinKeep = 0.46;
 
@@ -221,7 +221,7 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ) {
             // Keep south avenue/trail open and occasional open market/clearing squares.
             if (std::fabs(cx) < avenueHalfW && cz < 0 && cz > -avenueLen) continue;
             if (site.era == CivilizationEra::Prehistoric) {
-                if (lot.uniform() > (ruins ? 0.28 : 0.48)) continue;
+                if (lot.uniform() > (ruins ? 0.36 : 0.80)) continue;
             } else {
                 if (lot.uniform() < 0.12) continue;
                 if (ruins && lot.uniform() > ruinKeep) continue;
@@ -235,12 +235,12 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ) {
 
             switch (site.era) {
             case CivilizationEra::Prehistoric: {
-                b.halfW = float(lot.range(6.0, 12.0));
-                b.halfD = float(lot.range(6.0, 12.0));
-                b.x = float(cx + lot.range(-10.0, 10.0));
-                b.z = float(cz + lot.range(-10.0, 10.0));
-                double h = 4.2 + 5.2 * u + (central > 0.45 ? 4.0 * u : 0.0);
-                if (b.style == 2) h = 3.5 + 6.5 * u;  // megalith stones / cairn
+                b.halfW = float(lot.range(7.5, 13.5));
+                b.halfD = float(lot.range(7.5, 13.5));
+                b.x = float(cx + lot.range(-12.0, 12.0));
+                b.z = float(cz + lot.range(-12.0, 12.0));
+                double h = 5.2 + 5.6 * u + (central > 0.40 ? 3.5 * u : 0.0);
+                if (b.style == 2) h = 4.0 + 6.5 * u;  // megalith stones / cairn
                 if (ruins) h *= lot.range(0.45, 0.75);
                 b.height = float(h);
                 break;

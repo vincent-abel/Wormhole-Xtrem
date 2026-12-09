@@ -1296,7 +1296,8 @@ void Game::enterSystem(const StarHit& hit) {
     dialled_.clear();
     dialUi_ = false;
     if (sitePlanet_ >= 0) {
-        site_ = generateSite(system_.planets[size_t(sitePlanet_)]);
+        const CivilizationProfile civ = planetCivilization(sitePlanet_);
+        site_ = generateSite(system_.planets[size_t(sitePlanet_)], &civ);
         const PlanetType kind = system_.planets[size_t(sitePlanet_)].type;
         solid_ = SiteCollision(site_, kind == PlanetType::Terran || kind == PlanetType::Ocean);
         siteRenderer_->setSite(site_);
@@ -1352,7 +1353,21 @@ PlanetKey Game::hubPlanetKey() const {
 CivilizationProfile Game::planetCivilization(int planetIndex) const {
     const Planet& p = system_.planets[size_t(planetIndex)];
     const PlanetKey pk{frame_.cell, system_.id, planetIndex};
-    return classifyPlanet(p, pk == hubPlanetKey());
+    CivilizationProfile prof = classifyPlanet(p, pk == hubPlanetKey());
+    if (opt_.era.empty() && opt_.state.empty()) return prof;
+    CivilizationEra era = prof.era;
+    SettlementState state = prof.state;
+    if (!opt_.era.empty()) {
+        parseCivilizationEra(opt_.era.c_str(), era);
+        if (opt_.state.empty() && state == SettlementState::Wild && era != CivilizationEra::None) {
+            state = (era == CivilizationEra::Prehistoric) ? SettlementState::Outpost : SettlementState::Metropolis;
+        }
+    }
+    if (!opt_.state.empty()) {
+        parseSettlementState(opt_.state.c_str(), state);
+        if (state != SettlementState::Wild && era == CivilizationEra::None) era = CivilizationEra::SciFi;
+    }
+    return civilizationProfile(p, era, state);
 }
 
 std::string Game::planetDisplayName(const Planet& p) const {
@@ -3288,7 +3303,10 @@ std::vector<std::string> Game::planetLines(const Planet& p, double distKm) const
         if (encodeGateAddress(system_.id.cell, address)) {
             lines.push_back("Gate         " + gateAddressText(address) + (gCode.empty() ? "" : "   [" + gCode + "]"));
         }
-        if (p.city) lines.push_back(fmt("City         %d inhabitants around the gate", generateSite(p).population));
+        const Site previewSite = generateSite(p, &civ);
+        if (previewSite.city && previewSite.population > 0) {
+            lines.push_back(fmt("City         %d inhabitants around the gate", previewSite.population));
+        }
     }
     return lines;
 }

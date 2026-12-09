@@ -58,6 +58,7 @@ if(WX_BUILD_GAME)
   add_executable(wormhole
     src/render/gl_util.cpp
     src/render/text.cpp
+    src/ui/hud_style.cpp
     src/render/starfield.cpp
     src/render/planet_renderer.cpp
     src/render/far_galaxies.cpp

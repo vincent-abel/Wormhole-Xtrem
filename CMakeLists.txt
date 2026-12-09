@@ -39,6 +39,7 @@ if(WX_BUILD_GAME)
     src/render/black_hole.cpp
     src/render/ship_renderer.cpp
     src/render/ground_textures.cpp
+    src/render/texture_synth.cpp
     src/render/site_renderer.cpp
     src/render/gate_renderer.cpp
     src/render/gate_textures.cpp

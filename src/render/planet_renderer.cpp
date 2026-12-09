@@ -1,5 +1,7 @@
 #include "render/planet_renderer.h"
 
+#include "render/pbr_glsl.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -100,6 +102,7 @@ void main() {
     float dist = length(vRel);
     vec3 view = vRel / dist;
     vec3 albedo = vCol.rgb;
+    float rough = 0.85;
     vec3 point = uPlanetUp * uCamR + vRel;          // relative to the planet centre
     vec3 dir = normalize(point);
     bool liquid = vCol.a > 0.5;
@@ -137,6 +140,9 @@ void main() {
         float macro = noise(dir * 6.0 + uSeed) + 0.6 * noise(dir * 19.0 + uSeed.yzx) + 0.4 * noise(dir * 61.0 + uSeed.zxy);
         albedo *= ground.rgb * 2.0 * clamp(1.0 + 0.40 * mid + 0.45 * coarse + 0.55 * macro, 0.4, 1.7);
         n = normalize(n + (bump - n * dot(bump, n)) * (1.0 - smoothstep(1.0, 6.0, dist)));
+        // Roughness of the six grounds: grass, rock, sand, snow, regolith, basalt; the hollows are duller.
+        const float kRough[6] = float[6](0.92, 0.74, 0.68, 0.50, 0.88, 0.58);
+        rough = clamp(mix(kRough[uLayers[first]], kRough[uLayers[second]], blend) + 0.25 * (0.5 - ground.a), 0.3, 1.0);
     } else {
         // Liquid: small moving waves.
         vec3 p0 = vLocal / kTileKm.x + uTile0, p1 = vLocal / kTileKm.y + uTile1;
@@ -146,8 +152,13 @@ void main() {
         n = normalize(n + (wave - n * dot(wave, n)) * 0.22);
     }
 
-    float diffuse = max(dot(n, uSunDir), 0.0);
-    vec3 col = albedo * (diffuse * uSunColor + 0.015);
+    // The sun, with the sheen each ground has (dull for grass and dust, brighter for snow and wet
+    // sand), and under an atmosphere the light of the sky, which keeps the shadows from going black.
+    vec3 ambient = vec3(0.015);
+    if (uAtmStrength > 0.0 && uGiant == 0) ambient += skyColor(point) * uAtmStrength * 0.20 * (0.65 + 0.35 * max(dot(n, dir), 0.0));
+    vec3 col = liquid || uGiant == 1 ? albedo * max(dot(n, uSunDir), 0.0) * uSunColor
+                                     : pbrLight(albedo, 0.0, rough, n, -view, uSunDir, uSunColor);
+    col += albedo * ambient;
     if (liquid) {
         vec3 h = normalize(uSunDir - view);
         col += uSunColor * pow(max(dot(n, h), 0.0), 120.0) * 1.2 * (1.0 - uEmissive);
@@ -309,7 +320,7 @@ size_t PlanetRenderer::ChunkKeyHash::operator()(const ChunkKey& k) const {
 }
 
 PlanetRenderer::PlanetRenderer(JobSystem& jobs) : jobs_(jobs) {
-    const std::string terrainFs = std::string(kTerrainFsHead) + kAtmosphereGlsl + kTerrainFsBody;
+    const std::string terrainFs = std::string(kTerrainFsHead) + kPbrGlsl + kAtmosphereGlsl + kTerrainFsBody;
     const std::string skyFs = std::string(kSkyFsHead) + kAtmosphereGlsl + kSkyFsBody;
     terrainProgram_ = makeProgram("terrain", kTerrainVs, terrainFs.c_str());
     skyProgram_ = makeProgram("sky", kSkyVs, skyFs.c_str());

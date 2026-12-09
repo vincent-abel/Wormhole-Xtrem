@@ -1,11 +1,15 @@
-// The player's ship: a survey corvette built from code (hull, bridge, tanks, three engines, landing
-// legs), drawn in front of the chase camera or parked on the ground.
+// The player's ship: a patrol cruiser built from code (hull, deckhouse, hangar pods, bridge tower, engine
+// block, turrets, landing legs), shaded physically with generated plating textures, drawn in front of the
+// chase camera or parked on the ground.
 #pragma once
 #include <epoxy/gl.h>
 
 #include "core/math.h"
 
 namespace wx {
+
+// Size of the ship, for the code that places the camera and the pilot: metres from the origin.
+constexpr double kShipHalfLength = 23.4, kShipHalfWidth = 9.5, kShipTop = 8.0;
 
 struct ShipView {
     dvec3 positionKm;     // ship's centre relative to the camera
@@ -20,6 +24,9 @@ struct ShipView {
     double time = 0;      // seconds, for the lights, the dish and the flames
     double heat = 0;      // 0..1, glow of the hull rubbing against the air
     dvec3 velDir{0, 0, -1};   // direction of travel, for that glow
+    dvec3 skyUp{0, 1, 0};     // the surroundings the hull mirrors: which way is up,
+    float skyAbove[3] = {0.02f, 0.025f, 0.035f};   // the colour of what is above (space, by default)
+    float skyBelow[3] = {0.02f, 0.025f, 0.035f};   // and of what is below
 };
 
 class ShipRenderer {

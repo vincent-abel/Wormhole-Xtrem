@@ -42,7 +42,13 @@ struct SiteView {
     double gateClosing = 0;   // 0 open .. 1 the surface has just vanished
     double rippleAge = 1e9;   // seconds since something crossed the surface
     float rippleAt[2] = {0, 0};   // where, in metres from the centre of the ring (east, up)
+    // Filled by SiteRenderer::draw before it calls the other renderers: the map of the city's roof
+    // heights (0 when there is no city), which cityShadow() and cityOcclusion() read.
+    unsigned cityHeightTex = 0;
 };
+
+// Half the side of the square of ground that the map of the city's heights covers, in metres.
+constexpr double kCityMapHalfM = 1152.0;
 
 // Every program places a point given in the site's metres the same way.
 inline const char* const kSitePlacementGlsl = R"(
@@ -75,6 +81,33 @@ float line(float d, float halfWidth) {
 }
 // 1 where a pattern of that size is still larger than a pixel, 0 where it would only shimmer.
 float visible(float size, float coord) { return 1.0 - smoothstep(0.25, 0.7, fwidth(coord) / size); }
+
+// The city's buildings as a map of roof heights over the ground (metres), to cast their shadows.
+uniform sampler2D uCityHeight;
+uniform vec3 uSunSite;         // direction of the sun in the site's axes (x east, y up, z north)
+uniform float uCityMap;        // 1 when the map holds a city, 0 otherwise
+float cityHeightAt(vec2 xz, float lod) { return textureLod(uCityHeight, xz / 2304.0 + 0.5, lod).r; }
+// Share of the sunlight that reaches a point given in the site's metres: 0 in the shadow of a building,
+// 1 in the open, with a soft edge that widens with the distance to what casts the shadow.
+float cityShadow(vec3 p) {
+    if (uCityMap < 0.5 || uSunSite.y <= 0.02) return uSunSite.y <= 0.02 ? 0.0 : 1.0;
+    float light = 1.0, t = 2.5;
+    for (int i = 0; i < 30; ++i) {
+        vec3 q = p + uSunSite * t;
+        if (q.y > 330.0) break;
+        float over = q.y - cityHeightAt(q.xz, 0.0);
+        light = min(light, 0.5 + 6.0 * over / t);
+        if (light <= 0.0) return 0.0;
+        t *= 1.19;
+    }
+    return clamp(light, 0.0, 1.0);
+}
+// How open the sky is over a point: 1 in the open, less at the foot of tall buildings.
+float cityOcclusion(vec3 p) {
+    if (uCityMap < 0.5) return 1.0;
+    float around = max(cityHeightAt(p.xz, 3.0), cityHeightAt(p.xz, 4.5)) - p.y;
+    return 1.0 - 0.5 * clamp(around / 60.0, 0.0, 1.0);
+}
 )";
 
 // A program whose vertex shader starts with the placement code and whose fragment shader starts with
@@ -129,6 +162,11 @@ inline void setSiteCommon(GLuint prog, const SiteView& view, GLuint noise) {
     setVec3(prog, "uAxesUp", view.up);
     setFloat(prog, "uNight", 1.0 - smoothstep(-0.10, 0.18, dot(view.up, view.sunDir)));
     setFloat(prog, "uTime", std::fmod(view.time, 3600.0));
+    setVec3(prog, "uSunSite", dvec3(dot(view.sunDir, view.east), dot(view.sunDir, view.up), dot(view.sunDir, view.north)));
+    setFloat(prog, "uCityMap", view.cityHeightTex ? 1.0 : 0.0);
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D, view.cityHeightTex);
+    setInt(prog, "uCityHeight", 5);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_3D, noise);
     setInt(prog, "uNoise", 0);

@@ -60,7 +60,7 @@ constexpr double kHoleArrival = 22.0;      // a jump to a black hole ends this m
 constexpr double kFallSeconds = 5.0;
 constexpr double kRecordFps = 30.0;
 // Chase camera: behind and above the ship, in km.
-constexpr double kChaseBackKm = 0.046, kChaseUpKm = 0.011;
+constexpr double kChaseBackKm = 0.058, kChaseUpKm = 0.018;
 constexpr double kDescentSeconds = 24.0;
 // On foot.
 constexpr double kEyeM = 1.7, kWalkMS = 5.0, kRunMS = 11.0;
@@ -2675,6 +2675,23 @@ void Game::render() {
         ship.time = time_;
         ship.heat = parkedInSight ? 0.0 : shipHeat_;
         ship.velDir = shipVelDir_;
+        // What the hull mirrors: near a world with air, its sky above and its ground below; elsewhere
+        // the dim glow of space, a little brighter towards the lit side of a nearby world.
+        if (inSystem_ && nearPlanet_ >= 0) {
+            const Planet& world = system_.planets[size_t(nearPlanet_)];
+            const dvec3 at = parkedInSight ? parked_.posKm : sysKm_;
+            const dvec3 up = normalize(at - world.posKm);
+            const double day = smoothstep(-0.15, 0.25, dot(up, normalize(-world.posKm)));
+            const double air = world.atmosphere ? std::exp(-std::max(altitudeKm_, 0.0) / 30.0) : 0.0;
+            const double close = std::exp(-std::max(altitudeKm_, 0.0) / (2.0 * world.radiusKm));
+            const bool dusty = world.type == PlanetType::Desert || world.type == PlanetType::Lava;
+            const float sky[3] = {dusty ? 0.85f : 0.35f, dusty ? 0.62f : 0.55f, dusty ? 0.45f : 1.0f};
+            ship.skyUp = up;
+            for (int i = 0; i < 3; ++i) {
+                ship.skyAbove[i] = float(0.02 + 0.42 * (0.45 * 0.6 + 0.55 * sky[i]) * day * air);
+                ship.skyBelow[i] = float(0.02 + (0.16 * air + 0.10 * (1.0 - air)) * day * close * ship.sunColor[i]);
+            }
+        }
         if (!parkedInSight) {
             // The hull leans into its turns and noses up or down a little ahead of the camera.
             const Quat lean = Quat::axisAngle(basis.fwd, leanRoll_) * Quat::axisAngle(basis.right, leanPitch_);

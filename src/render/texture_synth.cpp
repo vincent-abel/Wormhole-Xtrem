@@ -1,0 +1,328 @@
+#include "render/texture_synth.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <thread>
+
+#include "core/hash.h"
+#include "core/math.h"
+
+namespace wx {
+
+namespace {
+
+float unit(uint64_t h) { return float(h >> 40) * (1.0f / 16777216.0f); }
+float quintic(float t) { return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f); }
+
+// ---- Block compression (S3TC DXT5 and RGTC2) ---------------------------------------------------
+
+// One 4x4 block of a single channel: two end values and sixteen 3-bit steps between them.
+void packAlphaBlock(const uint8_t* values, uint8_t* out) {
+    int lo = 255, hi = 0;
+    for (int i = 0; i < 16; ++i) { lo = std::min(lo, int(values[i])); hi = std::max(hi, int(values[i])); }
+    out[0] = uint8_t(hi);
+    out[1] = uint8_t(lo);
+    uint64_t bits = 0;
+    if (hi > lo) {
+        // Steps in the file's order: 0 = hi, 1 = lo, 2..7 = from hi down to lo.
+        static const int order[8] = {1, 7, 6, 5, 4, 3, 2, 0};
+        for (int i = 0; i < 16; ++i) {
+            int step = ((int(values[i]) - lo) * 7 * 2 + (hi - lo)) / ((hi - lo) * 2);   // 0 (lo) .. 7 (hi)
+            bits |= uint64_t(order[step]) << (3 * i);
+        }
+    }
+    for (int i = 0; i < 6; ++i) out[2 + i] = uint8_t(bits >> (8 * i));
+}
+
+// One 4x4 block of colour: two 5:6:5 end colours along the block's main direction, and sixteen 2-bit steps.
+void packColorBlock(const uint8_t* rgba, uint8_t* out) {
+    float mean[3] = {0, 0, 0};
+    for (int i = 0; i < 16; ++i)
+        for (int c = 0; c < 3; ++c) mean[c] += rgba[i * 4 + c];
+    for (float& m : mean) m /= 16.0f;
+    // Main direction: the diagonal of the bounding box, each axis signed by how it varies with the others.
+    float cov[3] = {0, 0, 0}, lo[3] = {255, 255, 255}, hi[3] = {0, 0, 0};
+    for (int i = 0; i < 16; ++i) {
+        const float d[3] = {rgba[i * 4] - mean[0], rgba[i * 4 + 1] - mean[1], rgba[i * 4 + 2] - mean[2]};
+        cov[0] += d[0] * d[1];
+        cov[1] += d[1] * d[2];
+        for (int c = 0; c < 3; ++c) { lo[c] = std::min(lo[c], float(rgba[i * 4 + c])); hi[c] = std::max(hi[c], float(rgba[i * 4 + c])); }
+    }
+    float a[3] = {hi[0], hi[1], hi[2]}, b[3] = {lo[0], lo[1], lo[2]};
+    if (cov[0] < 0) std::swap(a[0], b[0]);
+    if (cov[1] < 0) std::swap(a[2], b[2]);
+    auto to565 = [](const float* c) {
+        return uint16_t((int(c[0] * 31.0f / 255.0f + 0.5f) << 11) | (int(c[1] * 63.0f / 255.0f + 0.5f) << 5) | int(c[2] * 31.0f / 255.0f + 0.5f));
+    };
+    uint16_t c0 = to565(a), c1 = to565(b);
+    if (c0 < c1) { std::swap(c0, c1); std::swap(a, b); }
+    uint32_t bits = 0;
+    if (c0 != c1) {
+        float dir[3] = {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
+        float len2 = dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2];
+        // Steps in the file's order: 0 = c0, 1 = c1, 2 = two thirds c0, 3 = one third c0.
+        static const uint32_t order[4] = {1, 3, 2, 0};
+        for (int i = 0; i < 16; ++i) {
+            float t = ((rgba[i * 4] - b[0]) * dir[0] + (rgba[i * 4 + 1] - b[1]) * dir[1] + (rgba[i * 4 + 2] - b[2]) * dir[2]) / len2;
+            int step = std::clamp(int(t * 3.0f + 0.5f), 0, 3);
+            bits |= order[step] << (2 * i);
+        }
+    }
+    out[0] = uint8_t(c0); out[1] = uint8_t(c0 >> 8);
+    out[2] = uint8_t(c1); out[3] = uint8_t(c1 >> 8);
+    for (int i = 0; i < 4; ++i) out[4 + i] = uint8_t(bits >> (8 * i));
+}
+
+// Compresses an RGBA image (side a multiple of 4): as DXT5 (colour and alpha), or as RGTC2 (R and G only).
+std::vector<uint8_t> compress(const std::vector<uint8_t>& rgba, int size, bool twoChannels) {
+    std::vector<uint8_t> out(size_t(size / 4) * size_t(size / 4) * 16);
+    uint8_t* dst = out.data();
+    for (int by = 0; by < size; by += 4)
+        for (int bx = 0; bx < size; bx += 4, dst += 16) {
+            uint8_t block[64], first[16], second[16];
+            for (int y = 0; y < 4; ++y)
+                for (int x = 0; x < 4; ++x) {
+                    const uint8_t* p = &rgba[(size_t(by + y) * size_t(size) + size_t(bx + x)) * 4];
+                    for (int c = 0; c < 4; ++c) block[(y * 4 + x) * 4 + c] = p[c];
+                    first[y * 4 + x] = twoChannels ? p[0] : p[3];
+                    second[y * 4 + x] = p[1];
+                }
+            packAlphaBlock(first, dst);
+            if (twoChannels) packAlphaBlock(second, dst + 8);
+            else packColorBlock(block, dst + 8);
+        }
+    return out;
+}
+
+std::vector<uint8_t> halve(const std::vector<uint8_t>& rgba, int size) {
+    const int half = size / 2;
+    std::vector<uint8_t> out(size_t(half) * size_t(half) * 4);
+    for (int y = 0; y < half; ++y)
+        for (int x = 0; x < half; ++x)
+            for (int c = 0; c < 4; ++c) {
+                const size_t i = (size_t(2 * y) * size_t(size) + size_t(2 * x)) * 4 + size_t(c);
+                out[(size_t(y) * size_t(half) + size_t(x)) * 4 + size_t(c)] =
+                    uint8_t((int(rgba[i]) + rgba[i + 4] + rgba[i + size_t(size) * 4] + rgba[i + size_t(size) * 4 + 4] + 2) / 4);
+            }
+    return out;
+}
+
+// Linear light to an sRGB byte, through a table of 4096 steps.
+uint8_t toSrgb(float linear) {
+    static const std::vector<uint8_t> table = [] {
+        std::vector<uint8_t> t(4097);
+        for (int i = 0; i <= 4096; ++i) {
+            const float l = float(i) / 4096.0f;
+            const float s = l <= 0.0031308f ? l * 12.92f : 1.055f * std::pow(l, 1.0f / 2.4f) - 0.055f;
+            t[size_t(i)] = uint8_t(s * 255.0f + 0.5f);
+        }
+        return t;
+    }();
+    return table[size_t(std::clamp(linear, 0.0f, 1.0f) * 4096.0f + 0.5f)];
+}
+
+// Every mip level of one layer, compressed.
+struct LayerData {
+    std::vector<std::vector<uint8_t>> albedo, normal;
+};
+
+LayerData buildLayer(const MaterialSpec& spec, int size, const std::atomic<bool>& cancel) {
+    const std::function<Texel(float, float)> material = spec.make();
+    const size_t count = size_t(size) * size_t(size);
+    std::vector<Texel> texels(count);
+    std::vector<float> height(count);
+    for (int y = 0; y < size; ++y) {
+        if (cancel) return {};
+        for (int x = 0; x < size; ++x) {
+            const size_t i = size_t(y) * size_t(size) + size_t(x);
+            texels[i] = material((float(x) + 0.5f) / float(size), (float(y) + 0.5f) / float(size));
+            height[i] = std::clamp(texels[i].height, 0.0f, 1.0f);
+        }
+    }
+    // The hollows: where the ground is lower than its surroundings (a blur over about 17 texels,
+    // first along the rows, then along the columns; the texture repeats, so both wrap round).
+    std::vector<float> blur(count), pass(count), line(size_t(size) + 32);
+    const int reach = 8;
+    const float share = 1.0f / float(2 * reach + 1);
+    auto smear = [&](const float* from, size_t stride, float* to) {
+        // `line` holds the values with `reach` + 1 more on each side, copied from the other end.
+        for (int k = 0; k < size + 2 * reach + 2; ++k) line[size_t(k)] = from[size_t((k - reach - 1 + size) % size) * stride];
+        float sum = 0;
+        for (int k = 1; k <= 2 * reach + 1; ++k) sum += line[size_t(k)];
+        for (int x = 0; x < size; ++x) {
+            to[size_t(x) * stride] = sum * share;
+            sum += line[size_t(x + 2 * reach + 2)] - line[size_t(x + 1)];
+        }
+    };
+    for (int y = 0; y < size; ++y) smear(&height[size_t(y) * size_t(size)], 1, &pass[size_t(y) * size_t(size)]);
+    for (int x = 0; x < size; ++x) smear(&pass[size_t(x)], size_t(size), &blur[size_t(x)]);
+    std::vector<uint8_t> albedo(count * 4), normal(count * 4);
+    const float slope = spec.relief * float(size) / 1024.0f * 8.0f;
+    for (int y = 0; y < size; ++y) {
+        const float* up = &height[size_t(y == 0 ? size - 1 : y - 1) * size_t(size)];
+        const float* down = &height[size_t(y == size - 1 ? 0 : y + 1) * size_t(size)];
+        const float* row = &height[size_t(y) * size_t(size)];
+        for (int x = 0; x < size; ++x) {
+            const size_t i = size_t(y) * size_t(size) + size_t(x);
+            const float shade = 1.0f - spec.cavity * std::clamp((blur[i] - height[i]) * 6.0f, 0.0f, 1.0f);
+            albedo[i * 4 + 0] = toSrgb(texels[i].r * shade);
+            albedo[i * 4 + 1] = toSrgb(texels[i].g * shade);
+            albedo[i * 4 + 2] = toSrgb(texels[i].b * shade);
+            albedo[i * 4 + 3] = uint8_t(height[i] * 255.0f + 0.5f);
+            const float dx = (row[x == size - 1 ? 0 : x + 1] - row[x == 0 ? size - 1 : x - 1]) * slope, dy = (down[x] - up[x]) * slope;
+            const float inv = 1.0f / std::sqrt(dx * dx + dy * dy + 1.0f);
+            normal[i * 4 + 0] = uint8_t((-dx * inv * 0.5f + 0.5f) * 255.0f + 0.5f);
+            normal[i * 4 + 1] = uint8_t((-dy * inv * 0.5f + 0.5f) * 255.0f + 0.5f);
+            normal[i * 4 + 2] = 255;
+            normal[i * 4 + 3] = 255;
+        }
+    }
+    LayerData out;
+    for (int level = size; level >= 4; level /= 2) {
+        out.albedo.push_back(compress(albedo, level, false));
+        out.normal.push_back(compress(normal, level, true));
+        if (level > 4) { albedo = halve(albedo, level); normal = halve(normal, level); }
+    }
+    return out;
+}
+
+GLuint uploadArray(const LayerData* layers, size_t layerCount, int size, bool normal) {
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, texture);
+    const GLenum format = normal ? GL_COMPRESSED_RG_RGTC2 : GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT;
+    int levels = 0;
+    for (int level = size; level >= 4; level /= 2) ++levels;
+    glTexStorage3D(GL_TEXTURE_2D_ARRAY, levels, format, size, size, GLsizei(layerCount));
+    for (size_t layer = 0; layer < layerCount; ++layer) {
+        int side = size;
+        for (int level = 0; level < levels; ++level, side /= 2) {
+            const std::vector<uint8_t>& data = normal ? layers[layer].normal[size_t(level)] : layers[layer].albedo[size_t(level)];
+            glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, level, 0, 0, GLint(layer), side, side, 1, format, GLsizei(data.size()), data.data());
+        }
+    }
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY, 16.0f);
+    return texture;
+}
+
+}  // namespace
+
+Lattice::Lattice(uint64_t seed, int period) : p_(period), v_(size_t(period) * size_t(period)) {
+    for (int y = 0; y < period; ++y)
+        for (int x = 0; x < period; ++x) v_[size_t(y) * size_t(period) + size_t(x)] = unit(hashCombine(seed, uint64_t(period), uint64_t(x), uint64_t(y)));
+}
+
+float Lattice::at(float u, float v) const {
+    const float x = u * float(p_), y = v * float(p_);
+    int ix = int(x), iy = int(y);
+    if (x < float(ix)) --ix;
+    if (y < float(iy)) --iy;
+    const float tx = quintic(x - float(ix)), ty = quintic(y - float(iy));
+    // Nearly every point lies inside the unit square: the division of wrap() is kept for the others.
+    const int x0 = unsigned(ix) < unsigned(p_) ? ix : wrap(ix), y0 = unsigned(iy) < unsigned(p_) ? iy : wrap(iy);
+    const int x1 = x0 + 1 == p_ ? 0 : x0 + 1, y1 = y0 + 1 == p_ ? 0 : y0 + 1;
+    const float* r0 = &v_[size_t(y0) * size_t(p_)];
+    const float* r1 = &v_[size_t(y1) * size_t(p_)];
+    const float a = r0[x0] + (r0[x1] - r0[x0]) * tx, b = r1[x0] + (r1[x1] - r1[x0]) * tx;
+    return a + (b - a) * ty;
+}
+
+Fbm::Fbm(uint64_t seed, int period, int octaves, float gain) : gain_(gain), norm_(0) {
+    float amp = 1;
+    for (int i = 0; i < octaves; ++i) {
+        octaves_.emplace_back(seed + uint64_t(i) * 131, period << i);
+        norm_ += amp;
+        amp *= gain;
+    }
+}
+
+float Fbm::at(float u, float v) const {
+    float sum = 0, amp = 1;
+    for (const Lattice& o : octaves_) {
+        sum += amp * o.at(u, v);
+        amp *= gain_;
+    }
+    return sum / norm_;
+}
+
+Cells::Cells(uint64_t seed, int period) : p_(period), px_(size_t(period) * size_t(period)), py_(px_.size()), id_(px_.size()) {
+    for (int y = 0; y < period; ++y)
+        for (int x = 0; x < period; ++x) {
+            const size_t i = size_t(y) * size_t(period) + size_t(x);
+            px_[i] = unit(hashCombine(seed, uint64_t(x), uint64_t(y), 1));
+            py_[i] = unit(hashCombine(seed, uint64_t(x), uint64_t(y), 2));
+            id_[i] = unit(hashCombine(seed, uint64_t(x), uint64_t(y), 3));
+        }
+}
+
+void Cells::at(float u, float v, float& f1, float& f2, float* id) const {
+    const float x = (u - std::floor(u)) * float(p_), y = (v - std::floor(v)) * float(p_);
+    const int ix = std::min(int(x), p_ - 1), iy = std::min(int(y), p_ - 1);
+    float best = 81.0f, second = 81.0f;
+    size_t nearest = 0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        int cy = iy + dy;
+        const int wy = cy < 0 ? cy + p_ : (cy >= p_ ? cy - p_ : cy);
+        for (int dx = -1; dx <= 1; ++dx) {
+            const int cx = ix + dx;
+            const int wx = cx < 0 ? cx + p_ : (cx >= p_ ? cx - p_ : cx);
+            const size_t i = size_t(wy) * size_t(p_) + size_t(wx);
+            const float ex = float(cx) + px_[i] - x, ey = float(cy) + py_[i] - y;
+            const float d = ex * ex + ey * ey;
+            if (d < best) { second = best; best = d; nearest = i; }
+            else if (d < second) second = d;
+        }
+    }
+    f1 = std::sqrt(best);
+    f2 = std::sqrt(second);
+    if (id) *id = id_[nearest];
+}
+
+struct MaterialSynthesis::State {
+    std::vector<MaterialSpec> specs;
+    int size = 0;
+    std::vector<LayerData> layers;
+    std::atomic<size_t> next{0};
+    std::atomic<bool> cancel{false};
+    std::vector<std::thread> workers;
+    void join() {
+        for (auto& w : workers)
+            if (w.joinable()) w.join();
+    }
+};
+
+MaterialSynthesis::MaterialSynthesis(std::vector<MaterialSpec> specs, int size) : state_(new State) {
+    State* st = state_;
+    st->specs = std::move(specs);
+    st->size = size;
+    st->layers.resize(st->specs.size());
+    const unsigned threads = std::max(1u, std::min(unsigned(st->specs.size()), std::thread::hardware_concurrency()));
+    for (unsigned t = 0; t < threads; ++t)
+        st->workers.emplace_back([st] {
+            for (size_t i = st->next++; i < st->specs.size() && !st->cancel; i = st->next++) st->layers[i] = buildLayer(st->specs[i], st->size, st->cancel);
+        });
+}
+
+MaterialSynthesis::~MaterialSynthesis() {
+    state_->cancel = true;
+    state_->join();
+    delete state_;
+}
+
+MaterialArray MaterialSynthesis::upload(size_t first, size_t count) {
+    state_->join();
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    MaterialArray out;
+    out.albedo = uploadArray(state_->layers.data() + first, count, state_->size, false);
+    out.normal = uploadArray(state_->layers.data() + first, count, state_->size, true);
+    // The compressed data is on the graphics card now.
+    for (size_t i = first; i < first + count; ++i) state_->layers[i] = {};
+    return out;
+}
+
+}  // namespace wx

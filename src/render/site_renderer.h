@@ -1,5 +1,6 @@
-// Draws a gate site: its paved ground and, on worlds with a city, the streets and the buildings. The
-// gate itself and what moves on the site are drawn by their own renderers, in the right order.
+// Draws a gate site: its paved ground and, on worlds with a city, the streets and the buildings, in
+// physically based materials and with the shadows the buildings cast. The gate itself and what moves on
+// the site are drawn by their own renderers, in the right order.
 #pragma once
 #include <epoxy/gl.h>
 
@@ -20,10 +21,13 @@ public:
     void draw(const SiteView& view);
 
 private:
+    void use(GLuint program, const SiteView& view) const;
+
     Site site_;
     GateRenderer gate_;
     CrowdRenderer crowd_;
     GLuint groundProgram_ = 0, buildingProgram_ = 0, noise_ = 0;
+    GLuint cityHeight_ = 0;      // map of the roof heights over the city, for the shadows
     GLuint groundVao_ = 0, groundVbo_ = 0;
     GLuint cubeVao_ = 0, cubeVbo_ = 0, buildingVbo_ = 0;
     GLsizei groundCount_ = 0, boxCount_ = 0;

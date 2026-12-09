@@ -56,21 +56,27 @@ void main() {
             emis = mix(vec3(0.75, 0.06, 0.12), vec3(1.0, 0.50, 0.55), smoothstep(0.52, 0.70, n) * wisps * 1.6);
             emis += vec3(0.05, 0.32, 0.40) * smoothstep(0.55, 0.8, noise(q * 1.1 + uSeed.yxz + 0.37));
             absorb = 1.6;
-        } else if (uType == 1) {     // reflection: dust lit by blue stars
+        } else if (uType == 1) {     // reflection: wisps of dust lit by blue stars
+            float wisps = noise(q * 2.3 + uSeed.yxz);
             float e = 1.0 - r * r;
-            dens = e * e * smoothstep(0.35, 0.70, n) * 5.0;
-            emis = vec3(0.22, 0.42, 1.0);
-        } else if (uType == 2) {     // planetary: a shell around a dying star
-            float shell = exp(-pow((r - 0.62) / 0.13, 2.0));
-            dens = shell * (0.5 + n) * 5.0 + exp(-r * r * 9.0) * 0.7;
-            emis = mix(vec3(0.15, 0.90, 0.75), vec3(1.0, 0.30, 0.25), smoothstep(0.55, 0.85, r));
-            absorb = 0.2;
+            dens = e * e * smoothstep(0.42, 0.62, n) * (0.2 + 1.5 * wisps) * 3.5;
+            emis = mix(vec3(0.10, 0.22, 0.75), vec3(0.45, 0.65, 1.0), wisps);
+            absorb = 1.2;
+        } else if (uType == 2) {     // planetary: a thin shell around a dying star, hollow inside
+            float shell = exp(-pow((r - 0.66) / 0.05, 2.0));
+            float halo = exp(-pow((r - 0.86) / 0.07, 2.0)) * 0.35;
+            dens = (shell * (0.2 + 1.6 * n) + halo) * 2.0 + exp(-r * r * 60.0) * 1.2;
+            emis = mix(vec3(0.10, 0.80, 0.65), vec3(0.95, 0.22, 0.18), smoothstep(0.66, 0.86, r));
+            emis = mix(vec3(0.9, 0.95, 1.0), emis, smoothstep(0.0, 0.2, r));   // the white dwarf at the centre
+            absorb = 0.3;
         } else if (uType == 3) {     // supernova remnant: thin filaments on an expanding bubble
-            float shell = exp(-pow((r - 0.80) / 0.07, 2.0));
-            float filament = smoothstep(0.38, 0.75, noise(q * 3.1 + uSeed));
-            dens = shell * filament * filament * 16.0;
-            emis = mix(vec3(1.0, 0.25, 0.20), vec3(0.30, 0.80, 1.0), smoothstep(0.35, 0.65, noise(q * 2.0 + uSeed.zyx)));
-            absorb = 0.1;
+            float shell = exp(-pow((r - 0.82) / 0.10, 2.0));
+            // Filaments are the thin sheets where two noise fields cross.
+            float f1 = 1.0 - smoothstep(0.0, 0.022, abs(noise(q * 2.1 + uSeed) - noise(q * 2.1 + uSeed.zxy + 0.5)));
+            float f2 = 1.0 - smoothstep(0.0, 0.018, abs(noise(q * 4.7 + uSeed.yzx) - noise(q * 4.7 + uSeed + 0.31)));
+            dens = shell * (f1 + 0.7 * f2) * 5.0;
+            emis = mix(vec3(1.0, 0.22, 0.15), vec3(0.25, 0.75, 1.0), smoothstep(0.40, 0.60, noise(q * 1.3 + uSeed.zyx)));
+            absorb = 0.05;
         } else {                     // dark: cold dust that hides what is behind
             dens = smoothstep(1.0, 0.3, r) * smoothstep(0.40, 0.68, n) * 8.0;
             emis = vec3(0.020, 0.012, 0.008);

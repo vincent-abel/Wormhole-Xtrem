@@ -11,6 +11,9 @@ namespace {
 
 constexpr int kViewCells = 3;              // galaxies are shown up to this many universe cells away
 constexpr size_t kCloudSprites = 5000;
+// A galaxy larger than this on screen gets a finer cloud with sparkles along its arms.
+constexpr size_t kDetailSprites = 60000;
+constexpr double kDetailPixels = 40.0;
 constexpr double kPickPixels = 12.0;
 
 const char* kCloudVs = R"(#version 450 core
@@ -86,38 +89,64 @@ dvec3 FarGalaxies::centerInFrame(const GalaxyDesc& frame, const GalaxyDesc& othe
 
 bool FarGalaxies::idle() const {
     if (!pending_.empty()) return false;
+    for (const auto& [cell, g] : galaxies_)
+        if (g.detailRequested && !g.detailed) return false;
     std::lock_guard<std::mutex> lock(shared_->mutex);
     return shared_->done.empty();
 }
 
+void FarGalaxies::upload(Impostor& g, const std::vector<GlowVertex>& verts) {
+    if (!g.vao) {
+        glGenVertexArrays(1, &g.vao);
+        glGenBuffers(1, &g.vbo);
+    }
+    g.count = GLsizei(verts.size());
+    glBindVertexArray(g.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(verts.size() * sizeof(GlowVertex)), verts.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(GlowVertex), reinterpret_cast<void*>(offsetof(GlowVertex, x)));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, sizeof(GlowVertex), reinterpret_cast<void*>(offsetof(GlowVertex, radius)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, sizeof(GlowVertex), reinterpret_cast<void*>(offsetof(GlowVertex, brightness)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GlowVertex), reinterpret_cast<void*>(offsetof(GlowVertex, r)));
+    glBindVertexArray(0);
+}
+
+void FarGalaxies::request(const GalaxyCell& cell, const GalaxyParams& params, bool detailed) {
+    jobs_.submit([shared = shared_, cell, params, detailed] {
+        Galaxy galaxy(params);
+        std::vector<GlowVertex> verts;
+        for (const GlowSprite& g : galaxy.glowCloud(detailed ? kDetailSprites : kCloudSprites, detailed))
+            verts.push_back({g.x, g.y, g.z, g.radius, g.brightness, g.r, g.g, g.b, 255});
+        std::lock_guard<std::mutex> lock(shared->mutex);
+        shared->done.push_back({cell, detailed, std::move(verts)});
+    });
+}
+
 void FarGalaxies::update(const GalaxyDesc& frame, const dvec3& ship) {
-    std::vector<std::pair<GalaxyCell, std::vector<GlowVertex>>> done;
+    std::vector<Shared::Result> done;
     {
         std::lock_guard<std::mutex> lock(shared_->mutex);
         done.swap(shared_->done);
     }
-    for (auto& [cell, verts] : done) {
-        auto it = pending_.find(cell);
+    for (auto& r : done) {
+        if (r.detailed) {
+            auto it = galaxies_.find(r.cell);
+            if (it == galaxies_.end()) continue;   // dropped while its finer cloud was being built
+            upload(it->second, r.vertices);
+            it->second.detailed = true;
+            continue;
+        }
+        auto it = pending_.find(r.cell);
         if (it == pending_.end()) continue;
         Impostor g;
         g.desc = it->second;
         pending_.erase(it);
-        g.count = GLsizei(verts.size());
-        glGenVertexArrays(1, &g.vao);
-        glGenBuffers(1, &g.vbo);
-        glBindVertexArray(g.vao);
-        glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
-        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(verts.size() * sizeof(GlowVertex)), verts.data(), GL_STATIC_DRAW);
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(GlowVertex), reinterpret_cast<void*>(offsetof(GlowVertex, x)));
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, sizeof(GlowVertex), reinterpret_cast<void*>(offsetof(GlowVertex, radius)));
-        glEnableVertexAttribArray(2);
-        glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, sizeof(GlowVertex), reinterpret_cast<void*>(offsetof(GlowVertex, brightness)));
-        glEnableVertexAttribArray(3);
-        glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GlowVertex), reinterpret_cast<void*>(offsetof(GlowVertex, r)));
-        glBindVertexArray(0);
-        galaxies_.emplace(cell, g);
+        upload(g, r.vertices);
+        galaxies_.emplace(r.cell, g);
     }
 
     const GalaxyCell here = Universe::cellOfPoint(frame, ship);
@@ -147,14 +176,7 @@ void FarGalaxies::update(const GalaxyDesc& frame, const dvec3& ship) {
                     continue;
                 }
                 pending_.emplace(cell, *desc);
-                jobs_.submit([shared = shared_, cell, params = desc->params] {
-                    Galaxy galaxy(params);
-                    std::vector<GlowVertex> verts;
-                    for (const GlowSprite& g : galaxy.glowCloud(kCloudSprites))
-                        verts.push_back({g.x, g.y, g.z, g.radius, g.brightness, g.r, g.g, g.b, 255});
-                    std::lock_guard<std::mutex> lock(shared->mutex);
-                    shared->done.emplace_back(cell, std::move(verts));
-                });
+                request(cell, desc->params, false);
             }
 }
 
@@ -164,10 +186,14 @@ void FarGalaxies::draw(const GalaxyDesc& frame, const dvec3& ship, const Mat4& v
     glBlendFunc(GL_ONE, GL_ONE);
     glEnable(GL_PROGRAM_POINT_SIZE);
     const Quat toFrame = frame.rot.conjugate();
-    for (const auto& [cell, g] : galaxies_) {
+    for (auto& [cell, g] : galaxies_) {
         if (cell == frame.cell) continue;
         const dvec3 center = centerInFrame(frame, g.desc, ship);
         const double pixels = g.desc.params.radius / length(center) * pixelsPerRadian;
+        if (pixels > kDetailPixels && !g.detailRequested) {
+            g.detailRequested = true;
+            request(cell, g.desc.params, true);
+        }
         if (pixels > 1.5 && g.count > 0) {
             glUseProgram(cloudProgram_);
             setMat4(cloudProgram_, "uViewProj", viewProj);

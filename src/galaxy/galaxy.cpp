@@ -301,7 +301,7 @@ std::vector<Nebula> Galaxy::generateNebulae(const CellKey& cell) const {
     return out;
 }
 
-std::vector<GlowSprite> Galaxy::glowCloud(size_t target) const {
+std::vector<GlowSprite> Galaxy::glowCloud(size_t target, bool sparkles) const {
     std::vector<GlowSprite> out;
     // About a third of the bounding box holds light, so aim for three times fewer grid cells.
     const double boxVolume = 4.0 * p_.radius * p_.radius * 2.0 * p_.halfHeight;
@@ -319,6 +319,24 @@ std::vector<GlowSprite> Galaxy::glowCloud(size_t target) const {
                 out.push_back({float(p.x), float(p.y), float(p.z), float(1.45 * step),
                                float(std::min(std::pow(rho / kSolarNeighbourhoodDensity, 0.75), 7.0) * step / 1024.0),
                                uint8_t(lerp(255, 150, young)), uint8_t(lerp(205, 190, young)), uint8_t(lerp(150, 255, young))});
+            }
+    if (!sparkles) return out;
+
+    // One candidate per cell of a grid twice as fine, kept with a probability that follows the density
+    // of the brightest stars.
+    const double fine = step * 0.5;
+    const int fineHalf = int(std::ceil(p_.radius / fine)), fineHalfY = int(std::ceil(p_.halfHeight / fine));
+    const double reference = 0.2 * p_.diskDensity + 0.05 * p_.bulgeDensity + 1e-9;
+    for (int x = -fineHalf; x < fineHalf; ++x)
+        for (int y = -fineHalfY; y < fineHalfY; ++y)
+            for (int z = -fineHalf; z < fineHalf; ++z) {
+                Rng rng(hashCombine(p_.seed, uint64_t(uint32_t(x)), uint64_t(uint32_t(y)), uint64_t(uint32_t(z)), 0x53504152ull));
+                dvec3 p = dvec3(x + rng.uniform(), y + rng.uniform(), z + rng.uniform()) * fine;
+                double bright = shape(kLevels - 1, p);
+                if (bright <= 0 || rng.uniform() * reference >= bright) continue;
+                double young = saturate(bright / std::max(shape(0, p), 1e-12) * 0.5);
+                out.push_back({float(p.x), float(p.y), float(p.z), float(0.35 * fine), float(rng.range(8.0, 28.0)),
+                               uint8_t(lerp(255, 185, young)), uint8_t(lerp(215, 215, young)), uint8_t(lerp(170, 255, young))});
             }
     return out;
 }

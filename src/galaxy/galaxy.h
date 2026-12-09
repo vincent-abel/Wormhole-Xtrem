@@ -128,8 +128,10 @@ public:
     std::vector<Nebula> generateNebulae(const CellKey& brightCell) const;
     // Estimated number of stars in the whole galaxy.
     double totalStars() const;
-    // A cloud of about `target` sprites standing for the light of the unresolved stars.
-    std::vector<GlowSprite> glowCloud(size_t target) const;
+    // A cloud of about `target` sprites standing for the light of the unresolved stars. With `sparkles`,
+    // small bright sprites are added where bright young stars gather, which draws the arms sharply
+    // when the galaxy is seen from outside without its individual stars.
+    std::vector<GlowSprite> glowCloud(size_t target, bool sparkles = false) const;
 
     // How far a point is outside the luminous body (0 inside), and the scale used to brighten the
     // picture when the ship looks at the galaxy from that far.

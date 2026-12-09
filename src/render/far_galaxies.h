@@ -42,11 +42,19 @@ private:
         GalaxyDesc desc;
         GLuint vao = 0, vbo = 0;
         GLsizei count = 0;
+        bool detailed = false, detailRequested = false;
     };
     struct Shared {
         std::mutex mutex;
-        std::vector<std::pair<GalaxyCell, std::vector<GlowVertex>>> done;
+        struct Result {
+            GalaxyCell cell;
+            bool detailed;
+            std::vector<GlowVertex> vertices;
+        };
+        std::vector<Result> done;
     };
+    void request(const GalaxyCell& cell, const GalaxyParams& params, bool detailed);
+    static void upload(Impostor& g, const std::vector<GlowVertex>& verts);
     static dvec3 centerInFrame(const GalaxyDesc& frame, const GalaxyDesc& other, const dvec3& ship);
 
     const Universe& universe_;

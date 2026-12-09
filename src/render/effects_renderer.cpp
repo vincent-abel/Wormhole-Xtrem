@@ -9,7 +9,7 @@ namespace wx {
 
 namespace {
 
-constexpr int kDust = 0, kExhaust = 1, kPlasma = 2;
+constexpr int kDust = 0, kPlasma = 1;
 
 // Every patch is two triangles made from the vertex number alone; where a patch is and how it looks
 // follow from its number, the time, and the kind of effect.
@@ -18,7 +18,6 @@ uniform mat4 uViewProj;
 uniform vec3 uCamRight, uCamUp;
 uniform vec3 uOrigin;        // km, relative to the camera
 uniform mat3 uAxes;          // the emitter's axes in the world
-uniform vec3 uNozzle[3];     // metres, in the emitter's axes
 uniform float uTime, uAmount, uExtent;
 uniform int uKind;
 out vec2 vCorner; out float vFade; out float vAge; out float vSeed;
@@ -40,15 +39,6 @@ void main() {
         p = vec3(cos(a) * reach, lift, sin(a) * reach);
         size = 1.6 + 6.5 * age + 1.5 * hash1(k * 11.1);
         vFade = uAmount * smoothstep(0.0, 0.10, age) * pow(1.0 - age, 1.6) * 0.55;
-    } else if (uKind == 1) {
-        // Exhaust: a stream of glowing gas from each nozzle, widening and fading.
-        float life = 0.30 + 0.15 * hash1(k * 1.3);
-        age = fract(uTime / life + hash1(k * 2.9));
-        vec3 from = uNozzle[id % 3];
-        float spread = 0.25 + 1.6 * age;
-        p = from + vec3((hash1(k * 4.1) - 0.5) * spread, (hash1(k * 5.3) - 0.5) * spread, 0.6 + uExtent * age);
-        size = 0.9 + 2.2 * age;
-        vFade = uAmount * smoothstep(0.0, 0.08, age) * pow(1.0 - age, 2.0);
     } else {
         // Plasma: streaks that start on the shock ahead of the bow and stream back past the hull.
         float life = 0.35 + 0.25 * hash1(k * 1.9);
@@ -96,10 +86,6 @@ void main() {
         float wisp = texture(uNoise, vec3(vCorner * 0.35 + vSeed * 7.0, vSeed * 3.0 + uTime * 0.07)).r;
         float a = soft * vFade * smoothstep(0.25, 0.75, wisp + 0.25 * (1.0 - r2));
         oCol = vec4(uColor * (0.8 + 0.4 * wisp), a);
-    } else if (uKind == 1) {
-        // Hot gas: white-blue at the nozzle, the colour of the engines further back.
-        vec3 col = mix(vec3(1.0, 1.0, 1.0), uColor, smoothstep(0.0, 0.35, vAge));
-        oCol = vec4(col * soft * vFade, 1.0);
     } else {
         // Plasma: white-yellow where it is born, orange then deep red as it cools.
         vec3 col = mix(vec3(1.0, 0.95, 0.75), vec3(1.0, 0.42, 0.10), smoothstep(0.0, 0.3, vAge));
@@ -173,13 +159,6 @@ void EffectsRenderer::particles(const EffectsView& view, int kind, int count, co
     setVec3(particleProgram_, "uCamUp", view.camera.up);
     setVec3(particleProgram_, "uOrigin", originKm);
     setAxes(particleProgram_, "uAxes", axes);
-    float nozzles[9];
-    for (int i = 0; i < 3; ++i) {
-        nozzles[i * 3] = float(view.nozzleM[i].x);
-        nozzles[i * 3 + 1] = float(view.nozzleM[i].y);
-        nozzles[i * 3 + 2] = float(view.nozzleM[i].z);
-    }
-    glUniform3fv(glGetUniformLocation(particleProgram_, "uNozzle"), 3, nozzles);
     setFloat(particleProgram_, "uTime", std::fmod(view.time, 3600.0));
     setFloat(particleProgram_, "uAmount", amount);
     setFloat(particleProgram_, "uExtent", extent);
@@ -200,8 +179,6 @@ void EffectsRenderer::draw(const EffectsView& view) {
     glDisable(GL_CULL_FACE);
     glEnable(GL_BLEND);
     glBindVertexArray(vao_);
-    // The ship's axes as an emitter: x right, y up, z towards the stern.
-    const dvec3 shipAxes[3] = {view.ship.right, view.ship.up, -view.ship.fwd};
 
     // Dust, under everything else.
     if (view.dust > 0.01) {
@@ -263,12 +240,8 @@ void EffectsRenderer::draw(const EffectsView& view) {
         }
     }
 
-    // Light: the exhaust, and the plasma of an entry.
+    // Light: the plasma of an entry. The flames themselves belong to the ship, which draws them.
     glBlendFunc(GL_ONE, GL_ONE);
-    if (burn > 0.01) {
-        const float blue[3] = {0.20f, 0.42f, 1.0f}, white[3] = {0.75f, 0.85f, 1.0f};
-        particles(view, kExhaust, 150, view.shipKm, shipAxes, view.hyperspace ? white : blue, 0.14 * burn, 9.0 + 16.0 * burn);
-    }
     if (view.heat > 0.01) {
         // Downstream of the air the ship meets.
         const dvec3 back = -view.velDir;

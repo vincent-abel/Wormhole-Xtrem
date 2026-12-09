@@ -296,11 +296,20 @@ on worker threads), then continues.
   below, which metal and glass mirror.
 - **Sound.** Everything is synthesised sample by sample: no audio file is shipped. The gate has its
   own sounds: the turning band, the locks, the eruption, the hum of the open surface and the closing.
-- **Ship.** A patrol cruiser about 47 m long whose mesh is built from code: a slab-sided hull with a
-  chisel bow, a deckhouse, a hangar pod with an open lit bay on each flank, a bridge tower with a
-  turning radar, an engine block with two large bells, gun turrets, six landing legs and a ramp, all
-  bevelled. The hull leans into its turns, flares and settles on its gear when it lands, and glows
-  when it meets air at speed.
+- **Ship.** A long-range courier about 43 m long whose mesh is built from code, as one smooth skin:
+  a lifting body with a rounded nose that blends into a delta wing, a glazed canopy over the pilot,
+  two canted fins, an engine nacelle with its intake on each wing, two large bells and two small
+  ones with their inner cones, three landing legs with struts and braces, and boarding stairs that
+  fold out of a door on the right flank. Vents, hatches, aerials, a turning sensor and a docking ring
+  are part of the mesh; a second, lighter mesh serves far away and in the shadow maps. The shader
+  paints it: white panels with their seams and rivets, an orange band and tips, the hull number, dark
+  heat tiles underneath, wear on the edges, a varnish that mirrors the sky, and red, green and white
+  lights with their glow. The flames are glowing gas drawn sheet by sheet against the scene's depth:
+  a white-blue core with shock discs in air, a violet sheath that spreads wide in vacuum, an orange
+  rim in air, flickering with the thrust. The hull leans into its turns, flares and settles on its
+  gear when it lands, and glows when it meets air at speed. For a scripted check of the flames,
+  `WORMHOLE_SHIP_ENGINES=THRUST[,AIR[,hyper]]` (each from 0 to 1) lights the engines of every ship
+  drawn, even a parked one, and `WORMHOLE_SHIP_STATS=1` prints the size of the two meshes.
 - **Gate.** Its mesh is built from code: a section turned round the axis, bevelled blocks, domes. Two
   2048-pixel materials (alloy, stone) and the signs in relief are generated at start-up. The open
   surface is a sheet moved in the vertex shader; its light on the scene is added from the depth buffer.

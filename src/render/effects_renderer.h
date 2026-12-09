@@ -1,7 +1,8 @@
-// What makes the ship's motion visible: the flames' exhaust and the shimmer of hot air behind the
-// nozzles, the dust or spray its engines raise near the ground, and the plasma that wraps it when it
-// enters an atmosphere fast. All of it is made of soft patches drawn over the finished picture, after
-// the ship, against the scene's depth; nothing is stored from one frame to the next.
+// What makes the ship's motion visible, besides its flames, which are drawn with the ship: the
+// shimmer of hot air behind the nozzles, the dust or spray its engines raise near the ground, and the
+// plasma that wraps it when it enters an atmosphere fast. All of it is made of soft patches drawn
+// over the finished picture, after the ship, against the scene's depth; nothing is stored from one
+// frame to the next.
 #pragma once
 #include <epoxy/gl.h>
 

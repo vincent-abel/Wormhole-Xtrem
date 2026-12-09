@@ -4,6 +4,9 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -19,25 +22,28 @@ namespace wx {
 namespace {
 
 // Part of the ship a vertex belongs to; the shader treats each differently.
-constexpr float kHullPart = 0.0f, kNozzlePart = 1.0f, kPlumePart = 2.0f, kGearPart = 3.0f, kGlassPart = 4.0f, kDishPart = 5.0f,
-                kRampPart = 6.0f, kLightPart = 7.0f, kMetalPart = 8.0f, kWindowPart = 9.0f, kBayPart = 10.0f, kStripePart = 11.0f;
-constexpr double kDishX = 0.0, kDishZ = 7.5;      // the vertical axis the radar turns about
-constexpr double kRampZ = -3.0, kRampY = -1.0;    // the hinge of the boarding ramp
-constexpr double kPlumeLength = 14.0;
+constexpr float kHullPart = 0.0f, kNozzlePart = 1.0f, kBellPart = 2.0f, kGearPart = 3.0f, kGlassPart = 4.0f, kDishPart = 5.0f,
+                kRampPart = 6.0f, kLightPart = 7.0f, kMetalPart = 8.0f, kDarkPart = 9.0f, kTilePart = 10.0f, kAccentPart = 11.0f;
+// What a painted part is, for its livery (fourth of a vertex's extra numbers).
+constexpr float kBodyZone = 0.0f, kPlainZone = 1.0f, kFinZone = 2.0f, kNacelleZone = 3.0f;
+// How a lamp shines (first of its extra numbers).
+constexpr float kSteadyLamp = 0.0f, kStrobeLamp = 1.0f, kBeaconLamp = 2.0f, kLandingLamp = 3.0f, kEngineLamp = 4.0f;
 
 struct ShipVertex {
     float px, py, pz;     // metres, ship frame: x right, y up, bow towards -z
-    float nx, ny, nz;     // for a plume: z of its base, its length, unused
-    float r, g, b;        // tint of the plating, or the colour itself for glass and lights
+    float nx, ny, nz;
+    float r, g, b;        // tint of the paint, or the colour itself for glass and lights
     float part;
+    float extra[4];       // where the vertex is on its body, for the livery; or how the part moves
 };
+using Extra = std::array<float, 4>;
 
 struct Color {
     float r, g, b;
 };
-constexpr Color kPaint{1.00f, 1.00f, 1.00f}, kPaintLight{1.12f, 1.12f, 1.12f}, kPaintDark{0.62f, 0.63f, 0.66f}, kBelly{0.40f, 0.41f, 0.43f},
-    kDeck{0.80f, 0.81f, 0.83f}, kTrench{0.50f, 0.51f, 0.54f}, kGlass{0.02f, 0.035f, 0.05f}, kSteel{0.55f, 0.56f, 0.58f}, kDarkSteel{0.20f, 0.20f, 0.22f},
-    kNozzle{0.55f, 0.75f, 1.0f}, kRed{1.0f, 0.08f, 0.05f}, kGreen{0.05f, 1.0f, 0.20f}, kWhite{1.0f, 1.0f, 1.0f}, kWindow{1.0f, 0.82f, 0.56f};
+constexpr Color kPaint{1.00f, 1.00f, 1.00f}, kPaintDark{0.36f, 0.38f, 0.41f}, kTile{0.50f, 0.50f, 0.52f}, kGlass{0.02f, 0.035f, 0.05f},
+    kSteel{0.56f, 0.57f, 0.59f}, kChrome{0.86f, 0.87f, 0.88f}, kDarkSteel{0.22f, 0.22f, 0.24f}, kNozzle{0.55f, 0.75f, 1.0f},
+    kRed{1.0f, 0.06f, 0.04f}, kGreen{0.04f, 1.0f, 0.22f}, kWhite{1.0f, 1.0f, 1.0f}, kAccent{0.86f, 0.24f, 0.03f};
 
 // Where a body is placed: its own x, y and z axes in the ship's frame.
 struct Frame {
@@ -63,28 +69,39 @@ Ring trapeze(double z, double y, double halfTop, double halfBottom, double halfH
 Ring rectangle(double z, double x, double y, double halfWidth, double halfHeight, double radius) {
     return {z, {{x + halfWidth, y + halfHeight}, {x - halfWidth, y + halfHeight}, {x - halfWidth, y - halfHeight}, {x + halfWidth, y - halfHeight}}, radius};
 }
-Ring circle(double z, double radius, int sides = 36) {
-    Ring ring{z, {}, 0.0};
-    for (int i = 0; i < sides; ++i) ring.outline.push_back({radius * std::cos(2 * kPi * i / sides), radius * std::sin(2 * kPi * i / sides)});
-    return ring;
-}
 
 class MeshBuilder {
 public:
-    // A flat triangle whose normal points away from `inside` (or towards it).
-    void tri(dvec3 a, dvec3 b, dvec3 c, Color color, const dvec3& inside, float part, bool inward = false) {
+    // The extra numbers given to the vertices made from now on: the same for all, or found from where
+    // each one is.
+    Extra extra{0.0f, 0.0f, 0.0f, kPlainZone};
+    std::function<Extra(const dvec3&)> extraAt;
+
+    // A flat triangle whose normal is the one its corners give, turning anticlockwise seen from outside.
+    void face(const dvec3& a, const dvec3& b, const dvec3& c, Color color, float part) {
         const dvec3 cr = cross(b - a, c - a);
         const double area = 0.5 * length(cr);
         if (area < 1e-10) return;
-        dvec3 n = cr / (2.0 * area);
-        if ((dot(n, (a + b + c) / 3.0 - inside) < 0) != inward) n = -n;
+        const dvec3 n = cr / (2.0 * area);
         for (const dvec3& p : {a, b, c}) {
-            verts.push_back({float(p.x), float(p.y), float(p.z), float(n.x), float(n.y), float(n.z), color.r, color.g, color.b, part});
+            const Extra e = extraAt ? extraAt(p) : extra;
+            verts.push_back({float(p.x), float(p.y), float(p.z), float(n.x), float(n.y), float(n.z), color.r, color.g, color.b, part, {e[0], e[1], e[2], e[3]}});
             flat_.push_back(n);
             area_.push_back(area);
         }
     }
-    void quad(dvec3 a, dvec3 b, dvec3 c, dvec3 d, Color color, const dvec3& inside, float part, bool inward = false) {
+    // A flat triangle whose normal points the way of `towards`.
+    void faceTowards(const dvec3& a, const dvec3& b, const dvec3& c, Color color, float part, const dvec3& towards) {
+        if (dot(cross(b - a, c - a), towards) < 0) face(a, c, b, color, part);
+        else face(a, b, c, color, part);
+    }
+    // A flat triangle whose normal points away from `inside` (or towards it).
+    void tri(const dvec3& a, const dvec3& b, const dvec3& c, Color color, const dvec3& inside, float part, bool inward = false) {
+        const dvec3 cr = cross(b - a, c - a);
+        if ((dot(cr, (a + b + c) / 3.0 - inside) < 0) != inward) face(a, c, b, color, part);
+        else face(a, b, c, color, part);
+    }
+    void quad(const dvec3& a, const dvec3& b, const dvec3& c, const dvec3& d, Color color, const dvec3& inside, float part, bool inward = false) {
         tri(a, b, c, color, inside, part, inward);
         tri(a, c, d, color, inside, part, inward);
     }
@@ -124,7 +141,7 @@ public:
     void loft(const std::vector<Ring>& rings, const Paint& paint, const Frame& frame, float part, bool capFirst, bool capLast, bool inward = false) {
         bool anyRadius = false;
         for (const Ring& r : rings) anyRadius = anyRadius || r.radius > 0;
-        const int segments = anyRadius ? 5 : 0;
+        const int segments = anyRadius ? corners : 0;
         std::vector<std::vector<dvec3>> points;
         std::vector<dvec3> centres;
         for (const Ring& ring : rings) {
@@ -180,11 +197,32 @@ public:
         f.o = (lo + hi) * 0.5;
         box(f, (hi - lo) * 0.5, bevel, paint, part);
     }
-    // A round body along the frame's z axis through {z, radius} stations.
-    void tube(const Frame& frame, const std::vector<Point>& stations, const Paint& paint, float part, bool capFirst, bool capLast, int sides = 36) {
-        std::vector<Ring> rings;
-        for (const Point& s : stations) rings.push_back(circle(s[0], s[1], sides));
-        loft(rings, paint, frame, part, capFirst, capLast);
+    // A body turned about the frame's z axis: its profile is given as {z, radius} points, with the
+    // outside on the left of someone who walks along it (so a profile that goes back towards smaller z
+    // is the inside of a hollow body, and one that runs towards the axis is a face that looks along z).
+    void revolve(const Frame& frame, const std::vector<Point>& profile, Color color, float part, int sides = 36) {
+        for (size_t s = 0; s + 1 < profile.size(); ++s) {
+            const double z0 = profile[s][0], r0 = profile[s][1], z1 = profile[s + 1][0], r1 = profile[s + 1][1];
+            if (std::fabs(z1 - z0) < 1e-9 && std::fabs(r1 - r0) < 1e-9) continue;
+            for (int i = 0; i < sides; ++i) {
+                const double a0 = 2 * kPi * i / sides, a1 = 2 * kPi * (i + 1) / sides, am = 0.5 * (a0 + a1);
+                const dvec3 out = (frame.ax * std::cos(am) + frame.ay * std::sin(am)) * (z1 - z0) - frame.az * (r1 - r0);
+                const dvec3 a = frame.at(r0 * std::cos(a0), r0 * std::sin(a0), z0), b = frame.at(r0 * std::cos(a1), r0 * std::sin(a1), z0);
+                const dvec3 c = frame.at(r1 * std::cos(a1), r1 * std::sin(a1), z1), d = frame.at(r1 * std::cos(a0), r1 * std::sin(a0), z1);
+                faceTowards(a, b, c, color, part, out);
+                faceTowards(a, c, d, color, part, out);
+            }
+        }
+    }
+    // A straight rod between two points, closed at both ends.
+    void rod(const dvec3& from, const dvec3& to, double radius, Color color, float part, int sides = 10) {
+        Frame f;
+        f.o = from;
+        f.az = normalize(to - from);
+        f.ax = normalize(cross(std::fabs(f.az.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0), f.az));
+        f.ay = cross(f.az, f.ax);
+        const double l = length(to - from);
+        revolve(f, {{0.0, 0.0}, {0.0, radius}, {l, radius}, {l, 0.0}}, color, part, sides);
     }
     // Rounds the shading: every vertex takes the average, weighted by area, of the faces that meet at
     // its position and face within 40 degrees of its own face. Large flat faces stay flat, bevels and
@@ -210,295 +248,610 @@ public:
         }
     }
     std::vector<ShipVertex> verts;
+    int corners = 5;      // segments in a rounded corner of a ring
 
 private:
     std::vector<dvec3> flat_;
     std::vector<double> area_;
 };
 
-// The main hull's cross-sections: {z, y of the middle, half width at the top, at the bottom, half height}.
-constexpr double kHull[][5] = {{-23.4, -0.32, 0.75, 1.20, 0.30}, {-23.0, -0.30, 1.00, 1.50, 0.42}, {-21.5, -0.12, 1.70, 2.30, 0.80}, {-18.0, 0.15, 2.40, 3.20, 1.15},
-                               {-12.0, 0.45, 2.90, 3.90, 1.45}, {-5.0, 0.60, 3.20, 4.20, 1.60},   {8.0, 0.60, 3.20, 4.20, 1.60},    {13.0, 0.60, 3.00, 4.00, 1.60}};
-// The hull's section at any z, between the ones of the table.
-std::array<double, 4> hullAt(double z) {
-    const int n = int(sizeof(kHull) / sizeof(kHull[0]));
-    int i = 0;
-    while (i + 2 < n && z > kHull[i + 1][0]) ++i;
-    const double t = clampd((z - kHull[i][0]) / (kHull[i + 1][0] - kHull[i][0]), 0.0, 1.0);
-    return {lerp(kHull[i][1], kHull[i + 1][1], t), lerp(kHull[i][2], kHull[i + 1][2], t), lerp(kHull[i][3], kHull[i + 1][3], t), lerp(kHull[i][4], kHull[i + 1][4], t)};
+// A smooth curve through points given in order, which never overshoots them.
+class Curve {
+public:
+    Curve(std::vector<Point> points) : p_(std::move(points)), m_(p_.size(), 0.0) {
+        const size_t n = p_.size();
+        std::vector<double> d(n - 1);
+        for (size_t i = 0; i + 1 < n; ++i) d[i] = (p_[i + 1][1] - p_[i][1]) / (p_[i + 1][0] - p_[i][0]);
+        m_[0] = d[0];
+        m_[n - 1] = d[n - 2];
+        for (size_t i = 1; i + 1 < n; ++i) {
+            if (d[i - 1] * d[i] <= 0) continue;
+            const double h0 = p_[i][0] - p_[i - 1][0], h1 = p_[i + 1][0] - p_[i][0], w1 = 2 * h1 + h0, w2 = h1 + 2 * h0;
+            m_[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+        }
+    }
+    double operator()(double x) const {
+        const size_t n = p_.size();
+        if (x <= p_[0][0]) return p_[0][1];
+        if (x >= p_[n - 1][0]) return p_[n - 1][1];
+        size_t i = 0;
+        while (i + 2 < n && x > p_[i + 1][0]) ++i;
+        const double h = p_[i + 1][0] - p_[i][0], t = (x - p_[i][0]) / h, t2 = t * t, t3 = t2 * t;
+        return (2 * t3 - 3 * t2 + 1) * p_[i][1] + (t3 - 2 * t2 + t) * h * m_[i] + (-2 * t3 + 3 * t2) * p_[i + 1][1] + (t3 - t2) * h * m_[i + 1];
+    }
+
+private:
+    std::vector<Point> p_;
+    std::vector<double> m_;
+};
+
+double smoothMax(double a, double b, double k) {
+    const double h = std::max(k - std::fabs(a - b), 0.0) / k;
+    return std::max(a, b) + h * h * k * 0.25;
 }
-double deckY(double z) { const auto h = hullAt(z); return h[0] + h[3]; }
-// A frame lying on the hull's sloping flank: x points out of the hull, y up the slope, z aft.
-Frame flank(double side, double z, double y) {
-    const auto h = hullAt(z);
-    const double t = clampd((y - (h[0] - h[3])) / (2 * h[3]), 0.0, 1.0);
-    const dvec3 up = normalize(dvec3(side * (h[1] - h[2]), 2 * h[3], 0));
+double smoothMin(double a, double b, double k) { return -smoothMax(-a, -b, k); }
+
+// ---- The shape of the hull ----
+//
+// The hull is a lifting body: at every place along the ship its section is a lens, round above and
+// flatter below, widest at the height of the "chine". The wings are part of the same skin: where there
+// is a wing, the section goes on outwards as an aerofoil, joined to the body by a fillet.
+
+constexpr double kBowZ = -23.4, kSternZ = 16.9;
+// {z, height of the chine, half width, height above the chine, depth below it}
+constexpr double kBody[][5] = {{-23.40, 0.95, 0.00, 0.00, 0.00}, {-23.35, 0.95, 0.21, 0.13, 0.10}, {-23.20, 0.95, 0.42, 0.26, 0.20}, {-22.80, 0.96, 0.72, 0.44, 0.33},
+                               {-22.00, 0.97, 1.06, 0.66, 0.46}, {-20.50, 1.00, 1.52, 0.95, 0.60}, {-18.00, 1.07, 2.12, 1.30, 0.72}, {-14.50, 1.17, 2.78, 1.68, 0.79},
+                               {-10.00, 1.26, 3.36, 2.00, 0.80}, {-5.00, 1.33, 3.86, 2.22, 0.80},  {1.00, 1.35, 4.24, 2.36, 0.82},   {8.00, 1.35, 4.52, 2.46, 0.88},
+                               {13.00, 1.35, 4.58, 2.36, 0.98},  {16.40, 1.35, 4.40, 2.02, 1.06},  {16.90, 1.35, 4.14, 1.80, 0.94}};
+struct Section {
+    double chine, half, above, below;
+};
+Section bodyAt(double z) {
+    static const std::array<Curve, 4> curves = [] {
+        std::array<std::vector<Point>, 4> columns;
+        for (const auto& row : kBody)
+            for (size_t c = 0; c < 4; ++c) columns[c].push_back({row[0], row[c + 1]});
+        return std::array<Curve, 4>{Curve(columns[0]), Curve(columns[1]), Curve(columns[2]), Curve(columns[3])};
+    }();
+    return {curves[0](z), curves[1](z), curves[2](z), curves[3](z)};
+}
+// How square the lens is above and below the chine: round at the nose, fuller further aft.
+double roundnessAbove(double z) { return lerp(2.0, 2.6, smoothstep(-22.5, -15.0, z)); }
+double roundnessBelow(double z) { return lerp(2.0, 3.2, smoothstep(-22.5, -14.0, z)); }
+
+// The wings, seen from above: the leading edge runs from the root to the tip, the trailing edge back
+// to the root a little further aft.
+constexpr double kWingRootX = 4.3, kWingTipX = 9.5, kWingRootLeZ = 1.0, kWingTipLeZ = 8.6, kWingTipTeZ = 13.6, kWingRootTeZ = 15.4;
+constexpr double kLeSlope = (kWingTipX - kWingRootX) / (kWingTipLeZ - kWingRootLeZ), kTeSlope = (kWingTipX - kWingRootX) / (kWingRootTeZ - kWingTipTeZ);
+constexpr double kWingDrop = 0.10, kWingRise = 0.055;     // the wing's plane under the chine at the root, and its rise per metre outwards
+double wingEdge(double z) {
+    return smoothMin(smoothMin(kWingRootX + (z - kWingRootLeZ) * kLeSlope, kWingTipX, 0.25), kWingRootX + (kWingRootTeZ - z) * kTeSlope, 0.25);
+}
+// Half the width of the whole skin at z.
+double outline(double z) { return smoothMax(bodyAt(z).half, wingEdge(z), 1.2); }
+double leadingEdge(double ax) { return kWingRootLeZ + std::max(ax - kWingRootX, 0.0) / kLeSlope; }
+double trailingEdge(double ax) { return kWingRootTeZ - std::max(ax - kWingRootX, 0.0) / kTeSlope; }
+// Thickness of an aerofoil along its chord (0 at the leading edge .. 1 at the trailing edge), 1 at its thickest.
+double aerofoil(double c) {
+    if (c <= 0 || c >= 1) return 0;
+    return 2.969 * std::sqrt(c) - 1.26 * c - 3.516 * c * c + 2.843 * c * c * c - 1.036 * c * c * c * c;
+}
+double wingPlane(const Section& s, double ax) { return s.chine - kWingDrop + kWingRise * std::max(ax - kWingRootX, 0.0); }
+// The wing alone at (x, z): its upper and lower faces, pushed far apart the wrong way outside its plan.
+void wingAt(const Section& s, double ax, double z, double& top, double& bottom) {
+    const double le = leadingEdge(ax), te = trailingEdge(ax);
+    const double outside = std::max(std::max(le - z, z - te), std::max(ax - kWingTipX, 0.0));
+    double thick = 0;
+    if (outside <= 0 && te - le > 1e-6) {
+        thick = lerp(1.05, 0.30, saturate((ax - kWingRootX) / (kWingTipX - kWingRootX))) * aerofoil((z - le) / (te - le));
+        thick *= std::sqrt(saturate((kWingTipX - ax) / 0.3));
+    }
+    const double plane = wingPlane(s, ax), away = 4.0 * std::max(outside, 0.0);
+    top = plane + 0.62 * thick - away;
+    bottom = plane - 0.38 * thick + away;
+}
+double hullTop(double x, double z) {
+    const Section s = bodyAt(z);
+    const double ax = std::fabs(x), n = roundnessAbove(z);
+    const double body = ax < s.half ? s.chine + s.above * std::pow(1.0 - std::pow(ax / s.half, n), 1.0 / n) : s.chine - 0.35 * (ax - s.half);
+    double top, bottom;
+    wingAt(s, ax, z, top, bottom);
+    return smoothMax(body, top, 0.7);
+}
+double hullBottom(double x, double z) {
+    const Section s = bodyAt(z);
+    const double ax = std::fabs(x), n = roundnessBelow(z);
+    const double body = ax < s.half ? s.chine - s.below * std::pow(1.0 - std::pow(ax / s.half, n), 1.0 / n) : s.chine + 0.35 * (ax - s.half);
+    double top, bottom;
+    wingAt(s, ax, z, top, bottom);
+    return smoothMin(body, bottom, 0.5);
+}
+// A frame lying on the hull's upper or lower skin: y points out of the hull, z aft along the skin.
+Frame onHull(double x, double z, bool above) {
+    const auto height = above ? hullTop : hullBottom;
+    const double e = 0.04, dx = (height(x + e, z) - height(x - e, z)) / (2 * e), dz = (height(x, z + e) - height(x, z - e)) / (2 * e);
     Frame f;
-    f.o = {side * lerp(h[2], h[1], t), y, z};
-    f.ay = up;
+    f.o = {x, height(x, z), z};
+    f.ay = normalize(above ? dvec3(-dx, 1, -dz) : dvec3(dx, -1, dz));
+    f.az = normalize(dvec3(0, dz, 1));
+    f.ax = cross(f.ay, f.az);
+    return f;
+}
+// Where the body's flank is at a given height above the chine (as a share of the body's height there).
+double flankX(double z, double share) {
+    const Section s = bodyAt(z);
+    const double n = roundnessAbove(z);
+    return s.half * std::pow(1.0 - std::pow(saturate(share), n), 1.0 / n);
+}
+// A frame on the body's flank: x points out of the hull, y up the skin, z aft.
+Frame onFlank(double side, double z, double share) {
+    const Section s = bodyAt(z);
+    const double e = 0.01, x0 = flankX(z, share - e), x1 = flankX(z, share + e);
+    Frame f;
+    f.o = {side * flankX(z, share), s.chine + s.above * share, z};
+    f.ay = normalize(dvec3(side * (x1 - x0), s.above * 2 * e, 0));
     f.az = {0, 0, 1};
-    f.ax = normalize(dvec3(side * up.y, -side * up.x, 0));
+    f.ax = normalize(dvec3(side * f.ay.y, -side * f.ay.x, 0));
     return f;
 }
 
-// The engines: {x, y, z of the mouth, radius of the mouth}. Two main ones aft, one behind each hangar pod.
-constexpr double kEngines[4][4] = {{-2.35, 0.80, 19.4, 1.55}, {2.35, 0.80, 19.4, 1.55}, {-7.1, 0.50, 9.6, 1.05}, {7.1, 0.50, 9.6, 1.05}};
+// ---- What stands on the hull ----
 
-// Builds the opaque ship, then the engine plumes; `plumeStart` receives the index of the first plume vertex.
-//
-// A patrol cruiser of our own design, in the manner of a warship more than of an aircraft: a long
-// slab-sided hull with a chisel bow and a flat deck, a deckhouse forward, a hangar pod with an open,
-// lit bay on each flank, a bridge tower aft with a turning radar, an engine block with two large
-// bells, gun turrets, and six landing legs. About 43 m long, 19 m across and 8 m high.
-std::vector<ShipVertex> buildShip(size_t& plumeStart) {
+// The engines: {x, y, z of the mouth, radius of the mouth}. Two main ones aft, one in each wing's nacelle.
+constexpr double kEngines[4][4] = {{-2.35, 1.35, 19.4, 1.50}, {2.35, 1.35, 19.4, 1.50}, {-5.55, 1.30, 15.3, 0.82}, {5.55, 1.30, 15.3, 0.82}};
+constexpr double kNacelleX = 5.55, kNacelleY = 1.30, kNacelleZ0 = 2.3, kNacelleZ1 = 13.9, kNacelleR = 0.96;
+// The canopy: a blister on the hull's back, glazed over its forward half.
+constexpr double kCanopyZ0 = -18.8, kCanopyZ1 = -10.6, kCanopyHalf = 1.38, kCanopyRise = 0.74;
+double canopyProfile(double t) {
+    return t < 0.34 ? std::pow(std::sin(0.5 * kPi * t / 0.34), 1.15) : std::pow(std::max(std::cos(0.5 * kPi * (t - 0.34) / 0.66), 0.0), 1.6);
+}
+// The fins: canted outwards, swept, on the hull's shoulders.
+constexpr double kFinX = 3.0, kFinRootY = 2.7, kFinSpan = 4.6, kFinCant = 0.31, kFinRootZ = 8.2, kFinRootChord = 8.0, kFinSweep = 5.2, kFinTipChord = 3.2;
+constexpr double kDishX = 0.0, kDishZ = 4.0;      // the vertical axis the sensor turns about
+// The boarding stairs, on the right flank: a door's width along the ship, hinged at the sill, let down
+// outwards at kStairAngle below the horizontal; folded, they turn kStairStow up into the hull and shorten.
+constexpr double kDoorZ0 = -1.25, kDoorZ1 = -0.15, kDoorSill = 0.06, kDoorHead = 0.80, kStairAngle = 0.63, kStairStow = 2.88, kStairShort = 0.5;
+constexpr double kGroundY = -1.75;                // where the ground is under a landed ship
+Point stairHinge() {
+    const double z = 0.5 * (kDoorZ0 + kDoorZ1);
+    const Section s = bodyAt(z);
+    return {flankX(z, kDoorSill), s.chine + s.above * kDoorSill};
+}
+
+// A light that glows round itself, drawn over the hull as a soft disc.
+struct Lamp {
+    float x, y, z;
+    float r, g, b;
+    float size;           // metres
+    float mode, phase;
+};
+
+void buildHull(MeshBuilder& m, bool fine) {
+    const int n1 = fine ? 14 : 7, n2 = fine ? 12 : 6;       // steps across half the body, then across a wing
+    std::vector<double> stations;
+    const double nose[] = {0.0, 0.02, 0.05, 0.11, 0.2, 0.33, 0.52, 0.8, 1.15, 1.6, 2.2, 2.9};
+    for (size_t i = 0; i < std::size(nose); i += fine ? 1 : 2) stations.push_back(kBowZ + nose[i]);
+    for (double z = kBowZ + 3.6; z < kSternZ - 0.7; z += fine ? 0.55 : 1.6) stations.push_back(z);
+    stations.push_back(kSternZ - 0.5);
+    stations.push_back(kSternZ);
+    const int across = n1 + n2, topCount = 2 * across + 1;
+    std::vector<std::vector<dvec3>> rings;
+    for (double z : stations) {
+        const Section s = bodyAt(z);
+        const double w = outline(z);
+        auto lateral = [&](int i, double n) {
+            const int k = std::abs(i);
+            double x = 0;
+            if (k <= n1) x = s.half * std::pow(std::sin(0.5 * kPi * k / n1), 2.0 / n);
+            else x = s.half + (w - s.half) * (0.5 - 0.5 * std::cos(kPi * double(k - n1) / n2));
+            return i < 0 ? -x : x;
+        };
+        std::vector<dvec3> ring;
+        for (int i = -across; i <= across; ++i) {
+            const double x = lateral(i, roundnessAbove(z));
+            ring.push_back({x, hullTop(x, z), z});
+        }
+        for (int i = across - 1; i > -across; --i) {
+            const double x = lateral(i, roundnessBelow(z));
+            ring.push_back({x, std::min(hullBottom(x, z), hullTop(x, z)), z});
+        }
+        rings.push_back(std::move(ring));
+    }
+    m.extraAt = [](const dvec3& p) {
+        const Section s = bodyAt(p.z);
+        return Extra{s.half > 1e-6 ? float(p.x / s.half) : 0.0f, s.above > 1e-6 ? float((p.y - s.chine) / s.above) : 0.0f,
+                     float(outline(p.z) - std::fabs(p.x)), kBodyZone};
+    };
+    for (size_t s = 0; s + 1 < rings.size(); ++s) {
+        const size_t n = rings[s].size();
+        for (size_t i = 0; i < n; ++i) {
+            const dvec3 a = rings[s][i], b = rings[s][(i + 1) % n], c = rings[s + 1][(i + 1) % n], d = rings[s + 1][i];
+            const bool above = int(i) < topCount - 1;
+            m.face(a, d, c, above ? kPaint : kTile, above ? kHullPart : kTilePart);
+            m.face(a, c, b, above ? kPaint : kTile, above ? kHullPart : kTilePart);
+        }
+    }
+    // The stern is closed by a flat wall, from which the engines stand out.
+    m.extraAt = nullptr;
+    m.extra = {0, 0, 0, kPlainZone};
+    const std::vector<dvec3>& last = rings.back();
+    const dvec3 centre(0, bodyAt(kSternZ).chine + 0.3, kSternZ);
+    for (size_t i = 0; i < last.size(); ++i) m.faceTowards(centre, last[i], last[(i + 1) % last.size()], kPaintDark, kHullPart, {0, 0, 1});
+}
+
+// An engine: a bell with its hoops, the glowing inside of the bell with a plug in its throat, and
+// the struts that hold it.
+void buildEngine(MeshBuilder& m, const double* en, bool fine) {
+    Frame f;
+    f.o = {en[0], en[1], 0};
+    const double r = en[3], mouth = en[2];
+    const int sides = fine ? 48 : 16;
+    auto at = [&](double radii) { return mouth - radii * r; };
+    const dvec3 axis = f.o;
+    m.extraAt = [axis, mouth, r](const dvec3& p) {
+        return Extra{float(std::atan2(p.y - axis.y, p.x - axis.x) / (2 * kPi) + 0.5), float(1.0 - (mouth - p.z) / (1.85 * r)), 0.0f, float(r)};
+    };
+    m.revolve(f, {{at(2.2), 0.62 * r}, {at(1.95), 0.56 * r}, {at(1.7), 0.60 * r}, {at(1.2), 0.74 * r}, {at(0.6), 0.90 * r}, {at(0.15), 0.985 * r}, {at(0.0), r}},
+              kDarkSteel, kBellPart, sides);
+    m.revolve(f, {{at(0.0), 0.955 * r}, {at(0.6), 0.86 * r}, {at(1.2), 0.70 * r}, {at(1.7), 0.56 * r}, {at(1.85), 0.50 * r}, {at(1.85), 0.0}}, kNozzle, kNozzlePart, sides);
+    m.revolve(f, {{at(1.85), 0.25 * r}, {at(1.25), 0.20 * r}, {at(0.75), 0.07 * r}, {at(0.6), 0.0}}, kNozzle, kNozzlePart, fine ? 24 : 8);
+    m.extraAt = nullptr;
+    m.extra = {0, 0, 0, kPlainZone};
+    m.revolve(f, {{at(0.0), r}, {at(-0.03), 0.978 * r}, {at(0.0), 0.955 * r}}, kSteel, kMetalPart, sides);
+    if (!fine) return;
+    for (double hoop : {0.55, 1.15}) {
+        const double radius = r * lerp(0.90, 0.74, (hoop - 0.6) / 0.6) + 0.01;
+        m.revolve(f, {{at(hoop) - 0.07, radius}, {at(hoop) - 0.04, radius + 0.045 * r}, {at(hoop) + 0.04, radius + 0.045 * r}, {at(hoop) + 0.07, radius - 0.02}},
+                  kSteel, kMetalPart, sides);
+    }
+    for (int k = 0; k < 6; ++k) {
+        const double a = 2 * kPi * (k + 0.5) / 6;
+        const dvec3 out(std::cos(a), std::sin(a), 0);
+        m.rod(axis + out * (0.98 * r) + dvec3(0, 0, at(2.3)), axis + out * (0.72 * r) + dvec3(0, 0, at(1.55)), 0.035 * r, kSteel, kMetalPart, 8);
+    }
+}
+
+// A landing leg under `top`: a sleeve and its piston, braces, the links that keep the foot straight,
+// a wide foot, and the two doors of its bay. It swings up about its top, forwards or aft.
+void buildLeg(MeshBuilder& m, const dvec3& top, double swing, bool fine) {
+    m.extraAt = nullptr;
+    m.extra = {float(top.y), float(top.z), float(swing), 0.0f};
+    const Frame down{top, {1, 0, 0}, {0, 0, -1}, {0, -1, 0}};
+    const double length = top.y - kGroundY, knee = 0.52 * length;
+    const int sides = fine ? 20 : 8;
+    m.revolve(down, {{-0.05, 0.0}, {-0.05, 0.27}, {0.12, 0.27}, {0.16, 0.225}, {knee, 0.225}, {knee + 0.03, 0.26}, {knee + 0.12, 0.26}, {knee + 0.15, 0.16}}, kSteel, kGearPart, sides);
+    m.revolve(down, {{knee, 0.145}, {length - 0.2, 0.145}}, kChrome, kGearPart, sides);
+    // The foot: an axle across, and a pad with a raised middle.
+    const dvec3 foot(top.x, kGroundY, top.z);
+    m.rod(foot + dvec3(-0.40, 0.27, 0), foot + dvec3(0.40, 0.27, 0), 0.17, kSteel, kGearPart, fine ? 14 : 6);
+    m.box(foot + dvec3(-0.78, 0.0, -0.98), foot + dvec3(0.78, 0.12, 0.98), 0.05, kDarkSteel, kGearPart);
+    m.box(foot + dvec3(-0.52, 0.12, -0.66), foot + dvec3(0.52, 0.19, 0.66), 0.03, kDarkSteel, kGearPart);
+    // Braces: one along the ship, two across.
+    m.rod(top + dvec3(0, -0.02, swing * 1.45), top + dvec3(0, -knee + 0.05, swing * 0.20), 0.085, kSteel, kGearPart, 8);
+    for (double side : {-1.0, 1.0}) m.rod(top + dvec3(side * 0.74, -0.02, 0), top + dvec3(side * 0.20, -knee + 0.08, 0), 0.065, kSteel, kGearPart, 8);
+    if (fine) {
+        const dvec3 a = top + dvec3(0, -knee - 0.06, -swing * 0.25), k = top + dvec3(0, -0.72 * length, -swing * 0.56), b = foot + dvec3(0, 0.38, -swing * 0.15);
+        for (double side : {-1.0, 1.0}) {
+            m.rod(a + dvec3(side * 0.09, 0, 0), k + dvec3(side * 0.09, 0, 0), 0.04, kSteel, kGearPart, 6);
+            m.rod(k + dvec3(side * 0.09, 0, 0), b + dvec3(side * 0.09, 0, 0), 0.04, kSteel, kGearPart, 6);
+        }
+        m.rod(k + dvec3(-0.14, 0, 0), k + dvec3(0.14, 0, 0), 0.05, kChrome, kGearPart, 6);
+        m.rod(top + dvec3(0.24, -0.1, swing * 0.05), top + dvec3(0.24, -knee, swing * 0.05), 0.022, kDarkSteel, kGearPart, 6);
+    }
+    // The doors of the bay hang open on either side.
+    for (double side : {-1.0, 1.0})
+        m.box(Frame{top + dvec3(side * 0.98, -0.36, 0), {std::cos(0.2), side * std::sin(0.2), 0}, {-side * std::sin(0.2), std::cos(0.2), 0}, {0, 0, 1}}, {0.02, 0.36, 0.72}, 0.012,
+              kDarkSteel, kGearPart);
+}
+
+// A block of three small thrusters that steer the ship in space. `f`: x out of the hull, z along the block.
+void buildThrusters(MeshBuilder& m, const Frame& f) {
+    m.box(Frame{f.o + f.ax * 0.012, f.az, f.ay, f.ax}, {0.36, 0.15, 0.025}, 0.012, kPaintDark, kDarkPart);
+    for (int k = -1; k <= 1; ++k) {
+        const Frame cup{f.o + f.az * (0.21 * k) + f.ax * 0.02, f.ay, f.az, f.ax};
+        m.revolve(cup, {{0.0, 0.080}, {0.05, 0.088}, {0.05, 0.066}, {0.012, 0.04}, {0.012, 0.0}}, kDarkSteel, kDarkPart, 12);
+    }
+}
+
+// The whole ship. `fine` builds everything; otherwise a lighter mesh without the small parts, for a
+// ship seen from far and for the shadow it throws. `lamps` receives the lights that glow.
+std::vector<ShipVertex> buildShip(bool fine, std::vector<Lamp>* lamps) {
     MeshBuilder m;
-    Rng rng(0x53484950ull);
-    const Frame ship;
-    const Paint hull(kDeck, kPaint, kBelly);
+    m.corners = fine ? 4 : 2;
+    const int round = fine ? 40 : 14;
+    auto plain = [&] {
+        m.extraAt = nullptr;
+        m.extra = {0, 0, 0, kPlainZone};
+    };
+    auto lamp = [&](const dvec3& at, Color c, float mode, double size, double phase = 0.0) {
+        if (lamps) lamps->push_back({float(at.x), float(at.y), float(at.z), c.r, c.g, c.b, float(size), mode, float(phase)});
+    };
+    // A small light: a lens on the skin, which glows.
+    auto light = [&](const dvec3& lo, const dvec3& hi, Color c, float mode, double size, double phase = 0.0) {
+        m.extraAt = nullptr;
+        m.extra = {mode, float(phase), 0, 0};
+        m.box(lo, hi, 0.03, c, kLightPart);
+        lamp((lo + hi) * 0.5, c, mode, size, phase);
+        plain();
+    };
 
-    // Main hull.
+    buildHull(m, fine);
+
+    // The canopy: a blister of glass and frames; the shader tells which is which.
     {
         std::vector<Ring> rings;
-        for (const auto& s : kHull) rings.push_back(trapeze(s[0], s[1], s[2], s[3], s[4], std::min(0.22, s[4] * 0.5)));
-        m.loft(rings, hull, ship, kHullPart, true, false);
-    }
-    // Engine block, wider than the hull, and its two bells.
-    m.loft({trapeze(13.0, 0.62, 3.05, 4.05, 1.62, 0.2), trapeze(13.7, 0.75, 4.4, 5.2, 1.75, 0.25), trapeze(17.4, 0.75, 4.4, 5.2, 1.75, 0.25),
-            trapeze(18.0, 0.75, 4.0, 4.8, 1.50, 0.25)},
-           Paint(kPaintDark, kPaintDark, kBelly), ship, kHullPart, false, true);
-    for (int e = 0; e < 4; ++e) {
-        const double* en = kEngines[e];
-        Frame f;
-        f.o = {en[0], en[1], 0};
-        const double r = en[3], mouth = en[2];
-        // The bell, a ring round its root, and the bright bottom of the bell.
-        m.tube(f, {{mouth - 2.2 * r, 0.62 * r}, {mouth - 1.4 * r, 0.66 * r}, {mouth - 0.7 * r, 0.80 * r}, {mouth - 0.2 * r, 0.95 * r}, {mouth, r}}, kDarkSteel, kMetalPart, false, false, 48);
-        m.tube(f, {{mouth, r}, {mouth - 0.05, 0.93 * r}, {mouth - 0.9 * r, 0.70 * r}}, kDarkSteel, kMetalPart, false, false, 48);
-        m.tube(f, {{mouth - 1.75 * r, 0.80 * r}, {mouth - 1.70 * r, 0.86 * r}, {mouth - 1.45 * r, 0.86 * r}, {mouth - 1.40 * r, 0.80 * r}}, kSteel, kMetalPart, false, false, 48);
-        m.tube(f, {{mouth - 0.9 * r, 0.70 * r}, {mouth - 0.9 * r, 0.001}}, kNozzle, kNozzlePart, false, false, 48);
-        // Eight stiffening ribs along the bell.
-        for (int k = 0; k < 8; ++k) {
-            const double a = 2 * kPi * (k + 0.5) / 8;
-            Frame rib;
-            rib.o = f.o + dvec3(std::cos(a), std::sin(a), 0) * (0.80 * r) + dvec3(0, 0, mouth - 0.9 * r);
-            rib.ax = {std::cos(a), std::sin(a), 0};
-            rib.ay = {-std::sin(a), std::cos(a), 0};
-            m.box(rib, {0.10 * r, 0.035 * r, 0.55 * r}, 0.01, kSteel, kMetalPart);
-        }
-    }
-    // Deckhouse forward.
-    m.loft({trapeze(-15.6, 1.62, 0.9, 1.4, 0.25, 0.1), trapeze(-14.2, 2.05, 1.45, 1.95, 0.50, 0.15), trapeze(-7.0, 2.42, 1.70, 2.20, 0.58, 0.15),
-            trapeze(-6.0, 2.36, 1.30, 1.80, 0.45, 0.12)},
-           Paint(kPaintLight), ship, kHullPart, true, true);
-    // Bridge tower aft: a base, the bridge with its band of windows, and the mast.
-    m.loft({trapeze(3.4, 2.5, 1.3, 1.9, 0.5, 0.12), trapeze(5.0, 3.0, 2.0, 2.6, 1.0, 0.18), trapeze(11.2, 3.0, 2.0, 2.6, 1.0, 0.18), trapeze(12.4, 2.7, 1.5, 2.1, 0.7, 0.15)},
-           Paint(kPaintLight), ship, kHullPart, true, true);
-    m.loft({trapeze(5.0, 4.40, 0.95, 1.45, 0.42, 0.1), trapeze(5.9, 4.62, 1.50, 1.90, 0.70, 0.14), trapeze(9.2, 4.62, 1.50, 1.90, 0.70, 0.14), trapeze(10.0, 4.45, 1.15, 1.55, 0.50, 0.1)},
-           Paint(kPaintLight), ship, kHullPart, true, true);
-    {
-        // The windows: a band of glass standing a little proud of the bridge, cut by frames.
-        const double y = 4.86, hh = 0.19;
-        auto halfWidth = [&](double at) { return lerp(1.90, 1.50, (at - 3.92) / 1.40) + 0.025; };
-        m.loft({trapeze(5.86, y, halfWidth(y + hh) - 0.12, halfWidth(y - hh) - 0.12, hh, 0.02), trapeze(5.94, y, halfWidth(y + hh), halfWidth(y - hh), hh, 0.02),
-                trapeze(9.15, y, halfWidth(y + hh), halfWidth(y - hh), hh, 0.02)},
-               kGlass, ship, kGlassPart, true, false);
-        for (double z = 6.3; z < 9.2; z += 0.72)
-            for (double side : {-1.0, 1.0}) {
-                Frame f;
-                f.o = {side * (halfWidth(y) + 0.01), y, z};
-                m.box(f, {0.035, hh + 0.04, 0.035}, 0.008, kPaintLight, kHullPart);
+        const int steps = fine ? 30 : 10, arc = fine ? 22 : 8;
+        for (int k = 0; k <= steps; ++k) {
+            const double t = double(k) / steps, z = lerp(kCanopyZ0, kCanopyZ1, t), p = canopyProfile(t);
+            const double wide = kCanopyHalf * std::pow(p, 0.55), base = hullTop(0, z), edge = hullTop(wide, z) - 0.08;
+            Ring ring{z, {}, 0.0};
+            for (int i = 0; i <= arc; ++i) {
+                const double c = std::cos(kPi * i / arc), s = std::sin(kPi * i / arc);
+                ring.outline.push_back({(c < 0 ? -wide : wide) * std::pow(std::fabs(c), 2.0 / 2.3), edge + (base + kCanopyRise * p - edge) * std::pow(std::max(s, 0.0), 2.0 / 2.3)});
             }
-        for (double x : {-1.0, -0.5, 0.0, 0.5, 1.0}) m.box({x - 0.03, y - hh - 0.04, 5.80}, {x + 0.03, y + hh + 0.04, 5.92}, 0.008, kPaintLight, kHullPart);
+            rings.push_back(std::move(ring));
+        }
+        m.extraAt = [](const dvec3& q) {
+            const double t = (q.z - kCanopyZ0) / (kCanopyZ1 - kCanopyZ0), p = canopyProfile(saturate(t)), wide = kCanopyHalf * std::pow(p, 0.55);
+            const double base = hullTop(0, q.z), edge = hullTop(wide, q.z) - 0.08, rise = base + kCanopyRise * p - edge;
+            return Extra{float(t), wide > 1e-6 ? float(q.x / wide) : 0.0f, rise > 1e-6 ? float((q.y - edge) / rise) : 0.0f, 0.0f};
+        };
+        m.loft(rings, kGlass, Frame{}, kGlassPart, false, false);
+        plain();
     }
-    m.tube(Frame{{kDishX, 5.3, kDishZ}, {1, 0, 0}, {0, 0, 1}, {0, 1, 0}}, {{0.0, 0.22}, {0.25, 0.14}, {1.25, 0.10}, {1.30, 0.16}, {1.38, 0.16}}, kSteel, kMetalPart, false, true, 24);
-    {
-        // The radar: a curved slab on a yoke, which the shader turns about the mast.
-        const dvec3 hub(kDishX, 6.95, kDishZ);
-        m.box({kDishX - 0.06, 6.68, kDishZ - 0.06}, {kDishX + 0.06, 6.98, kDishZ + 0.06}, 0.01, kSteel, kDishPart);
-        const int slices = 20;
-        for (int i = 0; i < slices; ++i) {
-            const double a0 = -0.6 + 1.2 * i / slices, a1 = -0.6 + 1.2 * (i + 1) / slices;
-            auto arc = [&](double a, double radius, double y) { return hub + dvec3(std::sin(a) * 2.0, y, -std::cos(a) * radius + 1.85); };
-            // Front and back faces, then the edges.
-            m.quad(arc(a0, 2.0, -0.32), arc(a1, 2.0, -0.32), arc(a1, 2.0, 0.42), arc(a0, 2.0, 0.42), kPaintLight, hub + dvec3(0, 0, 3), kDishPart);
-            m.quad(arc(a0, 1.93, -0.32), arc(a1, 1.93, -0.32), arc(a1, 1.93, 0.42), arc(a0, 1.93, 0.42), kPaintDark, hub + dvec3(0, 0, -3), kDishPart);
-            m.quad(arc(a0, 2.0, 0.42), arc(a1, 2.0, 0.42), arc(a1, 1.93, 0.42), arc(a0, 1.93, 0.42), kPaintDark, hub, kDishPart);
-            m.quad(arc(a0, 2.0, -0.32), arc(a1, 2.0, -0.32), arc(a1, 1.93, -0.32), arc(a0, 1.93, -0.32), kPaintDark, hub, kDishPart);
+    // A spine runs aft from the canopy, broken by the docking ring.
+    auto spineTop = [](double z) { return hullTop(0.5, z) + 0.26; };
+    auto spine = [&](double z0, double z1) {
+        std::vector<Ring> rings;
+        const int steps = fine ? std::max(4, int((z1 - z0) / 0.7)) : 3;
+        for (int k = 0; k <= steps; ++k) {
+            const double t = double(k) / steps, z = lerp(z0, z1, t);
+            const double h = 0.03 + 0.30 * smoothstep(0.0, std::min(0.3, 1.2 / (z1 - z0)), t) * smoothstep(1.0, 1.0 - std::min(0.3, 1.6 / (z1 - z0)), t);
+            rings.push_back(trapeze(z, hullTop(0.5, z) - 0.07 + 0.5 * h, 0.30, 0.56, 0.5 * h + 0.03, 0.10));
         }
-    }
-    // Aerials on the tower and the deckhouse.
-    for (const dvec3& foot : {dvec3(-1.2, 5.3, 9.3), dvec3(1.2, 5.3, 9.3), dvec3(0.0, 5.3, 6.1), dvec3(-1.3, 2.95, -8.0), dvec3(1.3, 2.95, -8.0)})
-        m.tube(Frame{foot, {1, 0, 0}, {0, 0, 1}, {0, 1, 0}}, {{0.0, 0.035}, {0.9, 0.022}, {2.2 + 0.6 * rng.uniform(), 0.008}}, kSteel, kMetalPart, false, true, 12);
-
-    // Hangar pods on both flanks: an open bay forward, an engine aft, held to the hull by two necks.
-    for (double side : {-1.0, 1.0}) {
-        Frame pod;
-        pod.o = {side * 7.1, 0.5, 0};
-        const Paint podPaint(kDeck, kPaint, kBelly);
-        m.loft({rectangle(-8.6, 0, 0, 2.3, 1.5, 0.22), rectangle(7.0, 0, 0, 2.3, 1.5, 0.22), rectangle(8.3, 0, 0, 1.55, 1.15, 0.2)}, podPaint, pod, kHullPart, false, true);
-        // The lip of the bay, striped, then the bay itself: walls, floor, and its far wall.
-        m.loft({rectangle(-8.6, 0, 0, 2.3, 1.5, 0.22), rectangle(-8.72, 0, 0, 2.22, 1.42, 0.2), rectangle(-8.72, 0, 0, 1.98, 1.18, 0.1), rectangle(-8.6, 0, 0, 1.96, 1.16, 0.1)},
-               kPaint, pod, kStripePart, false, false);
-        m.loft({rectangle(-8.6, 0, 0, 1.96, 1.16, 0.1), rectangle(-2.6, 0, 0, 1.96, 1.16, 0.1)}, kTrench, pod, kBayPart, false, true, true);
-        // A small craft parked in the bay, and crates.
-        Frame craft = pod;
-        craft.o = pod.o + dvec3(-0.4 * side, -0.72, -5.4);
-        m.loft({rectangle(-1.5, 0, 0, 0.25, 0.14, 0.08), rectangle(-0.9, 0, 0, 0.62, 0.36, 0.14), rectangle(1.0, 0, 0, 0.66, 0.38, 0.14), rectangle(1.5, 0, 0, 0.45, 0.28, 0.1)},
-               kPaintLight, craft, kHullPart, true, true);
-        for (int k = 0; k < 4; ++k) {
-            const dvec3 at = pod.o + dvec3(side * (1.1 + 0.4 * (k & 1)), -0.95, -4.2 + 0.55 * k);
-            m.box(at - dvec3(0.22, 0.2, 0.22), at + dvec3(0.22, 0.2, 0.22), 0.02, k & 1 ? kPaintDark : kPaint, kHullPart);
-        }
-        // Necks, with a pipe run along each.
-        for (double z : {-3.2, 3.6}) {
-            m.box({side * 3.6, -0.35, z - 1.5}, {side * 5.0, 1.45, z + 1.5}, 0.14, Paint(kDeck, kPaintDark, kBelly), kHullPart);
-            m.tube(Frame{{side * 3.7, 1.52, z - 0.8}, {0, 0, 1}, {0, 1, 0}, {side, 0, 0}}, {{0.0, 0.07}, {1.2, 0.07}}, kSteel, kMetalPart, false, false, 16);
-            m.tube(Frame{{side * 3.7, 1.52, z + 0.8}, {0, 0, 1}, {0, 1, 0}, {side, 0, 0}}, {{0.0, 0.05}, {1.2, 0.05}}, kSteel, kMetalPart, false, false, 16);
-        }
-        // Position lights at the pod's outer edge: red to port, green to starboard.
-        m.box({side * 9.38, 0.35, -2.2}, {side * 9.48, 0.65, -1.8}, 0.03, side < 0 ? kRed : kGreen, kLightPart);
-        // Armour plates and hatches standing a little proud of the pod's top and outer side.
-        for (int k = 0; k < 5; ++k) {
-            const double z = -6.8 + 2.9 * k;
-            m.box({side * 7.1 - 1.7, 1.98, z - 1.1}, {side * 7.1 + 1.7, 2.06, z + 1.1}, 0.03, Paint(k % 2 ? kDeck : kPaint), kHullPart);
-            m.box({side * 9.38, -0.4, z - 1.15}, {side * 9.46, 1.4, z + 1.15}, 0.03, Paint(k % 2 ? kPaintDark : kPaint), kHullPart);
-        }
-    }
-
-    // Gun turrets: a round base, a housing and two barrels.
-    auto turret = [&](const dvec3& at, double scale) {
-        m.tube(Frame{at, {1, 0, 0}, {0, 0, 1}, {0, 1, 0}}, {{-0.05, 0.62 * scale}, {0.10 * scale, 0.62 * scale}, {0.16 * scale, 0.52 * scale}}, kPaintDark, kHullPart, false, true, 28);
-        Frame body;
-        body.o = at + dvec3(0, 0.34 * scale, 0.05 * scale);
-        m.loft({rectangle(-0.62 * scale, 0, -0.04 * scale, 0.26 * scale, 0.12 * scale, 0.04 * scale), rectangle(-0.25 * scale, 0, 0, 0.42 * scale, 0.19 * scale, 0.06 * scale),
-                rectangle(0.45 * scale, 0, 0, 0.42 * scale, 0.19 * scale, 0.06 * scale), rectangle(0.60 * scale, 0, 0, 0.32 * scale, 0.14 * scale, 0.05 * scale)},
-               kPaint, body, kHullPart, true, true);
-        for (double x : {-0.17, 0.17}) {
-            Frame barrel;
-            barrel.o = body.o + dvec3(x * scale, 0.0, -0.55 * scale);
-            barrel.az = {0, 0, -1};
-            barrel.ax = {-1, 0, 0};
-            m.tube(barrel, {{0.0, 0.075 * scale}, {0.5 * scale, 0.075 * scale}, {0.52 * scale, 0.05 * scale}, {1.6 * scale, 0.05 * scale}, {1.62 * scale, 0.065 * scale}, {1.8 * scale, 0.065 * scale}},
-                   kDarkSteel, kMetalPart, false, true, 16);
-        }
+        m.loft(rings, kPaint, Frame{}, kHullPart, true, true);
     };
-    turret({0.0, deckY(-18.2) - 0.02, -18.2}, 0.9);
-    for (double side : {-1.0, 1.0}) {
-        turret({side * 7.1, 2.06, -1.0}, 0.85);
-        turret({side * 3.2, 2.50, 15.6}, 1.0);
-    }
-
-    // The deck: a trench of machinery between the deckhouse and the tower, plates, hatches, pipes.
-    m.box({-1.25, 2.12, -5.6}, {1.25, 2.26, 3.0}, 0.03, kTrench, kHullPart);
-    for (int k = 0; k < 46; ++k) {
-        const double x = rng.range(-1.1, 1.1), z = rng.range(-5.4, 2.8), w = rng.range(0.10, 0.38), d = rng.range(0.12, 0.5), h = rng.range(0.06, 0.34);
-        m.box({x - w, 2.24, z - d}, {x + w, 2.26 + h, z + d}, 0.02, Paint(rng.uniform() < 0.5 ? kPaintDark : kTrench), rng.uniform() < 0.25 ? kMetalPart : kHullPart);
-    }
-    for (double x : {-0.95, -0.55, 0.7}) m.tube(Frame{{x, 2.34, -5.5}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {{0.0, 0.06}, {8.4, 0.06}}, kSteel, kMetalPart, true, true, 16);
-    // Plates along both sides of the deck and on the engine block.
-    for (double side : {-1.0, 1.0}) {
-        for (int k = 0; k < 9; ++k) {
-            const double z = -11.0 + 2.3 * k + (k > 3 ? 0.6 : 0.0);
-            if (z > 2.6 && z < 12.6) continue;        // the tower stands there
-            m.box({side * 1.75, deckY(z) - 0.02, z - 0.95}, {side * 2.75, deckY(z) + 0.05, z + 0.95}, 0.025, Paint(k % 3 == 0 ? kPaint : kDeck), kHullPart);
-        }
-        for (int k = 0; k < 3; ++k) m.box({side * 1.2, 2.48, 13.9 + 1.25 * k}, {side * 4.1, 2.58, 14.9 + 1.25 * k}, 0.03, Paint(k == 1 ? kPaint : kPaintDark), kHullPart);
-        // Radiator fins on the engine block's flanks.
-        for (int k = 0; k < 12; ++k) m.box({side * 5.0, 0.0 + 0.0, 14.0 + 0.27 * k}, {side * 5.28, 1.7, 14.08 + 0.27 * k}, 0.01, kDarkSteel, kMetalPart);
-    }
-    m.box({-0.9, 2.48, 13.9}, {0.9, 2.7, 17.2}, 0.05, kTrench, kHullPart);
-    for (int k = 0; k < 14; ++k) {
-        const double x = rng.range(-0.75, 0.75), z = rng.range(14.1, 17.0), w = rng.range(0.08, 0.3), d = rng.range(0.1, 0.4), h = rng.range(0.05, 0.25);
-        m.box({x - w, 2.68, z - d}, {x + w, 2.72 + h, z + d}, 0.02, kPaintDark, rng.uniform() < 0.3 ? kMetalPart : kHullPart);
-    }
-
-    // Flanks: ribs, raised armour panels and two rows of lit portholes.
-    for (double side : {-1.0, 1.0}) {
-        for (int k = 0; k < 15; ++k) {
-            const double z = -19.0 + 2.2 * k;
-            const auto h = hullAt(z);
-            Frame f = flank(side, z, h[0] + 0.1);
-            m.box(f, {0.035, h[3] * 0.80, 0.07}, 0.015, kPaintDark, kHullPart);
-            if (k < 14 && !(z > -7.5 && z < 6.0)) {
-                Frame g = flank(side, z + 1.1, h[0] - 0.45 * h[3]);
-                m.box(g, {0.03, h[3] * 0.33, 0.85}, 0.02, Paint(k % 2 ? kPaint : kPaintDark), kHullPart);
-            }
-        }
-        for (int row = 0; row < 2; ++row)
-            for (double z = -17.0; z < 12.5; z += 0.9) {
-                if (z > -7.6 && z < 6.2 && row == 0) continue;      // the pods' necks are there
-                const auto h = hullAt(z);
-                Frame f = flank(side, z, h[0] + (row == 0 ? 0.30 : 0.72) * h[3]);
-                m.box(f, {0.02, 0.055, 0.12}, 0.012, kWindow, kWindowPart);
-                m.box(f, {0.012, 0.08, 0.145}, 0.01, kDarkSteel, kMetalPart);
+    spine(kCanopyZ1 - 0.9, -6.3);
+    spine(-2.7, 13.4);
+    {
+        // The docking ring, with its hatch and four latches.
+        const Frame f{{0, hullTop(0.95, -4.5) - 0.05, -4.5}, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}};
+        m.revolve(f, {{0.0, 1.14}, {0.20, 1.07}, {0.27, 0.98}, {0.27, 0.80}, {0.15, 0.76}}, kSteel, kMetalPart, round);
+        m.revolve(f, {{0.15, 0.76}, {0.15, 0.0}}, kPaintDark, kHullPart, round);
+        if (fine)
+            for (int k = 0; k < 4; ++k) {
+                const double a = kPi / 4 + k * kPi / 2;
+                const dvec3 at = f.at(0.89 * std::cos(a), 0.89 * std::sin(a), 0.29);
+                m.box(at - dvec3(0.07, 0.03, 0.07), at + dvec3(0.07, 0.03, 0.07), 0.015, kDarkSteel, kMetalPart);
             }
     }
-    // Windows of the deckhouse and of the tower's base.
-    for (double side : {-1.0, 1.0}) {
-        for (double z = -13.4; z < -7.2; z += 0.8) m.box({side * 2.0 - 0.02, 2.36, z - 0.22}, {side * 2.0 + 0.02, 2.56, z + 0.22}, 0.01, kWindow, kWindowPart);
-        for (double z = 5.6; z < 11.0; z += 0.85) m.box({side * 2.34 - 0.02, 3.05, z - 0.24}, {side * 2.34 + 0.02, 3.27, z + 0.24}, 0.01, kWindow, kWindowPart);
-    }
-    // White strobes on the tower and under the bow.
-    m.box({-0.12, 5.30, 9.5}, {0.12, 5.50, 9.74}, 0.03, kWhite, kLightPart);
-    m.box({-0.12, -1.04, -10.2}, {0.12, -0.96, -9.9}, 0.02, kWhite, kLightPart);
 
-    // Landing gear: six legs, each a strut in a sleeve, a brace and a pad.
-    for (const dvec3& foot : {dvec3(-2.6, -1.75, -15.5), dvec3(2.6, -1.75, -15.5), dvec3(-7.1, -1.75, 2.0), dvec3(7.1, -1.75, 2.0), dvec3(-3.0, -1.75, 14.6), dvec3(3.0, -1.75, 14.6)}) {
-        const Frame up{foot, {1, 0, 0}, {0, 0, 1}, {0, 1, 0}};
-        m.tube(up, {{0.10, 0.09}, {0.55, 0.09}, {0.56, 0.14}, {1.20, 0.14}}, kSteel, kGearPart, false, false, 20);
-        m.box(foot + dvec3(-0.06, 0.45, -0.85), foot + dvec3(0.06, 0.57, 0.0), 0.02, kSteel, kGearPart);
-        m.box(foot + dvec3(-0.55, 0.0, -0.75), foot + dvec3(0.55, 0.12, 0.75), 0.04, kDarkSteel, kGearPart);
+    // The fins.
+    for (double side : {-1.0, 1.0}) {
+        Frame f;
+        f.o = {side * kFinX, kFinRootY, kFinRootZ};
+        f.ax = {0, 0, 1};
+        f.az = {side * std::sin(kFinCant), std::cos(kFinCant), 0};
+        f.ay = cross(f.az, f.ax);
+        std::vector<Ring> rings;
+        const int steps = fine ? 10 : 3, along = fine ? 12 : 5;
+        for (int k = 0; k <= steps; ++k) {
+            const double q = double(k) / steps, chord = lerp(kFinRootChord, kFinTipChord, q), thick = lerp(0.36, 0.13, q) * (k == steps ? 0.45 : 1.0);
+            Ring ring{(k == steps ? 1.012 : q) * kFinSpan, {}, 0.0};
+            for (int i = 0; i <= along; ++i) {
+                const double c = 0.5 - 0.5 * std::cos(kPi * i / along);
+                ring.outline.push_back({kFinSweep * q + chord * c, 0.5 * thick * aerofoil(c)});
+            }
+            for (int i = along - 1; i >= 1; --i) {
+                const double c = 0.5 - 0.5 * std::cos(kPi * i / along);
+                ring.outline.push_back({kFinSweep * q + chord * c, -0.5 * thick * aerofoil(c)});
+            }
+            rings.push_back(std::move(ring));
+        }
+        m.extraAt = [f, side](const dvec3& p) {
+            const double q = dot(p - f.o, f.az) / kFinSpan;
+            return Extra{float((dot(p - f.o, f.ax) - kFinSweep * q) / lerp(kFinRootChord, kFinTipChord, saturate(q))), float(q), float(side), kFinZone};
+        };
+        m.loft(rings, kPaint, f, kHullPart, false, true);
+        plain();
+        // A white light at the top of each fin's trailing edge.
+        const dvec3 tip = f.at(kFinSweep + kFinTipChord - 0.02, 0, kFinSpan - 0.25);
+        light(tip - dvec3(0.035, 0.11, 0.05), tip + dvec3(0.035, 0.11, 0.09), kWhite, kSteadyLamp, 0.9);
     }
-    // Boarding ramp under the hull, hinged at its front edge, with a rail on each side.
-    m.box({-1.1, kRampY - 0.04, kRampZ}, {1.1, kRampY + 0.03, kRampZ + 3.6}, 0.02, kSteel, kRampPart);
-    for (double x : {-1.06, 1.06}) m.box({x - 0.04, kRampY + 0.03, kRampZ + 0.1}, {x + 0.04, kRampY + 0.10, kRampZ + 3.5}, 0.015, kDarkSteel, kRampPart);
+
+    // The nacelles: an intake with its spike, the body through the wing, louvres, and the engine behind.
+    for (double side : {-1.0, 1.0}) {
+        Frame f;
+        f.o = {side * kNacelleX, kNacelleY, 0};
+        const double R = kNacelleR, n0 = kNacelleZ0;
+        m.extraAt = [side](const dvec3& p) {
+            return Extra{float(std::atan2(p.y - kNacelleY, (p.x - side * kNacelleX) * side) / (2 * kPi) + 0.5), float((p.z - kNacelleZ0) / (kNacelleZ1 - kNacelleZ0)), float(side), kNacelleZone};
+        };
+        m.revolve(f, {{n0, 0.70 * R}, {n0 + 0.12, 0.82 * R}, {n0 + 0.6, 0.92 * R}, {n0 + 1.8, 0.985 * R}, {n0 + 3.2, R}, {10.4, R}, {12.2, 0.94 * R}, {13.6, 0.81 * R}, {13.9, 0.70 * R}, {13.9, 0.45 * R}},
+                  kPaint, kHullPart, round);
+        plain();
+        m.revolve(f, {{n0 + 0.07, 0.585 * R}, {n0 - 0.03, 0.62 * R}, {n0 - 0.05, 0.66 * R}, {n0, 0.70 * R}}, kSteel, kMetalPart, round);
+        m.revolve(f, {{n0 + 2.2, 0.0}, {n0 + 2.2, 0.47 * R}, {n0 + 0.07, 0.585 * R}}, kDarkSteel, kDarkPart, round);
+        m.revolve(f, {{n0 - 0.5, 0.0}, {n0 - 0.38, 0.07 * R}, {n0 + 0.3, 0.25 * R}, {n0 + 2.2, 0.38 * R}}, kSteel, kMetalPart, fine ? 24 : 8);
+        if (fine)
+            for (int k = 0; k < 7; ++k) {
+                const double a = 0.95, z = 10.3 + 0.30 * k;
+                const dvec3 out(side * std::cos(a), std::sin(a), 0);
+                m.box(Frame{f.o + out * (R + 0.005) + dvec3(0, 0, z), {0, 0, 1}, out, {-side * std::sin(a), std::cos(a), 0}}, {0.10, 0.022, 0.34}, 0.01, kDarkSteel, kDarkPart);
+            }
+    }
+    for (const auto& en : kEngines) buildEngine(m, en, fine);
+    plain();
+    // Round the main engines, a collar where each leaves the stern; between them, a tail cone with a white light.
+    for (int e = 0; e < 2; ++e) {
+        const Frame f{{kEngines[e][0], kEngines[e][1], 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        const double r = kEngines[e][3];
+        m.revolve(f, {{kSternZ - 0.5, 1.02 * r}, {kSternZ + 0.15, 0.99 * r}, {kSternZ + 0.42, 0.86 * r}, {kSternZ + 0.42, 0.64 * r}}, kPaintDark, kHullPart, round);
+    }
+    {
+        const Frame f{{0, kEngines[0][1], 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        m.revolve(f, {{kSternZ - 0.3, 0.66}, {kSternZ + 0.6, 0.52}, {kSternZ + 1.45, 0.22}, {kSternZ + 1.62, 0.09}}, kPaintDark, kHullPart, fine ? 24 : 8);
+        m.extra = {kSteadyLamp, 0, 0, 0};
+        m.revolve(f, {{kSternZ + 1.62, 0.09}, {kSternZ + 1.70, 0.07}, {kSternZ + 1.74, 0.0}}, kWhite, kLightPart, fine ? 24 : 8);
+        lamp({0, kEngines[0][1], kSternZ + 1.74}, kWhite, kSteadyLamp, 0.8);
+        plain();
+    }
+
+    // Wing tips: a rail that carries the position light forward (red to port, green to starboard) and a strobe aft.
+    for (double side : {-1.0, 1.0}) {
+        const double y = wingPlane(bodyAt(12.0), kWingTipX) + 0.02;
+        const Frame f{{side * (kWingTipX + 0.02), y, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        m.revolve(f, {{kWingTipLeZ + 0.52, 0.135}, {kWingTipLeZ + 1.1, 0.16}, {13.1, 0.16}, {13.62, 0.10}}, kPaint, kHullPart, fine ? 16 : 6);
+        m.extra = {kSteadyLamp, 0, 0, 0};
+        m.revolve(f, {{kWingTipLeZ + 0.22, 0.0}, {kWingTipLeZ + 0.27, 0.07}, {kWingTipLeZ + 0.38, 0.115}, {kWingTipLeZ + 0.52, 0.135}}, side < 0 ? kRed : kGreen, kLightPart, fine ? 16 : 6);
+        lamp({side * (kWingTipX + 0.1), y, kWingTipLeZ + 0.3}, side < 0 ? kRed : kGreen, kSteadyLamp, 0.9);
+        m.extra = {kStrobeLamp, 0, 0, 0};
+        m.revolve(f, {{13.62, 0.10}, {13.80, 0.07}, {13.88, 0.0}}, kWhite, kLightPart, fine ? 16 : 6);
+        lamp({side * (kWingTipX + 0.1), y, 13.85}, kWhite, kStrobeLamp, 2.2);
+        plain();
+        // Under the wing, the fairings of the tracks its flaps run on.
+        for (double x : {7.0, 8.6}) {
+            if (!fine) break;
+            std::vector<Ring> rings;
+            const double shape[][3] = {{11.7, 0.03, 0.02}, {12.3, 0.11, 0.10}, {13.5, 0.13, 0.13}, {14.3, 0.09, 0.08}, {14.75, 0.02, 0.02}};
+            for (const auto& s : shape) {
+                const double z = std::min(s[0], trailingEdge(x) + 0.35);
+                rings.push_back(rectangle(z, side * x, hullBottom(x, std::min(z, trailingEdge(x) - 0.05)) - 0.6 * s[2], s[1], s[2], 0.8 * s[1]));
+            }
+            m.loft(rings, kTile, Frame{}, kTilePart, true, true);
+        }
+        // Landing lights under the wing roots.
+        const dvec3 under(side * 3.3, hullBottom(3.3, 3.4) - 0.03, 3.4);
+        light(under - dvec3(0.16, 0.03, 0.10), under + dvec3(0.16, 0.03, 0.10), kWhite, kLandingLamp, 2.6);
+    }
+
+    if (fine) {
+        // Thrusters at the bow and at the stern, and two probes at the nose.
+        for (double side : {-1.0, 1.0}) {
+            buildThrusters(m, onFlank(side, -20.4, 0.50));
+            buildThrusters(m, onFlank(side, 14.9, 0.42));
+            const dvec3 root = onFlank(side, -21.6, 0.22).o;
+            m.rod(root - dvec3(side * 0.05, 0, 0), root + dvec3(side * 0.13, -0.02, -0.16), 0.022, kSteel, kMetalPart, 8);
+            m.rod(root + dvec3(side * 0.13, -0.02, -0.16), root + dvec3(side * 0.13, -0.02, -0.95), 0.016, kSteel, kMetalPart, 8);
+        }
+        const Frame bow = onHull(0, -21.4, true);
+        buildThrusters(m, Frame{bow.o, bow.ay, bow.az, bow.ax});
+        // Louvres over the machinery between the fins.
+        for (int k = 0; k < 14; ++k)
+            for (double side : {-1.0, 1.0}) {
+                const Frame h = onHull(side * 1.45, 10.7 + 0.34 * k, true);
+                m.box(Frame{h.o + h.ay * 0.025, h.ax, h.ay, h.az}, {0.62, 0.03, 0.10}, 0.012, kDarkSteel, kDarkPart);
+            }
+        // Aerials: two blades on the spine, one under the bow, and a whip.
+        for (double z : {0.6, 8.9}) {
+            const Frame f{{0, spineTop(z) - 0.04, z}, {1, 0, 0}, {0, 0, 1}, {0, 1, 0}};
+            m.loft({rectangle(0.0, 0, 0, 0.024, 0.26, 0.02), rectangle(0.52, 0, 0.22, 0.012, 0.10, 0.01)}, kPaint, f, kHullPart, false, true);
+        }
+        {
+            const Frame f{{0, hullBottom(0, -8.0) + 0.02, -8.0}, {1, 0, 0}, {0, 0, 1}, {0, -1, 0}};
+            m.loft({rectangle(0.0, 0, 0, 0.024, 0.24, 0.02), rectangle(0.42, 0, 0.18, 0.012, 0.09, 0.01)}, kTile, f, kTilePart, false, true);
+        }
+        m.rod({0.22, spineTop(6.6) - 0.1, 6.6}, {0.22, spineTop(6.6) + 1.55, 7.0}, 0.013, kSteel, kMetalPart, 6);
+    }
+    {
+        // The sensor: a bar that turns on a short mast (the shader turns it).
+        const double y = spineTop(kDishZ) - 0.03;
+        const Frame f{{kDishX, y, kDishZ}, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}};
+        m.revolve(f, {{0.0, 0.17}, {0.05, 0.17}, {0.09, 0.075}, {0.36, 0.065}, {0.40, 0.12}, {0.45, 0.12}, {0.45, 0.0}}, kSteel, kMetalPart, fine ? 20 : 8);
+        m.box({kDishX - 0.82, y + 0.46, kDishZ - 0.075}, {kDishX + 0.82, y + 0.74, kDishZ + 0.075}, 0.035, kPaint, kDishPart);
+        m.box({kDishX - 0.30, y + 0.50, kDishZ + 0.07}, {kDishX + 0.30, y + 0.70, kDishZ + 0.16}, 0.02, kPaintDark, kDishPart);
+    }
+    {
+        // Red beacons above and below, which flash in turn.
+        const Frame up{{0, spineTop(-1.5) - 0.03, -1.5}, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}};
+        m.extra = {kBeaconLamp, 0.0f, 0, 0};
+        m.revolve(up, {{0.0, 0.11}, {0.07, 0.10}, {0.13, 0.06}, {0.15, 0.0}}, kRed, kLightPart, 14);
+        lamp(up.at(0, 0, 0.12), kRed, kBeaconLamp, 2.4, 0.0);
+        const Frame down{{0, hullBottom(0, 5.0) + 0.01, 5.0}, {1, 0, 0}, {0, 0, 1}, {0, -1, 0}};
+        m.extra = {kBeaconLamp, 0.5f, 0, 0};
+        m.revolve(down, {{0.0, 0.11}, {0.07, 0.10}, {0.13, 0.06}, {0.15, 0.0}}, kRed, kLightPart, 14);
+        lamp(down.at(0, 0, 0.12), kRed, kBeaconLamp, 2.4, 0.5);
+        plain();
+    }
+
+    // Landing gear: one leg under the bow, one under each nacelle.
+    const dvec3 noseLeg(0, hullBottom(0, -14.2) + 0.10, -14.2);
+    buildLeg(m, noseLeg, -1.0, fine);
+    for (double side : {-1.0, 1.0}) buildLeg(m, {side * kNacelleX, kNacelleY - kNacelleR + 0.14, 9.0}, 1.0, fine);
+    {
+        // A landing light on the bow leg.
+        m.extra = {float(noseLeg.y), float(noseLeg.z), -1.0f, 1.0f};
+        const dvec3 at = noseLeg + dvec3(0, -0.45, -0.22);
+        m.box(at - dvec3(0.11, 0.09, 0.05), at + dvec3(0.11, 0.09, 0.05), 0.03, kWhite, kGearPart);
+        lamp(at + dvec3(0, 0, -0.08), kWhite, kLandingLamp, 2.6);
+    }
+
+    // The boarding stairs, as they stand let down: two beams, treads, hand rails, a landing at the foot,
+    // and under them the skin that closes the door.
+    {
+        m.extraAt = nullptr;
+        m.extra = {0, 0, 0, 0};
+        const Point hinge = stairHinge();
+        const double zm = 0.5 * (kDoorZ0 + kDoorZ1), half = 0.5 * (kDoorZ1 - kDoorZ0);
+        const dvec3 top(hinge[0], hinge[1], zm), dir(std::cos(kStairAngle), -std::sin(kStairAngle), 0), normal(std::sin(kStairAngle), std::cos(kStairAngle), 0);
+        const double length = (hinge[1] - kGroundY) / std::sin(kStairAngle);
+        for (double side : {-1.0, 1.0}) {
+            const dvec3 edge(0, 0, side * (half - 0.03));
+            m.box(Frame{top + dir * (0.5 * length) + edge, {0, 0, 1}, normal, dir}, {0.03, 0.09, 0.5 * length}, 0.012, kSteel, kRampPart);
+            if (!fine) continue;
+            const dvec3 rail(0, 0.95, 0);
+            m.rod(top + dir * 0.35 + edge + rail, top + dir * (length - 0.15) + edge + rail, 0.024, kChrome, kRampPart, 8);
+            for (double s : {0.35, 0.36 * length, 0.68 * length, length - 0.15}) m.rod(top + dir * s + edge, top + dir * s + edge + rail, 0.018, kSteel, kRampPart, 6);
+        }
+        const int treads = fine ? int(std::round((hinge[1] - kGroundY) / 0.19)) : 5;
+        for (int k = 1; k < treads; ++k) {
+            const dvec3 at = top + dir * (length * k / treads);
+            m.box(at - dvec3(0.15, 0.02, half - 0.06), at + dvec3(0.15, 0.02, half - 0.06), 0.008, kSteel, kRampPart);
+        }
+        const dvec3 foot = top + dir * length;
+        m.box(foot + dvec3(-0.05, 0.0, -half), foot + dvec3(0.55, 0.05, half), 0.015, kDarkSteel, kRampPart);
+        m.box(Frame{top + dir * (0.5 * length) - normal * 0.105, {0, 0, 1}, normal, dir}, {half, 0.012, 0.5 * length}, 0.0, kPaint, kRampPart);
+    }
 
     m.smooth();
-
-    // Engine plumes: thin cones that the shader stretches with the thrust.
-    plumeStart = m.verts.size();
-    for (const auto& e : kEngines) {
-        const dvec3 at(e[0], e[1], 0);
-        const int seg = 24;
-        const double r = e[3] * 0.72, len = kPlumeLength * e[3] / 1.55;
-        for (int i = 0; i < seg; ++i) {
-            const double a0 = 2 * kPi * i / seg, a1 = 2 * kPi * (i + 1) / seg;
-            const dvec3 corners[3] = {at + dvec3(r * std::cos(a0), r * std::sin(a0), e[2] - 0.3), at + dvec3(r * std::cos(a1), r * std::sin(a1), e[2] - 0.3), at + dvec3(0, 0, e[2] + len)};
-            for (const dvec3& p : corners)
-                m.verts.push_back({float(p.x), float(p.y), float(p.z), float(e[2] - 0.3), float(len + 0.3), 0.0f, kNozzle.r, kNozzle.g, kNozzle.b, kPlumePart});
-        }
-    }
-    return m.verts;
+    return std::move(m.verts);
 }
+
+// ---- Shaders ----
 
 const char* kVs = R"(#version 450 core
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(location=2) in vec3 aCol; layout(location=3) in float aPart;
+layout(location=4) in vec4 aExtra;
 uniform mat4 uViewProj;
 uniform mat3 uShip;        // ship frame -> world axes
 uniform vec3 uPosition;    // km, relative to the camera
-uniform float uPlume, uGear, uRamp, uSpin;
-out vec3 vNormal; out vec3 vRel; out vec3 vCol; out vec3 vModel; out vec3 vModelN; out float vPart; out float vAlong;
+uniform float uGear, uRamp, uSpin;
+uniform vec4 uStairs;      // the hinge of the stairs (x, y), their slope when down, the turn that folds them
+uniform vec3 uMoves;       // the sensor's axis (x, z), and how much the folded stairs shorten
+out vec3 vNormal; out vec3 vRel; out vec3 vCol; out vec3 vModel; out vec3 vModelN; out float vPart; out vec4 vExtra;
 void main() {
     vec3 p = aPos, n = aNormal;
-    vAlong = 0.0;
-    if (aPart > 1.5 && aPart < 2.5) {                                             // plume length follows the thrust
-        vAlong = (p.z - aNormal.x) / aNormal.y;
-        p.z = aNormal.x + (p.z - aNormal.x) * uPlume;
-        n = vec3(0.0, 1.0, 0.0);
+    if (aPart > 2.5 && aPart < 3.5) {                                             // a leg swings up about its top
+        float a = (1.0 - uGear) * 1.75 * aExtra.z, c = cos(a), s = sin(a);
+        vec2 d = vec2(p.z - aExtra.y, p.y - aExtra.x);
+        p.z = aExtra.y + d.x * c - d.y * s;
+        p.y = aExtra.x + d.x * s + d.y * c;
+        n.zy = vec2(n.z * c - n.y * s, n.z * s + n.y * c);
     }
-    if (aPart > 2.5 && aPart < 3.5) p.y = mix(0.3, p.y, uGear);                   // gear folds into the belly
-    if (aPart > 4.5 && aPart < 5.5) {                                             // the radar turns about its mast
+    if (aPart > 4.5 && aPart < 5.5) {                                             // the sensor turns about its mast
         float c = cos(uSpin), s = sin(uSpin);
-        vec2 d = p.xz - vec2(0.0, 7.5);
-        p.xz = vec2(0.0, 7.5) + vec2(d.x * c + d.y * s, -d.x * s + d.y * c);
+        vec2 d = p.xz - uMoves.xy;
+        p.xz = uMoves.xy + vec2(d.x * c + d.y * s, -d.x * s + d.y * c);
         n.xz = vec2(n.x * c + n.z * s, -n.x * s + n.z * c);
     }
-    if (aPart > 5.5 && aPart < 6.5) {                                             // the ramp swings down to the ground
-        float a = uRamp * 0.21, c = cos(a), s = sin(a);
-        vec2 d = vec2(p.z + 3.0, p.y + 1.0);
-        p.z = -3.0 + d.x * c + d.y * s;
-        p.y = -1.0 - d.x * s + d.y * c;
-        n.zy = vec2(n.z * c + n.y * s, -n.z * s + n.y * c);
+    if (aPart > 5.5 && aPart < 6.5) {                                             // the stairs turn up into the hull and shorten
+        vec2 dir = vec2(cos(uStairs.z), -sin(uStairs.z)), across = vec2(-dir.y, dir.x);
+        vec2 d = p.xy - uStairs.xy;
+        float along = dot(d, dir) * mix(uMoves.z, 1.0, uRamp), off = dot(d, across);
+        float a = (1.0 - uRamp) * uStairs.w, c = cos(a), s = sin(a);
+        vec2 dir2 = vec2(dir.x * c - dir.y * s, dir.x * s + dir.y * c);
+        p.xy = uStairs.xy + dir2 * along + vec2(-dir2.y, dir2.x) * off;
+        n.xy = vec2(n.x * c - n.y * s, n.x * s + n.y * c);
     }
     vModel = p;
     vModelN = n;
@@ -506,14 +859,23 @@ void main() {
     vNormal = uShip * n;
     vCol = aCol;
     vPart = aPart;
+    vExtra = aExtra;
     gl_Position = uViewProj * vec4(vRel, 1.0);
 })";
-const char* kFsHead = R"(#version 450 core
-in vec3 vNormal; in vec3 vRel; in vec3 vCol; in vec3 vModel; in vec3 vModelN; in float vPart; in float vAlong;
+// For the sun's shadow maps: only where the ship is.
+const char* kDepthFs = R"(#version 450 core
+in float vPart;
+uniform float uGear, uRamp;
+void main() {
+    if ((vPart > 2.5 && vPart < 3.5 && uGear < 0.02) || (vPart > 5.5 && vPart < 6.5 && uRamp < 0.02)) discard;
+})";
+const char* kFsHead = R"(
+in vec3 vNormal; in vec3 vRel; in vec3 vCol; in vec3 vModel; in vec3 vModelN; in float vPart; in vec4 vExtra;
 uniform mat3 uShip;
 uniform vec3 uSunDir, uSunColor, uEngine, uVelDir, uSkyUp, uSkyAbove, uSkyBelow;
-uniform float uGear, uTime, uHeat, uThrust;
+uniform float uGear, uRamp, uTime, uHeat, uThrust;
 uniform sampler2DArray uAlbedo, uNormalMap;
+uniform sampler2D uMarks;      // the hull's number, as the distance to its strokes
 uniform vec3 uSiteOrigin;      // km, relative to the camera
 uniform mat3 uSiteAxes;        // columns: east, up, north
 out vec4 oCol;
@@ -538,125 +900,539 @@ void material(float layer, vec3 p, vec3 w, out vec4 colour, out vec3 bump) {
     vec2 tz = texture(uNormalMap, vec3(p.xy, layer)).xy * 2.0 - 1.0;
     bump = w.x * vec3(0.0, tx.y, tx.x) + w.y * vec3(ty.y, 0.0, ty.x) + w.z * vec3(tz.x, tz.y, 0.0);
 }
+// 0 below the edge, 1 above, one pixel wide.
+float above(float edge, float x) {
+    float w = fwidth(x) * 0.7 + 1e-6;
+    return smoothstep(edge - w, edge + w, x);
+}
+float between(float a, float b, float x) { return above(a, x) * (1.0 - above(b, x)); }
+// A line of the given half width (metres) where d (metres) is zero, which thins out when it is far.
+float stroke(float d, float halfWidth) {
+    float w = fwidth(d) + 1e-6;
+    return (1.0 - smoothstep(halfWidth, halfWidth + w, abs(d))) * clamp(4.0 * halfWidth / w, 0.0, 1.0);
+}
+// Plates laid in courses along p.x, each course shifted against its neighbours: the distance to the
+// nearest joint (metres) and a number of the plate's own.
+vec2 plates(vec2 p, vec2 size) {
+    float row = floor(p.y / size.y);
+    float x = p.x / size.x + hash21(vec2(row, 7.3));
+    float dx = (0.5 - abs(fract(x) - 0.5)) * size.x, dy = (0.5 - abs(fract(p.y / size.y) - 0.5)) * size.y;
+    return vec2(min(dx, dy), hash21(vec2(floor(x), row) + 17.0));
+}
+// A rectangle of the given half size with round corners: negative inside, metres.
+float roundBox(vec2 p, vec2 size, float r) {
+    vec2 q = abs(p) - size + r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+// The hull's number written in a rectangle (uv from 0 to 1): 1 on a stroke.
+float number(vec2 uv) {
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
+    float d = textureLod(uMarks, uv, 0.0).r;
+    float w = fwidth(d) * 0.8 + 1e-4;
+    return smoothstep(0.5 - w, 0.5 + w, d);
+}
+const vec3 kWhitePaint = vec3(0.70, 0.71, 0.72), kAccentPaint = vec3(0.74, 0.17, 0.02), kGraphite = vec3(0.060, 0.064, 0.072);
+
 void main() {
-    if (vPart > 2.5 && vPart < 3.5 && uGear < 0.02) discard;
-    if (vPart > 1.5 && vPart < 2.5) {
-        // Plume: a hot core fading to nothing at the tip, with standing shock diamonds and a flicker (additive).
-        float along = clamp(vAlong, 0.0, 1.0);
-        float diamonds = 0.75 + 0.35 * sin(along * 38.0 - uTime * 9.0) * (1.0 - along);
-        float flicker = 0.9 + 0.1 * sin(uTime * 47.0 + vModel.x * 3.0) * sin(uTime * 31.0);
-        oCol = vec4(uEngine * 0.5 * pow(1.0 - along, 2.2) * diamonds * flicker, 1.0);
-        return;
-    }
-    vec3 nModel = normalize(vModelN);
+    bool gear = vPart > 2.5 && vPart < 3.5, stairs = vPart > 5.5 && vPart < 6.5;
+    if ((gear && uGear < 0.02) || (stairs && uRamp < 0.02)) discard;
+    vec3 P = vModel, nModel = normalize(vModelN), gn = normalize(vNormal);
     vec3 view = normalize(-vRel);
     vec3 w = pow(abs(nModel), vec3(6.0));
     w /= w.x + w.y + w.z;
     float dist = length(vRel) * 1000.0;                    // metres
+    float near = 1.0 - smoothstep(40.0, 220.0, dist);      // small relief fades with the distance
+    // How the skin bends here, per metre: positive on an edge that stands out, negative in a hollow.
+    vec3 dpx = dFdx(vRel) * 1000.0, dpy = dFdy(vRel) * 1000.0;
+    float bend = (dot(dFdx(gn), dpx) + dot(dFdy(gn), dpy)) / max(dot(dpx, dpx) + dot(dpy, dpy), 1e-9);
+
+    bool hull = vPart < 0.5, glass = vPart > 3.5 && vPart < 4.5, dish = vPart > 4.5 && vPart < 5.5, accent = vPart > 10.5;
+    bool tiles = vPart > 9.5 && vPart < 10.5, bell = vPart > 1.5 && vPart < 2.5, inside = vPart > 0.5 && vPart < 1.5;
+    bool bare = (vPart > 7.5 && vPart < 8.5) || gear || stairs, darkPart = vPart > 8.5 && vPart < 9.5;
+    bool lamp = (vPart > 6.5 && vPart < 7.5) || (gear && vExtra.w > 0.5);
 
     vec3 albedo = vCol, glow = vec3(0.0), bump = vec3(0.0);
-    float metal = 0.0, rough = 0.5, ao = 1.0;
-    bool plated = vPart < 0.5 || (vPart > 5.5 && vPart < 6.5) || vPart > 9.5;
-    bool steel = (vPart > 7.5 && vPart < 8.5) || (vPart > 2.5 && vPart < 3.5);
-    if (plated) {
-        // Painted plating at two sizes, so that no repetition shows from far, with grime on top.
-        vec4 fine, broad; vec3 fineBump, broadBump;
-        material(0.0, vModel / 10.0, w, fine, fineBump);
-        material(0.0, vModel.zxy / 31.0 + 0.37, w.zxy, broad, broadBump);
-        broadBump = broadBump.yzx;
-        float far = smoothstep(25.0, 140.0, dist);
-        vec3 paint = mix(fine.rgb, fine.rgb * 0.5 + broad.rgb * 0.5, 0.35 + 0.5 * far) / 0.34;
-        // Whole sections of the hull were painted at different times.
-        paint *= 0.95 + 0.10 * hash21(floor(vec2(vModel.z / 4.3 + 0.3, vModel.y / 1.9 + step(0.0, vModel.x))));
-        float grime = vnoise(vModel.zy * vec2(0.22, 1.4) + vModel.x) * 0.6 + vnoise(vModel.zx * vec2(0.9, 2.3)) * 0.4;
-        albedo = 0.40 * vCol * paint * (0.86 + 0.20 * grime);
-        // Soot behind the engines and round the gun muzzles, rain streaks down the flanks.
-        albedo *= 1.0 - 0.45 * smoothstep(15.0, 18.2, vModel.z) * (0.4 + 0.6 * vnoise(vModel.xy * 1.7));
-        albedo *= 1.0 - 0.14 * (1.0 - abs(nModel.y)) * vnoise(vec2(vModel.z * 3.1 + vModel.x, vModel.y * 0.35));
-        bump = mix(fineBump, broadBump, 0.25 + 0.5 * far) * (1.6 - far);
-        rough = clamp(0.62 - 0.35 * (fine.a - 0.5) - 0.18 * grime, 0.28, 0.85);
-        metal = 0.25 * smoothstep(0.26, 0.14, dot(fine.rgb, vec3(0.333)));        // chipped paint shows the steel
-        ao = 0.55 + 0.45 * smoothstep(0.25, 0.55, fine.a);
-        if (vPart > 9.5 && vPart < 10.5) {
-            // Inside a hangar bay: strip lights along the ceiling and the walls, a lit far wall.
-            float strip = smoothstep(0.42, 0.46, abs(fract(vModel.z * 0.9) - 0.5)) * step(0.3, abs(nModel.y) + abs(nModel.x));
-            float end = step(0.5, abs(nModel.z));
-            glow = vec3(1.0, 0.86, 0.62) * (0.7 * strip + 0.05 * end + 0.02);
-            albedo *= 0.8;
+    float metal = 0.0, rough = 0.5, ao = 1.0, relief = 0.0, coat = 0.0, pane = 0.0, lit = 0.0, doorway = 0.0;
+    float grime = vnoise(P.zy * vec2(0.22, 1.4) + P.x) * 0.6 + vnoise(P.zx * vec2(0.9, 2.3)) * 0.4;
+    float chips = vnoise(P.zy * 9.0 + P.x * 5.0) * 0.6 + vnoise(P.xz * 23.0 + P.y * 11.0) * 0.4;
+    float edge = smoothstep(1.2, 5.0, bend);
+    if (hull || glass || dish || accent) {
+        // Painted plating: the livery first, then the joints of the plates, the wear and the dirt.
+        float zone = glass || dish || accent ? 1.0 : vExtra.w;
+        vec3 paint = kWhitePaint;
+        float sheen = 0.36;                    // roughness of the paint
+        vec2 joint;                            // distance to the nearest joint, number of the plate
+        float lines = 0.0;                     // other joints: doors, hatches, moving surfaces
+        if (zone < 0.5) {
+            float a = vExtra.x, b = vExtra.y, ax = abs(P.x);
+            float onWing = above(1.0, abs(a));
+            if (abs(a) < 1.0) {
+                // Round the body the courses follow its girth, and draw together towards the nose.
+                float girth = atan(pow(max(abs(a), 1e-4), 1.3), pow(max(b, 1e-4), 1.3)) * sign(a);
+                joint = plates(vec2(P.z, girth * 4.2), vec2(3.1, 1.24));
+            } else {
+                // On a wing they run along the span, their ends parallel to the leading edge.
+                joint = plates(vec2(P.z - ax / LE_SLOPE, ax), vec2(3.0, 1.3));
+            }
+            float le = P.z - (WING_ROOT_LE_Z + max(ax - WING_ROOT_X, 0.0) / LE_SLOPE);     // metres behind the leading edge
+            float te = WING_ROOT_TE_Z - max(ax - WING_ROOT_X, 0.0) / TE_SLOPE - P.z;        // metres ahead of the trailing edge
+            // The dark tiles come up the flanks, higher at the bow; over them runs a band of colour, cut
+            // on the slant at both ends.
+            float tileLine = mix(0.30, 0.10, smoothstep(-16.0, 2.0, P.z));
+            float low = (1.0 - onWing) * (1.0 - above(tileLine, b));
+            float flank = (1.0 - onWing) * above(-21.9 + (tileLine + 0.12 - b) * 9.0, P.z) * (1.0 - above(11.6 + (b - tileLine) * 12.0, P.z));
+            paint = mix(paint, kAccentPaint, flank * between(tileLine + 0.035, tileLine + 0.125, b));
+            if (low > 0.0) {
+                vec2 q = vec2(P.z, atan(pow(max(abs(a), 1e-4), 1.3), pow(max(b, 1e-4), 1.3)) * 4.2) / 0.34;
+                q.x += 0.5 * mod(floor(q.y), 2.0);
+                vec2 f = abs(fract(q) - 0.5);
+                vec3 tile = vec3(0.040, 0.042, 0.047) * (0.8 + 0.5 * hash21(floor(q))) * (1.0 - 0.5 * stroke((0.5 - max(f.x, f.y)) * 0.34, 0.004) * near);
+                paint = mix(paint, tile, low);
+                sheen = mix(sheen, 0.62, low);
+                joint.x = mix(joint.x, 1.0, low);
+            }
+            // The nose cone, and a matt black panel ahead of the canopy against the glare.
+            float cone = 1.0 - above(-22.35, P.z);
+            float glare = (1.0 - above(0.46, abs(a))) * above(0.45, b) * above(-22.35, P.z) * (1.0 - above(CANOPY_Z0 + 2.2, P.z));
+            paint = mix(paint, kGraphite, max(cone, glare));
+            sheen = mix(sheen, 0.85, glare);
+            // Wings: dark leading edges, coloured tips over a thin line.
+            float edgeBand = onWing * (1.0 - above(0.40, le));
+            paint = mix(paint, kGraphite * 1.6, edgeBand);
+            sheen = mix(sheen, 0.5, edgeBand);
+            paint = mix(paint, kGraphite, onWing * between(8.36, 8.46, ax));
+            paint = mix(paint, kAccentPaint, onWing * above(8.56, ax));
+            // The moving surfaces at the trailing edge, in two parts on each wing.
+            float span = between(6.7, 9.3, ax);
+            lines = max(lines, span * stroke(te - 1.45, 0.012));
+            lines = max(lines, step(te, 1.45) * max(stroke(ax - 6.7, 0.012), max(stroke(ax - 8.0, 0.012), stroke(ax - 9.3, 0.012))));
+            // Two long hatches on the back, ahead of the docking ring's place and behind it.
+            if (b > 0.5) {
+                lines = max(lines, stroke(roundBox(vec2(ax - 1.55, P.z + 8.3), vec2(0.72, 1.55), 0.12), 0.011));
+                lines = max(lines, stroke(roundBox(vec2(ax - 1.75, P.z - 6.6), vec2(0.80, 2.3), 0.12), 0.011));
+            }
+            if (abs(a) < 1.0) {
+                // A row of windows over the band, and on the right the door.
+                float cell = (P.z + 11.0) / 1.25, id = floor(cell);
+                float row = step(-9.75, P.z) * step(P.z, -4.75);
+                bool atDoor = a > 0.0 && P.z > DOOR_Z0 - 1.0 && P.z < DOOR_Z1 + 1.0;
+                float hole = roundBox(vec2((fract(cell) - 0.5) * 1.25, (b - 0.69) * BODY_ABOVE), vec2(0.20, 0.13), 0.08);
+                if (!atDoor) {
+                    pane = row * (1.0 - above(0.0, hole));
+                    lines = max(lines, row * stroke(hole - 0.03, 0.012));
+                    lit = step(0.38, hash21(vec2(id, sign(a) + 2.0))) * (0.5 + 0.5 * hash21(vec2(id + 9.0, sign(a))));
+                }
+                if (a > 0.0) {
+                    float door = roundBox(vec2(P.z - 0.5 * (DOOR_Z0 + DOOR_Z1), (b - 0.5 * (DOOR_SILL + DOOR_HEAD)) * BODY_ABOVE),
+                                          vec2(0.5 * (DOOR_Z1 - DOOR_Z0), 0.5 * (DOOR_HEAD - DOOR_SILL) * BODY_ABOVE), 0.14);
+                    lines = max(lines, stroke(door, 0.014));
+                    doorway = (1.0 - above(0.0, door)) * smoothstep(0.03, 0.15, uRamp);
+                    // A small window in the door, and a red handle line under it.
+                    float port = roundBox(vec2(P.z - 0.5 * (DOOR_Z0 + DOOR_Z1), (b - 0.60) * BODY_ABOVE), vec2(0.17, 0.12), 0.07);
+                    pane = max(pane, 1.0 - above(0.0, port));
+                    paint = mix(paint, vec3(0.55, 0.03, 0.02), (1.0 - above(0.0, door)) * between(0.40, 0.42, b) * step(abs(P.z - 0.5 * (DOOR_Z0 + DOOR_Z1)), 0.22));
+                }
+                // The number, small, on both sides of the bow under the band.
+                vec2 uv = vec2((a > 0.0 ? -11.0 - P.z : P.z + 13.2) / 2.2, (P.y - (BOW_NUMBER_Y)) / 0.55);
+                paint = mix(paint, kGraphite, number(uv));
+            }
+        } else if (zone < 1.5) {
+            vec2 q = abs(nModel.y) > 0.6 ? P.zx : (abs(nModel.x) > 0.6 ? P.zy : P.xy);
+            joint = plates(q, vec2(1.9, 0.9));
+            paint *= vCol;
+        } else if (zone < 2.5) {
+            // A fin: its tip in colour over a thin line, a dark leading edge, the rudder, and the number.
+            float c = vExtra.x, q = vExtra.y;
+            joint = plates(P.zy, vec2(2.0, 1.02));
+            paint = mix(paint, kGraphite, between(0.795, 0.815, q));
+            paint = mix(paint, kAccentPaint, above(0.84, q));
+            paint = mix(paint, kGraphite * 1.6, 1.0 - above(0.035, c));
+            lines = max(lines, stroke((c - 0.74) * 5.0, 0.012) * between(0.07, 0.97, q));
+            lines = max(lines, stroke((q - 0.07) * FIN_SPAN, 0.012) * step(0.74, c));
+            vec2 uv = vec2((nModel.x > 0.0 ? 14.65 - P.z : P.z - 11.25) / 3.4, (P.y - FIN_NUMBER_Y) / 0.85);
+            paint = mix(paint, kGraphite, number(uv));
+        } else {
+            // A nacelle: a dark lip, a ring of colour behind it.
+            float along = vExtra.y;
+            joint = plates(vec2(P.z, vExtra.x * 6.6), vec2(1.9, 0.83));
+            paint = mix(paint, kAccentPaint, between(0.085, 0.125, along));
+            paint = mix(paint, kGraphite, 1.0 - above(0.03, along));
+            paint = mix(paint, kGraphite * 1.5, above(0.93, along));
         }
-        if (vPart > 10.5) {
-            // The lip of a bay: slanted black and yellow stripes.
-            float stripe = step(0.5, fract((vModel.x + vModel.y) * 1.6));
-            albedo = mix(vec3(0.02), vec3(0.62, 0.42, 0.02), stripe) * (0.6 + 0.5 * grime);
-            rough = 0.6;
+        if (accent) paint = kAccentPaint;
+        if (glass) {
+            // The canopy: glass forward, cut by a spine, two posts and a hoop; painted metal behind.
+            float t = vExtra.x, l = vExtra.y, h = vExtra.z;
+            float glazed = between(0.04, 0.575, t) * above(0.23, h);
+            float posts = max(1.0 - above(0.04, abs(l)), max(1.0 - above(0.035, abs(abs(l) - 0.54)), 1.0 - above(0.013, abs(t - 0.30))));
+            pane = glazed * (1.0 - posts);
+            paint = mix(kWhitePaint, kGraphite * 1.4, glazed);
+            joint = vec2(1.0, 0.5);
+            lines = stroke((t - 0.60) * 8.0, 0.012) * (1.0 - glazed);
         }
-    } else if (steel) {
-        // Bare metal: brushed cladding, darker in its hollows.
+        // Each plate has its own shade and its own gloss; the joints are fine dark grooves.
+        float groove = stroke(joint.x, 0.007) * (glass ? 0.0 : 1.0);
+        float cut = max(groove * 0.55, lines);
+        albedo = paint * (0.93 + 0.10 * joint.y) * (1.0 - 0.72 * cut);
+        relief -= 0.0022 * max(1.0 - smoothstep(0.0, 0.02, joint.x), lines);
+        sheen += (joint.y - 0.5) * 0.14;
+        // Fine plating and its grain from the generated material, lightly.
+        vec4 fine; vec3 fineBump;
+        material(0.0, P / 6.0, w, fine, fineBump);
+        albedo *= mix(1.0, dot(fine.rgb, vec3(0.333)) / 0.34, 0.16);
+        bump = fineBump * 0.35 * near;
+        // Dirt: streaks down the flanks, soot aft and behind the nacelles' nozzles.
+        float streak = vnoise(vec2(P.z * 3.1 + P.x, P.y * 0.35));
+        albedo *= 1.0 - 0.16 * (1.0 - abs(nModel.y)) * streak;
+        albedo *= 0.90 + 0.14 * grime;
+        float soot = smoothstep(14.6, 17.0, P.z) * (0.45 + 0.55 * vnoise(P.xy * 1.7));
+        albedo *= 1.0 - 0.55 * soot;
+        // Paint gone from the edges that stand out and along some joints: the metal shows.
+        float worn = max(edge * smoothstep(0.36, 0.62, chips), (1.0 - smoothstep(0.0, 0.06, joint.x)) * smoothstep(0.66, 0.78, chips)) * near;
+        albedo = mix(albedo, vec3(0.46, 0.47, 0.49), worn);
+        metal = worn;
+        rough = clamp(mix(sheen + 0.22 * grime * grime + 0.3 * soot, 0.30, worn), 0.16, 0.95);
+        coat = (1.0 - worn) * (1.0 - soot) * (1.0 - 0.6 * cut) * smoothstep(0.8, 0.45, sheen);
+        ao = 1.0 - 0.45 * smoothstep(0.3, 3.0, -bend);
+    } else if (tiles) {
+        // Thermal tiles underneath: small dark squares, a few of them newer, under long streaks.
+        vec2 q = abs(nModel.y) > 0.5 ? P.xz : (abs(nModel.x) > 0.5 ? P.yz : P.xy);
+        q /= 0.34;
+        q.x += 0.5 * mod(floor(q.y), 2.0);
+        vec2 f = fract(q);
+        float gap = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)) * 0.34, id = hash21(floor(q));
+        albedo = vec3(0.040, 0.042, 0.047) * (0.75 + 0.6 * id);
+        if (id > 0.965) albedo = vec3(0.11, 0.11, 0.115);
+        albedo *= 1.0 - 0.55 * stroke(gap, 0.004) * near;
+        albedo *= 0.75 + 0.5 * vnoise(vec2(P.x * 2.2, P.z * 0.22));
+        vec2 panel = plates(vec2(P.z, P.x), vec2(3.6, 1.9));
+        albedo = mix(albedo, vec3(0.10), 0.5 * stroke(panel.x, 0.009));
+        relief -= 0.002 * (1.0 - smoothstep(0.0, 0.012, gap));
+        rough = 0.56 + 0.22 * id;
+        float worn = edge * smoothstep(0.45, 0.7, chips) * near;
+        albedo = mix(albedo, vec3(0.30, 0.30, 0.32), worn);
+        metal = worn;
+        ao = 0.9 - 0.4 * smoothstep(0.3, 3.0, -bend);
+    } else if (bare) {
+        // Bare metal: brushed, darker in its hollows; the pistons are polished.
         vec4 tex; vec3 texBump;
-        material(6.0, vModel / 2.2, w, tex, texBump);
-        albedo = vCol * tex.rgb / 0.42 * (0.8 + 0.3 * vnoise(vModel.zy * 5.0));
-        bump = texBump * 0.6;
+        material(6.0, P / 1.6, w, tex, texBump);
+        albedo = vCol * mix(vec3(1.0), tex.rgb / 0.42, 0.5) * (0.85 + 0.25 * vnoise(P.zy * 5.0));
+        bump = texBump * 0.4 * near;
         metal = 1.0;
-        rough = 0.34 + 0.2 * vnoise(vModel.xz * 9.0 + vModel.y * 4.0);
-        ao = 0.6 + 0.4 * tex.a * 2.0;
+        rough = vCol.g > 0.8 ? 0.14 : 0.30 + 0.2 * vnoise(P.xz * 9.0 + P.y * 4.0);
+        ao = 1.0 - 0.4 * smoothstep(0.5, 6.0, -bend);
+    } else if (bell) {
+        // An engine bell: steel coloured by the heat, straw then blue towards the lip, with the fine
+        // ribs of its cooling tubes; at full push its throat glows red.
+        float along = vExtra.y;
+        vec3 tint = mix(vec3(0.30, 0.22, 0.14), vec3(0.16, 0.17, 0.26), smoothstep(0.25, 0.8, along));
+        tint = mix(tint, vec3(0.20, 0.20, 0.21), smoothstep(0.85, 1.0, along));
+        albedo = tint * (0.8 + 0.4 * vnoise(vec2(vExtra.x * 40.0, along * 6.0)));
+        relief = 0.0025 * cos(vExtra.x * 6.2832 * 72.0) * near;
+        metal = 1.0;
+        rough = 0.34 + 0.2 * grime;
+        glow = vec3(1.0, 0.22, 0.04) * 0.5 * uThrust * uThrust * smoothstep(0.75, -0.1, along) * step(0.001, uEngine.b);
+    } else if (darkPart) {
+        albedo = vCol * 0.16;
+        metal = 0.6;
+        rough = 0.6;
+        ao = 0.8;
     }
-    bool glass = vPart > 3.5 && vPart < 4.5;
-    if (glass) { albedo = vCol; rough = 0.06; metal = 0.0; }
-    if (vPart > 4.5 && vPart < 5.5) { albedo = 0.30 * vCol; rough = 0.45; metal = 0.3; }
+    if (inside) { albedo = vec3(0.03); metal = 0.8; rough = 0.5; }
+    if (pane > 0.0) {
+        // Glass: dark, smooth, a mirror at a glancing angle.
+        albedo = mix(albedo, vec3(0.012, 0.018, 0.024), pane);
+        metal *= 1.0 - pane;
+        rough = mix(rough, 0.05, pane);
+        coat *= 1.0 - pane;
+        relief *= 1.0 - pane;
+        bump *= 1.0 - pane;
+    }
 
-    vec3 n = normalize(vNormal + uShip * (bump - nModel * dot(bump, nModel)) * 0.9);
-    // The sun, the light of the surroundings (sky above, ground below, or the faint glow of space),
-    // and a little light from behind so that the hull never vanishes against black space.
-    // Over a city the towers may stand between the hull and the sun.
-    vec3 sunLight = uSunColor * cityShadow(transpose(uSiteAxes) * (vRel - uSiteOrigin) * 1000.0 + transpose(uSiteAxes) * n * 0.15);
-    vec3 col = pbrLight(albedo, metal, rough, n, view, uSunDir, sunLight);
-    col += pbrAmbient(albedo, metal, rough, n, view, ao, uSkyUp, uSkyAbove, uSkyBelow);
-    col += albedo * (0.03 + 0.07 * max(dot(n, -uSunDir), 0.0)) * ao;
-    if (glass) {
-        // Glass: the sky mirrored, more at a glancing angle, and the dim light of the room behind.
-        float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(n, view), 0.0), 5.0);
-        col = pbrSky(reflect(-view, n), uSkyUp, uSkyAbove, uSkyBelow, 0.05) * fresnel + pbrLight(vec3(0.0), 0.0, 0.06, n, view, uSunDir, sunLight);
-        col += vec3(0.30, 0.55, 0.70) * 0.10 * (1.0 - fresnel) + vec3(0.03, 0.05, 0.08) * (1.0 - fresnel);
+    // The relief, turned into the way the skin faces.
+    vec3 n = gn;
+    {
+        vec3 r1 = cross(dpy, gn), r2 = cross(gn, dpx);
+        float det = dot(dpx, r1);
+        vec3 slope = (r1 * dFdx(relief) + r2 * dFdy(relief)) / (abs(det) > 1e-10 ? det : 1e-10);
+        float steep = length(slope);
+        if (steep > 1.2) slope *= 1.2 / steep;
+        n = normalize(gn - slope + uShip * (bump - nModel * dot(bump, nModel)) * 0.9);
     }
-    if (vPart > 8.5 && vPart < 9.5) {
-        // Portholes: most are lit, each with its own warmth; a few are dark glass.
-        vec2 id = floor(vec2(vModel.z / 0.45, vModel.y * 2.0 + sign(vModel.x)));
-        float on = step(0.42, hash21(id));
-        col = mix(vec3(0.01, 0.015, 0.02) + pbrSky(reflect(-view, n), uSkyUp, uSkyAbove, uSkyBelow, 0.1) * 0.3,
-                  vCol * (0.45 + 0.5 * hash21(id + 3.0)), on);
+    // The sun, the light of the surroundings (sky above, ground below, or the faint glow of space),
+    // and a little light from behind so that the hull never vanishes against black space. Over a city
+    // the towers may stand between the hull and the sun. Near the ground the photographed sky is in
+    // the site's axes: the directions are given in them.
+    mat3 toSite = transpose(uSiteAxes);
+    vec3 nSite = toSite * n, viewSite = toSite * view, upSite = toSite * uSkyUp;
+    vec3 sunLight = uSunColor * cityShadow(toSite * (vRel - uSiteOrigin) * 1000.0 + nSite * 0.15);
+    vec3 col = pbrLight(albedo, metal, rough, n, view, uSunDir, sunLight);
+    col += pbrAmbient(albedo, metal, rough, nSite, viewSite, ao, upSite, uSkyAbove, uSkyBelow);
+    col += albedo * (0.03 + 0.07 * max(dot(n, -uSunDir), 0.0)) * ao;
+    if (coat > 0.0) {
+        // The lacquer over the paint mirrors the sky and the sun, more at a glancing angle.
+        float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(gn, view), 0.0), 5.0);
+        vec3 gSite = toSite * gn;
+        col += coat * fresnel * ao * pbrSky(reflect(-viewSite, gSite), upSite, uSkyAbove, uSkyBelow, 0.10);
+        col += coat * pbrLight(vec3(0.0), 0.0, 0.16, gn, view, uSunDir, sunLight);
+    }
+    if (pane > 0.0) {
+        // Behind a pane: the dim light of the cockpit, or a lit cabin.
+        vec3 room = glass ? vec3(0.03, 0.06, 0.08) * (0.4 + 0.6 * smoothstep(0.9, 0.2, vExtra.z)) : vec3(1.0, 0.80, 0.55) * 0.35 * lit;
+        col += pane * room * (1.0 - 0.5 * pow(1.0 - max(dot(gn, view), 0.0), 3.0));
+    }
+    if (doorway > 0.0) {
+        // The open door: the lit lock behind it.
+        float up = clamp((vExtra.y - DOOR_SILL) / (DOOR_HEAD - DOOR_SILL), 0.0, 1.0);
+        vec3 lock = vec3(1.0, 0.80, 0.58) * (0.035 + 0.30 * smoothstep(0.55, 1.0, up) * smoothstep(0.5, 0.2, abs(P.z - 0.5 * (DOOR_Z0 + DOOR_Z1))));
+        col = mix(col, lock, doorway);
     }
     col += glow;
     // The engines light the stern and what stands behind them.
-    col += albedo * uEngine * 0.12 * smoothstep(9.0, 19.0, vModel.z) * max(nModel.z, 0.0);
+    col += albedo * uEngine * 0.10 * smoothstep(11.0, 19.0, P.z) * (0.25 + 0.75 * max(nModel.z, 0.0));
     // Air friction: the faces that meet the air glow orange, then white.
     float facing = max(dot(n, uVelDir), 0.0);
-    float heat = uHeat * (0.25 + 0.75 * facing * facing) * (0.75 + 0.25 * vnoise(vModel.zy * 3.0 + uTime * 6.0));
+    float heat = uHeat * (0.25 + 0.75 * facing * facing) * (0.75 + 0.25 * vnoise(P.zy * 3.0 + uTime * 6.0));
     col += vec3(2.6, 0.9, 0.25) * heat + vec3(1.5, 1.4, 1.2) * max(heat - 0.6, 0.0);
-    if (vPart > 0.5 && vPart < 1.5) {
-        // The bottom of an engine bell: a bright core, flickering, with a darker rim of injectors.
-        float r = fract(sin(dot(floor(vModel.xy * 6.0), vec2(12.9, 78.2))) * 43758.5);
-        col = uEngine * (0.85 + 0.15 * sin(uTime * 40.0 + r * 6.28));
+    if (inside) {
+        // Inside an engine bell: the gas is brightest at the throat; the wall glows with it.
+        float along = clamp(vExtra.y, 0.0, 1.0);
+        float flicker = 0.9 + 0.1 * sin(uTime * 41.0 + vExtra.x * 31.0) * sin(uTime * 27.0);
+        col += uEngine * (0.22 + 1.5 * pow(1.0 - along, 2.2)) * flicker;
+        col += vec3(1.0, 0.35, 0.08) * 0.35 * uThrust * along * step(0.001, uEngine.b);
     }
-    if (vPart > 6.5 && vPart < 7.5) {
-        // Position lights: red and green breathe, white strobes flash twice every second and a half.
-        bool white = vCol.g > 0.9 && vCol.r > 0.9;
-        float t = fract(uTime / 1.5);
-        float on = white ? step(t, 0.06) + step(0.16, t) * step(t, 0.22) : 0.55 + 0.45 * sin(uTime * 3.0);
-        col = vCol * (0.08 + 3.0 * on);
+    if (lamp) {
+        // Lights: the position lights are steady, the strobes flash twice, the beacons flash in turn,
+        // the landing lights burn while the gear is down.
+        float mode = gear ? 3.0 : vExtra.x, phase = gear ? 0.0 : vExtra.y, on = 1.0;
+        if (mode > 0.5 && mode < 1.5) { float t = fract(uTime / 1.4); on = step(t, 0.05) + step(0.14, t) * step(t, 0.19); }
+        else if (mode > 1.5 && mode < 2.5) { float t = fract(uTime / 1.2 + phase); on = smoothstep(0.0, 0.02, t) * (1.0 - smoothstep(0.07, 0.16, t)); }
+        else if (mode > 2.5) on = step(0.5, uGear);
+        col = vCol * (0.10 + 3.2 * on) + vec3(0.25) * pow(max(dot(n, normalize(view + uSunDir)), 0.0), 40.0);
     }
     col = 1.0 - exp(-col * 1.15);
     oCol = vec4(pow(col, vec3(1.0 / 2.2)), 1.0);
 })";
 
+// The flames: each is a box of glowing gas behind a nozzle, drawn as a stack of sheets that face
+// the camera, from the far side of the box to the near one. Each sheet adds the light of the gas it
+// stands for, and is hidden like anything else by what is in front of it: the hull, or the ground.
+const char* kFlameVs = R"(#version 450 core
+uniform mat4 uViewProj;
+uniform vec3 uCamRight, uCamUp, uCamFwd;
+uniform vec4 uRect;        // the part of the view the box takes: tangents of its left, bottom, right and top
+uniform vec3 uDepth;       // nearest and farthest sheet (metres along the view), and how many there are
+out vec3 vRel;
+flat out float vSheet;
+void main() {
+    int corner = gl_VertexID % 6;
+    vec2 q = vec2(corner == 1 || corner == 2 || corner == 4 ? 1.0 : 0.0, corner == 2 || corner == 4 || corner == 5 ? 1.0 : 0.0);
+    vSheet = float(gl_InstanceID);
+    float d = mix(uDepth.x, uDepth.y, (vSheet + 0.5) / uDepth.z);
+    vec2 t = mix(uRect.xy, uRect.zw, q);
+    vRel = (uCamRight * t.x + uCamUp * t.y + uCamFwd) * d;
+    gl_Position = uViewProj * vec4(vRel * 0.001, 1.0);
+})";
+const char* kFlameFs = R"(#version 450 core
+in vec3 vRel;              // metres from the camera
+flat in float vSheet;
+uniform mat3 uShip;
+uniform vec3 uPosition, uCamFwd;
+uniform vec3 uDepth;
+uniform vec4 uNozzle;      // the mouth (x, y, z) and its radius, metres in the ship's frame
+uniform vec2 uBox;         // half the width and the length of the box, in radii
+uniform float uTime, uThrust, uAir, uHyper, uPower, uSeed;
+uniform sampler3D uNoise;
+out vec4 oCol;
+// The light sent by the gas at q (radii: z downstream of the mouth).
+vec3 gas(vec3 q) {
+    float z = q.z, rho = length(q.xy), u = z / uBox.y;
+    float fade = max(1.0 - u, 0.0);
+    // Billows carried downstream.
+    float n1 = texture(uNoise, vec3(q.xy * 0.20, z * 0.10 - uTime * 2.1) + uSeed).r;
+    float n2 = texture(uNoise, vec3(q.xy * 0.55 + 0.3, z * 0.28 - uTime * 5.5) + uSeed).r;
+    float churn = (n1 - 0.5) * 1.5 + (n2 - 0.5) * 0.8;
+    // In air the jet swells and narrows in cells, and a bright disc stands where it narrows.
+    float cells = z / (1.5 + 1.1 * uThrust);
+    float narrow = 0.5 + 0.5 * cos(6.2832 * cells);
+    float order = exp(-z / (0.45 * uBox.y)) * uAir;
+    float rc = (0.46 + 0.26 * (1.0 - narrow) * order + 0.10 * u) * (1.0 + 0.16 * churn * u);
+    float core = exp(-1.6 * rho * rho / (rc * rc)) * pow(fade, 1.4) * (1.0 - 0.45 * order * (1.0 - narrow));
+    float disc = order * pow(narrow, 6.0) * step(0.5, cells) * exp(-rho * rho / (0.30 * rc * rc)) * fade;
+    // Round the core, a sheath of thinner gas: wide in vacuum, close to the jet in air.
+    float rs = 0.92 + (0.07 + 0.24 * (1.0 - uAir)) * z;
+    float sheath = exp(-1.2 * rho * rho / (rs * rs)) / rs * (0.75 + 0.9 * churn) * pow(fade, 0.9);
+    vec3 hot = mix(vec3(0.42, 0.66, 1.0), vec3(0.75, 0.93, 1.0), uHyper);
+    vec3 coreCol = mix(vec3(1.0, 0.97, 0.94), hot, smoothstep(0.0, 0.9, rho / rc));
+    vec3 rim = mix(vec3(0.50, 0.16, 1.0), vec3(1.0, 0.36, 0.07), uAir);
+    rim = mix(rim, vec3(0.30, 0.78, 1.0), uHyper);
+    float outer = clamp(0.85 * smoothstep(0.10, 0.75, u) + 0.55 * smoothstep(0.45, 1.3, rho / rs), 0.0, 1.0);
+    vec3 sheathCol = mix(vec3(0.10, 0.26, 1.0), rim, outer);
+    // Nothing reaches the walls of the box.
+    float kept = (1.0 - smoothstep(0.50 * uBox.x, 0.96 * uBox.x, rho)) * smoothstep(1.0, 0.82, u);
+    return (coreCol * core * 1.25 + vec3(1.0, 0.92, 0.78) * disc * 3.0 + sheathCol * max(sheath, 0.0) * mix(0.36, 0.30, uAir)) * kept;
+}
+void main() {
+    float thick = (uDepth.y - uDepth.x) / uDepth.z, depth = dot(vRel, uCamFwd);
+    // Each pixel reads the gas a little before or behind its sheet, so that the sheets do not show.
+    float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    vec3 at = vRel * (1.0 + (grain - 0.5) * thick / depth);
+    vec3 q = (transpose(uShip) * (at - uPosition * 1000.0) - uNozzle.xyz) / uNozzle.w;
+    if (abs(q.x) > uBox.x || abs(q.y) > uBox.x || q.z < 0.0 || q.z > uBox.y) discard;
+    float path = thick * length(vRel) / depth / uNozzle.w;
+    vec3 col = 1.0 - exp(-gas(q) * path * uPower);
+    // The picture keeps 256 levels: a faint sheet is rounded up for some pixels and down for others,
+    // in turn from sheet to sheet, so that their sum is right.
+    col += (fract(grain + vSheet * 0.6180340) - 0.5) / 255.0;
+    oCol = vec4(max(col, 0.0), 1.0);
+})";
+
+// The glow round a light: a soft disc that faces the camera, a little nearer than the light.
+const char* kLampVs = R"(#version 450 core
+layout(location=0) in vec3 aCentre; layout(location=1) in vec3 aColor; layout(location=2) in vec3 aHow;   // size, mode, phase
+uniform mat4 uViewProj;
+uniform mat3 uShip;
+uniform vec3 uPosition, uEngine;
+uniform float uTime, uGear, uBurn;
+out vec2 vCorner; out vec3 vColor;
+void main() {
+    int corner = gl_VertexID % 6;
+    vec2 q = vec2(corner == 1 || corner == 2 || corner == 4 ? 1.0 : -1.0, corner == 2 || corner == 4 || corner == 5 ? 1.0 : -1.0);
+    float mode = aHow.y, on = 1.0;
+    vec3 colour = aColor;
+    vec3 c = uShip * (aCentre * 0.001) + uPosition;
+    vec3 toEye = normalize(-c);
+    if (mode > 0.5 && mode < 1.5) { float t = fract(uTime / 1.4); on = step(t, 0.05) + step(0.14, t) * step(t, 0.19); }
+    else if (mode > 1.5 && mode < 2.5) { float t = fract(uTime / 1.2 + aHow.z); on = smoothstep(0.0, 0.02, t) * (1.0 - smoothstep(0.07, 0.16, t)); }
+    else if (mode > 2.5 && mode < 3.5) on = step(0.5, uGear);
+    else if (mode > 3.5) {
+        // An engine's glare, seen best from behind.
+        colour = uEngine / max(max(uEngine.r, uEngine.g), max(uEngine.b, 1e-3));
+        on = uBurn * (0.25 + 0.75 * smoothstep(-0.3, 0.6, dot(toEye, uShip * vec3(0.0, 0.0, 1.0))));
+    }
+    float dist = length(c) * 1000.0;
+    // From far a light stays a point of a pixel or two rather than vanish.
+    float size = max(aHow.x, dist * 0.0022) * sqrt(on);
+    c += toEye * min(0.4 * aHow.x, 0.5 * dist) * 0.001;
+    vec3 right = normalize(vec3(uViewProj[0][0], uViewProj[1][0], uViewProj[2][0])), up = normalize(vec3(uViewProj[0][1], uViewProj[1][1], uViewProj[2][1]));
+    vCorner = q;
+    vColor = colour * on * min(1.0, aHow.x / max(dist * 0.0022, 1e-6) + 0.35);
+    gl_Position = uViewProj * vec4(c + (right * q.x + up * q.y) * size * 0.001, 1.0);
+})";
+const char* kLampFs = R"(#version 450 core
+in vec2 vCorner; in vec3 vColor;
+out vec4 oCol;
+void main() {
+    float r2 = dot(vCorner, vCorner);
+    if (r2 >= 1.0) discard;
+    float a = 0.85 * exp(-r2 * 26.0) + 0.22 * exp(-r2 * 4.0) * (1.0 - r2) * (1.0 - r2);
+    vec3 col = vColor * a + vec3(a * a) * 0.6 * max(vColor.r, max(vColor.g, vColor.b));
+    col += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
+    oCol = vec4(max(col, 0.0), 1.0);
+})";
+
+// The hull's number as a picture: in every pixel, how far the nearest stroke of its letters is
+// (0.5 on the edge of a stroke, more inside), so that it stays sharp at any size.
+GLuint makeMarks() {
+    using Stroke = std::vector<Point>;
+    // Letters four units wide and six high, drawn with straight strokes.
+    const std::vector<std::vector<Stroke>> text = {
+        {{{0, 6}, {1, 0}, {2, 4}, {3, 0}, {4, 6}}},                             // W
+        {{{0, 6}, {4, 0}}, {{0, 0}, {4, 6}}},                                   // X
+        {{{0.8, 3}, {3.2, 3}}},                                                 // -
+        {{{0, 6}, {4, 6}, {1.6, 0}}},                                           // 7
+        {{{3, 0}, {3, 6}, {0, 2}, {4, 2}}},                                     // 4
+        {{{0, 4.8}, {1.2, 6}, {2.8, 6}, {4, 4.8}, {4, 3.6}, {0, 0}, {4, 0}}}};  // 2
+    const int width = 384, height = 96;
+    const double perUnit = height / 8.4, advance = 5.4, halfStroke = 0.42, range = 0.9;
+    const double left = 0.5 * (width / perUnit - (advance * (double(text.size()) - 1) + 4.0));
+    std::vector<uint8_t> pixels(size_t(width) * height);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) {
+            const double px = (x + 0.5) / perUnit - left, py = (y + 0.5) / perUnit - 1.2;
+            double nearest = 1e9;
+            for (size_t g = 0; g < text.size(); ++g)
+                for (const Stroke& stroke : text[g])
+                    for (size_t i = 0; i + 1 < stroke.size(); ++i) {
+                        const double ax = stroke[i][0] + advance * double(g), ay = stroke[i][1], bx = stroke[i + 1][0] + advance * double(g), by = stroke[i + 1][1];
+                        const double t = clampd(((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / ((bx - ax) * (bx - ax) + (by - ay) * (by - ay)), 0.0, 1.0);
+                        nearest = std::min(nearest, std::hypot(px - ax - t * (bx - ax), py - ay - t * (by - ay)));
+                    }
+            pixels[size_t(y) * width + x] = uint8_t(std::lround(255.0 * saturate(0.5 + (halfStroke - nearest) / (2.0 * range))));
+        }
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED, GL_UNSIGNED_BYTE, pixels.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return texture;
+}
+
+// The measures of the hull that the shader's livery needs, as definitions at the head of its source.
+std::string liveryDefinitions() {
+    const double doorZ = 0.5 * (kDoorZ0 + kDoorZ1);
+    const Section bow = bodyAt(-12.1);
+    const std::pair<const char*, double> values[] = {
+        {"WING_ROOT_X", kWingRootX}, {"WING_ROOT_LE_Z", kWingRootLeZ}, {"WING_ROOT_TE_Z", kWingRootTeZ}, {"LE_SLOPE", kLeSlope},
+        {"TE_SLOPE", kTeSlope},      {"CANOPY_Z0", kCanopyZ0},         {"DOOR_Z0", kDoorZ0},             {"DOOR_Z1", kDoorZ1},
+        {"DOOR_SILL", kDoorSill},    {"DOOR_HEAD", kDoorHead},         {"BODY_ABOVE", bodyAt(doorZ).above}, {"BOW_NUMBER_Y", bow.chine + 0.45 * bow.above},
+        {"FIN_SPAN", kFinSpan}, {"FIN_NUMBER_Y", kFinRootY + 1.45}};
+    std::string out;
+    char line[96];
+    for (const auto& v : values) {
+        std::snprintf(line, sizeof line, "#define %s (%.5f)\n", v.first, v.second);
+        out += line;
+    }
+    return out;
+}
+
+// For scripted checks: WORMHOLE_SHIP_ENGINES=THRUST[,AIR[,hyper]] makes the engines of every ship drawn
+// burn at that thrust (0 to 1) in that air (0 to 1), even parked, so that the flames can be looked at
+// from the ground.
+struct EngineTest {
+    bool on = false, hyper = false;
+    double thrust = 0, air = 0;
+};
+const EngineTest& engineTest() {
+    static const EngineTest test = [] {
+        EngineTest t;
+        if (const char* text = std::getenv("WORMHOLE_SHIP_ENGINES")) {
+            char word[16] = "";
+            const int read = std::sscanf(text, "%lf,%lf,%15s", &t.thrust, &t.air, word);
+            t.on = read >= 1;
+            t.hyper = read >= 3 && std::string(word) == "hyper";
+            t.thrust = saturate(t.thrust);
+            t.air = saturate(t.air);
+        }
+        return t;
+    }();
+    return test;
+}
+
 }  // namespace
 
 ShipRenderer::ShipRenderer() {
-    const std::string fs = std::string(kFsHead) + kSunShadowGlsl + kCityShadowGlsl + kPbrGlsl + kFsBody;
+    const std::string fs = std::string("#version 450 core\n") + liveryDefinitions() + kFsHead + kSunShadowGlsl + kCityShadowGlsl + kPbrGlsl + kFsBody;
     program_ = makeProgram("ship", kVs, fs.c_str());
-    size_t plumeStart = 0;
-    std::vector<ShipVertex> verts = buildShip(plumeStart);
-    vertexCount_ = GLsizei(verts.size());
-    plumeStart_ = GLsizei(plumeStart);
+    depthProgram_ = makeProgram("ship shadow", kVs, kDepthFs);
+    flameProgram_ = makeProgram("ship flames", kFlameVs, kFlameFs);
+    lampProgram_ = makeProgram("ship lamps", kLampVs, kLampFs);
+    noise_ = makeNoiseTexture3D();
+    marks_ = makeMarks();
+
+    // Both meshes in one buffer: the full one, then the light one.
+    std::vector<Lamp> lamps;
+    std::vector<ShipVertex> verts = buildShip(true, &lamps);
+    count_[0] = GLsizei(verts.size());
+    const std::vector<ShipVertex> light = buildShip(false, nullptr);
+    first_[1] = GLint(verts.size());
+    count_[1] = GLsizei(light.size());
+    verts.insert(verts.end(), light.begin(), light.end());
     glGenVertexArrays(1, &vao_);
     glGenBuffers(1, &vbo_);
     glBindVertexArray(vao_);
@@ -670,76 +1446,205 @@ ShipRenderer::ShipRenderer() {
     glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(ShipVertex), reinterpret_cast<void*>(offsetof(ShipVertex, r)));
     glEnableVertexAttribArray(3);
     glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, sizeof(ShipVertex), reinterpret_cast<void*>(offsetof(ShipVertex, part)));
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, sizeof(ShipVertex), reinterpret_cast<void*>(offsetof(ShipVertex, extra)));
+
+    // The glows: those of the lights, and one behind each engine.
+    for (const auto& en : kEngines) lamps.push_back({float(en[0]), float(en[1]), float(en[2] + 0.3 * en[3]), 1.0f, 1.0f, 1.0f, float(3.4 * en[3]), kEngineLamp, 0.0f});
+    std::vector<Lamp> corners;
+    for (const Lamp& l : lamps) corners.insert(corners.end(), 6, l);
+    lampCount_ = GLsizei(corners.size());
+    glGenVertexArrays(1, &lampVao_);
+    glGenBuffers(1, &lampVbo_);
+    glBindVertexArray(lampVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, lampVbo_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(corners.size() * sizeof(Lamp)), corners.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Lamp), reinterpret_cast<void*>(offsetof(Lamp, x)));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Lamp), reinterpret_cast<void*>(offsetof(Lamp, r)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(Lamp), reinterpret_cast<void*>(offsetof(Lamp, size)));
+    glGenVertexArrays(1, &emptyVao_);
     glBindVertexArray(0);
+    if (std::getenv("WORMHOLE_SHIP_STATS")) std::printf("ship: %d triangles, %d seen from far, %d glows\n", int(count_[0] / 3), int(count_[1] / 3), int(lamps.size()));
 }
 
 ShipRenderer::~ShipRenderer() {
     glDeleteBuffers(1, &vbo_);
+    glDeleteBuffers(1, &lampVbo_);
     glDeleteVertexArrays(1, &vao_);
+    glDeleteVertexArrays(1, &lampVao_);
+    glDeleteVertexArrays(1, &emptyVao_);
+    glDeleteTextures(1, &noise_);
+    glDeleteTextures(1, &marks_);
     glDeleteProgram(program_);
+    glDeleteProgram(depthProgram_);
+    glDeleteProgram(flameProgram_);
+    glDeleteProgram(lampProgram_);
 }
 
-void ShipRenderer::draw(const ShipView& view) {
+void ShipRenderer::draw(const ShipView& shown) {
+    ShipView view = shown;
+    if (const EngineTest& test = engineTest(); test.on) {
+        view.thrust = test.thrust;
+        view.air = test.air;
+        view.hyperspace = test.hyper;
+        view.enginesOn = true;
+    }
+    const bool shadow = sunShadowState().drawing;
+    // The light mesh for the shadow maps and for a ship that is small on the screen.
+    const int mesh = shadow || length(view.positionKm) > 0.30 ? 1 : 0;
+    const GLuint program = shadow ? depthProgram_ : program_;
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_GREATER);
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
-    glUseProgram(program_);
-    setMat4(program_, "uViewProj", view.viewProj);
+    glUseProgram(program);
+    setMat4(program, "uViewProj", view.viewProj);
     // Ship frame axes in world space: x = right, y = up, -z = forward.
     const Basis& b = view.ship;
-    float m[9] = {float(b.right.x), float(b.right.y), float(b.right.z), float(b.up.x), float(b.up.y), float(b.up.z),
-                  float(-b.fwd.x),  float(-b.fwd.y),  float(-b.fwd.z)};
-    glUniformMatrix3fv(glGetUniformLocation(program_, "uShip"), 1, GL_FALSE, m);
-    setVec3(program_, "uPosition", view.positionKm);
-    setVec3(program_, "uSunDir", view.sunDir);
-    glUniform3f(glGetUniformLocation(program_, "uSunColor"), view.sunColor[0], view.sunColor[1], view.sunColor[2]);
-    const double t = 0.06 + 0.94 * view.thrust;
-    if (view.hyperspace) glUniform3f(glGetUniformLocation(program_, "uEngine"), 3.0f, 3.5f, 5.0f);
-    else glUniform3f(glGetUniformLocation(program_, "uEngine"), float(0.5 * t), float(1.1 * t), float(2.6 * t));
-    setFloat(program_, "uPlume", view.hyperspace ? 1.6 : 0.08 + 0.92 * view.thrust);
-    setFloat(program_, "uGear", view.gear);
-    setFloat(program_, "uRamp", view.ramp);
-    setFloat(program_, "uTime", std::fmod(view.time, 3600.0));
-    setFloat(program_, "uSpin", std::fmod(view.time * 0.9, 2.0 * kPi));
-    setFloat(program_, "uHeat", view.heat);
-    setFloat(program_, "uThrust", view.hyperspace ? 1.0 : view.thrust);
-    setVec3(program_, "uVelDir", view.velDir);
-    setVec3(program_, "uSkyUp", view.skyUp);
-    glUniform3f(glGetUniformLocation(program_, "uSkyAbove"), view.skyAbove[0], view.skyAbove[1], view.skyAbove[2]);
-    glUniform3f(glGetUniformLocation(program_, "uSkyBelow"), view.skyBelow[0], view.skyBelow[1], view.skyBelow[2]);
-    // The city's shadows, when there is one under the ship.
-    const float axes[9] = {float(view.siteEast.x), float(view.siteEast.y), float(view.siteEast.z), float(view.siteUp.x),    float(view.siteUp.y),
-                           float(view.siteUp.z),   float(view.siteNorth.x), float(view.siteNorth.y), float(view.siteNorth.z)};
-    glUniformMatrix3fv(glGetUniformLocation(program_, "uSiteAxes"), 1, GL_FALSE, axes);
-    setVec3(program_, "uSiteOrigin", view.siteOriginKm);
-    bindSunShadows(program_, view.siteOriginKm, view.siteEast, view.siteUp, view.siteNorth);
-    setVec3(program_, "uSunSite", dvec3(dot(view.sunDir, view.siteEast), dot(view.sunDir, view.siteUp), dot(view.sunDir, view.siteNorth)));
-    // Without a city the map is not read, and the sun always reaches the hull.
-    setFloat(program_, "uCityMap", view.cityHeightTex ? 1.0 : 0.0);
-    if (!view.cityHeightTex) setVec3(program_, "uSunSite", dvec3(0, 1, 0));
-    glActiveTexture(GL_TEXTURE5);
-    glBindTexture(GL_TEXTURE_2D, view.cityHeightTex);
-    setInt(program_, "uCityHeight", 5);
-    const GroundTextures& built = builtTextures();
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, built.normal);
-    setInt(program_, "uNormalMap", 1);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, built.albedo);
-    setInt(program_, "uAlbedo", 0);
+    const float axes[9] = {float(b.right.x), float(b.right.y), float(b.right.z), float(b.up.x), float(b.up.y), float(b.up.z),
+                           float(-b.fwd.x),  float(-b.fwd.y),  float(-b.fwd.z)};
+    glUniformMatrix3fv(glGetUniformLocation(program, "uShip"), 1, GL_FALSE, axes);
+    setVec3(program, "uPosition", view.positionKm);
+    setFloat(program, "uGear", view.gear);
+    setFloat(program, "uRamp", view.ramp);
+    setFloat(program, "uSpin", std::fmod(view.time * 0.9, 2.0 * kPi));
+    const Point hinge = stairHinge();
+    glUniform4f(glGetUniformLocation(program, "uStairs"), float(hinge[0]), float(hinge[1]), float(kStairAngle), float(kStairStow));
+    glUniform3f(glGetUniformLocation(program, "uMoves"), float(kDishX), float(kDishZ), float(kStairShort));
+    const double burn = !view.enginesOn ? 0.0 : (view.hyperspace ? 1.0 : 0.06 + 0.94 * view.thrust);
+    if (!shadow) {
+        setVec3(program, "uSunDir", view.sunDir);
+        glUniform3f(glGetUniformLocation(program, "uSunColor"), view.sunColor[0], view.sunColor[1], view.sunColor[2]);
+        if (view.hyperspace && view.enginesOn) glUniform3f(glGetUniformLocation(program, "uEngine"), 3.0f, 3.5f, 5.0f);
+        else glUniform3f(glGetUniformLocation(program, "uEngine"), float(0.5 * burn), float(1.1 * burn), float(2.6 * burn));
+        setFloat(program, "uTime", std::fmod(view.time, 3600.0));
+        setFloat(program, "uHeat", view.heat);
+        setFloat(program, "uThrust", !view.enginesOn ? 0.0 : (view.hyperspace ? 1.0 : view.thrust));
+        setVec3(program, "uVelDir", view.velDir);
+        setVec3(program, "uSkyUp", view.skyUp);
+        glUniform3f(glGetUniformLocation(program, "uSkyAbove"), view.skyAbove[0], view.skyAbove[1], view.skyAbove[2]);
+        glUniform3f(glGetUniformLocation(program, "uSkyBelow"), view.skyBelow[0], view.skyBelow[1], view.skyBelow[2]);
+        // The city's shadows, when there is one under the ship.
+        const float site[9] = {float(view.siteEast.x), float(view.siteEast.y), float(view.siteEast.z), float(view.siteUp.x),    float(view.siteUp.y),
+                               float(view.siteUp.z),   float(view.siteNorth.x), float(view.siteNorth.y), float(view.siteNorth.z)};
+        glUniformMatrix3fv(glGetUniformLocation(program, "uSiteAxes"), 1, GL_FALSE, site);
+        setVec3(program, "uSiteOrigin", view.siteOriginKm);
+        bindSunShadows(program, view.siteOriginKm, view.siteEast, view.siteUp, view.siteNorth);
+        setVec3(program, "uSunSite", dvec3(dot(view.sunDir, view.siteEast), dot(view.sunDir, view.siteUp), dot(view.sunDir, view.siteNorth)));
+        // Without a city the map is not read, and the sun always reaches the hull.
+        setFloat(program, "uCityMap", view.cityHeightTex ? 1.0 : 0.0);
+        if (!view.cityHeightTex) setVec3(program, "uSunSite", dvec3(0, 1, 0));
+        glActiveTexture(GL_TEXTURE5);
+        glBindTexture(GL_TEXTURE_2D, view.cityHeightTex);
+        setInt(program, "uCityHeight", 5);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, marks_);
+        setInt(program, "uMarks", 2);
+        const GroundTextures& built = builtTextures();
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, built.normal);
+        setInt(program, "uNormalMap", 1);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, built.albedo);
+        setInt(program, "uAlbedo", 0);
+    }
     glBindVertexArray(vao_);
-    glDrawArrays(GL_TRIANGLES, 0, plumeStart_);
-    // The plumes are light, not matter: added on top, without hiding anything.
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE);
-    glDepthMask(GL_FALSE);
-    glDrawArrays(GL_TRIANGLES, plumeStart_, vertexCount_ - plumeStart_);
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
+    glDrawArrays(GL_TRIANGLES, first_[mesh], count_[mesh]);
+    if (!shadow) {
+        // Flames and glows are light, not matter: laid over the picture, without hiding anything.
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR);
+        glDepthMask(GL_FALSE);
+        if (burn > 0.0) drawFlames(view, axes, burn);
+        drawLamps(view, axes, burn);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
     glBindVertexArray(0);
     glDisable(GL_DEPTH_TEST);
+}
+
+void ShipRenderer::drawFlames(const ShipView& view, const float* shipAxes, double burn) {
+    const GLuint p = flameProgram_;
+    glUseProgram(p);
+    setMat4(p, "uViewProj", view.viewProj);
+    glUniformMatrix3fv(glGetUniformLocation(p, "uShip"), 1, GL_FALSE, shipAxes);
+    setVec3(p, "uPosition", view.positionKm);
+    // The camera's axes, read back from the projection: its rows are right, up and forward, scaled.
+    const float* m = view.viewProj.m;
+    const dvec3 rowX(m[0], m[4], m[8]), rowY(m[1], m[5], m[9]);
+    const dvec3 right = normalize(rowX), up = normalize(rowY), fwd = normalize(dvec3(m[3], m[7], m[11]));
+    const double edgeX = 1.0 / length(rowX), edgeY = 1.0 / length(rowY);      // tangents of half the view
+    setVec3(p, "uCamRight", right);
+    setVec3(p, "uCamUp", up);
+    setVec3(p, "uCamFwd", fwd);
+    const double time = std::fmod(view.time, 3600.0), thrust = view.hyperspace ? 1.0 : view.thrust;
+    setFloat(p, "uTime", time);
+    setFloat(p, "uThrust", thrust);
+    setFloat(p, "uAir", view.air);
+    setFloat(p, "uHyper", view.hyperspace ? 1.0 : 0.0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_3D, noise_);
+    setInt(p, "uNoise", 0);
+    glBindVertexArray(emptyVao_);
+    const double length = (2.4 + 11.5 * std::pow(thrust, 0.8)) * (view.hyperspace ? 1.6 : 1.0), wide = lerp(3.8, 2.3, view.air) * (0.55 + 0.45 * thrust);
+    const int sheets = 28;
+    for (int e = 0; e < 4; ++e) {
+        const double* en = kEngines[e];
+        // What the box takes of the view, and of its depth.
+        double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
+        bool behind = false;
+        for (int c = 0; c < 8; ++c) {
+            const dvec3 model(en[0] + (c & 1 ? wide : -wide) * en[3], en[1] + (c & 2 ? wide : -wide) * en[3], en[2] + (c & 4 ? length * en[3] : 0.0));
+            const dvec3 rel = view.positionKm * 1000.0 + view.ship.right * model.x + view.ship.up * model.y - view.ship.fwd * model.z;
+            const double depth = dot(rel, fwd);
+            lo[2] = std::min(lo[2], depth);
+            hi[2] = std::max(hi[2], depth);
+            if (depth < 0.5) {
+                behind = true;
+                continue;
+            }
+            const double tx = dot(rel, right) / depth, ty = dot(rel, up) / depth;
+            lo[0] = std::min(lo[0], tx); hi[0] = std::max(hi[0], tx);
+            lo[1] = std::min(lo[1], ty); hi[1] = std::max(hi[1], ty);
+        }
+        if (hi[2] < 0.5) continue;      // wholly behind the camera
+        if (behind) {
+            lo[0] = -edgeX; hi[0] = edgeX;
+            lo[1] = -edgeY; hi[1] = edgeY;
+        }
+        lo[0] = std::max(lo[0], -edgeX); hi[0] = std::min(hi[0], edgeX);
+        lo[1] = std::max(lo[1], -edgeY); hi[1] = std::min(hi[1], edgeY);
+        if (lo[0] >= hi[0] || lo[1] >= hi[1]) continue;      // out of the view
+        glUniform4f(glGetUniformLocation(p, "uRect"), float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1]));
+        glUniform3f(glGetUniformLocation(p, "uDepth"), float(std::max(lo[2], 0.5)), float(hi[2]), float(sheets));
+        glUniform4f(glGetUniformLocation(p, "uNozzle"), float(en[0]), float(en[1]), float(en[2]), float(en[3]));
+        glUniform2f(glGetUniformLocation(p, "uBox"), float(wide), float(length));
+        // Each flame flickers on its own, a little.
+        const double flicker = 0.93 + 0.05 * std::sin(time * 43.0 + e * 1.7) * std::sin(time * 29.0 + e) + 0.02 * std::sin(time * 11.0 + e * 2.3);
+        setFloat(p, "uPower", (0.30 + 0.90 * burn) * flicker);
+        setFloat(p, "uSeed", 0.37 * e);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, 6, sheets);
+    }
+}
+
+void ShipRenderer::drawLamps(const ShipView& view, const float* shipAxes, double burn) {
+    const GLuint p = lampProgram_;
+    glUseProgram(p);
+    setMat4(p, "uViewProj", view.viewProj);
+    glUniformMatrix3fv(glGetUniformLocation(p, "uShip"), 1, GL_FALSE, shipAxes);
+    setVec3(p, "uPosition", view.positionKm);
+    setFloat(p, "uTime", std::fmod(view.time, 3600.0));
+    setFloat(p, "uGear", view.gear);
+    setFloat(p, "uBurn", burn <= 0.0 ? 0.0 : 0.10 + 0.75 * burn);
+    if (view.hyperspace) glUniform3f(glGetUniformLocation(p, "uEngine"), 0.7f, 0.85f, 1.0f);
+    else glUniform3f(glGetUniformLocation(p, "uEngine"), 0.35f, 0.55f, 1.0f);
+    glBindVertexArray(lampVao_);
+    glDrawArrays(GL_TRIANGLES, 0, lampCount_);
 }
 
 }  // namespace wx

@@ -90,7 +90,7 @@ constexpr double kLeaveSeconds = 4.0;                           // the walk away
 constexpr double kHatchRightM = 10.0, kLeaveOutM = 15.0;        // where that walk starts (just clear of the hull) and ends, to the right of the ship's axis
 constexpr double kArriveSeconds = 8.0;                          // the flight of a ship that was called
 // Where the engines end, in the ship's frame (x right, y up, bow towards -z): the exhaust starts there.
-const dvec3 kNozzlesM[3] = {{-2.35, 0.80, 19.4}, {2.35, 0.80, 19.4}, {0.0, 0.65, 19.4}};
+const dvec3 kNozzlesM[3] = {{-2.35, 1.35, 19.4}, {2.35, 1.35, 19.4}, {0.0, 1.35, 19.4}};
 constexpr double kDescentSeconds = 24.0;
 // On foot.
 constexpr double kEyeM = 1.7, kWalkMS = 5.0, kRunMS = 11.0;
@@ -1861,9 +1861,9 @@ void Game::collideShip(const dvec3& beforeKm) {
     // The hull as a few balls, in the ship's own metres (x right, y up, bow towards -z); their
     // undersides are level with the landing feet.
     static const double kHull[][4] = {{0.0, 0.75, -20.0, 2.5}, {0.0, 1.75, -13.0, 3.5}, {0.0, 2.05, -6.0, 3.8}, {0.0, 2.05, 1.0, 3.8},
-                                      {0.0, 2.05, 8.0, 3.8},   {0.0, 1.75, 15.5, 3.5},  {0.0, 5.4, 8.5, 2.6},   {-7.0, 0.85, -4.0, 2.6},
-                                      {7.0, 0.85, -4.0, 2.6},  {-7.0, 0.85, 2.5, 2.6},  {7.0, 0.85, 2.5, 2.6},  {-7.0, 0.85, 8.5, 2.6},
-                                      {7.0, 0.85, 8.5, 2.6}};
+                                      {0.0, 2.05, 8.0, 3.8},   {0.0, 1.75, 15.5, 3.5},  {0.0, 5.0, 12.5, 2.6},  {-6.6, 0.85, 5.0, 2.6},
+                                      {6.6, 0.85, 5.0, 2.6},   {-6.6, 0.85, 9.5, 2.6},  {6.6, 0.85, 9.5, 2.6},  {-6.6, 0.85, 13.5, 2.6},
+                                      {6.6, 0.85, 13.5, 2.6}};
     const Basis b = basisFromQuat(rot_);
     bool anyHit = false;
     if (nearPlanet_ == sitePlanet_) {
@@ -4746,7 +4746,12 @@ void Game::render() {
         const double light = inSystem_ ? 1.0 : 0.45;
         for (int i = 0; i < 3; ++i) ship.sunColor[i] = float(light * (0.5 + 0.5 * rgb[i]));
         ship.sunDir = inSystem_ ? normalize(-sysKm_) : normalize(length(gal_) > 1.0 ? -gal_ : dvec3(0.3, 1.0, 0.2));
-        ship.thrust = parkedInSight ? 0.0 : thrust_;
+        // A parked ship's engines are out, unless it is flying in by itself.
+        const bool flyingIn = parkedInSight && shipArriving_ > 0;
+        ship.thrust = flyingIn ? 0.75 * smoothstep(0.0, 0.6, shipArriving_) : (parkedInSight ? 0.0 : thrust_);
+        ship.enginesOn = !parkedInSight || flyingIn;
+        if (inSystem_ && nearPlanet_ >= 0 && system_.planets[size_t(nearPlanet_)].atmosphere)
+            ship.air = std::exp(-std::max(parkedInSight ? 0.0 : altitudeKm_, 0.0) / 12.0);
         ship.hyperspace = !parkedInSight && drive_ == Drive::Hyper;
         ship.gear = parkedInSight ? 1.0 : (inSystem_ && nearPlanet_ >= 0 ? 1.0 - smoothstep(0.02, 0.08, altitudeKm_) : 0.0);
         ship.ramp = parkedInSight ? rampDown_ : 0.0;
@@ -5098,6 +5103,9 @@ void Game::render() {
             rship.hyperspace = false;
             rship.gear = rp.gear;
             rship.ramp = rp.onFoot ? 1.0 : 0.0;
+            rship.enginesOn = !rp.onFoot;
+            if (rp.zone.planet >= 0 && rp.zone.planet < int(system_.planets.size()) && system_.planets[size_t(rp.zone.planet)].atmosphere)
+                rship.air = std::exp(-std::max(planets_->altitude(rp.zone.planet, rpSysKm), 0.0) / 12.0);
             rship.time = time_;
             ship_->draw(rship);
         }

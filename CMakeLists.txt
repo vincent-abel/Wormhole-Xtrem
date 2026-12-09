@@ -22,6 +22,8 @@ add_library(wx_core STATIC
   src/planet/terrain.cpp
   src/planet/site.cpp
   src/planet/collision.cpp
+  src/planet/civilization.cpp
+  src/world/address.cpp
   src/game/savegame.cpp
   src/game/settings.cpp
   src/audio/synth.cpp
@@ -86,6 +88,10 @@ target_include_directories(test_figure PRIVATE src)
 target_compile_definitions(test_figure PRIVATE WX_ASSETS_DIR="${CMAKE_SOURCE_DIR}/assets")
 target_link_libraries(test_figure PRIVATE wx_core)
 add_test(NAME figure COMMAND test_figure)
+
+add_executable(test_address tests/test_address.cpp)
+target_link_libraries(test_address PRIVATE wx_core)
+add_test(NAME address COMMAND test_address)
 
 if(WX_BUILD_SERVER)
   find_package(PkgConfig REQUIRED)

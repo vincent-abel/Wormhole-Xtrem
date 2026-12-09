@@ -1185,7 +1185,8 @@ void Game::updateTour(double dt) {
                 const SiteFrame f = siteFrame();
                 const dvec3 spot = toSiteM(p.posKm + tourEndDir_ * (p.radiusKm + ground));
                 const double fx = dot(landing.fwd, f.east), fz = dot(landing.fwd, f.north);
-                for (double back = 0.0; back <= glideKm * 1000.0 + 30.0; back += 8.0) {
+                // Only the roofs it still has to pass over count: none behind the start of what is left of the glide.
+                for (double back = 0.0; back <= glideKm * 1000.0 + 8.0; back += 8.0) {
                     const double roof = solid_.highestWithin(spot.x - fx * back, spot.z - fz * back, 27.0);
                     if (roof > 0) clearKm = std::max(clearKm, (roof + 14.0) / 1000.0);
                 }

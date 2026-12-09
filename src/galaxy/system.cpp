@@ -20,7 +20,8 @@ int maxPlanets(StarClass c) {
         case StarClass::A: return 7;
         case StarClass::KGiant:
         case StarClass::MGiant: return 5;
-        case StarClass::WhiteDwarf: return 3;
+        case StarClass::WhiteDwarf:
+        case StarClass::BlackHole: return 3;
         default: return 4;
     }
 }
@@ -66,7 +67,7 @@ StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& st
     StarSystem sys;
     sys.id = id;
     sys.name = starName(galaxy.seed(), id);
-    sys.star = describeStar(id.cell.level, star.seed);
+    sys.star = galaxy.describe(id, star);
     sys.starPos = Galaxy::starPosition(id.cell, star);
 
     Rng rng(hashCombine(galaxy.seed(), CellKeyHash{}(id.cell), uint64_t(id.index), 0x504C414Eull));
@@ -74,10 +75,13 @@ StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& st
     double u = rng.uniform();
     int count = int((maxPlanets(sys.star.cls) + 1) * u * std::sqrt(u));
     count = std::min(count, maxPlanets(sys.star.cls));
+    if (galaxy.isCentralBlackHole(id)) count = 0;   // nothing survives next to the supermassive hole
 
     const double frostLine = 2.7 * std::sqrt(lum);
     double orbit = std::max((0.2 + 0.3 * rng.uniform()) * std::pow(lum, 0.4), sys.star.radius * kSolarRadiusAu * 4.0);
     orbit = std::max(orbit, 0.02);
+    // Around a black hole, planets only exist far outside the accretion disk.
+    if (sys.star.cls == StarClass::BlackHole) orbit = std::max(orbit, rng.range(0.3, 2.0));
     for (int i = 0; i < count; ++i) {
         if (i > 0) orbit *= 1.4 + 0.7 * rng.uniform();
         Planet p;

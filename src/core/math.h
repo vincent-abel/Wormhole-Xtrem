@@ -48,6 +48,7 @@ struct Quat {
         return {w * o.w - x * o.x - y * o.y - z * o.z, w * o.x + x * o.w + y * o.z - z * o.y,
                 w * o.y - x * o.z + y * o.w + z * o.x, w * o.z + x * o.y - y * o.x + z * o.w};
     }
+    Quat conjugate() const { return {w, -x, -y, -z}; }
     Quat normalized() const {
         double l = std::sqrt(w * w + x * x + y * y + z * z);
         return {w / l, x / l, y / l, z / l};

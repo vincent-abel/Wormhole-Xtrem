@@ -15,6 +15,7 @@ add_compile_options(-Wall -Wextra -Wpedantic)
 # Procedural generation: no graphics dependency, so it can be tested anywhere.
 add_library(wx_core STATIC
   src/galaxy/galaxy.cpp
+  src/galaxy/universe.cpp
   src/galaxy/system.cpp
   src/planet/terrain.cpp)
 target_include_directories(wx_core PUBLIC src)
@@ -29,6 +30,9 @@ if(WX_BUILD_GAME)
     src/render/text.cpp
     src/render/starfield.cpp
     src/render/planet_renderer.cpp
+    src/render/far_galaxies.cpp
+    src/render/nebula_renderer.cpp
+    src/render/black_hole.cpp
     src/game/app.cpp
     src/game/main.cpp)
   target_link_libraries(wormhole PRIVATE wx_core PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads)

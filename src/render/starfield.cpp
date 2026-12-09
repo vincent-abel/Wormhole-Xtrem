@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <thread>
 
 #include "core/hash.h"
@@ -15,14 +16,9 @@ namespace {
 // Radius, in cells, of the region kept loaded around the ship for the three streamed levels.
 constexpr int kLoadRadius[3] = {3, 4, 3};
 constexpr size_t kMaxPendingCells = 384;
-constexpr double kGlowRadius = 1500.0;     // light-years
+constexpr size_t kGlowSprites = 72000;
 constexpr double kPickPixels = 14.0;
 constexpr double kMinPickIntensity = 0.02;
-
-struct StarVertex {
-    float x, y, z, lum;
-    uint8_t r, g, b, a;
-};
 
 const char* kStarVs = R"(#version 450 core
 layout(location=0) in vec3 aPos; layout(location=1) in float aLum; layout(location=2) in vec4 aCol;
@@ -55,17 +51,17 @@ void main() {
     oCol = vec4(vCol.rgb * (core + halo) * (1.0 - r2), 1.0);
 })";
 const char* kGlowVs = R"(#version 450 core
-layout(location=0) in vec3 aPos; layout(location=1) in float aBright; layout(location=2) in vec4 aCol;
+layout(location=0) in vec3 aPos; layout(location=1) in float aRadius; layout(location=2) in float aBright; layout(location=3) in vec4 aCol;
 uniform mat4 uViewProj;
 uniform vec3 uCamHi, uCamLo;
-uniform float uRadius, uPixelsPerUnit, uGain;
+uniform float uPixelsPerUnit, uGain;
 out vec4 vCol;
 void main() {
     vec3 w = (aPos - uCamHi) - uCamLo;
     float d = max(length(w), 1.0);
-    float size = 2.0 * uRadius * uPixelsPerUnit / d;
+    float size = 2.0 * aRadius * uPixelsPerUnit / d;
     float shown = min(size, 1024.0);
-    float fade = smoothstep(0.15 * uRadius, 1.2 * uRadius, d);
+    float fade = smoothstep(0.15 * aRadius, 1.2 * aRadius, d);
     vCol = vec4(aCol.rgb * aBright * uGain * fade, 1.0);
     gl_Position = uViewProj * vec4(w, 1.0);
     gl_PointSize = shown;
@@ -109,7 +105,7 @@ bool sphereNearRay(const dvec3& center, double radius, const dvec3& ray, double 
 
 }  // namespace
 
-Starfield::Starfield(const Galaxy& galaxy, JobSystem& jobs) : galaxy_(galaxy), jobs_(jobs) {
+Starfield::Starfield(std::shared_ptr<const GalaxyData> data, JobSystem& jobs) : data_(std::move(data)), jobs_(jobs) {
     starProgram_ = makeProgram("stars", kStarVs, kStarFs);
     glowProgram_ = makeProgram("glow", kGlowVs, kGlowFs);
     offsets_.resize(3);
@@ -128,8 +124,29 @@ Starfield::Starfield(const Galaxy& galaxy, JobSystem& jobs) : galaxy_(galaxy), j
     glBindBuffer(GL_ARRAY_BUFFER, singleVbo_);
     glBufferData(GL_ARRAY_BUFFER, sizeof(StarVertex), nullptr, GL_DYNAMIC_DRAW);
     setupStarVao(singleVao_, singleVbo_);
-    buildBrightLevel();
-    buildGlow();
+
+    brightCount_ = data_->brightVertices.size();
+    glGenVertexArrays(1, &brightVao_);
+    glGenBuffers(1, &brightVbo_);
+    glBindBuffer(GL_ARRAY_BUFFER, brightVbo_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(brightCount_ * sizeof(StarVertex)), data_->brightVertices.data(), GL_STATIC_DRAW);
+    setupStarVao(brightVao_, brightVbo_);
+
+    glowCount_ = data_->glowVertices.size();
+    glGenVertexArrays(1, &glowVao_);
+    glGenBuffers(1, &glowVbo_);
+    glBindVertexArray(glowVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, glowVbo_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(glowCount_ * sizeof(GlowVertex)), data_->glowVertices.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(GlowVertex), reinterpret_cast<void*>(offsetof(GlowVertex, x)));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, sizeof(GlowVertex), reinterpret_cast<void*>(offsetof(GlowVertex, radius)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, sizeof(GlowVertex), reinterpret_cast<void*>(offsetof(GlowVertex, brightness)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GlowVertex), reinterpret_cast<void*>(offsetof(GlowVertex, r)));
+    glBindVertexArray(0);
 }
 
 Starfield::~Starfield() {
@@ -150,12 +167,17 @@ void Starfield::releaseCell(Cell& cell) {
     cell.vbo = cell.vao = 0;
 }
 
-void Starfield::buildBrightLevel() {
+std::shared_ptr<const GalaxyData> buildGalaxyData(std::shared_ptr<const Galaxy> galaxy) {
+    auto data = std::make_shared<GalaxyData>();
+    data->galaxy = galaxy;
     const int level = kLevels - 1;
-    const int half = int(std::ceil(kGalaxyRadius / kCellSize[level]));
-    const int halfY = int(std::ceil(kGalaxyHalfHeight / kCellSize[level]));
+    const int half = galaxy->brightHalfExtent(), halfY = galaxy->brightHalfExtentY();
     const unsigned threads = std::max(1u, std::thread::hardware_concurrency());
-    std::vector<std::vector<std::pair<CellKey, std::vector<Star>>>> parts(threads);
+    struct Part {
+        std::vector<std::pair<CellKey, std::vector<Star>>> cells;
+        std::vector<Nebula> nebulae;
+    };
+    std::vector<Part> parts(threads);
     std::vector<std::thread> workers;
     for (unsigned t = 0; t < threads; ++t) {
         workers.emplace_back([&, t] {
@@ -163,52 +185,35 @@ void Starfield::buildBrightLevel() {
                 for (int y = -halfY; y < halfY; ++y)
                     for (int z = -half; z < half; ++z) {
                         CellKey key{level, x, y, z};
-                        auto stars = galaxy_.generateCell(key);
-                        if (!stars.empty()) parts[t].emplace_back(key, std::move(stars));
+                        auto stars = galaxy->generateCell(key);
+                        if (!stars.empty()) parts[t].cells.emplace_back(key, std::move(stars));
+                        auto nebulae = galaxy->generateNebulae(key);
+                        parts[t].nebulae.insert(parts[t].nebulae.end(), nebulae.begin(), nebulae.end());
                     }
         });
     }
     for (auto& w : workers) w.join();
 
-    std::vector<StarVertex> verts;
+    // Each thread walked its own slabs in a fixed order, and the parts are merged in thread order after
+    // sorting by cell, so the result does not depend on timing or on the number of cores.
+    std::vector<std::pair<CellKey, std::vector<Star>>> cells;
     for (auto& part : parts) {
-        for (auto& [key, stars] : part) {
-            for (const Star& s : stars) {
-                dvec3 p = Galaxy::starPosition(key, s);
-                verts.push_back(makeVertex(float(p.x), float(p.y), float(p.z), s));
-            }
-            bright_.emplace(key, std::move(stars));
+        cells.insert(cells.end(), std::make_move_iterator(part.cells.begin()), std::make_move_iterator(part.cells.end()));
+        data->nebulae.insert(data->nebulae.end(), part.nebulae.begin(), part.nebulae.end());
+    }
+    auto cellLess = [](const CellKey& a, const CellKey& b) { return a.x != b.x ? a.x < b.x : a.y != b.y ? a.y < b.y : a.z < b.z; };
+    std::sort(cells.begin(), cells.end(), [&](const auto& a, const auto& b) { return cellLess(a.first, b.first); });
+    std::sort(data->nebulae.begin(), data->nebulae.end(), [](const Nebula& a, const Nebula& b) { return a.seed != b.seed ? a.seed < b.seed : a.pos.x < b.pos.x; });
+    for (auto& [key, stars] : cells) {
+        for (const Star& s : stars) {
+            dvec3 p = Galaxy::starPosition(key, s);
+            data->brightVertices.push_back(makeVertex(float(p.x), float(p.y), float(p.z), s));
         }
+        data->bright.emplace(key, std::move(stars));
     }
-    brightCount_ = verts.size();
-    glGenVertexArrays(1, &brightVao_);
-    glGenBuffers(1, &brightVbo_);
-    glBindBuffer(GL_ARRAY_BUFFER, brightVbo_);
-    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(verts.size() * sizeof(StarVertex)), verts.data(), GL_STATIC_DRAW);
-    setupStarVao(brightVao_, brightVbo_);
-}
-
-void Starfield::buildGlow() {
-    // One soft sprite per non-empty bright cell stands for the light of the stars too faint to resolve.
-    std::vector<StarVertex> verts;
-    const double size = kCellSize[kLevels - 1];
-    const double reference = galaxy_.density({26000.0, 0.0, 0.0});
-    for (const auto& [key, stars] : bright_) {
-        Rng rng(hashCombine(galaxy_.seed(), CellKeyHash{}(key), 0x474C4F57ull));
-        dvec3 p = Galaxy::cellOrigin(key) + dvec3(rng.uniform(), rng.uniform(), rng.uniform()) * size;
-        double rho = galaxy_.density(p);
-        if (rho < reference * 0.02) continue;
-        double young = saturate(galaxy_.levelDensity(kLevels - 1, p) / (rho * 0.00003) * 0.5);
-        StarVertex v{float(p.x), float(p.y), float(p.z), float(std::pow(rho / reference, 0.75)),
-                     uint8_t(lerp(255, 150, young)), uint8_t(lerp(205, 190, young)), uint8_t(lerp(150, 255, young)), 255};
-        verts.push_back(v);
-    }
-    glowCount_ = verts.size();
-    glGenVertexArrays(1, &glowVao_);
-    glGenBuffers(1, &glowVbo_);
-    glBindBuffer(GL_ARRAY_BUFFER, glowVbo_);
-    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(verts.size() * sizeof(StarVertex)), verts.data(), GL_STATIC_DRAW);
-    setupStarVao(glowVao_, glowVbo_);
+    for (const GlowSprite& g : galaxy->glowCloud(kGlowSprites))
+        data->glowVertices.push_back({g.x, g.y, g.z, g.radius, g.brightness, g.r, g.g, g.b, 255});
+    return data;
 }
 
 void Starfield::update(const dvec3& cam) {
@@ -262,12 +267,12 @@ void Starfield::update(const dvec3& cam) {
             if (pending_.size() >= kMaxPendingCells) return;
             CellKey key{level, center[level].x + off.x, center[level].y + off.y, center[level].z + off.z};
             if (cells_.count(key) || pending_.count(key)) continue;
-            if (!Galaxy::cellInsideGalaxy(key)) {
+            if (!data_->galaxy->cellInsideGalaxy(key)) {
                 cells_.emplace(key, Cell{});
                 continue;
             }
             pending_.insert(key);
-            jobs_.submit([shared = shared_, galaxy = &galaxy_, key] {
+            jobs_.submit([shared = shared_, galaxy = data_->galaxy, key] {
                 auto stars = galaxy->generateCell(key);
                 std::lock_guard<std::mutex> lock(shared->mutex);
                 shared->done.emplace_back(key, std::move(stars));
@@ -295,7 +300,6 @@ void Starfield::draw(const dvec3& cam, const Mat4& viewProj, double exposure, do
     setMat4(glowProgram_, "uViewProj", viewProj);
     setVec3(glowProgram_, "uCamHi", camHi);
     setVec3(glowProgram_, "uCamLo", camLo);
-    setFloat(glowProgram_, "uRadius", kGlowRadius);
     setFloat(glowProgram_, "uPixelsPerUnit", pixelsPerRadian);
     setFloat(glowProgram_, "uGain", 0.022);
     glBindVertexArray(glowVao_);
@@ -369,8 +373,8 @@ void Starfield::drawSingle(const dvec3& relativeKm, double lum, double temp, con
 
 const std::vector<Star>* Starfield::cellStars(const CellKey& key) const {
     if (key.level == kLevels - 1) {
-        auto it = bright_.find(key);
-        return it == bright_.end() ? nullptr : &it->second;
+        auto it = data_->bright.find(key);
+        return it == data_->bright.end() ? nullptr : &it->second;
     }
     auto it = cells_.find(key);
     return it == cells_.end() ? nullptr : &it->second.stars;
@@ -408,13 +412,13 @@ bool Starfield::pick(const dvec3& cam, const dvec3& ray, double pixelsPerRadian,
             double score = pixels - 5.0 * std::min(1.0, intensity);
             if (score < bestScore) {
                 bestScore = score;
-                out = {{key, i}, s, Galaxy::starPosition(key, s), d};
+                out = {{key, i}, s, Galaxy::starPosition(key, s), d, pixels};
                 found = true;
             }
         }
     };
     for (const auto& [key, cell] : cells_) scan(key, cell.stars, kLoadRadius[key.level] * kCellSize[key.level]);
-    for (const auto& [key, stars] : bright_) scan(key, stars, 0.0);
+    for (const auto& [key, stars] : data_->bright) scan(key, stars, 0.0);
     return found;
 }
 
@@ -434,7 +438,7 @@ bool Starfield::nearest(const dvec3& cam, StarHit& out) const {
                         double d = length(p - cam);
                         if (d < best) {
                             best = d;
-                            out = {{key, i}, (*stars)[i], p, d};
+                            out = {{key, i}, (*stars)[i], p, d, 0.0};
                             found = true;
                         }
                     }

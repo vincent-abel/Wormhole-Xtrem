@@ -3,6 +3,7 @@
 #include <exception>
 #include <string>
 
+#include "galaxy/universe.h"
 #include "game/app.h"
 
 namespace {
@@ -13,7 +14,10 @@ void usage() {
         "  --seed N            galaxy seed (default 42); the same seed always gives the same galaxy\n"
         "  --size WxH          window size (default 1600x900)\n"
         "  --fullscreen        use the whole primary monitor\n"
-        "  --scene NAME        start at: far, disk, system, orbit or surface\n"
+        "  --scene NAME        start at: far, disk, system, orbit, surface, nebula, blackhole, capture or intergalactic\n"
+        "  --galaxy X,Y,Z      start in the galaxy of this universe cell instead of the home galaxy\n"
+        "  --jump-galaxy X,Y,Z start with a hyperspace jump to the galaxy of this universe cell\n"
+        "  --list-galaxies     print the galaxies around the home galaxy and quit\n"
         "  --pos X,Y,Z         start at these galactic coordinates, in light-years\n"
         "  --jump X,Y,Z        start with a hyperspace jump to these galactic coordinates\n"
         "  --screenshot-at S   with --screenshot: take it after S seconds instead of when loaded\n"
@@ -26,6 +30,7 @@ void usage() {
 
 int main(int argc, char** argv) {
     wx::Options opt;
+    bool listGalaxies = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto value = [&]() -> std::string {
@@ -43,10 +48,27 @@ int main(int argc, char** argv) {
         else if (a == "--scene") opt.scene = value();
         else if (a == "--pos") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf", &opt.posX, &opt.posY, &opt.posZ) != 3) { usage(); return 2; } opt.hasPosition = true; }
         else if (a == "--jump") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf", &opt.jumpX, &opt.jumpY, &opt.jumpZ) != 3) { usage(); return 2; } opt.hasJump = true; }
+        else if (a == "--galaxy") { if (std::sscanf(value().c_str(), "%lld,%lld,%lld", &opt.galaxyX, &opt.galaxyY, &opt.galaxyZ) != 3) { usage(); return 2; } opt.hasGalaxy = true; }
+        else if (a == "--jump-galaxy") { if (std::sscanf(value().c_str(), "%lld,%lld,%lld", &opt.jumpGalaxyX, &opt.jumpGalaxyY, &opt.jumpGalaxyZ) != 3) { usage(); return 2; } opt.hasJumpGalaxy = true; }
+        else if (a == "--list-galaxies") listGalaxies = true;
         else if (a == "--screenshot-at") opt.screenshotAt = std::atof(value().c_str());
         else if (a == "--screenshot") opt.screenshot = value();
         else if (a == "--mouse") { if (std::sscanf(value().c_str(), "%lf,%lf", &opt.mouseX, &opt.mouseY) != 2) { usage(); return 2; } }
         else { std::fprintf(stderr, "unknown option %s\n\n", a.c_str()); usage(); return 2; }
+    }
+    if (listGalaxies) {
+        wx::Universe universe(opt.seed);
+        const wx::GalaxyDesc home = universe.home();
+        std::puts("cell (x,y,z)      distance      diameter  type");
+        for (long long x = -2; x <= 2; ++x)
+            for (long long y = -2; y <= 2; ++y)
+                for (long long z = -2; z <= 2; ++z) {
+                    auto g = universe.galaxyAt({x, y, z});
+                    if (!g) continue;
+                    std::printf("%3lld,%3lld,%3lld  %9.0f ly  %7.0f ly  %-26s %-6s %s\n", x, y, z, wx::length(wx::Universe::separation(home, *g)),
+                                2.0 * g->params.radius, wx::galaxyTypeName(g->params.type), g->classLabel.c_str(), g->name.c_str());
+                }
+        return 0;
     }
     try {
         return wx::runGame(opt);

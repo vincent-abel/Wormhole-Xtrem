@@ -1,15 +1,25 @@
 # Wormhole-Xtrem
 
-A 3D space game in OpenGL: one procedural galaxy the size of the Milky Way (120,000 light-years across,
-about 90 billion stars) that you can cross with your ship, from the view of the whole spiral down to
-the ground of a planet, without any loading screen.
+A 3D space game in OpenGL: an endless procedural universe of galaxies that you can cross with your ship,
+from the void between galaxies down to the ground of a planet, without any loading screen. The home
+galaxy has the size of the Milky Way (120,000 light-years across, about 90 billion stars).
 
-Everything is generated from a seed. The same seed always gives the same galaxy: the same stars at the
-same coordinates, with the same planets and the same terrain.
+Everything is generated from a seed. The same seed always gives the same universe: the same galaxies at
+the same place, with the same stars at the same coordinates, the same planets, terrain, nebulae and
+black holes.
 
 ## What you can do
 
 - See the whole galaxy from outside, then fly into it.
+- Travel to other galaxies, without limit: spirals, barred spirals, ellipticals, lenticulars, irregulars,
+  ring galaxies and dwarfs. They are visible from afar with their real shape; hover one for its name,
+  type, distance, size and star count, click it and jump. The destination is generated during the jump.
+- Fly up to and through nebulae: emission and reflection nebulae, planetary nebulae, supernova remnants
+  and dark clouds.
+- Approach black holes: a supermassive one at the centre of most galaxies, stellar ones among the stars.
+  They bend the light of everything behind them. Inside 15 horizon radii the ship is pulled in; inside 3
+  it is lost, falls to the horizon and comes out of a wormhole somewhere else (elsewhere in the galaxy
+  for a stellar hole, in another galaxy for a supermassive one).
 - Fly at realistic speeds: the engines never exceed the speed of light. To cross the distances between
   planets, stars or arms of the galaxy, jump through hyperspace.
 - Hover any star to open an info bubble: name, coordinates, spectral class, temperature, mass, radius,
@@ -56,7 +66,10 @@ ctest --test-dir build --output-on-failure
 | `--seed N` | Galaxy seed (default 42). |
 | `--pos X,Y,Z` | Start at these galactic coordinates, in light-years. |
 | `--jump X,Y,Z` | Start with a hyperspace jump to these galactic coordinates. |
-| `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit` or `surface`. |
+| `--jump-galaxy X,Y,Z` | Start with a hyperspace jump to the galaxy of this universe cell. |
+| `--galaxy X,Y,Z` | Start in the galaxy of this universe cell instead of the home galaxy. |
+| `--list-galaxies` | Print the galaxies around the home galaxy, with their cell, type and distance, and quit. |
+| `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit`, `surface`, `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
 | `--size WxH` | Window size (default 1600x900). |
 | `--fullscreen` | Use the whole primary monitor. |
 | `--screenshot FILE` | Save a PPM image once everything is loaded, then quit. Add `--hidden` to do it without showing a window, and `--mouse X,Y` to place the cursor. |
@@ -72,8 +85,8 @@ ctest --test-dir build --output-on-failure
 | `Q` / `E` | Roll |
 | Mouse wheel | Throttle, from x0.02 to x50 (never faster than light) |
 | `Shift` | Ten times faster |
-| Mouse over a star or a planet | Info bubble |
-| Left click | Set the hovered star or planet as the target |
+| Mouse over a star, planet, nebula or galaxy | Info bubble |
+| Left click | Set the hovered object as the target |
 | `J` | Hyperspace jump to the target; with no target, straight ahead |
 | `PgUp` / `PgDn` | Distance of a jump straight ahead, from 0.001 to 100,000 light-years |
 | `X` | Abort the jump (the ship drops out where it is), or clear the target |
@@ -89,12 +102,22 @@ it slows down by itself to a few metres per second near the ground. The throttle
 
 At light speed the nearest star is years away, so long trips go through hyperspace. Click a star or a
 planet to target it, then press `J`: the drive charges for a second and a half, the ship turns to its
-target and jumps. A jump lasts from 2.5 seconds inside a system to about 9 seconds across the galaxy.
-A jump to a star ends just outside its outermost planet; a jump to a planet ends three radii from its
-centre. Moving during the charge cancels the jump.
+target and jumps. A jump lasts from 2.5 seconds inside a system to about 9 seconds across the galaxy
+and up to 14 seconds to another galaxy. A jump to a star ends just outside its outermost planet; a jump
+to a planet ends three radii from its centre; a jump to a galaxy ends outside it, facing it. Moving
+during the charge cancels the jump.
+
+A jump to another galaxy waits in the tunnel until that galaxy has been generated (one or two seconds
+on worker threads), then continues.
 
 ## How it works
 
+- **Universe.** Space is cut into cells of about two million light-years, indexed by 64-bit integers.
+  A cell holds at most one galaxy, a pure function of the seed and the cell. Each galaxy has its own
+  frame, and the ship's position is kept in the frame of the galaxy it is in, so precision does not
+  depend on how far that galaxy is.
+- **Galaxy shapes.** One density model (disk with arms or a ring, spheroid, bar, clumps) covers every
+  type through its parameters.
 - **Stars.** The stars are split into four brightness levels, each on its own grid of cubic cells
   (16, 64, 256 and 1024 light-years). A cell is a pure function of the seed, the level and the cell
   coordinates. The rare, very bright stars are generated once for the whole galaxy (about 1.8 million);
@@ -103,6 +126,9 @@ centre. Moving during the charge cancels the jump.
   and the system you enter always agree.
 - **Planets.** A planet is a cube projected onto a sphere, cut into a quadtree of terrain chunks that
   refine around the ship. Heights come from layered noise evaluated in double precision.
+- **Nebulae.** Each is a sphere of noise-shaped gas, ray-marched per pixel.
+- **Black holes.** The finished picture is bent by integrating the path of light for every pixel, which
+  gives the shadow, the photon ring and an accretion disk that wraps over the hole.
 - **Precision.** Positions are kept in light-years in the galaxy and in kilometres relative to the star
   inside a system, and everything is drawn relative to the camera with a reversed depth buffer.
 

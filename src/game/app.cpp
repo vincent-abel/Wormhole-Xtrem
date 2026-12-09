@@ -9,15 +9,22 @@
 #include <cstdarg>
 #include <cstdio>
 #include <fstream>
+#include <future>
 #include <optional>
 #include <stdexcept>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
+#include "core/hash.h"
 #include "core/jobs.h"
 #include "galaxy/galaxy.h"
 #include "galaxy/system.h"
+#include "galaxy/universe.h"
+#include "render/black_hole.h"
+#include "render/far_galaxies.h"
 #include "render/gl_util.h"
+#include "render/nebula_renderer.h"
 #include "render/planet_renderer.h"
 #include "render/starfield.h"
 #include "render/text.h"
@@ -31,11 +38,15 @@ constexpr double kNearKm = 0.0005;
 constexpr double kEnterSystemLy = 0.5;        // a system becomes "current" inside this distance
 constexpr double kLeaveSystemLy = 0.6;
 constexpr double kEyeHeightKm = 0.0018;
-constexpr double kSolarRadiusKm = 695700.0;
 constexpr double kLightSpeedKmS = 299792.458;
 constexpr double kHoverPixels = 14.0;
 constexpr double kLightSpeedLyS = kLightSpeedKmS / kLyKm;
 constexpr double kChargeSeconds = 1.5;
+// Black holes, in Schwarzschild radii: gravity is felt inside kPullRadius, and inside kCaptureRadius
+// neither the engines nor the hyperdrive can pull the ship out.
+constexpr double kPullRadius = 15.0;
+constexpr double kCaptureRadius = 3.0;
+constexpr double kFallSeconds = 5.0;
 
 const char* kBlitVs = R"(#version 450 core
 out vec2 vUv;
@@ -48,6 +59,7 @@ const char* kTonemapFs = R"(#version 450 core
 in vec2 vUv;
 uniform sampler2D uHdr;
 uniform float uHyper;     // 0 in normal space, up to 1 in the middle of a hyperspace jump
+uniform float uFlash;     // 0..1, the white flash of a wormhole
 out vec4 oCol;
 void main() {
     vec3 c = texture(uHdr, vUv).rgb;
@@ -60,6 +72,7 @@ void main() {
         c += vec3(0.15, 0.35, 1.0) * uHyper * pow(length(d) * 1.7, 3.0) * 0.35;
     }
     c = 1.0 - exp(-c * 1.15);
+    c = mix(c, vec3(1.0), uFlash);
     oCol = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
 })";
 
@@ -86,9 +99,12 @@ std::string formatSpeedKmS(double kmS) {
 }
 
 struct Target {
-    bool planet = false;
-    StarHit star;        // when !planet
-    int planetIndex = 0; // when planet (of the current system)
+    enum class Kind { Star, Planet, Galaxy, Nebula };
+    Kind kind = Kind::Star;
+    StarHit star;            // Kind::Star
+    int planetIndex = 0;     // Kind::Planet, of the current system
+    GalaxyDesc galaxy;       // Kind::Galaxy
+    size_t nebula = 0;       // Kind::Nebula, index in the current galaxy's catalogue
     std::string name;
 };
 
@@ -108,7 +124,19 @@ private:
     void updateShip(double dt);
     void moveBy(const dvec3& ly);
     void startJump();
-    void startJumpBy(const dvec3& vectorLy, const std::string& label);
+    void startJumpBy(const dvec3& vectorLy, const std::string& label, bool forced = false);
+    void beginLoad(const GalaxyDesc& desc);
+    bool loadReady() const;
+    void switchGalaxy();
+    dvec3 startPosition() const;
+    dvec3 galaxyCenter(const GalaxyDesc& other) const;
+    dvec3 targetOffsetLy(const Target& t) const;
+    double blackHoleRadiusKm() const;
+    dvec3 blackHoleDiskNormal() const;
+    void updateBlackHole(double dt);
+    void ejectThroughWormhole();
+    std::vector<std::string> galaxyLines(const GalaxyHit& hit);
+    std::vector<std::string> nebulaLines(const Nebula& n) const;
     double referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const;
     dvec3 cursorRay() const;
     void updateHover();
@@ -126,15 +154,29 @@ private:
     Options opt_;
     GLFWwindow* window_ = nullptr;
     int fbW_ = 0, fbH_ = 0;
-    GLuint hdrFbo_ = 0, hdrColor_ = 0, hdrDepth_ = 0, ldrFbo_ = 0, ldrColor_ = 0;
+    GLuint hdrFbo_ = 0, hdrColor_ = 0, hdrDepth_ = 0, lensFbo_ = 0, lensColor_ = 0, ldrFbo_ = 0, ldrColor_ = 0;
     GLuint tonemapProgram_ = 0, emptyVao_ = 0;
 
-    Galaxy galaxy_;
-    double totalStars_ = 0;
+    Universe universe_;
+    GalaxyDesc frame_;                          // the galaxy the ship is in; gal_ is in its frame
+    std::shared_ptr<const Galaxy> galaxy_;
     std::unique_ptr<JobSystem> jobs_;
     std::unique_ptr<Starfield> stars_;
     std::unique_ptr<PlanetRenderer> planets_;
+    std::unique_ptr<FarGalaxies> far_;
+    std::unique_ptr<NebulaRenderer> nebulaRenderer_;
+    std::unique_ptr<BlackHoleRenderer> blackHole_;
     std::unique_ptr<TextRenderer> text_;
+
+    // A galaxy being generated on worker threads, usually the destination of the jump in progress.
+    struct Loading {
+        GalaxyDesc desc;
+        std::future<std::shared_ptr<const GalaxyData>> future;
+    };
+    std::optional<Loading> loading_;
+    std::vector<std::future<std::shared_ptr<const GalaxyData>>> abandoned_;
+    std::optional<GalaxyDesc> hyperGalaxy_;     // destination galaxy of the jump, until the frame is switched
+    std::unordered_map<GalaxyCell, double, GalaxyCellHash> starCounts_;
 
     // Ship
     dvec3 gal_{26000.0, 20.0, 300.0};   // galactic position, light-years
@@ -158,17 +200,24 @@ private:
     dvec3 hyperVector_;                 // light-years, from the ship's position when the jump was armed
     std::string hyperLabel_;
     double freeJumpLy_ = 100.0;
+    bool hyperForced_ = false;          // a wormhole: cannot be aborted
+
+    // Black hole capture.
+    bool falling_ = false, danger_ = false;
+    double fallTime_ = 0, fallStartRs_ = 0, flash_ = 0, time_ = 0;
 
     // Input
     bool looking_ = false, showHelp_ = true;
     double lastX_ = 0, lastY_ = 0, cursorX_ = 0, cursorY_ = 0;
     bool clickPending_ = false;
     std::optional<StarHit> hoverStar_;
+    std::optional<GalaxyHit> hoverGalaxy_;
+    std::optional<NebulaHit> hoverNebula_;
     int hoverPlanet_ = -1;
-    uint64_t frame_ = 0;
+    uint64_t frameCount_ = 0;
 };
 
-Game::Game(const Options& options) : opt_(options), galaxy_(options.seed) {
+Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     if (!glfwInit()) throw std::runtime_error("could not initialise GLFW (is a display available?)");
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 5);
@@ -205,19 +254,44 @@ Game::Game(const Options& options) : opt_(options), galaxy_(options.seed) {
 
     jobs_ = std::make_unique<JobSystem>(std::max(2u, std::thread::hardware_concurrency() - 1));
     text_ = std::make_unique<TextRenderer>();
-    stars_ = std::make_unique<Starfield>(galaxy_, *jobs_);
+    frame_ = universe_.home();
+    if (opt_.hasGalaxy) {
+        auto desc = universe_.galaxyAt({opt_.galaxyX, opt_.galaxyY, opt_.galaxyZ});
+        if (!desc) throw std::runtime_error(fmt("universe cell %lld,%lld,%lld holds no galaxy (try --list-galaxies)", opt_.galaxyX, opt_.galaxyY, opt_.galaxyZ));
+        frame_ = *desc;
+    }
+    galaxy_ = std::make_shared<const Galaxy>(frame_.params);
+    stars_ = std::make_unique<Starfield>(buildGalaxyData(galaxy_), *jobs_);
     planets_ = std::make_unique<PlanetRenderer>(*jobs_);
-    totalStars_ = galaxy_.estimateTotalStars();
+    far_ = std::make_unique<FarGalaxies>(universe_, *jobs_);
+    nebulaRenderer_ = std::make_unique<NebulaRenderer>();
+    blackHole_ = std::make_unique<BlackHoleRenderer>();
 
+    gal_ = startPosition();
     rot_ = quatLookAt(dvec3(-1, 0, 0), dvec3(0, 1, 0));
     if (opt_.hasPosition) gal_ = {opt_.posX, opt_.posY, opt_.posZ};
     if (!opt_.scene.empty()) placeScene(opt_.scene);
+    if (opt_.hasJumpGalaxy) {
+        auto desc = universe_.galaxyAt({opt_.jumpGalaxyX, opt_.jumpGalaxyY, opt_.jumpGalaxyZ});
+        if (!desc) throw std::runtime_error(fmt("universe cell %lld,%lld,%lld holds no galaxy (try --list-galaxies)", opt_.jumpGalaxyX, opt_.jumpGalaxyY, opt_.jumpGalaxyZ));
+        Target t;
+        t.kind = Target::Kind::Galaxy;
+        t.galaxy = *desc;
+        t.name = desc->name + " galaxy";
+        target_ = t;
+        startJump();
+    }
     if (opt_.hasJump) startJumpBy(dvec3(opt_.jumpX, opt_.jumpY, opt_.jumpZ) - gal_, fmt("%.0f  %.0f  %.0f", opt_.jumpX, opt_.jumpY, opt_.jumpZ));
     if (opt_.mouseX >= 0) { cursorX_ = opt_.mouseX; cursorY_ = opt_.mouseY; }
     else if (!opt_.screenshot.empty()) { opt_.mouseX = opt_.mouseY = 1e9; cursorX_ = cursorY_ = 1e9; }   // no info bubble
 }
 
 Game::~Game() {
+    loading_.reset();      // waits for the worker threads of a galaxy still being generated
+    abandoned_.clear();
+    blackHole_.reset();
+    nebulaRenderer_.reset();
+    far_.reset();
     planets_.reset();
     stars_.reset();
     text_.reset();
@@ -233,6 +307,8 @@ void Game::createTargets(int w, int h) {
         glDeleteTextures(1, &hdrColor_);
         glDeleteTextures(1, &hdrDepth_);
         glDeleteTextures(1, &ldrColor_);
+        glDeleteFramebuffers(1, &lensFbo_);
+        glDeleteTextures(1, &lensColor_);
     }
     auto makeTexture = [&](GLenum internal) {
         GLuint t;
@@ -248,6 +324,11 @@ void Game::createTargets(int w, int h) {
     hdrColor_ = makeTexture(GL_RGBA16F);
     hdrDepth_ = makeTexture(GL_DEPTH_COMPONENT32F);
     ldrColor_ = makeTexture(GL_RGBA8);
+    lensColor_ = makeTexture(GL_RGBA16F);
+    glGenFramebuffers(1, &lensFbo_);
+    glBindFramebuffer(GL_FRAMEBUFFER, lensFbo_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, lensColor_, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("lensing framebuffer is incomplete");
     glGenFramebuffers(1, &hdrFbo_);
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, hdrColor_, 0);
@@ -262,14 +343,14 @@ void Game::createTargets(int w, int h) {
 
 // Finds, near the default starting point, a star that has a landable planet with an atmosphere.
 bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
-    const CellKey center = Galaxy::cellAt(1, {26000.0, 20.0, 300.0});
+    const CellKey center = Galaxy::cellAt(1, startPosition());
     int bestRank = 0;
     for (int dx = -1; dx <= 1; ++dx)
         for (int dz = -1; dz <= 1; ++dz) {
             CellKey key{1, center.x + dx, center.y, center.z + dz};
-            auto cell = galaxy_.generateCell(key);
+            auto cell = galaxy_->generateCell(key);
             for (uint32_t i = 0; i < cell.size(); ++i) {
-                StarSystem sys = generateSystem(galaxy_, {key, i}, cell[i]);
+                StarSystem sys = generateSystem(*galaxy_, {key, i}, cell[i]);
                 for (const Planet& p : sys.planets) {
                     int rank = p.type == PlanetType::Terran ? 3 : (isLandable(p.type) && p.atmosphere ? 2 : (isLandable(p.type) ? 1 : 0));
                     if (rank > bestRank) {
@@ -284,19 +365,70 @@ bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
     return bestRank > 0;
 }
 
+// Default starting point: in the disk, a little under half-way out (the Sun's place in the home galaxy).
+dvec3 Game::startPosition() const { return {galaxy_->radius() * (26.0 / 60.0), 20.0, galaxy_->radius() * 0.005}; }
+
+// Centre of another galaxy, in the frame of the current one.
+dvec3 Game::galaxyCenter(const GalaxyDesc& other) const {
+    return frame_.rot.conjugate().rotate(Universe::separation(frame_, other));
+}
+
 void Game::placeScene(const std::string& scene) {
+    const double radius = galaxy_->radius();
     if (scene == "far") {
-        gal_ = {0.0, 45000.0, 95000.0};
+        gal_ = {0.0, 0.75 * radius, 1.5833 * radius};
         rot_ = quatLookAt(-gal_, dvec3(0, 1, 0));
         return;
     }
     if (scene == "disk") {
-        gal_ = {26000.0, 20.0, 300.0};
+        gal_ = startPosition();
         rot_ = quatLookAt(dvec3(-1, 0.05, 0.2), dvec3(0, 1, 0));
         return;
     }
+    if (scene == "nebula") {
+        // The nearest large emission nebula, seen from a little more than two radii away.
+        const Nebula* best = nullptr;
+        for (const Nebula& n : stars_->nebulae()) {
+            if (n.type != NebulaType::Emission || n.radius < 30.0) continue;
+            if (!best || length(n.pos - startPosition()) < length(best->pos - startPosition())) best = &n;
+        }
+        if (!best) throw std::runtime_error("this galaxy has no large emission nebula");
+        gal_ = best->pos + normalize(dvec3(0.6, 0.35, 0.7)) * (best->radius * 2.4);
+        rot_ = quatLookAt(best->pos - gal_, dvec3(0, 1, 0));
+        return;
+    }
+    if (scene == "blackhole" || scene == "capture") {
+        const StarId id{{kLevels - 1, 0, 0, 0}, 0};
+        Star hole{};
+        if (!galaxy_->isCentralBlackHole(id) || !stars_->find(id, hole)) throw std::runtime_error("this galaxy has no central black hole");
+        gal_ = {0, 0, 0};
+        enterSystem({id, hole, dvec3(0, 0, 0), 0.0, 0.0});
+        const dvec3 n = blackHoleDiskNormal();
+        const dvec3 side = normalize(cross(n, dvec3(0.2, 0.1, 1.0)));
+        // "capture" starts just inside the point of no return, to watch the fall and the wormhole.
+        sysKm_ = (side * std::cos(0.2) + n * std::sin(0.2)) * ((scene == "capture" ? 2.9 : 24.0) * blackHoleRadiusKm());
+        rot_ = quatLookAt(-sysKm_, n);
+        gal_ = system_.starPos + sysKm_ / kLyKm;
+        return;
+    }
+    if (scene == "intergalactic") {
+        // In the void, in front of the nearest large neighbour.
+        std::optional<GalaxyDesc> best;
+        for (int64_t x = -2; x <= 2; ++x)
+            for (int64_t y = -2; y <= 2; ++y)
+                for (int64_t z = -2; z <= 2; ++z) {
+                    auto d = universe_.galaxyAt({frame_.cell.x + x, frame_.cell.y + y, frame_.cell.z + z});
+                    if (!d || d->cell == frame_.cell || d->params.radius < 20000.0) continue;
+                    if (!best || length(galaxyCenter(*d)) < length(galaxyCenter(*best))) best = d;
+                }
+        if (!best) throw std::runtime_error("no large galaxy near this one");
+        const dvec3 center = galaxyCenter(*best);
+        gal_ = center * (1.0 - 4.5 * best->params.radius / length(center));
+        rot_ = quatLookAt(center - gal_, dvec3(0, 1, 0));
+        return;
+    }
     if (scene != "system" && scene != "orbit" && scene != "surface")
-        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, orbit or surface)");
+        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, orbit, surface, nebula, blackhole, capture or intergalactic)");
     StarHit hit;
     int planetIndex = 0;
     if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no landable planet found near the starting point for this seed");
@@ -327,11 +459,11 @@ void Game::placeScene(const std::string& scene) {
 }
 
 void Game::enterSystem(const StarHit& hit) {
-    system_ = generateSystem(galaxy_, hit.id, hit.star);
+    system_ = generateSystem(*galaxy_, hit.id, hit.star);
     sysKm_ = (gal_ - system_.starPos) * kLyKm;
     inSystem_ = true;
     planets_->setSystem(&system_);
-    if (target_ && target_->planet) target_.reset();
+    if (target_ && target_->kind == Target::Kind::Planet) target_.reset();
 }
 
 void Game::leaveSystem() {
@@ -339,8 +471,9 @@ void Game::leaveSystem() {
     inSystem_ = false;
     nearPlanet_ = -1;
     planets_->setSystem(nullptr);
-    if (target_ && target_->planet) target_.reset();
+    if (target_ && target_->kind == Target::Kind::Planet) target_.reset();
     hoverPlanet_ = -1;
+    falling_ = danger_ = false;
 }
 
 void Game::moveBy(const dvec3& ly) {
@@ -352,42 +485,161 @@ void Game::moveBy(const dvec3& ly) {
     }
 }
 
-void Game::startJumpBy(const dvec3& vectorLy, const std::string& label) {
-    if (drive_ != Drive::Normal || length(vectorLy) <= 0) return;
+void Game::startJumpBy(const dvec3& vectorLy, const std::string& label, bool forced) {
+    if ((drive_ != Drive::Normal && !forced) || length(vectorLy) <= 0) return;
     hyperVector_ = vectorLy;
     hyperLabel_ = label;
     hyperDone_ = 0;
     driveTime_ = 0;
-    // Longer jumps last longer, but only a little: 2.5 s inside a system, about 9 s across the galaxy.
-    hyperDuration_ = clampd(2.0 + 1.4 * std::log10(1.0 + length(vectorLy)), 2.5, 9.0);
-    drive_ = Drive::Charging;
+    hyperForced_ = forced;
+    // Longer jumps last longer, but only a little: 2.5 s inside a system, about 9 s across a galaxy,
+    // up to 14 s to another galaxy.
+    hyperDuration_ = clampd(2.0 + 1.4 * std::log10(1.0 + length(vectorLy)), 2.5, 14.0);
+    drive_ = forced ? Drive::Hyper : Drive::Charging;
+}
+
+// Starts generating a galaxy on worker threads.
+void Game::beginLoad(const GalaxyDesc& desc) {
+    if (loading_ && loading_->desc.cell == desc.cell) return;
+    if (loading_) abandoned_.push_back(std::move(loading_->future));
+    loading_ = Loading{desc, std::async(std::launch::async, [params = desc.params] {
+                           return buildGalaxyData(std::make_shared<const Galaxy>(params));
+                       })};
+}
+
+bool Game::loadReady() const {
+    return loading_ && loading_->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+}
+
+// Makes the loaded galaxy the current one: the ship's position, attitude and jump vector are
+// re-expressed in its frame, so nothing moves on screen.
+void Game::switchGalaxy() {
+    std::shared_ptr<const GalaxyData> data = loading_->future.get();
+    const GalaxyDesc desc = loading_->desc;
+    loading_.reset();
+    if (inSystem_) leaveSystem();
+    gal_ = Universe::convertPoint(frame_, desc, gal_);
+    rot_ = Universe::convertOrientation(frame_, desc, rot_);
+    hyperVector_ = Universe::convertDirection(frame_, desc, hyperVector_);
+    frame_ = desc;
+    galaxy_ = data->galaxy;
+    stars_ = std::make_unique<Starfield>(data, *jobs_);
+    target_.reset();
+    hoverStar_.reset();
+    hoverGalaxy_.reset();
+    hoverNebula_.reset();
+    nearestStar_.reset();
+    hyperGalaxy_.reset();
+}
+
+// Vector from the ship to the centre of a target, in light-years.
+dvec3 Game::targetOffsetLy(const Target& t) const {
+    switch (t.kind) {
+        case Target::Kind::Planet: return (system_.planets[size_t(t.planetIndex)].posKm - sysKm_) / kLyKm;
+        case Target::Kind::Galaxy: return galaxyCenter(t.galaxy) - gal_;
+        case Target::Kind::Nebula: return stars_->nebulae()[t.nebula].pos - gal_;
+        case Target::Kind::Star: break;
+    }
+    return inSystem_ && system_.id == t.star.id ? -sysKm_ / kLyKm : t.star.pos - gal_;
 }
 
 // Arms a jump to the target, or straight ahead by the free-jump distance when there is none.
 void Game::startJump() {
-    if (drive_ != Drive::Normal) return;
+    if (drive_ != Drive::Normal || falling_) return;
     if (!target_) {
         startJumpBy(basisFromQuat(rot_).fwd * freeJumpLy_, formatDistanceKm(freeJumpLy_ * kLyKm) + " ahead");
         return;
     }
-    dvec3 to;       // light-years
-    double stop;    // light-years short of the target's centre
-    if (target_->planet) {
-        const Planet& p = system_.planets[size_t(target_->planetIndex)];
-        to = (p.posKm - sysKm_) / kLyKm;
-        stop = p.radiusKm * 3.0 / kLyKm;
-    } else {
-        const bool here = inSystem_ && system_.id == target_->star.id;
-        to = here ? -sysKm_ / kLyKm : target_->star.pos - gal_;
-        // Arrive just outside the outermost planet, so the whole system is in view.
-        StarSystem sys = generateSystem(galaxy_, target_->star.id, target_->star.star);
-        double arriveKm = std::max(2.0 * kAuKm, sys.star.radius * kSolarRadiusKm * 30.0);
-        if (!sys.planets.empty()) arriveKm = std::max(arriveKm, 1.25 * sys.planets.back().orbitAu * kAuKm);
-        stop = arriveKm / kLyKm;
+    const dvec3 to = targetOffsetLy(*target_);
+    double stop = 0;    // light-years short of the target's centre
+    switch (target_->kind) {
+        case Target::Kind::Planet: stop = system_.planets[size_t(target_->planetIndex)].radiusKm * 3.0 / kLyKm; break;
+        case Target::Kind::Galaxy: stop = target_->galaxy.params.radius * 1.3; break;
+        case Target::Kind::Nebula: stop = stars_->nebulae()[target_->nebula].radius * 2.2; break;
+        case Target::Kind::Star: {
+            // Arrive just outside the outermost planet, so the whole system is in view; well outside
+            // the pull of a black hole.
+            StarSystem sys = generateSystem(*galaxy_, target_->star.id, target_->star.star);
+            const double starKm = sys.star.radius * kSolarRadiusKm;
+            double arriveKm = std::max(2.0 * kAuKm, starKm * (sys.star.cls == StarClass::BlackHole ? 60.0 : 30.0));
+            if (!sys.planets.empty()) arriveKm = std::max(arriveKm, 1.25 * sys.planets.back().orbitAu * kAuKm);
+            stop = arriveKm / kLyKm;
+            break;
+        }
     }
-    double dist = length(to);
+    const double dist = length(to);
     if (dist <= stop * 1.05) return;
+    if (target_->kind == Target::Kind::Galaxy) {
+        hyperGalaxy_ = target_->galaxy;
+        beginLoad(target_->galaxy);
+    }
     startJumpBy(to / dist * (dist - stop), target_->name);
+}
+
+double Game::blackHoleRadiusKm() const { return system_.star.radius * kSolarRadiusKm; }
+
+dvec3 Game::blackHoleDiskNormal() const {
+    Rng rng(hashCombine(galaxy_->seed(), CellKeyHash{}(system_.id.cell), uint64_t(system_.id.index), 0x4449534Bull));
+    return normalize(dvec3(rng.range(-0.4, 0.4), 1.0, rng.range(-0.4, 0.4)));
+}
+
+// Gravity of the black hole of the current system. Inside kPullRadius the ship drifts inwards, at most
+// at half the speed of light, so full thrust still escapes. Inside kCaptureRadius it is lost: it
+// spirals down to the horizon and leaves through a wormhole.
+void Game::updateBlackHole(double dt) {
+    danger_ = false;
+    if (!inSystem_ || system_.star.cls != StarClass::BlackHole || drive_ == Drive::Hyper) {
+        falling_ = false;
+        return;
+    }
+    const double rs = blackHoleRadiusKm();
+    const double d = length(sysKm_) / rs;
+    if (falling_) {
+        fallTime_ += dt;
+        const double u = std::min(fallTime_ / kFallSeconds, 1.0);
+        const dvec3 turned = Quat::axisAngle(blackHoleDiskNormal(), (0.6 + 5.0 * u * u) * dt).rotate(sysKm_);
+        sysKm_ = normalize(turned) * (rs * (1.02 + (fallStartRs_ - 1.02) * std::pow(1.0 - u, 1.5)));
+        const Basis b = basisFromQuat(rot_);
+        rot_ = quatLookAt(normalize(b.fwd + (normalize(-sysKm_) - b.fwd) * std::min(1.0, 1.5 * dt)), b.up);
+        flash_ = saturate((u - 0.75) / 0.25);
+        if (u >= 1.0) ejectThroughWormhole();
+    } else if (d < kCaptureRadius) {
+        falling_ = true;
+        fallTime_ = 0;
+        fallStartRs_ = d;
+        drive_ = Drive::Normal;
+    } else if (d < kPullRadius) {
+        danger_ = true;
+        double pullKmS = std::min(0.35 * (kPullRadius - d) / (kPullRadius - kCaptureRadius) * length(sysKm_), 0.5 * kLightSpeedKmS);
+        sysKm_ -= normalize(sysKm_) * (pullKmS * dt);
+    }
+}
+
+// The far mouth of a black hole is a pure function of that hole: a stellar one opens elsewhere in the
+// same galaxy, the supermassive one in another galaxy.
+void Game::ejectThroughWormhole() {
+    falling_ = false;
+    flash_ = 1.0;
+    const StarId id = system_.id;
+    Rng rng(hashCombine(universe_.seed(), GalaxyCellHash{}(frame_.cell), CellKeyHash{}(id.cell), uint64_t(id.index), 0x574F524Dull));
+    if (galaxy_->isCentralBlackHole(id)) {
+        for (int attempt = 0; attempt < 1000; ++attempt) {
+            GalaxyCell cell{frame_.cell.x + rng.rangeInt(-8, 8), frame_.cell.y + rng.rangeInt(-8, 8), frame_.cell.z + rng.rangeInt(-8, 8)};
+            if (cell == frame_.cell) continue;
+            auto dest = universe_.galaxyAt(cell);
+            if (!dest) continue;
+            const dvec3 to = galaxyCenter(*dest) - gal_;
+            hyperGalaxy_ = *dest;
+            beginLoad(*dest);
+            rot_ = quatLookAt(to, basisFromQuat(rot_).up);   // come out facing the galaxy
+            startJumpBy(to * (1.0 - 1.3 * dest->params.radius / length(to)), "wormhole to " + dest->name, true);
+            return;
+        }
+    }
+    const double r = 0.75 * galaxy_->radius() * std::sqrt(rng.uniform()), angle = rng.range(0, 2 * kPi);
+    const dvec3 exit(r * std::cos(angle), galaxy_->params().halfHeight * 0.04 * rng.range(-1, 1), r * std::sin(angle));
+    rot_ = quatLookAt(exit - gal_, basisFromQuat(rot_).up);
+    startJumpBy(exit - gal_, "wormhole", true);
 }
 
 // Distance to the nearest thing the ship could run into. Speed is proportional to it, so the ship
@@ -410,9 +662,7 @@ double Game::referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const {
         return std::max(best, 0.002) / kLyKm;
     }
     if (nearestStar_) return std::max(nearestStar_->distance, 1e-4);
-    double radius = std::sqrt(gal_.x * gal_.x + gal_.z * gal_.z);
-    double outside = std::hypot(std::max(0.0, radius - 50000.0), std::max(0.0, std::fabs(gal_.y) - 2000.0));
-    return std::max(3000.0, 0.5 * outside);
+    return std::max(galaxy_->radius() / 20.0, 0.5 * galaxy_->distanceOutside(gal_));
 }
 
 void Game::onScroll(GLFWwindow* w, double, double dy) {
@@ -439,7 +689,12 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         case GLFW_KEY_F1: g->showHelp_ = !g->showHelp_; break;
         case GLFW_KEY_J: g->startJump(); break;
         case GLFW_KEY_X:
-            if (g->drive_ != Drive::Normal) g->drive_ = Drive::Normal;   // drop out of hyperspace here
+            if (g->drive_ != Drive::Normal) {
+                if (!g->hyperForced_) {   // drop out of hyperspace here; a wormhole cannot be left
+                    g->drive_ = Drive::Normal;
+                    g->hyperGalaxy_.reset();
+                }
+            }
             else g->target_.reset();
             break;
         case GLFW_KEY_PAGE_UP: g->freeJumpLy_ = std::min(g->freeJumpLy_ * 10.0, 100000.0); break;
@@ -485,6 +740,18 @@ void Game::handleInput(double dt) {
 }
 
 void Game::updateShip(double dt) {
+    time_ += dt;
+    if (!falling_) flash_ = std::max(0.0, flash_ - dt / 1.5);
+    std::erase_if(abandoned_, [](auto& f) { return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
+
+    // A ship that wandered into another galaxy without targeting it: load that galaxy, then move in.
+    const GalaxyCell frameBefore = frame_.cell;
+    if (drive_ != Drive::Hyper && !loading_) {
+        GalaxyHit around;
+        if (far_->containing(frame_, gal_, around)) beginLoad(around.desc);
+    }
+    if (!hyperGalaxy_ && loadReady()) switchGalaxy();
+
     // Which system are we in?
     StarHit near;
     nearestStar_.reset();
@@ -510,12 +777,24 @@ void Game::updateShip(double dt) {
     if (down(GLFW_KEY_F) || down(GLFW_KEY_LEFT_CONTROL)) dir -= b.up;
 
     if (drive_ == Drive::Hyper) {
-        driveTime_ += dt;
+        double next = driveTime_ + dt;
+        // A jump to another galaxy changes frame at mid-course, and waits there, in the tunnel, until
+        // the destination has been generated.
+        if (hyperGalaxy_ && next >= 0.5 * hyperDuration_) {
+            if (loadReady()) switchGalaxy();
+            else next = 0.5 * hyperDuration_;
+        }
+        driveTime_ = next;
         double u = std::min(driveTime_ / hyperDuration_, 1.0);
         double eased = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
         moveBy(hyperVector_ * (eased - hyperDone_));
         hyperDone_ = eased;
-        if (u >= 1.0) drive_ = Drive::Normal;
+        if (u >= 1.0) {
+            drive_ = Drive::Normal;
+            hyperForced_ = false;
+        }
+    } else if (falling_) {
+        // Captured by a black hole: the controls are dead.
     } else if (drive_ == Drive::Charging && length(dir) > 0) {
         drive_ = Drive::Normal;   // touching the controls cancels the jump
     } else if (drive_ == Drive::Charging) {
@@ -538,9 +817,10 @@ void Game::updateShip(double dt) {
     landed_ = giantFloor_ = false;
     nearPlanet_ = -1;
     altitudeKm_ = 1e30;
+    updateBlackHole(dt);
     if (inSystem_) {
         double starFloor = system_.star.radius * kSolarRadiusKm * 1.03;
-        if (length(sysKm_) < starFloor) sysKm_ = normalize(sysKm_) * starFloor;
+        if (system_.star.cls != StarClass::BlackHole && length(sysKm_) < starFloor) sysKm_ = normalize(sysKm_) * starFloor;
         referenceDistanceLy(&nearPlanet_, &altitudeKm_);
         if (nearPlanet_ >= 0) {
             const Planet& p = system_.planets[size_t(nearPlanet_)];
@@ -555,7 +835,7 @@ void Game::updateShip(double dt) {
         }
         gal_ = system_.starPos + sysKm_ / kLyKm;
     }
-    if (wasInSystem == inSystem_ && dt > 0) {
+    if (wasInSystem == inSystem_ && frameBefore == frame_.cell && dt > 0) {
         const dvec3 after = inSystem_ ? sysKm_ : gal_ * kLyKm;
         speedKmS_ = length(after - before) / dt;
     }
@@ -571,15 +851,16 @@ dvec3 Game::cursorRay() const {
 void Game::updateHover() {
     if (looking_ || cursorX_ < 0 || cursorY_ < 0 || cursorX_ >= fbW_ || cursorY_ >= fbH_) {
         hoverStar_.reset();
+        hoverGalaxy_.reset();
+        hoverNebula_.reset();
         hoverPlanet_ = -1;
         clickPending_ = false;
         return;
     }
     const dvec3 ray = cursorRay();
     const double pixelsPerRadian = fbH_ / (2.0 * std::tan(kFovY * 0.5));
-    const double exposure = 100.0 * exposureGain_;
     hoverPlanet_ = -1;
-    bool overOwnStar = false;
+    bool overOwnStar = false, groundBelow = false;
     if (inSystem_) {
         double best = 1e300;
         auto angleTo = [&](const dvec3& rel, double radius, double& dist) {
@@ -595,36 +876,75 @@ void Game::updateHover() {
             }
         }
         double dist;
-        if (hoverPlanet_ < 0 && angleTo(-sysKm_, system_.star.radius * kSolarRadiusKm, dist) < 0) overOwnStar = true;
+        const double starKm = system_.star.radius * kSolarRadiusKm * (system_.star.cls == StarClass::BlackHole ? 3.0 : 1.0);
+        if (hoverPlanet_ < 0 && angleTo(-sysKm_, starKm, dist) < 0) overOwnStar = true;
         // Standing on a planet, the ground hides everything below the horizon.
         if (nearPlanet_ >= 0 && altitudeKm_ < 50.0) {
             dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
-            if (dot(ray, up) < -0.02) { hoverPlanet_ = -1; overOwnStar = false; hoverStar_.reset(); return; }
+            groundBelow = dot(ray, up) < -0.02;
         }
     }
-    if (hoverPlanet_ >= 0) {
+    if (groundBelow) {
+        hoverPlanet_ = -1;
         hoverStar_.reset();
+        hoverGalaxy_.reset();
+        hoverNebula_.reset();
+    } else if (hoverPlanet_ >= 0) {
+        hoverStar_.reset();
+        hoverGalaxy_.reset();
+        hoverNebula_.reset();
     } else if (overOwnStar) {
         Star s{};
-        if (stars_->find(system_.id, s)) hoverStar_ = StarHit{system_.id, s, system_.starPos, length(sysKm_) / kLyKm};
-    } else if (frame_ % 2 == 0) {
-        StarHit hit;
-        double radius = std::sqrt(gal_.x * gal_.x + gal_.z * gal_.z);
-        double outside = std::hypot(std::max(0.0, radius - 50000.0), std::max(0.0, std::fabs(gal_.y) - 2000.0));
-        double e = exposure * (1.0 + (outside / 6000.0) * (outside / 6000.0));
-        if (stars_->pick(gal_, ray, pixelsPerRadian, e, hit) && !(inSystem_ && hit.id == system_.id)) hoverStar_ = hit;
-        else hoverStar_.reset();
+        hoverGalaxy_.reset();
+        hoverNebula_.reset();
+        if (stars_->find(system_.id, s)) hoverStar_ = StarHit{system_.id, s, system_.starPos, length(sysKm_) / kLyKm, 0.0};
+    } else if (frameCount_ % 2 == 0) {
+        const double outside = galaxy_->distanceOutside(gal_) / galaxy_->exposureScale();
+        const double exposure = 100.0 * exposureGain_ * (1.0 + outside * outside);
+        StarHit star;
+        const bool hasStar = stars_->pick(gal_, ray, pixelsPerRadian, exposure, star) && !(inSystem_ && star.id == system_.id);
+        NebulaHit nebula;
+        const bool hasNebula = NebulaRenderer::pick(stars_->nebulae(), gal_, ray, pixelsPerRadian, nebula);
+        GalaxyHit galaxy;
+        const bool hasGalaxy = far_->pick(frame_, gal_, ray, pixelsPerRadian, galaxy);
+        // A star wins when the cursor is right on it; otherwise the nebula or the galaxy behind it.
+        hoverStar_.reset();
+        hoverGalaxy_.reset();
+        hoverNebula_.reset();
+        if (hasStar && (star.pixels < 5.0 || (!hasNebula && !hasGalaxy))) hoverStar_ = star;
+        else if (hasNebula) hoverNebula_ = nebula;
+        else if (hasGalaxy) hoverGalaxy_ = galaxy;
     }
 
     if (clickPending_) {
-        if (hoverPlanet_ >= 0) target_ = Target{true, {}, hoverPlanet_, system_.planets[size_t(hoverPlanet_)].name};
-        else if (hoverStar_) target_ = Target{false, *hoverStar_, 0, starName(galaxy_.seed(), hoverStar_->id)};
+        Target t;
+        if (hoverPlanet_ >= 0) {
+            t.kind = Target::Kind::Planet;
+            t.planetIndex = hoverPlanet_;
+            t.name = system_.planets[size_t(hoverPlanet_)].name;
+            target_ = t;
+        } else if (hoverStar_) {
+            t.kind = Target::Kind::Star;
+            t.star = *hoverStar_;
+            t.name = starName(galaxy_->seed(), hoverStar_->id);
+            target_ = t;
+        } else if (hoverNebula_) {
+            t.kind = Target::Kind::Nebula;
+            t.nebula = hoverNebula_->index;
+            t.name = stars_->nebulae()[hoverNebula_->index].name;
+            target_ = t;
+        } else if (hoverGalaxy_) {
+            t.kind = Target::Kind::Galaxy;
+            t.galaxy = hoverGalaxy_->desc;
+            t.name = hoverGalaxy_->desc.name + " galaxy";
+            target_ = t;
+        }
     }
     clickPending_ = false;
 }
 
 std::vector<std::string> Game::starLines(const StarHit& hit) const {
-    StarSystem sys = generateSystem(galaxy_, hit.id, hit.star);
+    StarSystem sys = generateSystem(*galaxy_, hit.id, hit.star);
     int landable = 0, giants = 0;
     for (const Planet& p : sys.planets) (isLandable(p.type) ? landable : giants)++;
     std::vector<std::string> lines;
@@ -634,7 +954,15 @@ std::vector<std::string> Game::starLines(const StarHit& hit) const {
     lines.push_back("Distance     " + formatDistanceKm(length(hit.pos - gal_) * kLyKm));
     lines.push_back(fmt("Temperature  %.0f K", sys.star.temp));
     lines.push_back(fmt("Luminosity   %.4g Lsun", sys.star.lum));
-    lines.push_back(fmt("Mass         %.2f Msun    Radius %.3g Rsun", sys.star.mass, sys.star.radius));
+    if (sys.star.cls == StarClass::BlackHole) {
+        const double horizonKm = sys.star.radius * kSolarRadiusKm;
+        lines.push_back(fmt("Mass         %.4g Msun", sys.star.mass));
+        lines.push_back("Horizon      " + formatDistanceKm(horizonKm) + " radius");
+        lines.push_back("No return    inside " + formatDistanceKm(horizonKm * kCaptureRadius));
+        lines.push_back(galaxy_->isCentralBlackHole(hit.id) ? "Wormhole     leads to another galaxy" : "Wormhole     leads elsewhere in this galaxy");
+    } else {
+        lines.push_back(fmt("Mass         %.2f Msun    Radius %.3g Rsun", sys.star.mass, sys.star.radius));
+    }
     if (sys.planets.empty()) {
         lines.push_back("Planets      none");
     } else {
@@ -643,6 +971,32 @@ std::vector<std::string> Game::starLines(const StarHit& hit) const {
             lines.push_back(fmt("  %c  %-13s %7.2f AU  %6.0f km", 'b' + p.index, planetTypeName(p.type), p.orbitAu, p.radiusKm));
     }
     return lines;
+}
+
+std::vector<std::string> Game::galaxyLines(const GalaxyHit& hit) {
+    auto it = starCounts_.find(hit.desc.cell);
+    if (it == starCounts_.end()) it = starCounts_.emplace(hit.desc.cell, Galaxy(hit.desc.params).totalStars()).first;
+    const GalaxyParams& p = hit.desc.params;
+    return {
+        hit.desc.name + " galaxy",
+        fmt("Type         %s  (%s)", galaxyTypeName(p.type), hit.desc.classLabel.c_str()),
+        fmt("Distance     %.0f ly", hit.distance),
+        fmt("Diameter     %.0f ly", 2.0 * p.radius),
+        it->second >= 1e9 ? fmt("Stars        %.1f billion", it->second / 1e9) : fmt("Stars        %.0f million", it->second / 1e6),
+        fmt("Black hole   %s", p.centralBlackHole ? "supermassive, at the centre" : "none at the centre"),
+        fmt("Universe     cell %lld  %lld  %lld", static_cast<long long>(hit.desc.cell.x), static_cast<long long>(hit.desc.cell.y),
+            static_cast<long long>(hit.desc.cell.z)),
+    };
+}
+
+std::vector<std::string> Game::nebulaLines(const Nebula& n) const {
+    return {
+        n.name,
+        fmt("Type         %s", nebulaTypeName(n.type)),
+        fmt("Coordinates  %.1f  %.1f  %.1f ly", n.pos.x, n.pos.y, n.pos.z),
+        "Distance     " + formatDistanceKm(length(n.pos - gal_) * kLyKm),
+        fmt("Diameter     %.1f ly", 2.0 * n.radius),
+    };
 }
 
 std::vector<std::string> Game::planetLines(const Planet& p, double distKm) const {
@@ -706,8 +1060,7 @@ void Game::drawHud() {
 
     // Target marker.
     if (target_) {
-        dvec3 rel = target_->planet ? system_.planets[size_t(target_->planetIndex)].posKm - sysKm_ : (target_->star.pos - gal_) * kLyKm;
-        if (!target_->planet && inSystem_ && system_.id == target_->star.id) rel = -sysKm_;
+        dvec3 rel = targetOffsetLy(*target_) * kLyKm;
         float x, y;
         if (project(rel, x, y)) {
             const Rgba c{1.0f, 0.75f, 0.3f, 0.9f};
@@ -721,22 +1074,27 @@ void Game::drawHud() {
 
     // Status panel.
     std::vector<std::string> status;
-    status.push_back(fmt("WORMHOLE XTREM   seed %llu", static_cast<unsigned long long>(galaxy_.seed())));
-    status.push_back(fmt("Galaxy     %.1f billion stars", totalStars_ / 1e9));
+    status.push_back(fmt("WORMHOLE XTREM   seed %llu", static_cast<unsigned long long>(universe_.seed())));
+    const double starCount = galaxy_->totalStars();
+    status.push_back("Galaxy     " + frame_.name + " (" + frame_.classLabel + "), " +
+                     (starCount >= 1e9 ? fmt("%.1f billion stars", starCount / 1e9) : fmt("%.0f million stars", starCount / 1e6)));
     status.push_back(fmt("Position   %.3f  %.3f  %.3f ly", gal_.x, gal_.y, gal_.z));
     if (landed_) status.push_back("Location   LANDED on " + system_.planets[size_t(nearPlanet_)].name);
     else if (inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 4.0)
         status.push_back("Location   " + system_.planets[size_t(nearPlanet_)].name + ", altitude " + formatDistanceKm(altitudeKm_));
     else if (inSystem_) status.push_back("Location   " + system_.name + " system, " + formatDistanceKm(length(sysKm_)) + " from the star");
+    else if (galaxy_->distanceOutside(gal_) > 0) status.push_back(fmt("Location   intergalactic space, %.0f ly from the galaxy's centre", length(gal_)));
     else status.push_back("Location   interstellar space");
     status.push_back("Speed      " + formatSpeedKmS(speedKmS_) + fmt("   (throttle x%.2f)", throttle_));
     if (nearestStar_ && !inSystem_)
-        status.push_back("Nearest    " + starName(galaxy_.seed(), nearestStar_->id) + "  " + formatDistanceKm(nearestStar_->distance * kLyKm));
+        status.push_back("Nearest    " + starName(galaxy_->seed(), nearestStar_->id) + "  " + formatDistanceKm(nearestStar_->distance * kLyKm));
     if (drive_ == Drive::Normal) {
         status.push_back(target_ ? "Hyperdrive ready - J jumps to " + target_->name
                                  : "Hyperdrive ready - J jumps " + formatDistanceKm(freeJumpLy_ * kLyKm) + " ahead (PgUp/PgDn)");
     } else {
-        status.push_back(std::string("Hyperdrive ") + (drive_ == Drive::Charging ? "charging" : "IN HYPERSPACE") + " - " + hyperLabel_ + "  (X aborts)");
+        status.push_back(std::string("Hyperdrive ") + (drive_ == Drive::Charging ? "charging" : "IN HYPERSPACE") + " - " + hyperLabel_ +
+                         (hyperForced_ ? "" : "  (X aborts)"));
+        if (hyperGalaxy_ && !loadReady()) status.push_back("           generating the destination galaxy...");
     }
     status.push_back(fmt("Loaded     %zu stars around the ship", stars_->loadedStars()));
     t.panel(12, 12, status, white, fbW_, fbH_);
@@ -746,7 +1104,7 @@ void Game::drawHud() {
                                   "W/S forward, back    A/D left, right    R/F up, down",
                                   "Right mouse or arrows: look    Q/E roll    H level horizon",
                                   "Mouse wheel: throttle    Shift: x10",
-                                  "Hover a star or planet for details, click to target",
+                                  "Hover a star, planet, nebula or galaxy for details, click to target",
                                   "J hyperspace jump to the target, or straight ahead (PgUp/PgDn distance)",
                                   "X abort the jump or clear the target    [ ] exposure",
                                   "Esc quit"},
@@ -755,8 +1113,10 @@ void Game::drawHud() {
 
     // Centre messages.
     std::string message;
-    if (drive_ == Drive::Charging) message = "HYPERDRIVE CHARGING";
-    else if (drive_ == Drive::Hyper) message = "HYPERSPACE";
+    if (falling_) message = "CAPTURED BY THE BLACK HOLE";
+    else if (drive_ == Drive::Charging) message = "HYPERDRIVE CHARGING";
+    else if (drive_ == Drive::Hyper) message = hyperForced_ ? "WORMHOLE" : "HYPERSPACE";
+    else if (danger_) message = "DANGER - BLACK HOLE GRAVITY - FULL THRUST AWAY OR JUMP";
     else if (landed_) message = "LANDED";
     else if (giantFloor_) message = "GAS GIANT - NO SOLID SURFACE TO LAND ON";
     if (!message.empty()) {
@@ -778,6 +1138,10 @@ void Game::drawHud() {
         t.panel(float(cursorX_) + 18, float(cursorY_) + 18, planetLines(p, length(p.posKm - sysKm_)), white, fbW_, fbH_);
     } else if (hoverStar_) {
         t.panel(float(cursorX_) + 18, float(cursorY_) + 18, starLines(*hoverStar_), white, fbW_, fbH_);
+    } else if (hoverNebula_) {
+        t.panel(float(cursorX_) + 18, float(cursorY_) + 18, nebulaLines(stars_->nebulae()[hoverNebula_->index]), white, fbW_, fbH_);
+    } else if (hoverGalaxy_) {
+        t.panel(float(cursorX_) + 18, float(cursorY_) + 18, galaxyLines(*hoverGalaxy_), white, fbW_, fbH_);
     }
     t.flush(fbW_, fbH_);
 }
@@ -789,21 +1153,33 @@ void Game::render() {
     const double pixelsPerRadian = fbH_ / (2.0 * tanHalf);
     const Mat4 viewProj = viewProjection(basis, kFovY, aspect, kNearKm);
 
-    // Outside the galaxy the exposure rises, so the whole disk stays visible from far away.
-    double radius = std::sqrt(gal_.x * gal_.x + gal_.z * gal_.z);
-    double outside = std::hypot(std::max(0.0, radius - 50000.0), std::max(0.0, std::fabs(gal_.y) - 2000.0));
-    double exposure = 100.0 * exposureGain_ * (1.0 + (outside / 6000.0) * (outside / 6000.0));
+    // Outside the galaxy the exposure rises, so its whole body stays visible from far away.
+    const double outside = galaxy_->distanceOutside(gal_) / galaxy_->exposureScale();
+    const double exposure = 100.0 * exposureGain_ * (1.0 + outside * outside);
 
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
     glViewport(0, 0, fbW_, fbH_);
     glDepthMask(GL_TRUE);
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    far_->draw(frame_, gal_, viewProj, pixelsPerRadian);
     stars_->draw(gal_, viewProj, exposure, pixelsPerRadian, inSystem_ ? &system_.id : nullptr);
+    nebulaRenderer_->draw(stars_->nebulae(), gal_, basis, tanHalf, aspect, pixelsPerRadian, fbW_, fbH_);
+
+    GLuint scene = hdrColor_;
     if (inSystem_) {
         FrameView view{sysKm_, basis, viewProj, tanHalf, aspect, pixelsPerRadian};
         planets_->draw(view);
-        stars_->drawSingle(-sysKm_, system_.star.lum, system_.star.temp, viewProj, 100.0 * exposureGain_);
+        // A black hole large enough on screen is drawn by bending the picture; otherwise, like any
+        // star seen from far, as a point of light.
+        const bool hole = system_.star.cls == StarClass::BlackHole;
+        if (hole && blackHoleRadiusKm() / length(sysKm_) * pixelsPerRadian > 0.25) {
+            glBindFramebuffer(GL_FRAMEBUFFER, lensFbo_);
+            blackHole_->apply(hdrColor_, {sysKm_ / blackHoleRadiusKm(), basis, tanHalf, aspect, blackHoleDiskNormal(), time_, falling_ ? flash_ : 0.0});
+            scene = lensColor_;
+        } else {
+            stars_->drawSingle(-sysKm_, system_.star.lum, system_.star.temp, viewProj, 100.0 * exposureGain_);
+        }
     }
 
     glBindFramebuffer(GL_FRAMEBUFFER, ldrFbo_);
@@ -811,8 +1187,9 @@ void Game::render() {
     glDisable(GL_BLEND);
     glUseProgram(tonemapProgram_);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, hdrColor_);
+    glBindTexture(GL_TEXTURE_2D, scene);
     setInt(tonemapProgram_, "uHdr", 0);
+    setFloat(tonemapProgram_, "uFlash", falling_ ? 0.0 : flash_);
     double hyper = 0.0;
     if (drive_ == Drive::Charging) hyper = 0.25 * driveTime_ / kChargeSeconds;
     else if (drive_ == Drive::Hyper) hyper = 0.25 + 0.75 * std::sin(kPi * std::min(driveTime_ / hyperDuration_, 1.0));
@@ -860,21 +1237,22 @@ int Game::run() {
         handleInput(dt);
         updateShip(dt);
         stars_->update(gal_);
+        far_->update(frame_, gal_);
         updateHover();
         render();
         glfwSwapBuffers(window_);
-        ++frame_;
+        ++frameCount_;
 
         if (!opt_.screenshot.empty()) {
             // Wait until nothing is loading any more, then a few frames for the picture to settle.
-            const bool idle = stars_->idle() && planets_->idle() && jobs_->pending() == 0;
+            const bool idle = stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0;
             settled = idle ? settled + 1 : 0;
             double elapsed = std::chrono::duration<double>(now - start).count();
-            const bool due = opt_.screenshotAt > 0 ? elapsed >= opt_.screenshotAt : (settled > 12 && drive_ == Drive::Normal);
+            const bool due = opt_.screenshotAt > 0 ? elapsed >= opt_.screenshotAt : (settled > 12 && drive_ == Drive::Normal && !falling_);
             if (due || elapsed > 60.0) {
                 saveScreenshot(opt_.screenshot);
                 std::printf("screenshot written to %s after %.1f s (%llu frames)\n", opt_.screenshot.c_str(), elapsed,
-                            static_cast<unsigned long long>(frame_));
+                            static_cast<unsigned long long>(frameCount_));
                 return 0;
             }
         }

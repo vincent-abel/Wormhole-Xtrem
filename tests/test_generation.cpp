@@ -6,6 +6,7 @@
 
 #include "galaxy/galaxy.h"
 #include "galaxy/system.h"
+#include "galaxy/universe.h"
 #include "planet/terrain.h"
 
 using namespace wx;
@@ -59,7 +60,7 @@ static void testGalaxyShape() {
     CHECK(g.density({26000, 0, 0}) > g.density({26000, 3000, 0}));
     CHECK(g.density({70000, 0, 0}) == 0.0);
     CHECK(g.generateCell(Galaxy::cellAt(3, {90000, 0, 0})).empty());
-    double total = g.estimateTotalStars();
+    double total = g.totalStars();
     std::printf("estimated stars in the galaxy: %.3g\n", total);
     CHECK(total > 2e10 && total < 1e12);
     // The generated count of a cell matches the density it was sampled from.
@@ -83,7 +84,7 @@ static void testStarsAndSystems() {
         auto stars = g.generateCell(key);
         for (uint32_t i = 0; i < stars.size() && i < 200; ++i) {
             StarId id{key, i};
-            StarInfo info = describeStar(level, stars[i].seed);
+            StarInfo info = g.describe(id, stars[i]);
             CHECK(info.mass > 0 && info.radius > 0 && !info.spectral.empty());
             CHECK(float(info.lum) == stars[i].lum);
             StarSystem a = generateSystem(g, id, stars[i]);
@@ -151,6 +152,131 @@ static void testChunksShareBorders() {
     CHECK(chunkIndices().size() == size_t((kChunkGrid - 1) * (kChunkGrid - 1) * 6));
 }
 
+static void testUniverse() {
+    Universe a(42), b(42), c(43);
+    GalaxyDesc home = a.home();
+    CHECK(home.params.seed == 42 && home.params.type == GalaxyType::Spiral && home.params.radius == 60000.0);
+    int found = 0, types[8] = {};
+    for (int64_t x = -6; x <= 6; ++x)
+        for (int64_t y = -6; y <= 6; ++y)
+            for (int64_t z = -6; z <= 6; ++z) {
+                auto ga = a.galaxyAt({x, y, z}), gb = b.galaxyAt({x, y, z});
+                CHECK(ga.has_value() == gb.has_value());
+                if (!ga) continue;
+                ++found;
+                ++types[int(ga->params.type)];
+                CHECK(ga->params.seed == gb->params.seed && ga->offset.x == gb->offset.x && ga->rot.w == gb->rot.w && ga->name == gb->name);
+                CHECK(ga->params.radius > 1000 && ga->params.radius <= 90000 && ga->params.halfHeight <= 90112);
+                // The galaxy never reaches the faces of its cell.
+                for (double o : {ga->offset.x, ga->offset.y, ga->offset.z})
+                    CHECK(o - ga->params.radius > 0 && o + ga->params.radius < Universe::kCellLy);
+            }
+    CHECK(found > 1000);
+    for (int t = 0; t < 8; ++t) CHECK(types[t] > 0);
+    auto far = a.galaxyAt({123456789012345, -98765432109876, 5});
+    auto farAgain = a.galaxyAt({123456789012345, -98765432109876, 5});
+    CHECK(far.has_value() == farAgain.has_value());
+    CHECK(c.galaxyAt({1, 0, 0}).has_value() != a.galaxyAt({1, 0, 0}).has_value() ||
+          !a.galaxyAt({1, 0, 0}) || c.galaxyAt({1, 0, 0})->params.seed != a.galaxyAt({1, 0, 0})->params.seed);
+
+    // Frame conversions: there and back, and independent of the distance to the origin of the universe.
+    GalaxyDesc g1 = home, g2 = home;
+    for (int64_t x = 1; x < 40; ++x)
+        if (auto g = a.galaxyAt({x, 2, -1})) { g2 = *g; break; }
+    CHECK(!(g2.cell == g1.cell));
+    dvec3 p(1234.5, -67.25, 9876.0);
+    dvec3 there = Universe::convertPoint(g1, g2, p), back = Universe::convertPoint(g2, g1, there);
+    CHECK(length(back - p) < 1e-6);
+    CHECK(std::fabs(length(there) - length(g1.rot.rotate(p) - Universe::separation(g1, g2))) < 1e-6);
+    GalaxyDesc f1 = g1, f2 = g2;
+    const int64_t shift = int64_t(1) << 60;
+    f1.cell.x += shift; f2.cell.x += shift;
+    dvec3 thereFar = Universe::convertPoint(f1, f2, p);
+    CHECK(thereFar.x == there.x && thereFar.y == there.y && thereFar.z == there.z);
+    CHECK(Universe::cellOfPoint(g1, {0, 0, 0}) == g1.cell);
+    CHECK(Universe::cellOfPoint(g1, g1.rot.conjugate().rotate(Universe::separation(g1, g2))) == g2.cell);
+}
+
+static void testGalaxyShapes() {
+    Universe u(42);
+    bool seen[8] = {};
+    int done = 0;
+    for (int64_t x = -8; x <= 8 && done < 8; ++x)
+        for (int64_t y = -8; y <= 8 && done < 8; ++y) {
+            auto d = u.galaxyAt({x, y, 3});
+            if (!d || seen[int(d->params.type)]) continue;
+            seen[int(d->params.type)] = true;
+            ++done;
+            Galaxy g(d->params), again(d->params);
+            double total = g.totalStars();
+            std::printf("%-26s %-6s radius %6.0f ly  %.3g stars\n", galaxyTypeName(d->params.type), d->classLabel.c_str(), d->params.radius, total);
+            CHECK(total > 1e6 && total < 5e12);
+            CHECK(g.density({0, 0, 0}) > 0 && g.density({0, 0, 0}) <= 0.31);
+            CHECK(g.density({d->params.radius * 1.01, 0, 0}) == 0.0);
+            // Cells are deterministic for every type, at every level.
+            for (int level = 0; level < kLevels; ++level) {
+                CellKey key = Galaxy::cellAt(level, {d->params.radius * 0.1, 3.0, d->params.radius * 0.05});
+                CHECK(sameStars(g.generateCell(key), again.generateCell(key)));
+            }
+            auto glow = g.glowCloud(4000);
+            CHECK(glow.size() > 50 && glow.size() < 40000);
+            CHECK(g.distanceOutside({0, 0, 0}) == 0.0 && g.distanceOutside({d->params.radius * 3, 0, 0}) > d->params.radius);
+        }
+    CHECK(done == 8);
+}
+
+static void testNebulaeAndBlackHoles() {
+    Galaxy g(42), again(42);
+    // The supermassive black hole is the first star of the central bright cell, exactly at the centre.
+    CellKey center{kLevels - 1, 0, 0, 0};
+    auto cell = g.generateCell(center);
+    CHECK(!cell.empty() && cell[0].cls == StarClass::BlackHole && cell[0].x == 0.0f && cell[0].y == 0.0f && cell[0].z == 0.0f);
+    StarId hole{center, 0};
+    CHECK(g.isCentralBlackHole(hole) && !g.isCentralBlackHole({center, 1}));
+    StarInfo info = g.describe(hole, cell[0]);
+    CHECK(info.cls == StarClass::BlackHole && info.mass > 1e5 && info.mass < 2.1e10);
+    CHECK(std::fabs(info.radius * kSolarRadiusKm - kSchwarzschildKmPerSolarMass * info.mass) < 1e-3 * info.radius * kSolarRadiusKm);
+    CHECK(generateSystem(g, hole, cell[0]).planets.empty());
+
+    // Stellar black holes exist among the level-2 stars, and their systems keep planets far away.
+    int holes = 0, stars = 0;
+    for (int dx = 0; dx < 60; ++dx) {
+        CellKey key = Galaxy::cellAt(2, {20000.0 + (dx % 10) * 256.0, 0.0, 5000.0 + (dx / 10) * 256.0});
+        auto level2 = g.generateCell(key);
+        for (uint32_t i = 0; i < level2.size(); ++i) {
+            ++stars;
+            if (level2[i].cls != StarClass::BlackHole) continue;
+            ++holes;
+            StarSystem sys = generateSystem(g, {key, i}, level2[i]);
+            CHECK(sys.star.radius * kSolarRadiusKm < 200.0);
+            for (const Planet& p : sys.planets) CHECK(p.orbitAu >= 0.3);
+        }
+    }
+    std::printf("level-2 sample: %d stars, %d black holes\n", stars, holes);
+    CHECK(stars > 1000 && holes > 0 && holes < stars / 40);
+
+    // Nebulae: deterministic, inside their cell, mostly near the plane.
+    size_t count = 0;
+    int kinds[5] = {};
+    for (int x = 18; x < 30; ++x)
+        for (int y = -1; y <= 0; ++y)
+            for (int z = -6; z < 6; ++z) {
+                CellKey key{kLevels - 1, x, y, z};
+                auto a = g.generateNebulae(key), b = again.generateNebulae(key);
+                CHECK(a.size() == b.size());
+                for (size_t i = 0; i < a.size(); ++i) {
+                    CHECK(a[i].pos.x == b[i].pos.x && a[i].seed == b[i].seed && a[i].name == b[i].name && a[i].radius == b[i].radius);
+                    CHECK(Galaxy::cellAt(kLevels - 1, a[i].pos) == key);
+                    CHECK(a[i].radius > 0.2 && a[i].radius < 300.0 && !a[i].name.empty());
+                    ++kinds[int(a[i].type)];
+                }
+                count += a.size();
+            }
+    CHECK(count > 20);
+    for (int k = 0; k < 5; ++k) CHECK(kinds[k] > 0);
+    CHECK(g.generateNebulae({0, 0, 0, 0}).empty());
+}
+
 int main() {
     testCellsAreDeterministic();
     testNegativeCoordinates();
@@ -158,6 +284,9 @@ int main() {
     testStarsAndSystems();
     testTerrain();
     testChunksShareBorders();
+    testUniverse();
+    testGalaxyShapes();
+    testNebulaeAndBlackHoles();
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;

@@ -10,9 +10,13 @@ struct Options {
     int width = 1600, height = 900;
     bool fullscreen = false;
     bool hidden = false;          // no visible window (for screenshots)
-    std::string scene;            // optional starting point: far, disk, system, orbit, surface
+    std::string scene;            // optional starting point: far, disk, system, orbit, surface, nebula, blackhole, intergalactic
     bool hasPosition = false;     // start at these galactic coordinates (light-years)
     double posX = 0, posY = 0, posZ = 0;
+    bool hasGalaxy = false;       // start in the galaxy of this universe cell instead of the home galaxy
+    long long galaxyX = 0, galaxyY = 0, galaxyZ = 0;
+    bool hasJumpGalaxy = false;   // start with a hyperspace jump to the galaxy of this universe cell
+    long long jumpGalaxyX = 0, jumpGalaxyY = 0, jumpGalaxyZ = 0;
     bool hasJump = false;         // start with a hyperspace jump to these galactic coordinates
     double jumpX = 0, jumpY = 0, jumpZ = 0;
     double screenshotAt = 0;      // take the screenshot after this many seconds instead of when loaded

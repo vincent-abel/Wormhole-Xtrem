@@ -10,22 +10,19 @@ namespace wx {
 
 namespace {
 
-// Share of the stellar population in each level, faintest first.
+// Share of the stellar population in each level, faintest first. The share of the brightest level
+// is lowered for very rich galaxies so that their bright stars stay within a fixed budget.
 constexpr double kLevelFraction[kLevels] = {0.9584, 0.04, 0.0015, 0.00003};
-
-constexpr double kDiskCentralDensity = 0.062;   // stars / ly^3 at the centre of the disk
-constexpr double kDiskScaleLength = 9000.0;
-constexpr double kDiskScaleHeight = 900.0;
-constexpr double kBulgeCentralDensity = 0.15;
-constexpr double kBulgeScale = 2500.0;
-constexpr double kBulgeFlattening = 0.6;
-constexpr double kArmPitchFactor = 4.33;        // 1 / tan(13 degrees)
+constexpr double kBrightStarBudget = 3.0e6;
+constexpr double kMaxDensity = 0.30;                 // stars / ly^3, bounds the streaming cost
+constexpr double kSolarNeighbourhoodDensity = 0.0037;
+constexpr double kNebulaePerBrightStar = 6.0e-5;     // nebulae per level-2 star
 
 struct ArmShape {
     double power;      // sharpness of the arms
     double mean;       // mean of ((1 + cos) / 2)^power over one turn
     double floor;      // share of the density that ignores the arms
-    double bulge;      // weight of the bulge for this level
+    double bulge;      // weight of the spheroid and the bar for this level
 };
 constexpr ArmShape kArm[kLevels] = {
     {2.0, 0.375, 0.5, 1.0}, {2.0, 0.375, 0.5, 1.0}, {4.0, 0.2734375, 0.3, 0.5}, {8.0, 0.196380615234375, 0.12, 0.15}};
@@ -50,6 +47,7 @@ constexpr ClassRange kClass[] = {
     {4300, 3300, 3.0e5, 1.0e4, 25.0, 9.0, "M", "I", "Red supergiant"},
     {25000, 10000, 5.0e5, 5.0e4, 40.0, 15.0, "B", "I", "Blue supergiant"},
     {30000, 6000, 0.01, 0.0001, 1.2, 0.5, "D", "", "White dwarf"},
+    {12000, 8000, 2.0, 0.02, 40.0, 5.0, "BH", "", "Stellar black hole"},   // light of its accretion disk
 };
 
 struct ClassWeight {
@@ -61,23 +59,34 @@ const std::vector<ClassWeight>& levelClasses(int level) {
     static const std::vector<ClassWeight> table[kLevels] = {
         {{StarClass::M, 0.78, 0, 1}, {StarClass::K, 0.15, 0, 1}, {StarClass::WhiteDwarf, 0.07, 0, 1}},
         {{StarClass::G, 0.55, 0, 1}, {StarClass::F, 0.45, 0, 1}},
-        {{StarClass::A, 0.55, 0, 1}, {StarClass::KGiant, 0.30, 0, 1}, {StarClass::MGiant, 0.05, 0, 1}, {StarClass::B, 0.10, 0.55, 1}},
+        {{StarClass::A, 0.54, 0, 1}, {StarClass::KGiant, 0.30, 0, 1}, {StarClass::MGiant, 0.05, 0, 1}, {StarClass::B, 0.10, 0.55, 1},
+         {StarClass::BlackHole, 0.01, 0, 1}},
         {{StarClass::B, 0.55, 0, 0.55}, {StarClass::O, 0.12, 0, 1}, {StarClass::RedSupergiant, 0.18, 0, 1}, {StarClass::BlueSupergiant, 0.15, 0, 1}},
     };
     return table[level];
 }
 
-double armFactor(int level, double radius, double theta) {
-    const ArmShape& a = kArm[level];
-    double phase = 2.0 * (theta - kArmPitchFactor * std::log(std::max(radius, 1.0) / 3000.0));
-    double s = 0.5 * (1.0 + std::cos(phase));
-    double arms = a.floor + (1.0 - a.floor) * std::pow(s, a.power) / a.mean;
-    // The arms dissolve into the bulge near the centre.
-    double blend = smoothstep(2000.0, 7000.0, radius);
-    return 1.0 + (arms - 1.0) * blend;
-}
+bool isSpheroidal(GalaxyType t) { return t == GalaxyType::Elliptical || t == GalaxyType::DwarfElliptical; }
 
 double floorDiv(double v, double s) { return std::floor(v / s); }
+
+uint64_t cellSeed(uint64_t seed, const CellKey& k, uint64_t salt) {
+    return hashCombine(seed, uint64_t(uint32_t(k.level)), uint64_t(uint32_t(k.x)), uint64_t(uint32_t(k.y)), uint64_t(uint32_t(k.z)), salt);
+}
+
+// Smooth lattice noise in [-1, 1].
+double latticeNoise(uint64_t seed, const dvec3& p) {
+    double fx = std::floor(p.x), fy = std::floor(p.y), fz = std::floor(p.z);
+    double tx = p.x - fx, ty = p.y - fy, tz = p.z - fz;
+    tx = tx * tx * (3 - 2 * tx); ty = ty * ty * (3 - 2 * ty); tz = tz * tz * (3 - 2 * tz);
+    auto corner = [&](int dx, int dy, int dz) {
+        uint64_t h = hashCombine(seed, uint64_t(int64_t(fx) + dx), uint64_t(int64_t(fy) + dy), uint64_t(int64_t(fz) + dz));
+        return double(h >> 11) * (2.0 / 9007199254740992.0) - 1.0;
+    };
+    double x00 = lerp(corner(0, 0, 0), corner(1, 0, 0), tx), x10 = lerp(corner(0, 1, 0), corner(1, 1, 0), tx);
+    double x01 = lerp(corner(0, 0, 1), corner(1, 0, 1), tx), x11 = lerp(corner(0, 1, 1), corner(1, 1, 1), tx);
+    return lerp(lerp(x00, x10, ty), lerp(x01, x11, ty), tz);
+}
 
 }  // namespace
 
@@ -85,21 +94,111 @@ size_t CellKeyHash::operator()(const CellKey& k) const {
     return size_t(hashCombine(uint64_t(uint32_t(k.level)), uint64_t(uint32_t(k.x)), uint64_t(uint32_t(k.y)), uint64_t(uint32_t(k.z))));
 }
 
+double Galaxy::clumpFactor(const dvec3& p) const {
+    dvec3 q = p / p_.clumpScale;
+    double n = latticeNoise(p_.seed, q) * 0.65 + latticeNoise(p_.seed ^ 0x5bd1e995ull, q * 2.7) * 0.35;
+    return std::max(0.0, 1.0 + p_.clumpiness * 2.2 * n);
+}
+
+// Density of a level before its population share is applied.
+double Galaxy::shape(int level, const dvec3& p) const {
+    const double radius = std::sqrt(p.x * p.x + p.z * p.z);
+    if (radius > p_.radius || std::fabs(p.y) > p_.halfHeight) return 0.0;
+    const ArmShape& a = kArm[level];
+
+    double disk = 0.0;
+    if (p_.diskDensity > 0) {
+        double radial = p_.ringRadius > 0 ? std::exp(-0.5 * (radius - p_.ringRadius) * (radius - p_.ringRadius) / (p_.ringWidth * p_.ringWidth))
+                                          : std::exp(-radius / p_.diskScaleLength);
+        disk = p_.diskDensity * radial * std::exp(-std::fabs(p.y) / p_.diskScaleHeight);
+        if (p_.arms > 0) {
+            double phase = p_.arms * (std::atan2(p.z, p.x) - p_.armPitchFactor * std::log(std::max(radius, 1.0) / (0.05 * p_.radius)));
+            double s = 0.5 * (1.0 + std::cos(phase));
+            double arms = a.floor + (1.0 - a.floor) * std::pow(s, a.power) / a.mean;
+            // The arms dissolve into the bulge near the centre.
+            disk *= 1.0 + (arms - 1.0) * smoothstep(p_.radius / 30.0, p_.radius * 7.0 / 60.0, radius);
+        }
+        disk *= 1.0 - smoothstep(p_.radius * (5.0 / 6.0), p_.radius, radius);
+    }
+
+    double spheroid = 0.0;
+    if (p_.bulgeDensity > 0) {
+        double by = p.y / p_.bulgeFlattening, bz = p.z / p_.bulgeElongation;
+        double r = std::sqrt(p.x * p.x + by * by + bz * bz);
+        spheroid = p_.bulgeDensity * std::exp(-r / p_.bulgeScale);
+        if (isSpheroidal(p_.type)) spheroid *= 1.0 - smoothstep(0.8 * p_.radius, p_.radius, r);
+    }
+    if (p_.barDensity > 0) {
+        double bx = p.x / p_.barLength, bw2 = (p.y * p.y + p.z * p.z) / (p_.barWidth * p_.barWidth);
+        spheroid += p_.barDensity * std::exp(-std::sqrt(bx * bx + bw2));
+    }
+
+    double total = disk + a.bulge * spheroid;
+    if (p_.clumpiness > 0) total *= clumpFactor(p);
+    return std::min(total, kMaxDensity);
+}
+
+void Galaxy::integrate() const {
+    // Midpoint integration in cylindrical coordinates; quadratic spacing in height puts more samples
+    // near the plane, where the density changes fastest.
+    const int nr = 96, nt = 24, ny = 48;
+    double total = 0, bright = 0;
+    for (int ir = 0; ir < nr; ++ir) {
+        double r = (ir + 0.5) * p_.radius / nr;
+        for (int iy = 0; iy < ny; ++iy) {
+            double u0 = double(iy) / ny, u1 = double(iy + 1) / ny;
+            double y0 = p_.halfHeight * u0 * u0, y1 = p_.halfHeight * u1 * u1;
+            double ringAll = 0, ringBright = 0;
+            for (int side = -1; side <= 1; side += 2) {
+                double y = side * 0.5 * (y0 + y1);
+                for (int it = 0; it < nt; ++it) {
+                    double t = (it + 0.5) * 2.0 * kPi / nt;
+                    dvec3 p(r * std::cos(t), y, r * std::sin(t));
+                    for (int level = 0; level < kLevels; ++level) {
+                        double d = kLevelFraction[level] * shape(level, p);
+                        ringAll += d;
+                        if (level == kLevels - 1) ringBright += d;
+                    }
+                }
+            }
+            double volume = 2.0 * kPi * r * (p_.radius / nr) * (y1 - y0) / nt;
+            total += ringAll * volume;
+            bright += ringBright * volume;
+        }
+    }
+    totalStars_ = total;
+    brightFraction_ = kLevelFraction[kLevels - 1] * std::min(1.0, kBrightStarBudget / std::max(bright, 1.0));
+}
+
+double Galaxy::totalStars() const {
+    std::call_once(integrated_, [this] { integrate(); });
+    return totalStars_;
+}
+
+double Galaxy::brightFraction() const {
+    std::call_once(integrated_, [this] { integrate(); });
+    return brightFraction_;
+}
+
 double Galaxy::levelDensity(int level, const dvec3& p) const {
-    double radius = std::sqrt(p.x * p.x + p.z * p.z);
-    if (radius > kGalaxyRadius || std::fabs(p.y) > kGalaxyHalfHeight) return 0.0;
-    double theta = std::atan2(p.z, p.x);
-    double disk = kDiskCentralDensity * std::exp(-radius / kDiskScaleLength - std::fabs(p.y) / kDiskScaleHeight);
-    disk *= armFactor(level, radius, theta) * (1.0 - smoothstep(50000.0, kGalaxyRadius, radius));
-    double by = p.y / kBulgeFlattening;
-    double bulge = kBulgeCentralDensity * std::exp(-std::sqrt(radius * radius + by * by) / kBulgeScale);
-    return kLevelFraction[level] * (disk + kArm[level].bulge * bulge);
+    double s = shape(level, p);
+    if (s <= 0) return 0.0;
+    return (level == kLevels - 1 ? brightFraction() : kLevelFraction[level]) * s;
 }
 
 double Galaxy::density(const dvec3& p) const {
     double sum = 0;
     for (int l = 0; l < kLevels; ++l) sum += levelDensity(l, p);
     return sum;
+}
+
+double Galaxy::distanceOutside(const dvec3& p) const {
+    if (isSpheroidal(p_.type)) {
+        double by = p.y / p_.bulgeFlattening, bz = p.z / p_.bulgeElongation;
+        return std::max(0.0, std::sqrt(p.x * p.x + by * by + bz * bz) - 0.45 * p_.radius);
+    }
+    double radius = std::sqrt(p.x * p.x + p.z * p.z);
+    return std::hypot(std::max(0.0, radius - p_.radius * (5.0 / 6.0)), std::max(0.0, std::fabs(p.y) - p_.halfHeight * 0.25));
 }
 
 CellKey Galaxy::cellAt(int level, const dvec3& p) {
@@ -112,18 +211,30 @@ dvec3 Galaxy::cellOrigin(const CellKey& key) {
     return {key.x * s, key.y * s, key.z * s};
 }
 
-bool Galaxy::cellInsideGalaxy(const CellKey& key) {
+bool Galaxy::cellInsideGalaxy(const CellKey& key) const {
     double s = kCellSize[key.level];
     dvec3 c = cellOrigin(key) + dvec3(s, s, s) * 0.5;
     double reach = s * 0.87;
-    return std::sqrt(c.x * c.x + c.z * c.z) - reach < kGalaxyRadius && std::fabs(c.y) - reach < kGalaxyHalfHeight;
+    return std::sqrt(c.x * c.x + c.z * c.z) - reach < p_.radius && std::fabs(c.y) - reach < p_.halfHeight;
 }
+
+int Galaxy::brightHalfExtent() const { return int(std::ceil(p_.radius / kCellSize[kLevels - 1])); }
+int Galaxy::brightHalfExtentY() const { return int(std::ceil(p_.halfHeight / kCellSize[kLevels - 1])); }
 
 std::vector<Star> Galaxy::generateCell(const CellKey& key) const {
     std::vector<Star> stars;
+    // The supermassive black hole is the first star of the bright cell at the origin, at offset zero:
+    // exactly the centre of the galaxy.
+    if (p_.centralBlackHole && key == CellKey{kLevels - 1, 0, 0, 0}) {
+        StarInfo hole = centralBlackHoleInfo();
+        stars.push_back({0.0f, 0.0f, 0.0f, float(hole.lum), float(hole.temp), uint32_t(hashCombine(p_.seed, 0x534D4248ull)), StarClass::BlackHole});
+    }
     if (!cellInsideGalaxy(key)) return stars;
     const double s = kCellSize[key.level];
     const dvec3 origin = cellOrigin(key);
+    const double volume = s * s * s;
+    // Cheap rejection of the cells of the empty outskirts.
+    if (levelDensity(key.level, origin + dvec3(s, s, s) * 0.5) * volume * 65.0 < 1e-3) return stars;
 
     // Upper bound of the density inside the cell, used for rejection sampling.
     double bound = 0;
@@ -132,13 +243,13 @@ std::vector<Star> Galaxy::generateCell(const CellKey& key) const {
             for (int k = 0; k <= 2; ++k)
                 bound = std::max(bound, levelDensity(key.level, origin + dvec3(i, j, k) * (s * 0.5)));
     bound *= 1.3;
-    const double expected = bound * s * s * s;
+    const double expected = bound * volume;
     if (expected < 1e-3) return stars;
 
-    Rng rng(hashCombine(seed_, uint64_t(uint32_t(key.level)), uint64_t(uint32_t(key.x)), uint64_t(uint32_t(key.y)), uint64_t(uint32_t(key.z))));
+    Rng rng(cellSeed(p_.seed, key, 0));
     const uint32_t candidates = uint32_t(expected + rng.uniform());
     const float maxLocal = std::nextafter(float(s), 0.0f);
-    stars.reserve(candidates);
+    stars.reserve(stars.size() + candidates);
     for (uint32_t i = 0; i < candidates; ++i) {
         float fx = std::min(float(rng.uniform() * s), maxLocal);
         float fy = std::min(float(rng.uniform() * s), maxLocal);
@@ -153,26 +264,80 @@ std::vector<Star> Galaxy::generateCell(const CellKey& key) const {
     return stars;
 }
 
-double Galaxy::estimateTotalStars() const {
-    // Midpoint integration in cylindrical coordinates, fine enough for the smooth density.
-    const int nr = 600, nt = 96, ny = 160;
-    double total = 0;
-    for (int ir = 0; ir < nr; ++ir) {
-        double r = (ir + 0.5) * kGalaxyRadius / nr;
-        for (int iy = 0; iy < ny; ++iy) {
-            // Quadratic spacing puts more samples near the plane, where the density changes fastest.
-            double u0 = double(iy) / ny, u1 = double(iy + 1) / ny;
-            double y0 = kGalaxyHalfHeight * u0 * u0, y1 = kGalaxyHalfHeight * u1 * u1;
-            double y = 0.5 * (y0 + y1);
-            double ring = 0;
-            for (int it = 0; it < nt; ++it) {
-                double t = (it + 0.5) * 2.0 * kPi / nt;
-                ring += density({r * std::cos(t), y, r * std::sin(t)});
-            }
-            total += ring / nt * 2.0 * kPi * r * (kGalaxyRadius / nr) * (y1 - y0) * 2.0;
-        }
+std::vector<Nebula> Galaxy::generateNebulae(const CellKey& cell) const {
+    std::vector<Nebula> out;
+    if (cell.level != kLevels - 1 || !cellInsideGalaxy(cell)) return out;
+    const double s = kCellSize[cell.level];
+    const dvec3 origin = cellOrigin(cell);
+    // Nebulae follow the young, bright population (level 2).
+    double bound = 0;
+    for (int i = 0; i <= 2; ++i)
+        for (int j = 0; j <= 2; ++j)
+            for (int k = 0; k <= 2; ++k) bound = std::max(bound, shape(2, origin + dvec3(i, j, k) * (s * 0.5)));
+    const double expected = kLevelFraction[2] * bound * s * s * s * kNebulaePerBrightStar;
+    if (expected < 1e-4) return out;
+    Rng rng(cellSeed(p_.seed, cell, 0x4E454255ull));
+    const int candidates = std::min(int(expected + rng.uniform()), 8);
+    const bool oldPopulation = isSpheroidal(p_.type) || p_.type == GalaxyType::Lenticular;
+    for (int i = 0; i < candidates; ++i) {
+        dvec3 p = origin + dvec3(rng.uniform(), rng.uniform(), rng.uniform()) * s;
+        double accept = rng.uniform(), pick = rng.uniform(), size = rng.uniform();
+        uint32_t seed = rng.next32();
+        if (accept * bound >= shape(2, p)) continue;
+        Nebula n;
+        n.pos = p;
+        n.seed = seed;
+        // Galaxies without star formation only keep what dying stars leave behind.
+        if (oldPopulation) pick = 0.55 + pick * 0.35;
+        if (pick < 0.40) { n.type = NebulaType::Emission; n.radius = 20.0 * std::pow(10.0, size); }
+        else if (pick < 0.55) { n.type = NebulaType::Reflection; n.radius = 3.0 * std::pow(7.0, size); }
+        else if (pick < 0.75) { n.type = NebulaType::Planetary; n.radius = 0.3 * std::pow(10.0, size); }
+        else if (pick < 0.90) { n.type = NebulaType::SupernovaRemnant; n.radius = 10.0 * std::pow(12.0, size); }
+        else { n.type = NebulaType::Dark; n.radius = 10.0 * std::pow(8.0, size); }
+        n.name = proceduralName(hashCombine(p_.seed, uint64_t(seed), 0x4E414D45ull), 2, 3) +
+                 (n.type == NebulaType::SupernovaRemnant ? " Remnant" : n.type == NebulaType::Dark ? " Cloud" : " Nebula");
+        out.push_back(std::move(n));
     }
-    return total;
+    return out;
+}
+
+std::vector<GlowSprite> Galaxy::glowCloud(size_t target) const {
+    std::vector<GlowSprite> out;
+    // About a third of the bounding box holds light, so aim for three times fewer grid cells.
+    const double boxVolume = 4.0 * p_.radius * p_.radius * 2.0 * p_.halfHeight;
+    const double step = std::max(64.0, std::cbrt(boxVolume / (3.0 * double(std::max<size_t>(target, 1)))));
+    const int half = int(std::ceil(p_.radius / step)), halfY = int(std::ceil(p_.halfHeight / step));
+    for (int x = -half; x < half; ++x)
+        for (int y = -halfY; y < halfY; ++y)
+            for (int z = -half; z < half; ++z) {
+                Rng rng(hashCombine(p_.seed, uint64_t(uint32_t(x)), uint64_t(uint32_t(y)), uint64_t(uint32_t(z)), 0x474C4F57ull));
+                dvec3 p = dvec3(x + rng.uniform(), y + rng.uniform(), z + rng.uniform()) * step;
+                double rho = shape(0, p);
+                if (rho < kSolarNeighbourhoodDensity * 0.02) continue;
+                // Blue where young bright stars are frequent, warm where the population is old.
+                double young = saturate(shape(kLevels - 1, p) / rho * 0.5);
+                out.push_back({float(p.x), float(p.y), float(p.z), float(1.45 * step),
+                               float(std::min(std::pow(rho / kSolarNeighbourhoodDensity, 0.75), 7.0) * step / 1024.0),
+                               uint8_t(lerp(255, 150, young)), uint8_t(lerp(205, 190, young)), uint8_t(lerp(150, 255, young))});
+            }
+    return out;
+}
+
+StarInfo Galaxy::centralBlackHoleInfo() const {
+    Rng rng(hashCombine(p_.seed, 0x534D4248ull));
+    StarInfo info;
+    info.cls = StarClass::BlackHole;
+    info.mass = clampd(4.0e6 * std::pow(totalStars() / 9.0e10, 1.1) * std::exp(rng.range(-1.0, 1.0)), 1.0e5, 2.0e10);
+    info.radius = kSchwarzschildKmPerSolarMass * info.mass / kSolarRadiusKm;
+    info.lum = 2.0e4 * std::sqrt(info.mass / 4.0e6);
+    info.temp = 15000.0;
+    info.spectral = "SMBH";
+    info.description = "Supermassive black hole";
+    return info;
+}
+
+StarInfo Galaxy::describe(const StarId& id, const Star& star) const {
+    return isCentralBlackHole(id) ? centralBlackHoleInfo() : describeStar(id.cell.level, star.seed);
 }
 
 StarInfo describeStar(int level, uint32_t starSeed) {
@@ -192,6 +357,12 @@ StarInfo describeStar(int level, uint32_t starSeed) {
     info.temp = r.tLo + (r.tHi - r.tLo) * t;
     info.lum = std::exp(lerp(std::log(r.lLo), std::log(r.lHi), t)) * std::exp(rng.range(-0.15, 0.15));
     info.mass = lerp(r.mLo, r.mHi, t);
+    info.description = r.description;
+    if (info.cls == StarClass::BlackHole) {
+        info.radius = kSchwarzschildKmPerSolarMass * info.mass / kSolarRadiusKm;
+        info.spectral = "BH";
+        return info;
+    }
     info.radius = info.cls == StarClass::WhiteDwarf ? rng.range(0.008, 0.015)
                                                     : std::sqrt(info.lum) * (5772.0 / info.temp) * (5772.0 / info.temp);
     int sub = std::clamp(int(t * 10.0), 0, 9);
@@ -200,26 +371,54 @@ StarInfo describeStar(int level, uint32_t starSeed) {
     } else {
         info.spectral = std::string(r.letter) + std::to_string(sub) + " " + r.lumClass;
     }
-    info.description = r.description;
     return info;
 }
 
-std::string starName(uint64_t galaxySeed, const StarId& id) {
+std::string proceduralName(uint64_t seed, int minSyllables, int maxSyllables) {
     static const char* const onsets[] = {"b", "c", "d", "f", "g", "h", "k", "l", "m", "n", "p", "r", "s", "t", "v", "z",
                                          "br", "cr", "dr", "th", "sh", "kh", "st", "tr", "al", "el", "or", "x", "qu", "y"};
     static const char* const nuclei[] = {"a", "e", "i", "o", "u", "ae", "ia", "ei", "ou", "y", "ua", "eo"};
     static const char* const codas[] = {"", "", "", "n", "r", "s", "l", "x", "th", "m", "k", "nd"};
-    Rng rng(hashCombine(galaxySeed, CellKeyHash{}(id.cell), uint64_t(id.index), 0x4E414D45ull));
+    Rng rng(seed);
     std::string name;
-    int syllables = rng.rangeInt(2, 3);
+    int syllables = rng.rangeInt(minSyllables, maxSyllables);
     for (int i = 0; i < syllables; ++i) {
         name += onsets[rng.rangeInt(0, 29)];
         name += nuclei[rng.rangeInt(0, 11)];
         if (i == syllables - 1 || rng.uniform() < 0.3) name += codas[rng.rangeInt(0, 11)];
     }
     name[0] = char(std::toupper(static_cast<unsigned char>(name[0])));
-    name += "-" + std::to_string(100 + rng.rangeInt(0, 899));
     return name;
+}
+
+std::string starName(uint64_t galaxySeed, const StarId& id) {
+    uint64_t seed = hashCombine(galaxySeed, CellKeyHash{}(id.cell), uint64_t(id.index), 0x4E414D45ull);
+    return proceduralName(seed, 2, 3) + "-" + std::to_string(100 + mix64(seed) % 900);
+}
+
+const char* galaxyTypeName(GalaxyType t) {
+    switch (t) {
+        case GalaxyType::Spiral: return "Spiral galaxy";
+        case GalaxyType::BarredSpiral: return "Barred spiral galaxy";
+        case GalaxyType::Elliptical: return "Elliptical galaxy";
+        case GalaxyType::Lenticular: return "Lenticular galaxy";
+        case GalaxyType::Irregular: return "Irregular galaxy";
+        case GalaxyType::Ring: return "Ring galaxy";
+        case GalaxyType::DwarfElliptical: return "Dwarf elliptical galaxy";
+        case GalaxyType::DwarfIrregular: return "Dwarf irregular galaxy";
+    }
+    return "Galaxy";
+}
+
+const char* nebulaTypeName(NebulaType t) {
+    switch (t) {
+        case NebulaType::Emission: return "Emission nebula";
+        case NebulaType::Reflection: return "Reflection nebula";
+        case NebulaType::Planetary: return "Planetary nebula";
+        case NebulaType::SupernovaRemnant: return "Supernova remnant";
+        case NebulaType::Dark: return "Dark nebula";
+    }
+    return "Nebula";
 }
 
 void temperatureToRgb(double kelvin, float rgb[3]) {

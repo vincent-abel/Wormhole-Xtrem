@@ -13,7 +13,6 @@ namespace wx {
 
 namespace {
 
-constexpr double kSolarRadiusKm = 695700.0;
 constexpr size_t kMaxPendingChunks = 48;
 constexpr size_t kMaxUploadsPerFrame = 24;
 constexpr size_t kChunkCacheSize = 3000;
@@ -485,6 +484,7 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& view) {
 }
 
 void PlanetRenderer::drawStar(const FrameView& view) {
+    if (system_.star.cls == StarClass::BlackHole) return;   // drawn by the lensing pass
     const double radius = system_.star.radius * kSolarRadiusKm;
     const dvec3 center = -view.camKm;
     if (radius / length(center) * view.pixelsPerRadian < 0.7) return;

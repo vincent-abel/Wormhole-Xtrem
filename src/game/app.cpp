@@ -380,7 +380,6 @@ private:
     GLuint msColor_ = 0, msDepth_ = 0, msLdrColor_ = 0, resolveFbo_ = 0, outFbo_ = 0;
     int samples_ = 1;
     bool hdrResolved_ = false;
-    double filmExposure_ = 1.0;   // exposure of the filmic curve used near the ground
     void resolveHdr();
     int wantedSamples() const;
     GLuint tonemapProgram_ = 0, emptyVao_ = 0, noise_ = 0;
@@ -4495,7 +4494,8 @@ void Game::render() {
     setInt(tonemapProgram_, "uBloom", 4);
     setFloat(tonemapProgram_, "uBloomGain", bloomGain);
     setFloat(tonemapProgram_, "uFilm", lowAir);
-    setFloat(tonemapProgram_, "uFilmExposure", filmExposure_);
+    // The eye opens at night: the dim plaza under its lamps is shown brighter than it is.
+    setFloat(tonemapProgram_, "uFilmExposure", 0.9 + 0.8 * (1.0 - surfaceDay));
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, scene);
     setInt(tonemapProgram_, "uHdr", 0);

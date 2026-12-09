@@ -4688,12 +4688,12 @@ int Game::run() {
         if (!inWorld_) {
             // The title menu: nothing of the galaxy exists yet.
             menuPointer();
-            glBindFramebuffer(GL_FRAMEBUFFER, ldrFbo_);
+            glBindFramebuffer(GL_FRAMEBUFFER, outFbo_);   // the single-sampled picture that is shown and saved
             glViewport(0, 0, fbW_, fbH_);
             glClearColor(0.004f, 0.008f, 0.02f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT);
             drawMenu();
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, ldrFbo_);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, outFbo_);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
             glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);

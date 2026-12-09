@@ -61,7 +61,9 @@ void main() {
     float d = max(length(w), 1.0);
     float size = 2.0 * aRadius * uPixelsPerUnit / d;
     float shown = min(size, 1024.0);
-    float fade = smoothstep(0.15 * aRadius, 1.2 * aRadius, d);
+    // A cloud is the light of stars too far to be seen one by one. From nearby those stars are drawn
+    // themselves, so the cloud thins out and vanishes: there is no fog around the ship.
+    float fade = smoothstep(1.0 * aRadius, 6.0 * aRadius, d);
     vCol = vec4(aCol.rgb * aBright * uGain * fade, 1.0);
     gl_Position = uViewProj * vec4(w, 1.0);
     gl_PointSize = shown;
@@ -287,7 +289,7 @@ bool Starfield::idle() const {
     return shared_->done.empty();
 }
 
-void Starfield::draw(const dvec3& cam, const Mat4& viewProj, double exposure, double pixelsPerRadian, const StarId* hidden) {
+void Starfield::draw(const dvec3& cam, const Mat4& viewProj, double exposure, double pixelsPerRadian, const StarId* hidden, double glowGain) {
     glDisable(GL_DEPTH_TEST);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE);
@@ -301,7 +303,7 @@ void Starfield::draw(const dvec3& cam, const Mat4& viewProj, double exposure, do
     setVec3(glowProgram_, "uCamHi", camHi);
     setVec3(glowProgram_, "uCamLo", camLo);
     setFloat(glowProgram_, "uPixelsPerUnit", pixelsPerRadian);
-    setFloat(glowProgram_, "uGain", 0.022);
+    setFloat(glowProgram_, "uGain", 0.022 * glowGain);
     glBindVertexArray(glowVao_);
     glDrawArrays(GL_POINTS, 0, GLsizei(glowCount_));
 

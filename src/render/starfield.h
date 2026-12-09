@@ -52,7 +52,8 @@ public:
     // Requests the cells around the ship, uploads the finished ones and drops the far ones.
     void update(const dvec3& cam);
     // `pixelsPerRadian` is the screen height divided by the vertical field of view.
-    void draw(const dvec3& cam, const Mat4& viewProj, double exposure, double pixelsPerRadian, const StarId* hidden);
+    // `glowGain` scales the light of the galaxy's body (1 = as seen from outside).
+    void draw(const dvec3& cam, const Mat4& viewProj, double exposure, double pixelsPerRadian, const StarId* hidden, double glowGain = 1.0);
     // Draws the glare of one star at a position given in km relative to the camera (the star of the
     // current system). Tested against the depth buffer.
     void drawSingle(const dvec3& relativeKm, double lum, double temp, const Mat4& viewProj, double exposure);

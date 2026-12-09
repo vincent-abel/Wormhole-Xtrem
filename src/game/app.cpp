@@ -56,6 +56,7 @@ constexpr double kEnterSeconds = 0.9, kExitSeconds = 1.1, kWindowOpen = 0.13;
 // neither the engines nor the hyperdrive can pull the ship out.
 constexpr double kPullRadius = 15.0;
 constexpr double kCaptureRadius = 3.0;
+constexpr double kHoleArrival = 22.0;      // a jump to a black hole ends this many radii from it
 constexpr double kFallSeconds = 5.0;
 constexpr double kRecordFps = 30.0;
 // Chase camera: behind and above the ship, in km.
@@ -186,6 +187,10 @@ private:
     void updateTour(double dt);
     void updateShipLook(double dt);
     void collideShip(const dvec3& beforeKm);
+    void targetGalacticCentre();
+    double crowdDimming() const;
+    double starExposure() const;
+    double glowGain() const;
     void saveGame();
     void loadGame();
     void notify(const std::string& text);
@@ -1287,12 +1292,18 @@ void Game::startJump() {
         case Target::Kind::Galaxy: stop = target_->galaxy.params.radius * 1.3; break;
         case Target::Kind::Nebula: stop = stars_->nebulae()[target_->nebula].radius * 2.2; break;
         case Target::Kind::Star: {
-            // Arrive just outside the outermost planet, so the whole system is in view; well outside
-            // the pull of a black hole.
+            // Arrive just outside the outermost planet, so the whole system is in view.
             StarSystem sys = generateSystem(*galaxy_, target_->star.id, target_->star.star);
             const double starKm = sys.star.radius * kSolarRadiusKm;
-            double arriveKm = std::max(2.0 * kAuKm, starKm * (sys.star.cls == StarClass::BlackHole ? 60.0 : 30.0));
+            double arriveKm = std::max(2.0 * kAuKm, starKm * 30.0);
             if (!sys.planets.empty()) arriveKm = std::max(arriveKm, 1.25 * sys.planets.back().orbitAu * kAuKm);
+            if (sys.star.cls == StarClass::BlackHole) {
+                // A black hole is too large to be approached on normal engines: light itself takes
+                // minutes to cross what is left. The first jump ends where it fills the view, outside
+                // its pull; each further jump halves the distance, down to twice the point of no return.
+                arriveKm = starKm * kHoleArrival;
+                if (inSystem_ && system_.id == target_->star.id) arriveKm = std::max(starKm * 2.0 * kCaptureRadius, std::min(arriveKm, 0.5 * length(sysKm_)));
+            }
             stop = arriveKm / kLyKm;
             break;
         }
@@ -1420,6 +1431,7 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         case GLFW_KEY_F1: g->showHelp_ = !g->showHelp_; break;
         case GLFW_KEY_F2: g->showDetails_ = !g->showDetails_; break;
         case GLFW_KEY_F5: g->saveGame(); break;
+        case GLFW_KEY_G: if (!g->onFoot_ && !g->dialUi_) g->targetGalacticCentre(); break;
         case GLFW_KEY_F9: g->loadGame(); break;
         case GLFW_KEY_V: g->chaseView_ = !g->chaseView_; break;
         case GLFW_KEY_E: if (g->onFoot_ || g->landed_) g->interact(); break;
@@ -1704,8 +1716,7 @@ void Game::updateHover() {
         hoverNebula_.reset();
         if (stars_->find(system_.id, s)) hoverStar_ = StarHit{system_.id, s, system_.starPos, length(sysKm_) / kLyKm, 0.0};
     } else if (frameCount_ % 2 == 0) {
-        const double outside = galaxy_->distanceOutside(gal_) / galaxy_->exposureScale();
-        const double exposure = 100.0 * exposureGain_ * (1.0 + outside * outside);
+        const double exposure = starExposure();
         StarHit star;
         const bool hasStar = stars_->pick(gal_, ray, pixelsPerRadian, exposure, star) && !(inSystem_ && star.id == system_.id);
         NebulaHit nebula;
@@ -2196,7 +2207,8 @@ void Game::drawHud() {
                                   "Hover a star, planet, nebula or galaxy for details, click to target",
                                   "J hyperspace jump to the target, or straight ahead (PgUp/PgDn distance)",
                                   "X abort the jump or clear the target    [ ] exposure    Esc quit",
-                                  "F5 save the position (with the seed)    F9 load it back"},
+                                  "F5 save the position (with the seed)    F9 load it back",
+                                  "G target the black hole at the centre of the galaxy; J again to jump closer to it"},
                 dim, fbW_, fbH_);
     }
 
@@ -2346,6 +2358,42 @@ void Game::loadGame() {
     notify(fmt("Position loaded  -  seed %llu", static_cast<unsigned long long>(s.seed)));
 }
 
+// G: takes the black hole at the centre of the galaxy as the target, wherever the ship is. It is hard
+// to find by eye, in the middle of the densest crowd of stars there is.
+void Game::targetGalacticCentre() {
+    const StarId id{{kLevels - 1, 0, 0, 0}, 0};
+    Star hole{};
+    if (!galaxy_->isCentralBlackHole(id) || !stars_->find(id, hole)) {
+        notify("This galaxy has no black hole at its centre");
+        return;
+    }
+    Target t;
+    t.kind = Target::Kind::Star;
+    const dvec3 pos = Galaxy::starPosition(id.cell, hole);
+    t.star = {id, hole, pos, length(pos - gal_), 0.0};
+    t.name = starName(galaxy_->seed(), id);
+    target_ = t;
+    synth_->trigger(Sound::Target);
+    notify("Target: the black hole at the centre of the galaxy  -  J to jump");
+}
+
+// The eye adapts to where it is. Where stars crowd, near the heart of a galaxy, the exposure drops so
+// that the sky stays dark between them; outside a galaxy it rises, so that its whole body stays visible.
+double Game::crowdDimming() const {
+    constexpr double kSunNeighbourhood = 0.0037;     // stars per cubic light-year round the Sun
+    return std::pow(std::max(galaxy_->density(gal_) / kSunNeighbourhood, 1.0), -0.55);
+}
+double Game::starExposure() const {
+    const double outside = galaxy_->distanceOutside(gal_) / galaxy_->exposureScale();
+    return 100.0 * exposureGain_ * (1.0 + outside * outside) * crowdDimming();
+}
+// The glow of the galaxy's body: full from outside, a faint band from within, where it would
+// otherwise veil the other galaxies and everything near.
+double Game::glowGain() const {
+    const double outside = galaxy_->distanceOutside(gal_) / galaxy_->exposureScale();
+    return (0.28 + 0.72 * smoothstep(0.0, 3.0, outside)) * crowdDimming() * std::min(exposureGain_, 4.0);
+}
+
 void Game::render() {
     const Basis basis = basisFromQuat(rot_);
     const double aspect = double(fbW_) / fbH_;
@@ -2353,9 +2401,7 @@ void Game::render() {
     const double pixelsPerRadian = fbH_ / (2.0 * tanHalf);
     const Mat4 viewProj = viewProjection(basis, kFovY, aspect, kNearKm);
 
-    // Outside the galaxy the exposure rises, so its whole body stays visible from far away.
-    const double outside = galaxy_->distanceOutside(gal_) / galaxy_->exposureScale();
-    const double exposure = 100.0 * exposureGain_ * (1.0 + outside * outside);
+    const double exposure = starExposure();
 
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
     glViewport(0, 0, fbW_, fbH_);
@@ -2363,7 +2409,7 @@ void Game::render() {
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     far_->draw(frame_, gal_, viewProj, pixelsPerRadian);
-    stars_->draw(gal_, viewProj, exposure, pixelsPerRadian, inSystem_ ? &system_.id : nullptr);
+    stars_->draw(gal_, viewProj, exposure, pixelsPerRadian, inSystem_ ? &system_.id : nullptr, glowGain());
     nebulaRenderer_->draw(stars_->nebulae(), gal_, basis, tanHalf, aspect, pixelsPerRadian, fbW_, fbH_);
 
     // Chase view: the camera sits behind and above the ship, and never below the ground.

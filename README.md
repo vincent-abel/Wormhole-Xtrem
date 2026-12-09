@@ -36,6 +36,9 @@ black holes.
   They bend the light of everything behind them. Inside 15 horizon radii the ship is pulled in; inside 3
   it is lost, falls to the horizon and comes out of a wormhole somewhere else (elsewhere in the galaxy
   for a stellar hole, in another galaxy for a supermassive one).
+  Press `G` to target the one at the centre of the galaxy from anywhere, then `J`: the jump ends where
+  it fills the view, outside its pull, and each further `J` halves the distance, down to twice the
+  point of no return.
 - Fly at realistic speeds: the engines never exceed the speed of light. To cross the distances between
   planets, stars or arms of the galaxy, jump through hyperspace.
 - Hover any star to open an info bubble: name, coordinates, spectral class, temperature, mass, radius,
@@ -120,6 +123,7 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `X` | Abort the jump (the ship drops out where it is), or clear the target |
 | `H` | Level the ship with the horizon of the nearest planet |
 | `F5` / `F9` | Save the position (with the seed) / load it back |
+| `G` | Target the black hole at the centre of the galaxy |
 | `[` / `]` | Darker / brighter stars |
 | `V` | Switch between the chase view and the cockpit view |
 | `E` | Landed: leave the ship. On foot: board the ship, or use the gate console, when next to them |
@@ -181,6 +185,10 @@ on worker threads), then continues.
   can each be undone, and written with seven symbols out of 36: every valid address names one cell and
   every gate has one address. The ground around a gate is levelled by the terrain function itself, so
   the site is the same at every level of detail.
+- **Exposure.** The picture adapts to where the ship is, as an eye would. Outside a galaxy the
+  exposure rises so that its whole body shows; inside, the glow of its body drops to a faint band and
+  vanishes around the ship, where the stars are drawn one by one; where stars crowd, near the centre,
+  the exposure drops again, so the sky stays dark between them and other galaxies remain in sight.
 - **Saved positions.** A save is a short text file, one named value per line: the seed, the galaxy's
   cell, the position and attitude, the star system, whether the pilot is on foot, and where the ship is
   parked. Numbers are written with 17 significant digits, so the position read back is the very same.

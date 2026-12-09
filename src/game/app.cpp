@@ -32,6 +32,7 @@
 #include "planet/collision.h"
 #include "planet/site.h"
 #include "render/ship_renderer.h"
+#include "render/effects_renderer.h"
 #include "render/site_renderer.h"
 #include "render/starfield.h"
 #include "render/text.h"
@@ -61,6 +62,12 @@ constexpr double kFallSeconds = 5.0;
 constexpr double kRecordFps = 30.0;
 // Chase camera: behind and above the ship, in km.
 constexpr double kChaseBackKm = 0.058, kChaseUpKm = 0.018;
+constexpr double kChaseNearKm = 0.016, kChaseFarKm = 0.150;     // how near and how far Ctrl + wheel brings the chase camera
+constexpr double kLeaveSeconds = 4.0;                           // the walk away from the hull after leaving the ship
+constexpr double kHatchRightM = 4.4, kLeaveOutM = 12.0;         // where that walk starts and ends, to the right of the ship's axis
+constexpr double kArriveSeconds = 8.0;                          // the flight of a ship that was called
+// Where the engines end, in the ship's frame (x right, y up, bow towards -z): the exhaust starts there.
+const dvec3 kNozzlesM[3] = {{0.0, 0.10, 12.4}, {-4.7, 0.30, 12.4}, {4.7, 0.30, 12.4}};
 constexpr double kDescentSeconds = 24.0;
 // On foot.
 constexpr double kEyeM = 1.7, kWalkMS = 5.0, kRunMS = 11.0;
@@ -223,6 +230,11 @@ private:
     std::vector<std::string> nebulaLines(const Nebula& n) const;
     double referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const;
     dvec3 cursorRay() const;
+    Quat viewRotation() const;
+    Basis viewBasis() const { return basisFromQuat(viewRotation()); }
+    bool canCaptureMouse() const;
+    void setMouseLook(bool on);
+    void updateShipArrival(double dt);
     void updateHover();
     void render();
     void drawHud();
@@ -251,6 +263,7 @@ private:
     std::unique_ptr<NebulaRenderer> nebulaRenderer_;
     std::unique_ptr<BlackHoleRenderer> blackHole_;
     std::unique_ptr<ShipRenderer> ship_;
+    std::unique_ptr<EffectsRenderer> effects_;
     std::unique_ptr<Synth> synth_;
     std::unique_ptr<AudioOutput> audio_;        // absent when muted, hidden or without a sound library
     void updateAudio();
@@ -396,6 +409,31 @@ private:
     bool shipTouching_ = false;         // the ship is against a building, the platform or the ring
     std::string notice_;                // a short message shown for a few seconds (position saved, loaded)
     double noticeTime_ = -1e9;
+    // Camera. The view can be turned away from the ship's attitude: the ship flies along rot_, the
+    // picture is drawn, and things are picked, along viewRotation().
+    double camYaw_ = 0, camPitch_ = 0;  // radians, by dragging with the left button
+    double camBackKm_ = kChaseBackKm;   // distance of the chase camera (Ctrl + wheel)
+    bool camRecentre_ = false;          // the view is easing back behind the ship
+    dvec3 camSwayM_, camSwayVel_;       // lag of the chase camera behind the ship's moves, metres in the ship's axes
+    bool mouseLook_ = false;            // the mouse is captured: it steers the ship, or the head on foot, with no button held
+    bool leftDown_ = false, orbiting_ = false;
+    double leftDragPx_ = 0;
+    double footTurnRate_ = 0;           // radians per second, turning with the arrow keys on foot
+    // Landing: the hull raises its nose as it sinks, and rocks on its gear when it touches.
+    double leanTurnPitch_ = 0, settle_ = 0, settleVel_ = 0, sinkMS_ = 0, lastAltitudeKm_ = 1e30;
+    bool wasLandedLook_ = false;
+    // On foot.
+    double footBob_ = 0, footBobAmount_ = 0;    // the steps: where in the cycle, and 0 standing .. 1 walking
+    // Leaving the ship: the pilot walks from the hull to a few metres out. While leavingShip_ > 0 the
+    // walker's place is not the player's to decide, and the ship must not stop the walker.
+    double leavingShip_ = 0;            // seconds left
+    dvec3 leaveFromKm_, leaveToKm_, leaveHeadFrom_, leaveHeadTo_;
+    // A ship that was called flies to its spot. While shipArriving_ > 0 it is in the air: it cannot be
+    // boarded and must not stop the walker.
+    double shipArriving_ = 0;           // seconds left
+    dvec3 arriveFromKm_, arriveToKm_;
+    Quat arriveRot_;
+    bool arriveFromGround_ = false;
     double lastX_ = 0, lastY_ = 0, cursorX_ = 0, cursorY_ = 0;
     bool clickPending_ = false;
     std::optional<StarHit> hoverStar_;
@@ -457,6 +495,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     nebulaRenderer_ = std::make_unique<NebulaRenderer>();
     blackHole_ = std::make_unique<BlackHoleRenderer>();
     ship_ = std::make_unique<ShipRenderer>();
+    effects_ = std::make_unique<EffectsRenderer>();
     siteRenderer_ = std::make_unique<SiteRenderer>();
     synth_ = std::make_unique<Synth>(opt_.seed);
     if (!opt_.hidden && !opt_.mute) audio_ = std::make_unique<AudioOutput>(*synth_);
@@ -488,6 +527,7 @@ Game::~Game() {
     audio_.reset();
     siteRenderer_.reset();
     ship_.reset();
+    effects_.reset();
     blackHole_.reset();
     nebulaRenderer_.reset();
     far_.reset();
@@ -618,7 +658,7 @@ void Game::updateTour(double dt) {
         case Tour::Off:
         case Tour::Done: break;
         case Tour::FootStart:
-            if (tourTime_ > 2.5) { tour_ = Tour::FootToConsole; tourTime_ = 0; }
+            if (tourTime_ > 2.5 && leavingShip_ <= 0) { tour_ = Tour::FootToConsole; tourTime_ = 0; }
             break;
         case Tour::FootToConsole:
         case Tour::FootThrough:
@@ -731,6 +771,8 @@ void Game::updateTour(double dt) {
             const dvec3 fwd = normalize(-dir * (1.0 - level) + ground_.fwd * level);
             const dvec3 up = normalize(ground_.fwd * (1.0 - level) + dir * level);
             rot_ = quatLookAt(fwd, up);
+            // The engines brake the last kilometres, hardest just above the ground.
+            thrust_ = std::max(thrust_, 0.85 * (1.0 - smoothstep(0.0, 3.5, std::log10(std::max(alt, 1e-3)) + 3.0)) * (u < 1.0 ? 1.0 : 0.0) + 0.25 * (alt < 8.0 && u < 0.97 ? 1.0 : 0.0));
             if (u >= 1.0) { tour_ = Tour::Landed; tourTime_ = 0; }
             break;
         }
@@ -996,9 +1038,20 @@ void Game::leaveShip() {
     const Basis b = basisFromQuat(rot_);
     parked_ = {true, frame_.cell, system_.id, nearPlanet_, sysKm_, rot_};
     const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
-    footHeading_ = normalize(b.fwd - up * dot(b.fwd, up));
-    footPitch_ = 0;
-    sysKm_ += normalize(b.right - up * dot(b.right, up)) * 0.012;      // step out on the right of the ship
+    // The pilot comes out beside the hull, on its right, and walks a few metres out from it, turning
+    // to face the way the ship points.
+    const dvec3 side = normalize(b.right - up * dot(b.right, up)), ahead = normalize(b.fwd - up * dot(b.fwd, up));
+    leaveFromKm_ = sysKm_ + side * (kHatchRightM / 1000.0);
+    leaveToKm_ = sysKm_ + side * (kLeaveOutM / 1000.0) + ahead * 0.002;
+    leaveHeadFrom_ = side;
+    leaveHeadTo_ = ahead;
+    leavingShip_ = kLeaveSeconds;
+    shipArriving_ = 0;
+    sysKm_ = leaveFromKm_;
+    footHeading_ = side;
+    footPitch_ = -0.10;
+    footBob_ = footBobAmount_ = 0;
+    camYaw_ = camPitch_ = 0;
     onFoot_ = true;
     drive_ = Drive::Normal;
     target_.reset();
@@ -1006,6 +1059,8 @@ void Game::leaveShip() {
 }
 
 void Game::boardShip() {
+    if (shipArriving_ > 0) return;      // it is still in the air
+    leavingShip_ = 0;
     sysKm_ = parked_.posKm;
     rot_ = parked_.rot;
     onFoot_ = false;
@@ -1013,17 +1068,60 @@ void Game::boardShip() {
     synth_->trigger(Sound::Board);
 }
 
-// The ship comes on its own and lands a few steps ahead of the walker.
+// The ship comes on its own and lands a few steps ahead of the walker: it lifts off from where it
+// stands, or comes down from the sky if it is elsewhere, and flies to the spot.
 void Game::callShip() {
-    if (!onFoot_ || nearPlanet_ < 0) return;
+    if (!onFoot_ || nearPlanet_ < 0 || shipArriving_ > 0 || leavingShip_ > 0) return;
     const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
     dvec3 spot = sysKm_ + footHeading_ * 0.030;
     const dvec3 centre = system_.planets[size_t(nearPlanet_)].posKm;
     spot = centre + normalize(spot - centre) * (groundRadiusKm(nearPlanet_, spot) + kEyeHeightKm);
-    parked_ = {true, frame_.cell, system_.id, nearPlanet_, spot, quatLookAt(footHeading_, up)};
-    gateMessage_ = "Your ship has landed ahead of you";
+    arriveFromGround_ = shipIsHere() && parked_.planet == nearPlanet_ && length(parked_.posKm - spot) < 30.0;
+    arriveFromKm_ = arriveFromGround_ ? parked_.posKm : spot + up * 0.42 - footHeading_ * 1.1 + normalize(cross(footHeading_, up)) * 0.35;
+    arriveToKm_ = spot;
+    arriveRot_ = quatLookAt(footHeading_, up);
+    shipArriving_ = kArriveSeconds;
+    parked_ = {true, frame_.cell, system_.id, nearPlanet_, arriveFromKm_, arriveFromGround_ ? parked_.rot : arriveRot_};
+    gateMessage_ = "Your ship is on its way";
     gateMessageTime_ = time_;
-    synth_->trigger(Sound::Land);
+    synth_->trigger(Sound::Board);
+}
+
+// Moves the called ship along its flight: up and over if it left the ground, a long descent otherwise,
+// the nose turning to the heading it will stand on and rising a little before the gear touches.
+void Game::updateShipArrival(double dt) {
+    if (shipArriving_ <= 0) return;
+    shipArriving_ = std::max(0.0, shipArriving_ - dt);
+    const double u = 1.0 - shipArriving_ / kArriveSeconds;
+    const Basis goal = basisFromQuat(arriveRot_);
+    const dvec3 up = goal.up;
+    // Along the way: slow to start, slow to end.
+    const double along = smoothstep(0.0, 1.0, std::pow(u, 0.85));
+    dvec3 at;
+    if (arriveFromGround_) {
+        // An arch whose height grows with the distance to cover.
+        const double span = length(arriveToKm_ - arriveFromKm_);
+        at = arriveFromKm_ + (arriveToKm_ - arriveFromKm_) * smoothstep(0.12, 0.92, u) + up * ((0.012 + 0.25 * span) * std::pow(std::sin(kPi * smoothstep(0.0, 1.0, u)), 1.5));
+    } else {
+        // Down a slope that flattens out over the spot, then straight down the last metres.
+        const dvec3 over = arriveToKm_ + up * 0.012;
+        at = u < 0.78 ? arriveFromKm_ + (over - arriveFromKm_) * (1.0 - std::pow(1.0 - smoothstep(0.0, 0.78, u), 1.6)) : over + (arriveToKm_ - over) * smoothstep(0.78, 1.0, u);
+    }
+    (void)along;
+    // Heading: along the flight at first, then the heading it will stand on.
+    const dvec3 travel = arriveToKm_ - arriveFromKm_;
+    dvec3 flat = travel - up * dot(travel, up);
+    if (length(flat) < 1e-6) flat = goal.fwd;
+    const double turned = smoothstep(0.45, 0.85, u), flare = 0.10 * std::sin(kPi * smoothstep(0.55, 1.0, u));
+    const dvec3 fwd = normalize(normalize(flat) * (1.0 - turned) + goal.fwd * turned + up * flare);
+    parked_.posKm = at;
+    parked_.rot = shipArriving_ > 0 ? quatLookAt(fwd, up) : arriveRot_;
+    if (shipArriving_ <= 0) {
+        parked_.posKm = arriveToKm_;
+        gateMessage_ = "Your ship has landed ahead of you";
+        gateMessageTime_ = time_;
+        synth_->trigger(Sound::Land);
+    }
 }
 
 // The E key: leave the ship, board it, or use the dialling console.
@@ -1061,26 +1159,40 @@ void Game::updateOnFoot(double dt) {
     dvec3 up = normalize(sysKm_ - p.posKm);
     auto down = [&](int key) { return glfwGetKey(window_, key) == GLFW_PRESS; };
     const dvec3 before = sysKm_;
-    if (!dialUi_ && tour_ == Tour::Off) {
+    updateShipArrival(dt);
+
+    // Where the walker goes this frame. (The demonstration has already moved sysKm_ in updateTour.)
+    dvec3 wanted = sysKm_;
+    if (leavingShip_ > 0) {
+        // Just out of the ship: a few steps away from the hull, turning to face forward.
+        leavingShip_ = std::max(0.0, leavingShip_ - dt);
+        const double u = 1.0 - leavingShip_ / kLeaveSeconds;
+        wanted = leaveFromKm_ + (leaveToKm_ - leaveFromKm_) * smoothstep(0.02, 1.0, u);
+        const double turned = smoothstep(0.40, 0.95, u);
+        footHeading_ = normalize(leaveHeadFrom_ * (1.0 - turned) + leaveHeadTo_ * turned);
+        footPitch_ += (0.0 - footPitch_) * std::min(1.0, 2.0 * dt);
+    } else if (!dialUi_ && tour_ == Tour::Off) {
         const dvec3 side = normalize(cross(footHeading_, up));
         dvec3 move;
         if (down(GLFW_KEY_W)) move += footHeading_;
         if (down(GLFW_KEY_S)) move -= footHeading_;
         if (down(GLFW_KEY_D)) move += side;
         if (down(GLFW_KEY_A)) move -= side;
-        if (length(move) > 0) sysKm_ += normalize(move) * ((down(GLFW_KEY_LEFT_SHIFT) ? kRunMS : kWalkMS) * dt / 1000.0);
+        if (length(move) > 0) wanted += normalize(move) * ((down(GLFW_KEY_LEFT_SHIFT) ? kRunMS : kWalkMS) * dt / 1000.0);
     }
     // Buildings are solid: step back out of any footprint entered.
     if (nearPlanet_ == sitePlanet_ && site_.city) {
-        dvec3 m = toSiteM(sysKm_);
+        dvec3 m = toSiteM(wanted);
         for (const Building& b : site_.buildings) {
             const double dx = m.x - b.x, dz = m.z - b.z, hw = b.halfW + 0.5, hd = b.halfD + 0.5;
             if (std::fabs(dx) >= hw || std::fabs(dz) >= hd) continue;
             if (hw - std::fabs(dx) < hd - std::fabs(dz)) m.x = b.x + (dx < 0 ? -hw : hw);
             else m.z = b.z + (dz < 0 ? -hd : hd);
         }
-        sysKm_ = fromSiteM(m);
+        wanted = fromSiteM(m);
     }
+    // The walker's new position is decided here, before it is put on the ground.
+    sysKm_ = wanted;
     // Feet on the ground, eyes above it; keep facing along the ground as the planet curves.
     up = normalize(sysKm_ - p.posKm);
     sysKm_ = p.posKm + up * (groundRadiusKm(nearPlanet_, sysKm_) + kEyeM / 1000.0);
@@ -1091,6 +1203,9 @@ void Game::updateOnFoot(double dt) {
     const double walked = length(sysKm_ - before) * 1000.0;
     speedKmS_ = dt > 0 ? walked / 1000.0 / dt : 0.0;
     stepDistance_ += walked;
+    // The view rises and falls with the steps, one step every 0.8 m like the sound of them.
+    footBob_ = std::fmod(footBob_ + walked / 0.8 * kPi, 2.0 * kPi);
+    footBobAmount_ += ((dt > 0 && walked / dt > 0.4 ? 1.0 : 0.0) - footBobAmount_) * std::min(1.0, 6.0 * dt);
     if (stepDistance_ > 0.8) {
         stepDistance_ = 0;
         synth_->trigger(Sound::Step);
@@ -1502,17 +1617,52 @@ double Game::referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const {
 
 void Game::onScroll(GLFWwindow* w, double, double dy) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
-    g->throttle_ = clampd(g->throttle_ * std::pow(1.3, dy), 0.02, 50.0);
+    // With Ctrl held the wheel moves the chase camera nearer or further; alone it is the throttle.
+    if (glfwGetKey(w, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS)
+        g->camBackKm_ = clampd(g->camBackKm_ * std::pow(1.15, -dy), kChaseNearKm, kChaseFarKm);
+    else
+        g->throttle_ = clampd(g->throttle_ * std::pow(1.3, dy), 0.02, 50.0);
+}
+
+// The mouse can be captured only when someone holds it: not in the hidden, screenshot and recording runs.
+bool Game::canCaptureMouse() const { return !opt_.hidden && opt_.screenshot.empty() && opt_.record.empty() && opt_.mouseX < 0; }
+
+// Captured mouse-look: the cursor is hidden and the mouse steers without a button held.
+void Game::setMouseLook(bool on) {
+    if (on && (!canCaptureMouse() || dialUi_)) return;
+    mouseLook_ = on;
+    glfwSetInputMode(window_, GLFW_CURSOR, mouseLook_ || looking_ || orbiting_ ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+    if (glfwRawMouseMotionSupported()) glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, mouseLook_ ? GLFW_TRUE : GLFW_FALSE);
+    glfwGetCursorPos(window_, &lastX_, &lastY_);
+}
+
+// The direction the picture is drawn along. In flight it is the ship's attitude turned by the angles
+// of the free look; on foot, the walker's look, rolling a little with the steps.
+Quat Game::viewRotation() const {
+    if (onFoot_) return (rot_ * Quat::axisAngle({0, 0, 1}, 0.006 * footBobAmount_ * std::sin(footBob_))).normalized();
+    return (rot_ * Quat::axisAngle({0, 1, 0}, camYaw_) * Quat::axisAngle({1, 0, 0}, camPitch_)).normalized();
 }
 
 void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
     if (button == GLFW_MOUSE_BUTTON_RIGHT) {
+        // Held: the mouse steers the ship, or the walker's look.
         g->looking_ = action == GLFW_PRESS;
-        glfwSetInputMode(w, GLFW_CURSOR, g->looking_ ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+        glfwSetInputMode(w, GLFW_CURSOR, g->looking_ || g->mouseLook_ || g->orbiting_ ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
         glfwGetCursorPos(w, &g->lastX_, &g->lastY_);
-    } else if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) {
-        g->clickPending_ = true;
+    } else if (button == GLFW_MOUSE_BUTTON_LEFT) {
+        // A click selects what is under the cursor; a drag turns the camera round the ship (see handleInput).
+        if (action == GLFW_PRESS) {
+            g->leftDown_ = true;
+            g->leftDragPx_ = 0;
+        } else if (g->leftDown_) {
+            if (!g->orbiting_) g->clickPending_ = true;
+            g->leftDown_ = g->orbiting_ = false;
+            glfwSetInputMode(w, GLFW_CURSOR, g->looking_ || g->mouseLook_ ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+            glfwGetCursorPos(w, &g->lastX_, &g->lastY_);
+        }
+    } else if (button == GLFW_MOUSE_BUTTON_MIDDLE && action == GLFW_PRESS) {
+        g->camRecentre_ = true;
     }
 }
 
@@ -1527,6 +1677,8 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         case GLFW_KEY_G: if (!g->onFoot_ && !g->dialUi_) g->targetGalacticCentre(); break;
         case GLFW_KEY_F9: g->loadGame(); break;
         case GLFW_KEY_V: g->chaseView_ = !g->chaseView_; break;
+        case GLFW_KEY_TAB: g->setMouseLook(!g->mouseLook_); break;
+        case GLFW_KEY_B: if (!g->dialUi_) g->camRecentre_ = true; break;
         case GLFW_KEY_E: if (g->onFoot_ || g->landed_) g->interact(); break;
         case GLFW_KEY_C: g->callShip(); break;
         case GLFW_KEY_BACKSPACE: if (g->dialUi_ && !g->dialled_.empty()) g->dialled_.pop_back(); break;
@@ -1560,10 +1712,31 @@ void Game::handleInput(double dt) {
     double x, y;
     glfwGetCursorPos(window_, &x, &y);
     double yaw = 0, pitch = 0, roll = 0;
-    if (looking_) {
+    if (dialUi_ && mouseLook_) setMouseLook(false);         // the console needs the cursor
+    // A left drag of more than a few pixels turns the camera round the ship, not the ship.
+    if (leftDown_ && !orbiting_) {
+        leftDragPx_ += std::fabs(x - lastX_) + std::fabs(y - lastY_);
+        if (leftDragPx_ > 6.0 && !onFoot_ && !dialUi_) {
+            orbiting_ = true;
+            camRecentre_ = false;
+            if (canCaptureMouse()) glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+            glfwGetCursorPos(window_, &x, &y);
+            lastX_ = x;
+            lastY_ = y;
+        }
+    }
+    if (orbiting_) {
+        camYaw_ = std::remainder(camYaw_ - (x - lastX_) * 0.004, 2.0 * kPi);
+        camPitch_ = clampd(camPitch_ - (y - lastY_) * 0.004, -1.45, 1.45);
+    } else if (looking_ || mouseLook_) {
         yaw -= (x - lastX_) * 0.0022;
         pitch -= (y - lastY_) * 0.0022;
-    } else if (opt_.mouseX < 0) {
+    }
+    if (mouseLook_) {
+        // With the mouse captured, what is aimed at is what is in the middle of the picture.
+        cursorX_ = fbW_ * 0.5;
+        cursorY_ = fbH_ * 0.5;
+    } else if (!looking_ && !orbiting_ && opt_.mouseX < 0) {
         int winW, winH;
         glfwGetWindowSize(window_, &winW, &winH);
         cursorX_ = x * fbW_ / std::max(winW, 1);
@@ -1573,15 +1746,22 @@ void Game::handleInput(double dt) {
     lastY_ = y;
     auto down = [&](int key) { return glfwGetKey(window_, key) == GLFW_PRESS; };
     const double turn = 1.2 * dt;
-    if (down(GLFW_KEY_LEFT)) yaw += turn;
-    if (down(GLFW_KEY_RIGHT)) yaw -= turn;
+    if (onFoot_) {
+        // On foot the arrow keys turn the head at a rate that builds up and dies down, not at once.
+        const double wantedRate = (down(GLFW_KEY_LEFT) ? 1.6 : 0.0) - (down(GLFW_KEY_RIGHT) ? 1.6 : 0.0);
+        footTurnRate_ += (wantedRate - footTurnRate_) * std::min(1.0, 9.0 * dt);
+        yaw += footTurnRate_ * dt;
+    } else {
+        if (down(GLFW_KEY_LEFT)) yaw += turn;
+        if (down(GLFW_KEY_RIGHT)) yaw -= turn;
+    }
     if (down(GLFW_KEY_UP)) pitch += turn;
     if (down(GLFW_KEY_DOWN)) pitch -= turn;
     if (down(GLFW_KEY_Q)) roll += turn;
     if (down(GLFW_KEY_E)) roll -= turn;
     if (onFoot_) {
         // A walker turns about the vertical and looks up or down; no roll.
-        if (nearPlanet_ >= 0 && tour_ == Tour::Off) {
+        if (nearPlanet_ >= 0 && tour_ == Tour::Off && leavingShip_ <= 0) {
             const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
             footHeading_ = normalize(Quat::axisAngle(up, yaw).rotate(footHeading_));
             footPitch_ = clampd(footPitch_ + pitch, -1.4, 1.4);
@@ -1641,7 +1821,7 @@ void Game::updateShip(double dt) {
     if (down(GLFW_KEY_D)) dir += b.right;
     if (down(GLFW_KEY_A)) dir -= b.right;
     if (down(GLFW_KEY_R) || down(GLFW_KEY_SPACE)) dir += b.up;
-    if (down(GLFW_KEY_F) || down(GLFW_KEY_LEFT_CONTROL)) dir -= b.up;
+    if (down(GLFW_KEY_F)) dir -= b.up;      // Ctrl is kept for the camera (Ctrl + wheel)
 
     const double wanted = drive_ == Drive::Hyper ? 1.0 : (length(dir) > 0 && !falling_ ? 0.8 : 0.0);
     thrust_ += (wanted - thrust_) * std::min(1.0, 6.0 * dt);
@@ -1722,7 +1902,7 @@ void Game::updateShip(double dt) {
 // What the hull shows of the flight: it leans into its turns, glows when it rubs against air, and
 // lowers its ramp once the pilot is out.
 void Game::updateShipLook(double dt) {
-    rampDown_ = clampd(rampDown_ + (onFoot_ ? dt : -dt) / 1.6, 0.0, 1.0);
+    rampDown_ = clampd(rampDown_ + (onFoot_ && shipArriving_ <= 0 ? dt : -dt) / 1.6, 0.0, 1.0);
     if (dt <= 0) return;
     // Turn made during the frame, in the ship's own axes: x = nose up, y = nose left, z = roll.
     const Quat turn = lastRot_.conjugate() * rot_;
@@ -1730,9 +1910,27 @@ void Game::updateShipLook(double dt) {
     const double sign = turn.w < 0 ? -1.0 : 1.0;
     const double pitchRate = 2.0 * sign * turn.x / dt, yawRate = 2.0 * sign * turn.y / dt;
     const bool steady = onFoot_ || drive_ == Drive::Hyper;
-    const double roll = steady ? 0.0 : clampd(yawRate * 0.45, -0.55, 0.55), pitch = steady ? 0.0 : clampd(pitchRate * 0.25, -0.22, 0.22);
+    const double roll = steady ? 0.0 : clampd(yawRate * 0.45, -0.55, 0.55);
+    double pitch = steady ? 0.0 : clampd(pitchRate * 0.25, -0.22, 0.22);
+
+    // Coming down on a planet, the hull raises its nose as it sinks (more for a fast descent), and
+    // when the gear touches it rocks once or twice before it is still. Lifting off, the nose comes up first.
+    const bool low = !onFoot_ && inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < 0.25;
+    const double sink = low && lastAltitudeKm_ < 1.0 ? (lastAltitudeKm_ - altitudeKm_) * 1000.0 / dt : 0.0;
+    lastAltitudeKm_ = altitudeKm_;
+    sinkMS_ += (clampd(sink, -60.0, 60.0) - sinkMS_) * std::min(1.0, 5.0 * dt);
+    if (low && !landed_) pitch += 0.17 * saturate(sinkMS_ / 18.0) * (1.0 - smoothstep(0.10, 0.25, altitudeKm_));
+    if (!onFoot_ && landed_ != wasLandedLook_) {
+        settleVel_ += landed_ ? -(0.25 + 0.5 * saturate(sinkMS_ / 6.0)) : 0.30;
+        camSwayVel_.y += landed_ ? -(0.8 + 2.0 * saturate(sinkMS_ / 6.0)) : 0.0;
+    }
+    wasLandedLook_ = landed_;
+    settleVel_ += (-70.0 * settle_ - 7.0 * settleVel_) * dt;
+    settle_ = clampd(settle_ + settleVel_ * dt, -0.08, 0.08);
     leanRoll_ += (roll - leanRoll_) * std::min(1.0, 3.5 * dt);
-    leanPitch_ += (pitch - leanPitch_) * std::min(1.0, 3.5 * dt);
+    leanTurnPitch_ += (pitch - leanTurnPitch_) * std::min(1.0, 3.5 * dt);
+    leanPitch_ = leanTurnPitch_ + (onFoot_ ? 0.0 : settle_);
+
     // Friction: the product of the air's density and the square of the speed, with a ceiling.
     double heat = 0.0;
     if (!onFoot_ && inSystem_ && nearPlanet_ >= 0 && system_.planets[size_t(nearPlanet_)].atmosphere && drive_ == Drive::Normal) {
@@ -1740,10 +1938,29 @@ void Game::updateShipLook(double dt) {
         heat = saturate(density * speedKmS_ * speedKmS_ / 9.0);
     }
     shipHeat_ += (heat - shipHeat_) * std::min(1.0, 2.5 * dt);
+
+    // The chase camera is not bolted to the ship: it falls back when the engines push, swings to the
+    // outside of a turn, and comes back like a weight on a spring.
+    const dvec3 swayTo = onFoot_ ? dvec3() : dvec3(clampd(yawRate * 2.6, -5.0, 5.0), clampd(-pitchRate * 1.6, -3.0, 3.0),
+                                                    3.5 * thrust_ + (drive_ == Drive::Hyper ? 7.0 : 0.0) + (drive_ == Drive::Charging ? -2.0 : 0.0));
+    const double stiff = 4.5;
+    camSwayVel_ += ((swayTo - camSwayM_) * (stiff * stiff) - camSwayVel_ * (2.0 * stiff)) * dt;
+    camSwayM_ += camSwayVel_ * dt;
+    // The free look eases back behind the ship when asked, and by itself when a jump starts.
+    if (onFoot_) camYaw_ = camPitch_ = 0;
+    if ((camRecentre_ || drive_ != Drive::Normal) && !orbiting_) {
+        const double keep = std::exp(-4.0 * dt);
+        camYaw_ *= keep;
+        camPitch_ *= keep;
+        if (std::fabs(camYaw_) < 1e-3 && std::fabs(camPitch_) < 1e-3) {
+            camYaw_ = camPitch_ = 0;
+            camRecentre_ = false;
+        }
+    }
 }
 
 dvec3 Game::cursorRay() const {
-    const Basis b = basisFromQuat(rot_);
+    const Basis b = viewBasis();
     const double tanY = std::tan(kFovY * 0.5), tanX = tanY * fbW_ / fbH_;
     double nx = cursorX_ / fbW_ * 2.0 - 1.0, ny = 1.0 - cursorY_ / fbH_ * 2.0;
     return normalize(b.right * (nx * tanX) + b.up * (ny * tanY) + b.fwd);
@@ -1759,7 +1976,7 @@ void Game::updateHover() {
         clickPending_ = false;
         return;
     }
-    if (looking_ || cursorX_ < 0 || cursorY_ < 0 || cursorX_ >= fbW_ || cursorY_ >= fbH_) {
+    if (looking_ || orbiting_ || cursorX_ < 0 || cursorY_ < 0 || cursorX_ >= fbW_ || cursorY_ >= fbH_) {
         hoverStar_.reset();
         hoverGalaxy_.reset();
         hoverNebula_.reset();
@@ -1963,7 +2180,7 @@ std::vector<std::string> Game::planetLines(const Planet& p, double distKm) const
 }
 
 bool Game::project(const dvec3& rel, float& x, float& y) const {
-    const Basis b = basisFromQuat(rot_);
+    const Basis b = viewBasis();
     double z = dot(rel, b.fwd);
     if (z <= 0) return false;
     const double tanY = std::tan(kFovY * 0.5), tanX = tanY * fbW_ / fbH_;
@@ -2093,7 +2310,7 @@ void Game::drawHud() {
     const Rgba cyan{0.45f, 0.92f, 1.0f, 0.95f}, faint{0.45f, 0.92f, 1.0f, 0.40f}, label{0.62f, 0.90f, 1.0f, 0.80f}, glass{0.02f, 0.06f, 0.10f, 0.55f};
     const float W = float(fbW_), H = float(fbH_), cx = W / 2, cy = H / 2;
     const double pixelsPerRadian = fbH_ / (2.0 * std::tan(kFovY * 0.5));
-    const Basis basis = basisFromQuat(rot_);
+    const Basis basis = viewBasis();     // the instruments show what the camera sees
 
     // On foot: no flight instruments, just where one is and what can be done.
     if (onFoot_) {
@@ -2299,7 +2516,8 @@ void Game::drawHud() {
     if (showHelp_) {
         t.panel(cx - 330, H * 0.56f, {"Controls  (F1 hides this)",
                                   "W/S forward, back    A/D left, right    R/F up, down",
-                                  "Right mouse or arrows: look    Q/E roll    H level horizon",
+                                  "Right drag or arrows: steer    Tab: capture the mouse to steer    Q/E roll    H level horizon",
+                                  "Left drag: look round the ship    Ctrl + wheel: camera distance    B or middle click: camera back behind",
                                   "Mouse wheel: throttle    Shift: x10    V: chase or cockpit view",
                                   "Hover a star, planet, nebula or galaxy for details, click to target",
                                   "J hyperspace jump to the target, or straight ahead (PgUp/PgDn distance)",
@@ -2492,7 +2710,8 @@ double Game::glowGain() const {
 }
 
 void Game::render() {
-    const Basis basis = basisFromQuat(rot_);
+    const Basis basis = viewBasis();                 // the camera's axes
+    const Basis shipBasis = basisFromQuat(rot_);     // the ship's own
     const double aspect = double(fbW_) / fbH_;
     const double tanHalf = std::tan(kFovY * 0.5);
     const double pixelsPerRadian = fbH_ / (2.0 * tanHalf);
@@ -2511,8 +2730,14 @@ void Game::render() {
 
     // Chase view: the camera sits behind and above the ship, and never below the ground.
     dvec3 cameraOffsetKm;
-    if (chaseView_ && !onFoot_) {
-        cameraOffsetKm = basis.up * kChaseUpKm - basis.fwd * kChaseBackKm;
+    if (onFoot_) {
+        // The eyes dip and sway with each step.
+        const double step = std::sin(footBob_);
+        cameraOffsetKm = (basis.up * (-0.030 * step * step) + basis.right * (0.012 * std::sin(footBob_ * 0.5 + 0.4))) * (footBobAmount_ / 1000.0);
+    } else if (chaseView_) {
+        // Behind and above the ship along the view, so a free look turns round the ship; then the lag.
+        cameraOffsetKm = basis.up * (camBackKm_ * kChaseUpKm / kChaseBackKm) - basis.fwd * camBackKm_ +
+                         (shipBasis.right * camSwayM_.x + shipBasis.up * camSwayM_.y - shipBasis.fwd * camSwayM_.z) / 1000.0;
         if (inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < 1.0) {
             const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
             const double clearance = planets_->altitude(nearPlanet_, sysKm_ + cameraOffsetKm);
@@ -2661,8 +2886,8 @@ void Game::render() {
     const bool parkedInSight = onFoot_ && shipIsHere();
     if ((chaseView_ && !falling_ && !onFoot_) || parkedInSight) {
         ShipView ship;
-        ship.positionKm = parkedInSight ? parked_.posKm - sysKm_ : -cameraOffsetKm;
-        ship.ship = parkedInSight ? basisFromQuat(parked_.rot) : basis;
+        ship.positionKm = parkedInSight ? parked_.posKm - sysKm_ - cameraOffsetKm : -cameraOffsetKm;
+        ship.ship = parkedInSight ? basisFromQuat(parked_.rot) : shipBasis;
         ship.viewProj = viewProj;
         // Lit by the star of the system; between the stars, by the glow of the galaxy's centre.
         float rgb[3] = {1.0f, 0.93f, 0.85f};
@@ -2696,10 +2921,46 @@ void Game::render() {
         }
         if (!parkedInSight) {
             // The hull leans into its turns and noses up or down a little ahead of the camera.
-            const Quat lean = Quat::axisAngle(basis.fwd, leanRoll_) * Quat::axisAngle(basis.right, leanPitch_);
-            ship.ship = {lean.rotate(basis.right), lean.rotate(basis.up), lean.rotate(basis.fwd)};
+            const Quat lean = Quat::axisAngle(shipBasis.fwd, leanRoll_) * Quat::axisAngle(shipBasis.right, leanPitch_);
+            ship.ship = {lean.rotate(shipBasis.right), lean.rotate(shipBasis.up), lean.rotate(shipBasis.fwd)};
         }
         ship_->draw(ship);
+    }
+    // What the ship's motion throws up: exhaust, shimmer, dust, plasma. Also for a ship flying in by itself.
+    const bool shipFlyingIn = parkedInSight && shipArriving_ > 0;
+    if ((!onFoot_ && !falling_) || shipFlyingIn) {
+        EffectsView ev;
+        ev.viewProj = viewProj;
+        ev.camera = basis;
+        ev.shipKm = shipFlyingIn ? parked_.posKm - sysKm_ - cameraOffsetKm : -cameraOffsetKm;
+        ev.ship = shipFlyingIn ? basisFromQuat(parked_.rot) : shipBasis;
+        for (int i = 0; i < 3; ++i) ev.nozzleM[i] = kNozzlesM[i];
+        ev.thrust = shipFlyingIn ? 0.75 * smoothstep(0.0, 0.6, shipArriving_) : thrust_;
+        ev.hyperspace = !shipFlyingIn && drive_ == Drive::Hyper;
+        ev.heat = shipFlyingIn ? 0.0 : shipHeat_;
+        ev.velDir = shipVelDir_;
+        ev.time = time_;
+        ev.pictureFbo = ldrFbo_;
+        ev.width = fbW_;
+        ev.height = fbH_;
+        if (inSystem_ && nearPlanet_ >= 0) {
+            const Planet& p = system_.planets[size_t(nearPlanet_)];
+            const dvec3 shipAt = shipFlyingIn ? parked_.posKm : sysKm_;
+            const double altM = (shipFlyingIn ? planets_->altitude(nearPlanet_, shipAt) : altitudeKm_) * 1000.0;
+            ev.up = normalize(shipAt - p.posKm);
+            ev.air = p.atmosphere ? std::exp(-std::max(altM, 0.0) / 12000.0) : 0.0;
+            if (isLandable(p.type) && altM < 60.0) {
+                // The engines blow the ground about when they work close to it, and a little while the ship sinks.
+                const double push = std::max(ev.thrust, shipFlyingIn ? 0.0 : 0.6 * saturate(sinkMS_ / 6.0));
+                ev.dust = (1.0 - smoothstep(8.0, 60.0, altM)) * push;
+                ev.groundKm = ev.shipKm - ev.up * (altM / 1000.0);
+                static const float dust[8][3] = {{0.20f, 0.14f, 0.12f}, {0.50f, 0.48f, 0.46f}, {0.72f, 0.58f, 0.40f}, {0.60f, 0.56f, 0.50f},
+                                                 {0.80f, 0.84f, 0.86f}, {0.88f, 0.90f, 0.92f}, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}};
+                const double day = 0.08 + 0.92 * smoothstep(-0.10, 0.25, dot(ev.up, normalize(-p.posKm)));
+                for (int i = 0; i < 3; ++i) ev.dustColor[i] = float(std::min(1.0, dust[int(p.type) % 8][i] * 1.2) * day);
+            }
+        }
+        effects_->draw(ev);
     }
     drawHud();
 

@@ -44,6 +44,11 @@ if(WX_BUILD_GAME)
     src/render/gate_renderer.cpp
     src/render/gate_textures.cpp
     src/render/crowd_renderer.cpp
+    src/render/figure_mesh.cpp
+    src/render/figure_pose.cpp
+    src/render/traffic_renderer.cpp
+    src/render/plaza_life_renderer.cpp
+    src/render/effects_renderer.cpp
     src/audio/output.cpp
     src/game/app.cpp
     src/game/main.cpp)
@@ -63,3 +68,7 @@ add_test(NAME collision COMMAND test_collision)
 add_executable(test_savegame tests/test_savegame.cpp)
 target_link_libraries(test_savegame PRIVATE wx_core)
 add_test(NAME savegame COMMAND test_savegame)
+add_executable(test_figure tests/test_figure.cpp src/render/figure_mesh.cpp src/render/figure_pose.cpp)
+target_include_directories(test_figure PRIVATE src)
+target_link_libraries(test_figure PRIVATE wx_core)
+add_test(NAME figure COMMAND test_figure)

@@ -54,10 +54,26 @@ struct Building {
     uint8_t style;
     uint32_t seed;
 };
+// Someone in the city. A walker follows a long loop: along a segment keeping to its right, round its
+// end in a half circle, back on the other side, and round again; some stop on the way to look at the
+// gate. The others stand where they are, talking in small groups or watching the gate.
+enum class WalkerKind : uint8_t { Walks, Talks, Watches };
 struct Walker {
-    float ax, az, bx, bz;    // walks back and forth between these two points
+    float ax, az, bx, bz;    // the segment walked along; (ax, az) is where one who stands is
     float speed, phase;
     uint32_t seed;
+    WalkerKind kind = WalkerKind::Walks;
+    float facing = 0;        // heading of one who stands (radians from north towards east)
+    float pauseAt = -1;      // distance along the loop where a walker stops for a while, or negative
+    float pauseSeconds = 0;
+};
+// Where a walker is at a time and what it is doing.
+struct WalkerState {
+    float x = 0, z = 0;
+    float heading = 0;       // radians from north towards east; it turns smoothly, never jumps
+    double walked = 0;       // metres walked since time zero: drives the steps, so feet do not slide
+    float moving = 1;        // 0 standing still .. 1 at full pace
+    float curve = 0;         // radians turned per metre walked (positive towards the right)
 };
 struct Site {
     bool city = false;
@@ -68,8 +84,20 @@ struct Site {
     std::vector<Walker> walkers;
 };
 Site generateSite(const Planet& planet);
-// Where a walker is at a time, and which way it faces (radians from north towards east).
+WalkerState walkerState(const Walker& w, double time);
+// The same, reduced to the place and the heading.
 void walkerPosition(const Walker& w, double time, float& x, float& z, float& heading);
+constexpr double kWalkerLaneM = 0.8;          // a walker keeps this far to the right of its segment
+
+// What stands on the plaza and along the avenue of a city besides the gate: fountains, trees in their
+// planters, flag poles. The layout is the same in every city; people walk round these things.
+enum class PlazaThingKind : uint8_t { Fountain, Tree, FlagPole };
+struct PlazaThing {
+    PlazaThingKind kind;
+    float x, z;
+    float radius;            // of the ground it takes, metres
+};
+std::vector<PlazaThing> plazaThings();
 
 constexpr double kGateRadiusM = 4.4;          // radius of the middle of the ring
 constexpr double kGateBoreM = 3.95;           // radius of the opening, which the open gate's surface fills

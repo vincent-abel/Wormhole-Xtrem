@@ -371,6 +371,25 @@ static void testGateNetwork() {
             float wx_, wz_, heading;
             walkerPosition(site.walkers[50], 12.5, wx_, wz_, heading);
             CHECK(std::isfinite(wx_) && std::isfinite(wz_) && std::isfinite(heading));
+            // People: some walk, some stand; nobody is inside a building or on the gate's steps, and a
+            // walker never jumps or flips round: between two instants it moves and turns a little.
+            int standing = 0, pausing = 0;
+            for (size_t i = 0; i < site.walkers.size(); i += 7) {
+                const Walker& w = site.walkers[i];
+                standing += w.kind != WalkerKind::Walks;
+                pausing += w.pauseAt >= 0;
+                for (double t : {0.0, 33.3, 250.0, 1234.5}) {
+                    const WalkerState a = walkerState(w, t), b = walkerState(w, t + 0.05);
+                    CHECK(std::hypot(double(b.x - a.x), double(b.z - a.z)) <= double(w.speed) * 0.05 + 1e-3);
+                    const double turn = std::remainder(double(b.heading) - double(a.heading), 2 * kPi);
+                    CHECK(std::fabs(turn) < 0.2);
+                    CHECK(b.walked >= a.walked && a.moving >= 0 && a.moving <= 1);
+                    CHECK(std::hypot(double(a.x), double(a.z)) > 10.0);
+                    for (const Building& bld : site.buildings)
+                        CHECK(!(std::fabs(a.x - bld.x) < bld.halfW && std::fabs(a.z - bld.z) < bld.halfD));
+                }
+            }
+            CHECK(standing > 5 && pausing > 0);
         }
     std::printf("gate worlds in 96 cells: %d, with a city: %d\n", gates, cities);
     CHECK(gates > 10 && cities > 0);

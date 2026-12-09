@@ -37,6 +37,7 @@
 #include "render/ground_textures.h"
 #include "render/nebula_renderer.h"
 #include "render/planet_renderer.h"
+#include "render/environment.h"
 #include "render/post_effects.h"
 #include "render/shadow_map.h"
 #include "game/savegame.h"
@@ -543,6 +544,7 @@ private:
     bool shadowsWanted() const { return settings_.shadows && !opt_.noShadows; }
     std::unique_ptr<AmbientOcclusion> occlusion_;
     std::unique_ptr<Bloom> bloom_;
+    std::unique_ptr<Environment> environment_;   // the photographed sky the city mirrors
     SitePortrait portrait_;             // the figures of the `portrait` scene
     double eye_ = 1.0;                  // 0..1, how much of the faint sky the eye lets through (1 in the dark)
     double eyeTime_ = -1e9;             // when it was last updated
@@ -722,6 +724,7 @@ void Game::startWorld() {
     effects_ = std::make_unique<EffectsRenderer>();
     siteRenderer_ = std::make_unique<SiteRenderer>(findAssetsDirectory(opt_.assetsDir));
     buildRenderer_ = std::make_unique<build::BuildRenderer>();
+    environment_ = std::make_unique<Environment>(findAssetsDirectory(opt_.assetsDir));
 
     gal_ = startPosition();
     rot_ = quatLookAt(dvec3(-1, 0, 0), dvec3(0, 1, 0));
@@ -794,6 +797,7 @@ Game::~Game() {
     sunShadows_.reset();
     occlusion_.reset();
     bloom_.reset();
+    environment_.reset();
     effects_.reset();
     blackHole_.reset();
     nebulaRenderer_.reset();
@@ -4160,6 +4164,7 @@ void Game::render() {
     const double exposure = starExposure();
 
     hdrResolved_ = false;
+    environment_->bind(dvec3(0, 1, 0), 0.0, 0.0);
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
     glViewport(0, 0, fbW_, fbH_);
     glDepthMask(GL_TRUE);
@@ -4373,6 +4378,24 @@ void Game::render() {
             glDisable(GL_DEPTH_TEST);
         };
 
+        // The photographed sky, turned to the sun as seen in the frame of the site or of the nearest parcel.
+        {
+            double strength = 0.0, night = 0.0;
+            dvec3 sunSite(0, 1, 0);
+            auto frameSun = [&](const dvec3& sun, const dvec3& east, const dvec3& up, const dvec3& north) {
+                sunSite = {dot(sun, east), dot(sun, up), dot(sun, north)};
+            };
+            if (siteView) frameSun(siteView->sunDir, siteView->east, siteView->up, siteView->north);
+            else if (!parcelViews.empty()) {
+                const build::BuildView& bv = parcelViews.front().second;
+                frameSun(bv.sunDir, bv.east, bv.up, bv.north);
+            }
+            if ((siteView || !parcelViews.empty()) && nearPlanet_ >= 0 && system_.planets[size_t(nearPlanet_)].atmosphere) {
+                strength = 1.0;
+                night = 1.0 - smoothstep(-0.10, 0.15, sunSite.y);
+            }
+            environment_->bind(sunSite, night, strength);
+        }
         // The sun's shadows: what stands near the camera is drawn as seen from the sun, in the frame of
         // the site, or else of the nearest parcel.
         sunShadows_->off();

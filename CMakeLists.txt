@@ -71,6 +71,7 @@ if(WX_BUILD_GAME)
     src/render/build_renderer.cpp
     src/render/shadow_map.cpp
     src/render/post_effects.cpp
+    src/render/environment.cpp
     src/audio/output.cpp
     src/game/app.cpp
     src/game/main.cpp)

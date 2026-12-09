@@ -53,11 +53,27 @@ struct Texel {
     float r, g, b;     // colour, linear, 0..1
     float height;      // 0..1, the relief the normal map is made from
 };
+// A material read from pictures, both `size` pixels square, rows from the top: `albedo` holds the colour
+// (sRGB) and the roughness in alpha, `normal` the x and y of the tangent-space normal in red and green
+// and the ambient occlusion in blue.
+struct MaterialPictures {
+    int size = 0;
+    std::vector<uint8_t> albedo, normal;
+};
 // A material: `make` builds its noise tables and returns the function of a point of the unit square.
+// When `load` is given it is tried first, and `make` (which may then be empty) only if it fails.
 struct MaterialSpec {
     std::function<std::function<Texel(float, float)>()> make;
     float relief;      // how steep the normal map is
     float cavity;      // how much the hollows of the relief are darkened in the colour (0 = not at all)
+    std::function<bool(MaterialPictures&)> load = {};
+};
+// What became of a material once made.
+struct MaterialInfo {
+    bool made = false;        // false: neither loaded nor generated
+    bool loaded = false;      // read from pictures (the alpha of its colour is then its roughness)
+    int repeats = 1;          // times the picture repeats across the layer, in each direction
+    float luminance = 0;      // mean linear luminance of its colour
 };
 // Two texture arrays with one layer per material, mipmapped and filtered anisotropically:
 // albedo: sRGB colour, with the height in alpha; normal: x and y of the tangent-space normal in R and G.
@@ -76,6 +92,10 @@ public:
     // Waits for the generation to end, then makes texture arrays of `count` layers starting at
     // `first`. Needs a current OpenGL context.
     MaterialArray upload(size_t first, size_t count);
+    // The same with the materials of this list, in its order (each at most once).
+    MaterialArray upload(const std::vector<size_t>& materials);
+    // Waits for the generation to end, then tells what became of a material.
+    MaterialInfo info(size_t material);
 
 private:
     struct State;

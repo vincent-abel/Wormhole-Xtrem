@@ -2,10 +2,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <memory>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 #include "core/hash.h"
 #include "core/math.h"
+#include "render/figure_assets.h"
 #include "render/texture_synth.h"
 
 namespace wx {
@@ -337,12 +343,89 @@ Fn roofGravel() {
     };
 }
 
-// Every layer, the natural grounds first. They are generated in the background from the moment the
-// program starts, while the galaxy is being built, and uploaded when first asked for.
+// ---- Photographed materials (assets/materials, written by tools/fetch_assets.py) ------------------
+
+// A built layer that a photographed material fills: its name in assets/materials, the built layer that
+// stands in for it when it is missing, and whether its repetition may be broken by blending in a second,
+// turned sample (only for materials without a pattern that the turn would show).
+struct Photo {
+    int layer;
+    const char* name;
+    int fallback;
+    bool blend;
+};
+constexpr Photo kPhotos[] = {
+    {kConcrete, "concrete", kConcrete, true},           {kBrick, "brick", kBrick, false},
+    {kStone, "stone", kStone, true},                    {kAsphalt, "asphalt", kAsphalt, true},
+    {kPaver, "paver", kPaver, false},                   {kCladding, "cladding", kCladding, false},
+    {kRoofGravel, "gravel", kRoofGravel, true},         {kConcreteBands, "concrete_bands", kConcrete, false},
+    {kBrickFactory, "brick_factory", kBrick, false},    {kGranite, "granite", kStone, false},
+    {kCobble, "cobble", kPaver, false},                 {kSetts, "setts", kPaver, false},
+    {kPlaster, "plaster", kConcrete, true},             {kClay, "clay", kRoofGravel, true},
+    {kWood, "wood", kConcrete, false},                  {kWoodOld, "wood_old", kConcrete, false},
+    {kRoofTiles, "roof_tiles", kBrick, false},          {kRoofSlates, "roof_slates", kBrick, false},
+    {kThatch, "thatch", kLawn, false},                  {kDirt, "dirt", kRoofGravel, true},
+    {kMud, "mud", kRoofGravel, true},                   {kStoneBlocks, "stone_blocks", kStone, false},
+    {kRust, "rust", kCladding, false},                  {kCorrugated, "corrugated", kCladding, false},
+};
+
+// The directory of the photographed materials and the metres each covers, from its materials.txt.
+struct PhotoCatalogue {
+    std::string directory;
+    std::unordered_map<std::string, float> metres;
+};
+const PhotoCatalogue& photoCatalogue() {
+    static const PhotoCatalogue catalogue = [] {
+        PhotoCatalogue c;
+        const std::string assets = findAssetsDirectory("");
+        if (assets.empty()) return c;
+        c.directory = assets + "/materials";
+        std::ifstream in(c.directory + "/materials.txt");
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            std::istringstream fields(line);
+            std::string name;
+            float metres = 0;
+            if (fields >> name >> metres && metres > 0.0f) c.metres[name] = metres;
+        }
+        return c;
+    }();
+    return catalogue;
+}
+bool readPicture(const std::string& path, std::vector<uint8_t>& rgba, int& size) {
+    std::vector<uint8_t> bytes;
+    FigureImage image;
+    if (!readWholeFile(path, bytes) || !decodeQoi(bytes, image) || image.width != image.height) return false;
+    size = image.width;
+    rgba = std::move(image.rgba);
+    return true;
+}
+std::function<bool(MaterialPictures&)> photoLoader(const char* name) {
+    const PhotoCatalogue& c = photoCatalogue();
+    if (!c.metres.count(name)) return {};
+    const std::string base = c.directory + "/" + name;
+    return [base](MaterialPictures& out) {
+        int albedoSize = 0, normalSize = 0;
+        return readPicture(base + "_albedo.qoi", out.albedo, albedoSize) && readPicture(base + "_normal.qoi", out.normal, normalSize) &&
+               albedoSize == normalSize && (out.size = albedoSize) > 0;
+    };
+}
+
+// Every layer, the natural grounds first, then the generated built ones (which the photographs replace
+// when they load), then the photographs of the added built layers. They are generated in the background
+// from the moment the program starts, while the galaxy is being built, and uploaded when first asked for.
+constexpr size_t kFirstPhoto = size_t(kGroundLayers) + 9;
 std::vector<MaterialSpec> allSpecs() {
-    return {{grass, 3.0f, 0.35f}, {rock, 9.0f, 0.5f}, {sand, 3.5f, 0.2f}, {snow, 1.5f, 0.1f}, {regolith, 6.0f, 0.45f}, {basalt, 7.0f, 0.5f},
-            {hullPlate, 2.2f, 0.25f}, {concrete, 3.0f, 0.3f}, {brick, 5.0f, 0.35f}, {stone, 1.2f, 0.15f}, {asphalt, 4.0f, 0.4f},
-            {paver, 4.0f, 0.35f}, {cladding, 2.0f, 0.2f}, {roofGravel, 6.0f, 0.5f}, {grass, 3.0f, 0.35f}};
+    std::vector<MaterialSpec> specs = {
+        {grass, 3.0f, 0.35f}, {rock, 9.0f, 0.5f}, {sand, 3.5f, 0.2f}, {snow, 1.5f, 0.1f}, {regolith, 6.0f, 0.45f}, {basalt, 7.0f, 0.5f},
+        {hullPlate, 2.2f, 0.25f}, {concrete, 3.0f, 0.3f}, {brick, 5.0f, 0.35f}, {stone, 1.2f, 0.15f}, {asphalt, 4.0f, 0.4f},
+        {paver, 4.0f, 0.35f}, {cladding, 2.0f, 0.2f}, {roofGravel, 6.0f, 0.5f}, {grass, 3.0f, 0.35f}};
+    for (const Photo& p : kPhotos) {
+        if (p.layer < 9) specs[size_t(kGroundLayers + p.layer)].load = photoLoader(p.name);
+        else specs.push_back({nullptr, 0.0f, 0.0f, photoLoader(p.name)});
+    }
+    return specs;
 }
 MaterialSynthesis& synthesis() {
     static MaterialSynthesis all(allSpecs(), kSize);
@@ -353,6 +436,10 @@ const struct Starter {
     Starter() { synthesis(); }
 } starter;
 
+// Per built layer, for the shaders: x = factor of the texture coordinates, y = layer of the array,
+// z = mean luminance of a photographed material (0 for a generated one), w = 1 to blend a second sample.
+float gBuiltInfo[kBuiltLayers * 4] = {};
+
 }  // namespace
 
 GroundTextures makeGroundTextures() {
@@ -362,10 +449,77 @@ GroundTextures makeGroundTextures() {
 
 const GroundTextures& builtTextures() {
     static const GroundTextures textures = [] {
-        const MaterialArray a = synthesis().upload(kGroundLayers, kBuiltLayers);
+        MaterialSynthesis& all = synthesis();
+        std::vector<size_t> materials;
+        for (int i = 0; i < 9; ++i) {
+            materials.push_back(size_t(kGroundLayers + i));
+            float* info = &gBuiltInfo[i * 4];
+            info[0] = 1.0f;
+            info[1] = float(i);
+        }
+        const PhotoCatalogue& catalogue = photoCatalogue();
+        size_t added = kFirstPhoto;
+        for (const Photo& p : kPhotos) {
+            const size_t spec = p.layer < 9 ? size_t(kGroundLayers + p.layer) : added++;
+            const MaterialInfo made = all.info(spec);
+            float* info = &gBuiltInfo[p.layer * 4];
+            if (made.loaded) {
+                if (p.layer >= 9) {
+                    info[1] = float(materials.size());
+                    materials.push_back(spec);
+                }
+                info[0] = kBuiltTileM[p.layer] / (catalogue.metres.at(p.name) * float(made.repeats));
+                info[2] = std::max(made.luminance, 0.01f);
+                info[3] = p.blend ? 1.0f : 0.0f;
+            } else if (p.layer >= 9) {
+                info[0] = kBuiltTileM[p.layer] / kBuiltTileM[p.fallback];
+                info[1] = float(p.fallback);
+            }
+        }
+        const MaterialArray a = all.upload(materials);
         return GroundTextures{a.albedo, a.normal};
     }();
     return textures;
+}
+
+const char* const kBuiltMaterialGlsl = R"(
+uniform sampler2DArray uAlbedo, uNormalMap;
+uniform vec4 uBuiltMat[26];
+// Weight of the second sample, and the turn that makes it.
+float builtMix(vec4 m, vec2 t) { return m.w * smoothstep(0.38, 0.62, texture(uNoise, vec3(t * 0.17, 0.83)).r); }
+const mat2 kBuiltTurn = mat2(0.6, 0.8, -0.8, 0.6);
+vec4 builtColour(float layer, vec2 uv) {
+    vec4 m = uBuiltMat[int(layer)];
+    vec2 t = uv * m.x;
+    vec4 c = texture(uAlbedo, vec3(t, m.y));
+    float w = builtMix(m, t);
+    if (w > 0.001) c = mix(c, texture(uAlbedo, vec3(kBuiltTurn * t * 0.71 + 0.37, m.y)), w);
+    return c;
+}
+vec2 builtBump(float layer, vec2 uv) {
+    vec4 m = uBuiltMat[int(layer)];
+    vec2 t = uv * m.x;
+    vec2 b = texture(uNormalMap, vec3(t, m.y)).xy * 2.0 - 1.0;
+    float w = builtMix(m, t);
+    if (w > 0.001) b = mix(b, transpose(kBuiltTurn) * (texture(uNormalMap, vec3(kBuiltTurn * t * 0.71 + 0.37, m.y)).xy * 2.0 - 1.0), w);
+    return b;
+}
+bool builtPhoto(float layer) { return uBuiltMat[int(layer)].z > 0.0; }
+// A photographed colour brought to the brightness of `tint` (as on the generated materials, about
+// 0.55 of it), with a third of its own saturation taken away and most of the tint's hue given.
+vec3 builtPhotoAlbedo(float layer, vec3 rgb, vec3 tint) {
+    const vec3 kLum = vec3(0.2126, 0.7152, 0.0722);
+    float tl = max(dot(tint, kLum), 1e-3);
+    float target = min(0.55 * tl, 0.62);
+    vec3 own = mix(vec3(dot(rgb, kLum)), rgb, 0.65);
+    return own * (target / uBuiltMat[int(layer)].z) * mix(vec3(1.0), tint / tl, 0.7);
+}
+float builtRough(float layer, vec4 c, float fallback) { return builtPhoto(layer) ? mix(fallback, c.a, 0.7) : fallback; }
+)";
+
+void setBuiltMaterialUniforms(GLuint program) {
+    builtTextures();
+    glUniform4fv(glGetUniformLocation(program, "uBuiltMat"), kBuiltLayers, gBuiltInfo);
 }
 
 }  // namespace wx

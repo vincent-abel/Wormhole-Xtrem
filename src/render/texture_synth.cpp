@@ -125,9 +125,77 @@ uint8_t toSrgb(float linear) {
 // Every mip level of one layer, compressed.
 struct LayerData {
     std::vector<std::vector<uint8_t>> albedo, normal;
+    MaterialInfo info;
 };
 
+// Compresses the mip levels of a layer from its full-size pictures.
+void compressLevels(std::vector<uint8_t> albedo, std::vector<uint8_t> normal, int size, LayerData& out) {
+    for (int level = size; level >= 4; level /= 2) {
+        out.albedo.push_back(compress(albedo, level, false));
+        out.normal.push_back(compress(normal, level, true));
+        if (level > 4) { albedo = halve(albedo, level); normal = halve(normal, level); }
+    }
+}
+
+float fromSrgb(uint8_t s) {
+    static const std::vector<float> table = [] {
+        std::vector<float> t(256);
+        for (int i = 0; i < 256; ++i) {
+            const float v = float(i) / 255.0f;
+            t[size_t(i)] = v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+        }
+        return t;
+    }();
+    return table[s];
+}
+
+// A layer from pictures: brought to the size of the layer (repeated if smaller, halved if larger), the
+// ambient occlusion folded into the colour, the normal kept in red and green.
+LayerData pictureLayer(MaterialPictures& pictures, int size) {
+    LayerData out;
+    while (pictures.size > size) {
+        pictures.albedo = halve(pictures.albedo, pictures.size);
+        pictures.normal = halve(pictures.normal, pictures.size);
+        pictures.size /= 2;
+    }
+    const int from = pictures.size, repeats = size / from;
+    const size_t count = size_t(size) * size_t(size);
+    std::vector<uint8_t> albedo(count * 4), normal(count * 4);
+    double sum = 0;
+    for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x) {
+            const size_t i = size_t(y) * size_t(size) + size_t(x), j = size_t(y % from) * size_t(from) + size_t(x % from);
+            const uint8_t* a = &pictures.albedo[j * 4];
+            const uint8_t* n = &pictures.normal[j * 4];
+            // Occlusion darkens the colour, a little less than it would the light.
+            const float ao = 0.25f + 0.75f * float(n[2]) / 255.0f;
+            float lum = 0;
+            for (int c = 0; c < 3; ++c) {
+                const float linear = fromSrgb(a[c]) * ao;
+                albedo[i * 4 + size_t(c)] = toSrgb(linear);
+                lum += linear * (c == 0 ? 0.2126f : (c == 1 ? 0.7152f : 0.0722f));
+            }
+            sum += lum;
+            albedo[i * 4 + 3] = a[3];
+            normal[i * 4 + 0] = n[0];
+            normal[i * 4 + 1] = n[1];
+            normal[i * 4 + 2] = 255;
+            normal[i * 4 + 3] = 255;
+        }
+    pictures = {};
+    compressLevels(std::move(albedo), std::move(normal), size, out);
+    out.info = {true, true, repeats, float(sum / double(count))};
+    return out;
+}
+
 LayerData buildLayer(const MaterialSpec& spec, int size, const std::atomic<bool>& cancel) {
+    if (spec.load) {
+        MaterialPictures pictures;
+        if (spec.load(pictures) && pictures.size >= 4 && (pictures.size & (pictures.size - 1)) == 0 && (pictures.size > size || size % pictures.size == 0) &&
+            pictures.albedo.size() == size_t(pictures.size) * size_t(pictures.size) * 4 && pictures.normal.size() == pictures.albedo.size())
+            return pictureLayer(pictures, size);
+    }
+    if (!spec.make) return {};
     const std::function<Texel(float, float)> material = spec.make();
     const size_t count = size_t(size) * size_t(size);
     std::vector<Texel> texels(count);
@@ -179,15 +247,15 @@ LayerData buildLayer(const MaterialSpec& spec, int size, const std::atomic<bool>
         }
     }
     LayerData out;
-    for (int level = size; level >= 4; level /= 2) {
-        out.albedo.push_back(compress(albedo, level, false));
-        out.normal.push_back(compress(normal, level, true));
-        if (level > 4) { albedo = halve(albedo, level); normal = halve(normal, level); }
-    }
+    double sum = 0;
+    for (const Texel& t : texels) sum += 0.2126f * t.r + 0.7152f * t.g + 0.0722f * t.b;
+    compressLevels(std::move(albedo), std::move(normal), size, out);
+    out.info = {true, false, 1, float(sum / double(count))};
     return out;
 }
 
-GLuint uploadArray(const LayerData* layers, size_t layerCount, int size, bool normal) {
+GLuint uploadArray(const std::vector<const LayerData*>& layers, int size, bool normal) {
+    const size_t layerCount = layers.size();
     GLuint texture = 0;
     glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_2D_ARRAY, texture);
@@ -198,7 +266,8 @@ GLuint uploadArray(const LayerData* layers, size_t layerCount, int size, bool no
     for (size_t layer = 0; layer < layerCount; ++layer) {
         int side = size;
         for (int level = 0; level < levels; ++level, side /= 2) {
-            const std::vector<uint8_t>& data = normal ? layers[layer].normal[size_t(level)] : layers[layer].albedo[size_t(level)];
+            if (layers[layer]->albedo.empty()) continue;      // never made: left undefined (a shader never picks it)
+            const std::vector<uint8_t>& data = normal ? layers[layer]->normal[size_t(level)] : layers[layer]->albedo[size_t(level)];
             glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, level, 0, 0, GLint(layer), side, side, 1, format, GLsizei(data.size()), data.data());
         }
     }
@@ -315,14 +384,31 @@ MaterialSynthesis::~MaterialSynthesis() {
 }
 
 MaterialArray MaterialSynthesis::upload(size_t first, size_t count) {
+    std::vector<size_t> materials(count);
+    for (size_t i = 0; i < count; ++i) materials[i] = first + i;
+    return upload(materials);
+}
+
+MaterialArray MaterialSynthesis::upload(const std::vector<size_t>& materials) {
     state_->join();
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    std::vector<const LayerData*> layers;
+    for (size_t i : materials) layers.push_back(&state_->layers[i]);
     MaterialArray out;
-    out.albedo = uploadArray(state_->layers.data() + first, count, state_->size, false);
-    out.normal = uploadArray(state_->layers.data() + first, count, state_->size, true);
+    out.albedo = uploadArray(layers, state_->size, false);
+    out.normal = uploadArray(layers, state_->size, true);
     // The compressed data is on the graphics card now.
-    for (size_t i = first; i < first + count; ++i) state_->layers[i] = {};
+    for (size_t i : materials) {
+        const MaterialInfo info = state_->layers[i].info;
+        state_->layers[i] = {};
+        state_->layers[i].info = info;
+    }
     return out;
+}
+
+MaterialInfo MaterialSynthesis::info(size_t material) {
+    state_->join();
+    return state_->layers[material].info;
 }
 
 }  // namespace wx

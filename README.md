@@ -298,3 +298,24 @@ python3 tools/make_figures.py --makehuman /opt/makehuman/makehuman/data --assets
 The script shapes the base mesh for each person of its cast, fits the clothes, hair and eyes, hides the
 skin that the clothes cover, and brings everything to the standing pose and the bones of the game's
 skeleton. The pictures are stored as QOI files, read by the game's own decoder.
+
+### The photographed materials
+
+The stone, cobbles, brick, plaster, wood, roof tiles, thatch, metal, asphalt and earth of the cities
+can be photographed materials instead of the ones the game generates from code. They are 24 textures
+from [Poly Haven](https://polyhaven.com), all released into the public domain (CC0 1.0), and are not
+part of this repository: `tools/fetch_assets.py` downloads them (2048-pixel JPEG, about 190 MB),
+checks each file's SHA-256, and converts every material into two QOI pictures in `assets/materials`
+(about 720 MB): colour with roughness, and normal with ambient occlusion. It needs Python 3 with
+numpy and Pillow.
+
+```bash
+python3 tools/fetch_assets.py
+```
+
+`assets/materials/materials.txt` lists each material, the metres one repetition covers and its source
+page. The game finds the directory like the figures (`$WORMHOLE_ASSETS`, or `assets` near the
+program); without it, it uses its generated materials. On the graphics card the materials are
+block-compressed texture arrays with mipmaps and anisotropic filtering, tiled at their real size; the
+grounds without a pattern blend in a second, turned sample to hide the repetition, and slabs and
+streets vary from one to the next.

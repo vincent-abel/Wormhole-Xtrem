@@ -64,7 +64,6 @@ in vec2 vInset;
 flat in vec4 vStyle;
 flat in vec4 vTint;
 
-uniform sampler2DArray uAlbedo, uNormalMap;
 uniform mat3 uAxesF;
 uniform float uTiles[9];
 
@@ -130,8 +129,8 @@ void main() {
 
     float tile = uTiles[matIdx];
     vec2 uv = vFace / tile;
-    vec4 tex = texture(uAlbedo, vec3(uv, float(matIdx)));
-    vec2 bmp = texture(uNormalMap, vec3(uv, float(matIdx))).xy * 2.0 - 1.0;
+    vec4 tex = builtColour(float(matIdx), uv);
+    vec2 bmp = builtBump(float(matIdx), uv);
 
     float dist = length(vRel) * 1000.0;
     float fade = 1.0 - smoothstep(60.0, 350.0, dist);
@@ -144,7 +143,7 @@ void main() {
 
     float texLum = clamp(dot(tex.rgb, vec3(0.30, 0.59, 0.11)), 0.04, 1.0);
     vec3 texBalanced = mix(vec3(0.88), clamp(tex.rgb / max(texLum, 0.12) * 0.78, 0.0, 1.25), 0.38) * (0.78 + 0.28 * texLum);
-    vec3 albedo = texBalanced * vTint.rgb;
+    vec3 albedo = builtPhoto(float(matIdx)) ? builtPhotoAlbedo(float(matIdx), tex.rgb, vTint.rgb) : texBalanced * vTint.rgb;
 
     if (isMarkings && N.y > 0.65) {
         vec2 p = vNormPos.xz;
@@ -166,7 +165,7 @@ void main() {
     }
 
     float metal = (matIdx == 0 || matIdx == 6) ? 0.42 : 0.05;
-    float rough = (matIdx == 0 || matIdx == 6) ? 0.34 : 0.62;
+    float rough = builtRough(float(matIdx), tex, (matIdx == 0 || matIdx == 6) ? 0.34 : 0.62);
     float sun = cityShadow(vLocal + N * 0.8);
     float ao = cityOcclusion(vLocal + N * 0.4);
     vec3 col = pbrLight(albedo, metal, rough, n, toEye, uSunSite, uSunColor * sun)
@@ -191,7 +190,7 @@ void bindInstanceAttribsAtOffset(GLuint instanceVbo, GLsizei baseInstance) {
 }  // namespace
 
 BuildRenderer::BuildRenderer() {
-    const std::string fs = std::string(kPbrGlsl) + kBuildFs;
+    const std::string fs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kBuildFs;
     program_ = siteProgram("build_structures", kBuildVs, fs.c_str());
     noise_ = makeNoiseTexture3D();
     meshes_.init();
@@ -286,7 +285,7 @@ void BuildRenderer::draw(const BuildView& view, const PlacementPreview* ghost) {
     const float axes[9] = {float(view.east.x), float(view.east.y), float(view.east.z), float(view.up.x), float(view.up.y),
                            float(view.up.z), float(view.north.x), float(view.north.y), float(view.north.z)};
     glUniformMatrix3fv(glGetUniformLocation(program_, "uAxesF"), 1, GL_FALSE, axes);
-    glUniform1fv(glGetUniformLocation(program_, "uTiles"), kBuiltLayers, kBuiltTileM);
+    glUniform1fv(glGetUniformLocation(program_, "uTiles"), 9, kBuiltTileM);
 
     const GroundTextures& tex = builtTextures();
     glActiveTexture(GL_TEXTURE1);
@@ -295,6 +294,7 @@ void BuildRenderer::draw(const BuildView& view, const PlacementPreview* ghost) {
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D_ARRAY, tex.normal);
     setInt(program_, "uNormalMap", 2);
+    setBuiltMaterialUniforms(program_);
 
     auto drawBuckets = [&](const std::vector<float>& data,
                            const std::array<GLsizei, kArchShapeCount>& offsets,

@@ -31,19 +31,18 @@ void main() {
 })";
 
 const char* kSiteMaterialGlsl = R"(
-uniform sampler2DArray uAlbedo, uNormalMap;
 uniform mat3 uAxesF;
 uniform int uEra;    // 0=None, 1=Prehistoric, 2=Medieval, 3=Industrial, 4=SciFi
 uniform int uState;  // 0=Wild, 1=Ruins, 2=Outpost, 3=Metropolis
 
-vec4 builtColour(float layer, vec2 uv) { return texture(uAlbedo, vec3(uv, layer)); }
-vec2 builtBump(float layer, vec2 uv) { return texture(uNormalMap, vec3(uv, layer)).xy * 2.0 - 1.0; }
 // Lifts linear albedo texture contrast cleanly while preserving micro-surface detail
 vec3 balancedTex(vec3 texRgb, vec3 tint) {
     float lum = clamp(dot(texRgb, vec3(0.30, 0.59, 0.11)), 0.04, 1.0);
     vec3 detail = mix(vec3(0.90), clamp(texRgb / max(lum, 0.12) * 0.78, 0.0, 1.25), 0.42) * (0.76 + 0.28 * lum);
     return detail * tint;
 }
+// The colour of a built material under a tint: photographed ones keep their contrast.
+vec3 builtAlbedo(float layer, vec4 c, vec3 tint) { return builtPhoto(layer) ? builtPhotoAlbedo(layer, c.rgb, tint) : balancedTex(c.rgb, tint); }
 vec3 skyAbove() { return mix(vec3(dot(uSky, vec3(0.3, 0.5, 0.2))), uSky, 0.5) * 0.46 + 0.006; }
 vec3 skyBelow() { return vec3(0.24, 0.22, 0.19) * (dot(uSky, vec3(0.3, 0.5, 0.2)) * 0.85 + 0.012); }
 vec3 siteLight(vec3 albedo, float metal, float rough, vec3 n, vec3 toEye, float ao, float sun) {
@@ -74,19 +73,23 @@ void main() {
 
     if (uCity < 0.5 || uEra == 1) {
         // Prehistoric village ground or wild gate clearing: beaten earth trail & grassy clearings.
-        vec2 uv = vSite / 4.2;
-        vec4 dirtTex = builtColour(7.0, uv);
+        vec2 uv = vSite / 3.0;
+        float wet = smoothstep(0.45, 0.70, stain);
+        vec4 dirtTex = mix(builtColour(21.0, uv), builtColour(22.0, uv), wet);
         vec4 grassTex = builtColour(8.0, vSite / 6.0);
-        vec4 stone = builtColour(3.0, vSite / 3.0);
+        vec4 stone = builtColour(uCity < 0.5 ? 3.0 : 23.0, vSite / 3.0);
         if (uCity < 0.5) {
             float ring = r / 3.0, ri = floor(ring);
             float count = max(6.0, floor(ri * 6.2832 * 3.0 / 3.3));
             float af = fract((angle / 6.2832 + 0.5) * count + 0.37 * ri);
             float edge = min(min(fract(ring), 1.0 - fract(ring)) * 3.0, min(af, 1.0 - af) * 6.2832 * max(r, 1.0) / count);
             vec2 slab = vec2(ri, floor((angle / 6.2832 + 0.5) * count + 0.37 * ri));
-            albedo = stone.rgb * 1.45 * (0.80 + 0.40 * hash(slab)) * (0.78 + 0.44 * stain);
-            bump = builtBump(3.0, vSite / 3.0);
-            rough = 0.55;
+            vec2 slabUv = vSite / 3.0 + slab * 0.37;
+            stone = builtColour(3.0, slabUv);
+            albedo = (builtPhoto(3.0) ? builtPhotoAlbedo(3.0, stone.rgb, vec3(0.82, 0.79, 0.74)) : stone.rgb * 1.45)
+                   * (0.80 + 0.40 * hash(slab)) * (0.78 + 0.44 * stain);
+            bump = builtBump(3.0, slabUv);
+            rough = builtRough(3.0, stone, 0.55);
             hollow = (1.0 - smoothstep(0.012, 0.03, edge)) * visible(0.06, r);
             alpha = 1.0 - smoothstep(0.72, 0.98, r / uRadius + (coarse - 0.5) * 0.25 + (stain - 0.5) * 0.12);
         } else {
@@ -94,14 +97,15 @@ void main() {
             float southPath = smoothstep(5.5, 1.8, abs(vSite.x + 2.8 * sin(vSite.y * 0.045))) * step(vSite.y, 8.0);
             float spoke = abs(sin(angle * 3.0 + 0.6 * sin(r * 0.035)));
             float dirtMask = clamp(max(1.0 - smoothstep(18.0, 48.0, r), max(southPath, 1.0 - smoothstep(0.10, 0.34, spoke))) * (0.75 + 0.35 * stain), 0.0, 1.0);
-            vec3 earth = balancedTex(dirtTex.rgb, vec3(0.58, 0.43, 0.28)) * (0.72 + 0.48 * stain);
+            vec3 earth = builtAlbedo(21.0, dirtTex, vec3(0.58, 0.43, 0.28)) * (0.72 + 0.48 * stain);
             vec3 meadow = uLawn * grassTex.rgb * 2.1 * (0.72 + 0.50 * stain);
             albedo = mix(meadow, earth, dirtMask);
-            bump = mix(builtBump(8.0, vSite / 5.5) * 1.4, builtBump(7.0, uv) * 1.1, dirtMask);
+            bump = mix(builtBump(8.0, vSite / 5.5) * 1.4, mix(builtBump(21.0, uv), builtBump(22.0, uv), wet) * 1.1, dirtMask);
             rough = 0.92;
             // Inner ancient flagstones directly under gate steps
             float apron = 1.0 - smoothstep(10.5, 19.0, r + (stain - 0.5) * 3.0);
-            albedo = mix(albedo, balancedTex(stone.rgb, vec3(0.62, 0.58, 0.50)), apron);
+            albedo = mix(albedo, builtAlbedo(23.0, stone, vec3(0.62, 0.58, 0.50)), apron);
+            bump = mix(bump, builtBump(23.0, vSite / 3.0), apron);
             float rim = uRadius * (0.78 + 0.14 * sin(3.0 * angle + uLobes.x) + 0.08 * sin(5.0 * angle + uLobes.y));
             alpha = 1.0 - smoothstep(rim - 12.0, rim + 36.0, r + (coarse - 0.5) * 32.0);
             // Warm bonfire/torch glow pools near clearing edge
@@ -110,18 +114,19 @@ void main() {
     } else if (r < kPlaza) {
         if (uEra == 2 || uEra == 3) {
             // Medieval sandstone cobbles / Industrial granite cobbles across outer plaza
-            float scaleCob = (uEra == 2) ? 1.8 : 2.1;
-            vec2 uv = vSite / scaleCob;
-            vec4 cob = builtColour(5.0, uv);
+            float cobL = (uEra == 2) ? 12.0 : 13.0;
+            vec2 uv = vSite / 2.0;
+            vec4 cob = builtColour(cobL, uv);
             vec3 cTint = (uEra == 2) ? vec3(0.76, 0.68, 0.54) : vec3(0.44, 0.45, 0.47);
-            albedo = balancedTex(cob.rgb, cTint) * (0.78 + 0.42 * stain);
-            bump = builtBump(5.0, uv) * 1.4;
-            rough = (uEra == 2) ? 0.76 : 0.54;
+            albedo = builtAlbedo(cobL, cob, cTint) * (0.78 + 0.42 * stain);
+            bump = builtBump(cobL, uv) * 1.4;
+            rough = builtRough(cobL, cob, (uEra == 2) ? 0.76 : 0.54);
             // Inner stone circle right around the gate
             float innerMask = 1.0 - smoothstep(13.0, 15.5, r);
             if (innerMask > 0.01) {
-                vec4 st = builtColour(3.0, vSite / 3.0);
-                albedo = mix(albedo, balancedTex(st.rgb, vec3(0.84, 0.78, 0.68)), innerMask);
+                vec4 st = builtColour(11.0, vSite / 3.0);
+                albedo = mix(albedo, builtAlbedo(11.0, st, vec3(0.84, 0.78, 0.68)), innerMask);
+                bump = mix(bump, builtBump(11.0, vSite / 3.0), innerMask);
                 rough = mix(rough, 0.52, innerMask);
             }
             float walk = step(abs(vSite.x), 1.8) * step(vSite.y, -9.0) * step(-32.0, vSite.y);
@@ -142,9 +147,9 @@ void main() {
             vec2 uv = vSite / 3.0 + slab * 0.37;
             vec4 stone = builtColour(3.0, uv);
 
-            albedo = balancedTex(stone.rgb, vec3(1.16, 1.18, 1.24)) * (0.84 + 0.32 * tone) * (0.80 + 0.38 * stain);
+            albedo = builtAlbedo(3.0, stone, vec3(1.16, 1.18, 1.24)) * (0.84 + 0.32 * tone) * (0.80 + 0.38 * stain);
             bump = builtBump(3.0, uv) + (vec2(hash(slab + 1.3), hash(slab + 2.7)) - 0.5) * 0.05;
-            rough = 0.34;
+            rough = builtRough(3.0, stone, 0.34);
             float joint = 1.0 - smoothstep(0.012, 0.03, edge);
             hollow = joint * visible(0.06, r);
             albedo *= 1.0 - 0.16 * (1.0 - smoothstep(0.0, 0.25, edge)) * visible(3.0, r);
@@ -152,7 +157,10 @@ void main() {
             float inlay = max(max(line(r - 11.5, 0.30), line(r - 30.0, 0.22)), line(r - 60.0, 0.22));
             float ray = line(sin((angle - 1.5708) * 3.5) * r * 0.2857, 0.16) * step(11.5, r) * step(r, 30.0);
             float dark = max(inlay, ray);
-            albedo = mix(albedo, vec3(0.18, 0.26, 0.36) * (0.7 + 0.5 * tone), dark * 0.90);
+            vec4 granite = builtColour(11.0, vSite / 3.0);
+            vec3 border = builtPhoto(11.0) ? builtPhotoAlbedo(11.0, granite.rgb, vec3(0.20, 0.24, 0.30)) : vec3(0.18, 0.26, 0.36) * (0.7 + 0.5 * tone);
+            albedo = mix(albedo, border, dark * 0.90);
+            bump = mix(bump, builtBump(11.0, vSite / 3.0), dark);
             rough = mix(rough, 0.22, dark);
             float walk = step(abs(vSite.x), 1.8) * step(vSite.y, -9.0) * step(-32.0, vSite.y);
             albedo = mix(albedo, albedo * 1.16, walk);
@@ -174,12 +182,13 @@ void main() {
         if (avenue) {
             vec2 cell = floor(vSite / 4.0), f = fract(vSite / 4.0);
             float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)) * 4.0;
-            vec2 uv = vSite / 3.0 + cell * 0.41;
-            vec4 stone = builtColour(3.0, uv);
+            float aveL = uEra == 2 ? 12.0 : uEra == 3 ? 13.0 : 3.0;
+            vec2 uv = uEra == 4 ? vSite / 3.0 + cell * 0.41 : vSite / 2.0;
+            vec4 stone = builtColour(aveL, uv);
             vec3 aveTint = uEra == 2 ? vec3(0.84, 0.76, 0.64) : uEra == 3 ? vec3(0.58, 0.56, 0.55) : vec3(1.14, 1.17, 1.22);
-            albedo = balancedTex(stone.rgb, aveTint) * (0.86 + 0.30 * hash(cell)) * (0.82 + 0.36 * stain);
-            bump = builtBump(3.0, uv);
-            rough = uEra == 4 ? 0.36 : 0.56;
+            albedo = builtAlbedo(aveL, stone, aveTint) * (0.86 + 0.30 * hash(cell)) * (0.82 + 0.36 * stain);
+            bump = builtBump(aveL, uv);
+            rough = builtRough(aveL, stone, uEra == 4 ? 0.36 : 0.56);
             hollow = (1.0 - smoothstep(0.012, 0.03, edge)) * visible(0.06, vSite.x);
             if (uEra == 4 && abs(abs(vSite.x) - 23.0) < 3.4 && !ruins) {
                 // Reflective architectural water canals flanking the Sci-Fi boulevard
@@ -205,20 +214,20 @@ void main() {
         } else if (across < 6.5) {
             if (uEra == 2) {
                 // Medieval cobblestone street
-                vec2 cobUv = vSite / 1.8;
-                vec4 st = builtColour(5.0, cobUv);
-                albedo = balancedTex(st.rgb, vec3(0.76, 0.70, 0.60)) * (0.76 + 0.44 * stain);
-                bump = builtBump(5.0, cobUv) * 1.4;
-                rough = 0.78;
+                vec2 cobUv = vSite / 2.0;
+                vec4 st = builtColour(12.0, cobUv);
+                albedo = builtAlbedo(12.0, st, vec3(0.76, 0.70, 0.60)) * (0.76 + 0.44 * stain);
+                bump = builtBump(12.0, cobUv) * 1.4;
+                rough = builtRough(12.0, st, 0.78);
                 float ruts = exp(-pow((across - 2.2) / 0.8, 2.0));
                 albedo = mix(albedo, vec3(0.32, 0.27, 0.20), ruts * 0.42);
             } else if (uEra == 3) {
                 // Industrial wet granite & iron tramway tracks
-                vec2 cobUv = vSite / 2.2;
-                vec4 st = builtColour(5.0, cobUv);
-                albedo = balancedTex(st.rgb, vec3(0.44, 0.44, 0.46)) * (0.74 + 0.45 * stain);
-                bump = builtBump(5.0, cobUv) * 1.2;
-                rough = 0.52 - 0.16 * stain;
+                vec2 cobUv = vSite / 2.0;
+                vec4 st = builtColour(13.0, cobUv);
+                albedo = builtAlbedo(13.0, st, vec3(0.44, 0.44, 0.46)) * (0.74 + 0.45 * stain);
+                bump = builtBump(13.0, cobUv) * 1.2;
+                rough = builtRough(13.0, st, 0.52) - 0.16 * stain;
                 float rail = line(abs(across) - 0.85, 0.07);
                 albedo = mix(albedo, vec3(0.58, 0.60, 0.64), rail);
                 metal = mix(metal, 0.90, rail);
@@ -228,11 +237,11 @@ void main() {
                 vec2 uv = vSite / 4.0;
                 vec4 tar = builtColour(4.0, uv);
                 float wear = rich(vec3(vSite * 0.045, 0.9));
-                albedo = tar.rgb * (ruins ? 0.68 : 1.10) * (0.78 + 0.40 * stain);
+                albedo = (builtPhoto(4.0) ? builtPhotoAlbedo(4.0, tar.rgb, vec3(0.24)) : tar.rgb) * (ruins ? 0.68 : 1.10) * (0.78 + 0.40 * stain);
                 float lanes = exp(-pow((across - 3.2) / 1.1, 2.0));
                 albedo *= 1.0 + 0.20 * lanes;
                 bump = builtBump(4.0, uv);
-                rough = 0.74 - 0.20 * lanes;
+                rough = builtRough(4.0, tar, 0.74) - 0.20 * lanes;
                 float crossing = step(other, 6.5);
                 float marks = line(across, 0.10) * step(0.45, fract(along / 6.0)) + line(across - 5.9, 0.08);
                 float zebra = step(7.6, other) * step(other, 10.8) * step(across, 5.4) * step(0.5, fract(across / 1.1));
@@ -243,9 +252,9 @@ void main() {
         } else if (across < 10.0) {
             if (uEra == 2) {
                 // Packed medieval verge & timber-edged footpath
-                vec4 dirt = builtColour(7.0, vSite / 3.0);
-                albedo = mix(balancedTex(dirt.rgb, vec3(0.55, 0.45, 0.32)), uLawn * 1.4, 0.35 * smoothstep(7.2, 9.8, across));
-                bump = builtBump(7.0, vSite / 3.0);
+                vec4 dirt = builtColour(22.0, vSite / 3.0);
+                albedo = mix(builtAlbedo(22.0, dirt, vec3(0.55, 0.45, 0.32)), uLawn * 1.4, 0.35 * smoothstep(7.2, 9.8, across));
+                bump = builtBump(22.0, vSite / 3.0);
                 rough = 0.90;
                 vec2 torch = vec2(across - 7.8, (fract(along / 28.0) - 0.5) * 28.0);
                 glow += vec3(1.0, 0.62, 0.26) * exp(-dot(torch, torch) / 14.0) * nightLit * 0.70;
@@ -253,7 +262,7 @@ void main() {
                 vec2 uv = vSite / 2.4;
                 vec4 pave = builtColour(uEra == 3 ? 2.0 : 5.0, uv);
                 vec3 pTint = uEra == 3 ? vec3(0.68, 0.56, 0.50) : vec3(1.12, 1.14, 1.18);
-                albedo = balancedTex(pave.rgb, pTint) * (0.82 + 0.36 * stain);
+                albedo = builtAlbedo(uEra == 3 ? 2.0 : 5.0, pave, pTint) * (0.82 + 0.36 * stain);
                 bump = builtBump(uEra == 3 ? 2.0 : 5.0, uv);
                 rough = uEra == 4 ? 0.62 : 0.78;
                 float kerb = line(across - 6.7, 0.2);
@@ -275,12 +284,12 @@ void main() {
                 rough = 0.9;
             } else {
                 vec2 uv = vSite.yx / 3.3 + lot * 0.13;
-                float layer = (uEra == 3) ? 7.0 : 5.0;
+                float layer = uEra == 2 ? 23.0 : (uEra == 3 ? 7.0 : 5.0);
                 vec4 pave = builtColour(layer, uv);
                 vec3 yardTint = uEra == 2 ? vec3(0.72, 0.64, 0.52)
                               : uEra == 3 ? vec3(0.48, 0.44, 0.42)
                                           : vec3(1.12, 1.14, 1.18);
-                albedo = balancedTex(pave.rgb, yardTint) * (0.82 + 0.36 * stain);
+                albedo = builtAlbedo(layer, pave, yardTint) * (0.82 + 0.36 * stain);
                 bump = builtBump(layer, uv);
                 rough = 0.78;
             }
@@ -433,26 +442,29 @@ void main() {
     } else if (kind == 4) {
         // Sloped roofs, cones, thatch, terracotta tiles, slate, verdigris copper domes, solar roofs
         vec2 uv = (abs(vLocalN.y) > 0.85 ? vTop : vFace) / 2.2 + seed * 5.0;
-        vec4 cTex = builtColour(uEra == 1 ? 8.0 : (uEra == 4 ? 6.0 : 2.0), uv);
-        vec2 bTex = builtBump(uEra == 1 ? 8.0 : 2.0, uv) * fade;
+        float roofL = uEra == 1 ? 20.0 : (uEra == 4 ? 6.0 : (uEra == 2 ? 18.0 : 19.0));
+        vec4 cTex = builtColour(roofL, uv);
+        vec2 bTex = builtBump(roofL, uv) * fade;
         vec3 upRef = abs(N.y) > 0.92 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
         vec3 T = normalize(cross(upRef, N));
         n = normalize(N + (T * bTex.x + cross(N, T) * bTex.y) * 0.8);
         if (uEra == 1) {
             // Reeds/straw thatch rows
             float straw = sin(vLocal.y * 18.0 + texture(uNoise, vLocal * 1.4).r * 4.0) * 0.10;
-            albedo = balancedTex(cTex.rgb, vTint.rgb) * (0.85 + 0.35 * stain + straw);
+            albedo = builtPhoto(roofL) ? builtPhotoAlbedo(roofL, cTex.rgb, vTint.rgb) * (0.85 + 0.35 * stain)
+                                       : balancedTex(cTex.rgb, vTint.rgb) * (0.85 + 0.35 * stain + straw);
             rough = 0.92;
         } else if (uEra == 2 || uEra == 3) {
             // Roof shingles / terracotta ridge tiles / verdigris patina
             float courses = abs(fract(vLocal.y * 2.8) - 0.5);
-            albedo = balancedTex(cTex.rgb, vTint.rgb) * (0.82 + 0.22 * courses) * (0.82 + 0.32 * stain);
+            albedo = builtPhoto(roofL) ? builtPhotoAlbedo(roofL, cTex.rgb, vTint.rgb) * (0.82 + 0.32 * stain)
+                                       : balancedTex(cTex.rgb, vTint.rgb) * (0.82 + 0.22 * courses) * (0.82 + 0.32 * stain);
             metal = (uEra == 3 && vTint.g > vTint.r * 1.2) ? 0.45 : 0.05;
             rough = (uEra == 3 && vTint.g > vTint.r * 1.2) ? 0.52 : 0.72;
         } else {
             // Sleek architectural roof panels / solar cells
             float seam = step(0.06, fract(vLocal.x * 0.6)) * step(0.06, fract(vLocal.z * 0.6));
-            albedo = balancedTex(cTex.rgb, vTint.rgb) * (0.75 + 0.25 * seam);
+            albedo = builtAlbedo(roofL, cTex, vTint.rgb) * (0.75 + 0.25 * seam);
             metal = 0.55; rough = 0.32;
         }
     } else if (kind == 3) {
@@ -474,29 +486,31 @@ void main() {
         }
     } else if (kind == 2) {
         // Metallic machinery, iron beams, dark steel, copper/titanium trim
+        float metalL = uEra == 3 ? (fract(seed * 7.3) < 0.5 ? 24.0 : 25.0) : 6.0;
         vec2 uv = vFace / 2.4 + seed * 3.0;
-        vec4 c = builtColour(6.0, uv);
-        float slat = fract(vFace.y / 0.14);
-        albedo = balancedTex(c.rgb, vTint.rgb) * (0.85 + 0.25 * slat);
+        vec4 c = builtColour(metalL, uv);
+        float slat = builtPhoto(metalL) ? 1.0 : fract(vFace.y / 0.14);
+        albedo = builtAlbedo(metalL, c, vTint.rgb) * (0.85 + 0.25 * slat);
         metal = 0.82; rough = 0.36;
     } else if (kind == 1) {
         // Plinths, cornices, arches, stone piers, parapets, monoliths
         vec2 uv = (abs(vLocalN.y) > 0.7 ? vTop : vFace) / 3.8 + seed * 3.0;
-        vec4 c = builtColour(uEra == 4 ? 1.0 : 3.0, uv);
-        vec2 b = builtBump(uEra == 4 ? 1.0 : 3.0, uv) * fade;
+        float plinthL = uEra == 4 ? 1.0 : (uEra == 1 ? 3.0 : 23.0);
+        vec4 c = builtColour(plinthL, uv);
+        vec2 b = builtBump(plinthL, uv) * fade;
         vec3 upRef = abs(N.y) > 0.92 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
         vec3 T = normalize(cross(upRef, N));
         n = normalize(N + T * b.x + cross(N, T) * b.y);
-        albedo = balancedTex(c.rgb, vTint.rgb) * (0.82 + 0.34 * stain);
-        rough = (uEra == 4) ? 0.48 : 0.78;
-        ao = 0.78 + 0.22 * c.a;
+        albedo = builtAlbedo(plinthL, c, vTint.rgb) * (0.82 + 0.34 * stain);
+        rough = builtRough(plinthL, c, (uEra == 4) ? 0.48 : 0.78);
+        ao = builtPhoto(plinthL) ? 1.0 : 0.78 + 0.22 * c.a;
     } else if (N.y > 0.72) {
         // Flat top face: Sci-Fi clean terrace/helipad vs stone cap
         vec2 inset = vHalf.xy - abs(vTop);
         float border = min(inset.x, inset.y);
         vec4 gravel = builtColour(7.0, vTop / 3.0 + seed * 7.0);
         vec3 roofTint = (uEra == 4) ? vTint.rgb * 0.92 : vec3(0.56, 0.54, 0.50);
-        albedo = balancedTex(gravel.rgb, roofTint) * (0.80 + 0.35 * stain);
+        albedo = builtAlbedo(7.0, gravel, roofTint) * (0.80 + 0.35 * stain);
         vec2 b = builtBump(7.0, vTop / 3.0 + seed * 7.0) * fade;
         n = normalize(vec3(b.x, 1.0, b.y));
         rough = 0.82;
@@ -521,12 +535,14 @@ void main() {
 
         if (uEra == 1) {
             // Prehistoric mud daub / timber & wattle walls — NO glass windows
-            vec2 uv = vFace / 2.6 + seed * 5.0;
-            vec4 c = builtColour(7.0, uv);
-            vec2 b = builtBump(7.0, uv) * fade;
+            float daubL = fract(seed * 5.7) < 0.35 ? 17.0 : 15.0;
+            vec2 uv = vFace / (daubL > 16.0 ? 2.0 : 3.0) + seed * 5.0;
+            vec4 c = builtColour(daubL, uv);
+            vec2 b = builtBump(daubL, uv) * fade;
             n = normalize(N + T * b.x + vec3(0.0, b.y, 0.0));
             float weave = sin(vFace.y * 9.0 + rich(vec3(vFace.x * 2.0, vFace.y, seed)) * 3.0) * 0.08;
-            albedo = balancedTex(c.rgb, vTint.rgb) * (0.82 + 0.32 * stain + weave);
+            albedo = builtPhoto(daubL) ? builtAlbedo(daubL, c, vTint.rgb) * (0.82 + 0.32 * stain)
+                                       : balancedTex(c.rgb, vTint.rgb) * (0.82 + 0.32 * stain + weave);
             rough = 0.92;
         } else {
             // Bay geometry calibrated by Era & Style
@@ -535,19 +551,19 @@ void main() {
                 bayW = (style <= 1) ? 2.4 : 3.4;
                 floorH = (style <= 1) ? 3.2 : 4.2;
                 depth = 0.28;
-                layer = (style <= 1) ? 1.0 : 3.0;
-                tile = 3.6;
+                layer = (style <= 1) ? 14.0 : 23.0;
+                tile = 3.0;
             } else if (uEra == 3) {
                 bayW = (style <= 1) ? 2.8 : 4.0;
                 floorH = 3.5;
                 depth = 0.34;
-                layer = (style <= 1) ? 2.0 : 3.0;
-                tile = (style <= 1) ? 2.6 : 4.0;
+                layer = (style <= 1) ? (fract(seed * 3.1) < 0.5 ? 2.0 : 10.0) : 23.0;
+                tile = (style <= 1) ? 2.56 : 3.0;
             } else {
                 bayW = (style == 1) ? 1.8 : ((style == 3) ? 4.8 : 3.4);
                 floorH = (style == 1) ? 3.5 : 3.6;
                 depth = (style == 1) ? 0.14 : 0.34;
-                layer = (style == 1 || style == 3) ? 6.0 : 1.0;
+                layer = (style == 1 || style == 3) ? 6.0 : (fract(seed * 4.3) < 0.5 ? 1.0 : 9.0);
                 tile = 4.8;
             }
 
@@ -665,7 +681,7 @@ void main() {
                 vec2 b = builtBump(layer, uv) * fade;
                 vec3 tangent = abs(wallN.y) > 0.5 ? T : (side ? N : T);
                 n = normalize(wallN + tangent * b.x + (abs(wallN.y) > 0.5 ? N : vec3(0.0, 1.0, 0.0)) * b.y);
-                albedo = balancedTex(c.rgb, vTint.rgb) * (0.78 + 0.36 * stain);
+                albedo = builtAlbedo(layer, c, vTint.rgb) * (0.78 + 0.36 * stain);
                 if (glass && ruins) albedo = vec3(0.08, 0.09, 0.09);
 
                 // Medieval half-timber dark oak beams
@@ -674,7 +690,9 @@ void main() {
                     float beam = step(min(f.y, floorH - f.y), 0.14);
                     float diag = (style == 0) ? line(abs(f.x - bw * 0.5) / max(bw, 0.1) - f.y / floorH * 0.5, 0.045) : 0.0;
                     float wood = clamp(max(max(post, beam), diag), 0.0, 1.0);
-                    albedo = mix(albedo, vec3(0.24, 0.16, 0.10), wood * 0.92);
+                    vec4 oak = builtColour(16.0, (post > 0.5 ? f.yx : f) / 2.0 + seed * 3.0);
+                    vec3 beamCol = builtPhoto(16.0) ? builtPhotoAlbedo(16.0, oak.rgb, vec3(0.30, 0.20, 0.13)) : vec3(0.24, 0.16, 0.10);
+                    albedo = mix(albedo, beamCol, wood * 0.92);
                     rough = mix(0.75, 0.88, wood);
                 }
 
@@ -696,8 +714,8 @@ void main() {
                     glow = signCol * (0.2 + 1.15 * nightLit) * (0.35 + 0.65 * letters);
                 }
                 metal = (uEra == 4 && (style == 1 || style == 3)) ? 0.58 : 0.04;
-                rough = (uEra == 4) ? 0.42 : 0.78;
-                ao = (0.74 + 0.26 * c.a) * (1.0 - 0.50 * clamp(deep / max(depth, 0.01), 0.0, 1.0) * (side ? 1.0 : 0.0));
+                rough = builtRough(layer, c, (uEra == 4) ? 0.42 : 0.78);
+                ao = (builtPhoto(layer) ? 1.0 : 0.74 + 0.26 * c.a) * (1.0 - 0.50 * clamp(deep / max(depth, 0.01), 0.0, 1.0) * (side ? 1.0 : 0.0));
             }
             if (q.y < 0.9 && q.y > 0.0) albedo *= 0.78 + 0.22 * smoothstep(0.0, 0.9, q.y);
         }
@@ -734,8 +752,8 @@ uint64_t gridKey(int gx, int gz) {
 }  // namespace
 
 SiteRenderer::SiteRenderer(const std::string& assetsDirectory) : crowd_(assetsDirectory) {
-    const std::string groundFs = std::string(kPbrGlsl) + kSiteMaterialGlsl + kGroundFs;
-    const std::string buildingFs = std::string(kPbrGlsl) + kSiteMaterialGlsl + kBuildingFs;
+    const std::string groundFs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kSiteMaterialGlsl + kGroundFs;
+    const std::string buildingFs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kSiteMaterialGlsl + kBuildingFs;
     groundProgram_ = siteProgram("site ground", kGroundVs, groundFs.c_str());
     buildingProgram_ = siteProgram("buildings", kBuildingVs, buildingFs.c_str());
     noise_ = makeNoiseTexture3D();
@@ -1197,6 +1215,7 @@ void SiteRenderer::use(GLuint prog, const SiteView& view) const {
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D_ARRAY, built.normal);
     setInt(prog, "uNormalMap", 2);
+    setBuiltMaterialUniforms(prog);
     glActiveTexture(GL_TEXTURE0);
     const float axes[9] = {float(view.east.x), float(view.east.y), float(view.east.z),
                            float(view.up.x),   float(view.up.y),   float(view.up.z),

@@ -47,6 +47,7 @@ struct Options {
     uint16_t serverPort = 7777;        // multiplayer server port
     std::string playerName = "Pilot";  // display name sent on handshake
     bool offline = false;              // force offline mode even if --server is passed
+    bool noShadows = false, noAmbientOcclusion = false, noBloom = false;   // lighting effects turned off whatever the settings say
 };
 
 // Runs the game until the window is closed. Returns a process exit code.

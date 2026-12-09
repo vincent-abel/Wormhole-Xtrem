@@ -10,6 +10,7 @@
 
 #include "core/hash.h"
 #include "render/gl_util.h"
+#include "render/shadow_map.h"
 
 namespace wx {
 
@@ -156,12 +157,16 @@ void main() {
     // sand), and under an atmosphere the light of the sky, which keeps the shadows from going black.
     vec3 ambient = vec3(0.015);
     if (uAtmStrength > 0.0 && uGiant == 0) ambient += skyColor(point) * uAtmStrength * 0.20 * (0.65 + 0.35 * max(dot(n, dir), 0.0));
-    vec3 col = liquid || uGiant == 1 ? albedo * max(dot(n, uSunDir), 0.0) * uSunColor
-                                     : pbrLight(albedo, 0.0, rough, n, -view, uSunDir, uSunColor);
+    // Near the camera, the shadows of what stands on the ground (buildings, trees, the ship).
+    float sunFade;
+    float sunShare = sunShadowAt(vRel + vNormal * 0.0002, sunFade);
+    vec3 sunColor = uSunColor * (sunShare < 0.0 ? 1.0 : mix(sunShare, 1.0, sunFade));
+    vec3 col = liquid || uGiant == 1 ? albedo * max(dot(n, uSunDir), 0.0) * sunColor
+                                     : pbrLight(albedo, 0.0, rough, n, -view, uSunDir, sunColor);
     col += albedo * ambient;
     if (liquid) {
         vec3 h = normalize(uSunDir - view);
-        col += uSunColor * pow(max(dot(n, h), 0.0), 120.0) * 1.2 * (1.0 - uEmissive);
+        col += sunColor * pow(max(dot(n, h), 0.0), 120.0) * 1.2 * (1.0 - uEmissive);
         // Lava glows on its own, brighter where it churns.
         col += vCol.rgb * uEmissive * (1.3 + 1.2 * noise(vLocal / kTileKm.y + uTile1 + vec3(uTime * 0.01)));
     }
@@ -320,7 +325,7 @@ size_t PlanetRenderer::ChunkKeyHash::operator()(const ChunkKey& k) const {
 }
 
 PlanetRenderer::PlanetRenderer(JobSystem& jobs) : jobs_(jobs) {
-    const std::string terrainFs = std::string(kTerrainFsHead) + kPbrGlsl + kAtmosphereGlsl + kTerrainFsBody;
+    const std::string terrainFs = std::string(kTerrainFsHead) + kPbrGlsl + kAtmosphereGlsl + kSunShadowGlsl + kTerrainFsBody;
     const std::string skyFs = std::string(kSkyFsHead) + kAtmosphereGlsl + kSkyFsBody;
     terrainProgram_ = makeProgram("terrain", kTerrainVs, terrainFs.c_str());
     skyProgram_ = makeProgram("sky", kSkyVs, skyFs.c_str());
@@ -615,6 +620,7 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& view) {
     glDisable(GL_CULL_FACE);
     glUseProgram(terrainProgram_);
     setMat4(terrainProgram_, "uViewProj", view.viewProj);
+    bindSunShadows(terrainProgram_, dvec3(0, 0, 0), dvec3(1, 0, 0), dvec3(0, 1, 0), dvec3(0, 0, 1));
     setAtmosphere(terrainProgram_);
     glUniform3f(glGetUniformLocation(terrainProgram_, "uSunColor"), 0.6f + 0.4f * sunRgb[0], 0.6f + 0.4f * sunRgb[1], 0.6f + 0.4f * sunRgb[2]);
     setFloat(terrainProgram_, "uEmissive", planet.type == PlanetType::Lava ? 1.0 : 0.0);

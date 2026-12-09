@@ -1,5 +1,5 @@
-// What the player sets once and keeps: the sound levels and the keys. It is saved as a small text
-// file in the user's configuration directory.
+// What the player sets once and keeps: the sound levels, the keys and the lighting effects. It is
+// saved as a small text file in the user's configuration directory.
 #pragma once
 #include <string>
 
@@ -26,6 +26,9 @@ const ActionInfo& actionInfo(Action action);
 struct Settings {
     float master = 1.0f, music = 1.0f, effects = 1.0f;   // sound levels, 0..1
     int key[kActionCount];
+    // Lighting effects, each of which can be turned off on a slow card: the sun's shadow maps, the
+    // darkening of corners (ambient occlusion) and the glow round bright lights (bloom).
+    bool shadows = true, ambientOcclusion = true, bloom = true;
     Settings();
 };
 

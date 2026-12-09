@@ -136,6 +136,10 @@ void main() {
     vec3 n = normalize(vNormal);
     vec3 view = normalize(-vRel);
     if (dot(n, view) < 0.0) n = -n;          // both sides of a sheet are lit as seen
+    // In the shadow of a building, of someone else, or of one's own arm.
+    float sunFade;
+    float sunShare = sunShadowAt(vRel + n * 0.00005, sunFade);
+    vec3 sunColor = uSunColor * (sunShare < 0.0 ? 1.0 : mix(sunShare, 1.0, sunFade));
     float dist = length(vRel) * 1000.0;
     float near = 1.0 - smoothstep(6.0, 30.0, dist);          // fine detail only shows from near
     vec3 skin = mix(vec3(0.30, 0.19, 0.13), vec3(0.87, 0.67, 0.56), vLook.z);
@@ -449,19 +453,19 @@ void main() {
         vec3 t1 = normalize(strandWay + n * (strandShift - 0.10)), t2 = normalize(strandWay + n * (strandShift + 0.22));
         float lit = sqrt(max(1.0 - pow(dot(strandWay, uSunDir), 2.0), 0.0));
         float facing = smoothstep(-0.35, 0.45, sun);
-        col = albedo * ((0.30 + 0.70 * lit) * facing * uSunColor * (0.55 + 0.45 * open) + ambient * open + 0.02);
+        col = albedo * ((0.30 + 0.70 * lit) * facing * sunColor * (0.55 + 0.45 * open) + ambient * open + 0.02);
         float band1 = pow(sqrt(max(1.0 - pow(dot(t1, h), 2.0), 0.0)), 140.0), band2 = pow(sqrt(max(1.0 - pow(dot(t2, h), 2.0), 0.0)), 26.0);
-        col += uSunColor * facing * open * (band1 * 0.20 + band2 * 0.55 * albedo * 3.0) * (0.3 + 0.7 * near);
+        col += sunColor * facing * open * (band1 * 0.20 + band2 * 0.55 * albedo * 3.0) * (0.3 + 0.7 * near);
         col += ambient * fresnel * 0.20 * open;
     } else {
-        col = albedo * (direct * uSunColor * (0.55 + 0.45 * open) + ambient * open + 0.02);
+        col = albedo * (direct * sunColor * (0.55 + 0.45 * open) + ambient * open + 0.02);
         if (wrap > 0.2) {
             // The red of thin skin, where the light turns into shadow and where it comes through.
-            col += albedo * vec3(0.36, 0.10, 0.05) * uSunColor * max(0.0, 0.5 - abs(sun)) * 0.7 * open;
-            col += albedo * vec3(0.10, 0.02, 0.01) * uSunColor * smoothstep(0.0, -0.6, sun) * max(dot(-view, uSunDir), 0.0) * 0.6;
+            col += albedo * vec3(0.36, 0.10, 0.05) * sunColor * max(0.0, 0.5 - abs(sun)) * 0.7 * open;
+            col += albedo * vec3(0.10, 0.02, 0.01) * sunColor * smoothstep(0.0, -0.6, sun) * max(dot(-view, uSunDir), 0.0) * 0.6;
         }
-        col += uSunColor * pow(max(dot(n, h), 0.0), shine) * gloss * step(0.0, sun) * open;
-        if (material == 0 || material == 5 || picturedSkin) col += uSunColor * pow(max(dot(n, h), 0.0), 9.0) * gloss * 0.25 * step(0.0, sun) * open;     // the wide sheen of skin
+        col += sunColor * pow(max(dot(n, h), 0.0), shine) * gloss * step(0.0, sun) * open;
+        if (material == 0 || material == 5 || picturedSkin) col += sunColor * pow(max(dot(n, h), 0.0), 9.0) * gloss * 0.25 * step(0.0, sun) * open;     // the wide sheen of skin
         col += ambient * fresnel * 0.25 * open;
         if (eye) {
             // An eye always holds a light: the sky, mirrored as a small window above the pupil.
@@ -588,7 +592,7 @@ GLuint makePictureArray(const std::string& directory, const std::vector<FigureTe
 
 CrowdRenderer::CrowdRenderer(const std::string& assetsDirectory) {
     const std::string vs = std::string("#version 450 core\n") + kSitePlacementGlsl + kCastGlsl + kPeopleVs;
-    const std::string fs = std::string("#version 450 core\n") + kSiteLightingGlsl + kPeopleFs;
+    const std::string fs = std::string("#version 450 core\n") + kSiteLightingGlsl + kSunShadowGlsl + kPeopleFs;
     peopleProgram_ = makeProgram("people", vs.c_str(), fs.c_str());
     screenProgram_ = makeProgram("shadow screen", kScreenVs, kScreenFs);
     noise_ = makeNoiseTexture3D();
@@ -827,7 +831,7 @@ void CrowdRenderer::updatePeople(const SiteView& view) {
     }
 }
 
-void CrowdRenderer::drawPeople(const SiteView& view, bool shadows) {
+void CrowdRenderer::drawPeople(const SiteView& view, bool shadows, bool coarse) {
     if (peopleDrawn_ == 0) return;
     setSiteCommon(peopleProgram_, view, noise_);
     setCast(peopleProgram_, view, shadows);
@@ -856,7 +860,7 @@ void CrowdRenderer::drawPeople(const SiteView& view, bool shadows) {
             const Group& g = groups_[size_t(variant)][size_t(lod)];
             if (g.count == 0) continue;
             // A shadow does not need the finest mesh.
-            const FigureBuffers& f = figures_[size_t(variant)][size_t(shadows ? std::max(lod, 2) : lod)];
+            const FigureBuffers& f = figures_[size_t(variant)][size_t(shadows ? std::max(lod, 2) : (coarse ? std::max(lod, 1) : lod))];
             setInt(peopleProgram_, "uRow0", g.row0);
             setInt(peopleProgram_, "uVariant", cast_ ? (women_[size_t(variant)] ? 2 : 0) : variant);
             setInt(peopleProgram_, "uLod", lod);
@@ -872,6 +876,13 @@ void CrowdRenderer::draw(const SiteView& view) {
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
+    if (sunShadowState().drawing) {
+        // Into the sun's shadow maps: everyone as they stood at the last frame, in a simple mesh.
+        if (site_.city && peopleDrawn_ > 0) drawPeople(view, false, true);
+        traffic_->draw(view, false);
+        life_->draw(view, false);
+        return;
+    }
     if (site_.city) {
         updatePeople(view);
         drawPeople(view, false);
@@ -883,7 +894,8 @@ void CrowdRenderer::draw(const SiteView& view) {
 
     // Shadows. The flattened casters mark the pixels they cover in the alpha channel, with how much
     // light is left there; then the whole picture is multiplied by its alpha.
-    if (shadowLight(view) < 0.995) {
+    // The flattened shadows, unless the sun's shadow maps already hold them.
+    if (shadowLight(view) < 0.995 && !sunShadowState().on) {
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
         glDepthMask(GL_FALSE);
         glDisable(GL_DEPTH_TEST);

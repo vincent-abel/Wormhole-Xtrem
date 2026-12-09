@@ -16,6 +16,9 @@ void usage() {
         "  --size WxH          window size (default 1600x900)\n"
         "  --fullscreen        use the whole primary monitor\n"
         "  --mute              no music and no sound effects\n"
+        "  --no-shadows        no shadow maps of the sun (the city keeps its coarse shadows)\n"
+        "  --no-ssao           no darkening of corners (screen-space ambient occlusion)\n"
+        "  --no-bloom          no glow round bright lights\n"
         "  --cockpit           start in the cockpit view instead of the chase view\n"
         "  --scene NAME        start at: far, disk, system, orbit, surface, tour, city, gate, gatetour,\n"
         "                      ship, portrait, outpost, outpost-night, nebula, blackhole, capture or intergalactic\n"
@@ -79,6 +82,9 @@ int main(int argc, char** argv) {
         else if (a == "--cockpit") opt.cockpit = true;
         else if (a == "--mute") opt.mute = true;
         else if (a == "--hidden") opt.hidden = true;
+        else if (a == "--no-shadows") opt.noShadows = true;
+        else if (a == "--no-ssao") opt.noAmbientOcclusion = true;
+        else if (a == "--no-bloom") opt.noBloom = true;
         else if (a == "--scene") opt.scene = value();
         else if (a == "--pos") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf", &opt.posX, &opt.posY, &opt.posZ) != 3) { usage(); return 2; } opt.hasPosition = true; }
         else if (a == "--jump") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf", &opt.jumpX, &opt.jumpY, &opt.jumpZ) != 3) { usage(); return 2; } opt.hasJump = true; }

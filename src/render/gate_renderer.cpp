@@ -1160,7 +1160,8 @@ void GateRenderer::copyScene(int width, int height) {
 }
 
 void GateRenderer::drawSurface(const SiteView& view) {
-    if (view.gateOpen <= 0.001) return;
+    // The open surface is light and water, not a wall: it casts no shadow of the sun.
+    if (view.gateOpen <= 0.001 || sunShadowState().drawing) return;
     GLint viewport[4];
     glGetIntegerv(GL_VIEWPORT, viewport);
     const int width = viewport[2], height = viewport[3];

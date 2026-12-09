@@ -118,6 +118,9 @@ bool writeSettings(const std::string& path, const Settings& s, std::string& erro
     out << "volume_music " << s.music << "\n";
     out << "volume_effects " << s.effects << "\n";
     for (int i = 0; i < kActionCount; ++i) out << "key_" << kActions[i].id << " " << s.key[i] << "\n";
+    out << "graphics_shadows " << (s.shadows ? 1 : 0) << "\n";
+    out << "graphics_ambient_occlusion " << (s.ambientOcclusion ? 1 : 0) << "\n";
+    out << "graphics_bloom " << (s.bloom ? 1 : 0) << "\n";
     out.flush();
     if (!out) {
         error = "cannot write " + path;
@@ -142,6 +145,9 @@ bool readSettings(const std::string& path, Settings& s, std::string& error) {
         if (name == "volume_master") s.master = level(value);
         else if (name == "volume_music") s.music = level(value);
         else if (name == "volume_effects") s.effects = level(value);
+        else if (name == "graphics_shadows") s.shadows = value != 0;
+        else if (name == "graphics_ambient_occlusion") s.ambientOcclusion = value != 0;
+        else if (name == "graphics_bloom") s.bloom = value != 0;
         else if (name.rfind("key_", 0) == 0 && value >= 32 && value <= 348) {
             for (int i = 0; i < kActionCount; ++i)
                 if (name.substr(4) == kActions[i].id) s.key[i] = int(value);

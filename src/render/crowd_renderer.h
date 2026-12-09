@@ -42,7 +42,8 @@ private:
     };
     void addFigure(const FigureMesh lods[kFigureLods], bool woman);
     void updatePeople(const SiteView& view);
-    void drawPeople(const SiteView& view, bool shadows);
+    // `shadows`: flattened on the ground; `coarse`: a simpler mesh, for the sun's shadow maps.
+    void drawPeople(const SiteView& view, bool shadows, bool coarse = false);
 
     Site site_;
     GLuint peopleProgram_ = 0, screenProgram_ = 0, noise_ = 0, boneTexture_ = 0, emptyVao_ = 0;

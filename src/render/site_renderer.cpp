@@ -937,7 +937,7 @@ void SiteRenderer::draw(const SiteView& given) {
                 float(view.shipDir.x), float(view.shipDir.z));
     setFloat(groundProgram_, "uShipShadow", view.shipShadow);
     glBindVertexArray(groundVao_);
-    glDrawArrays(GL_TRIANGLES, 0, groundCount_);
+    glDrawArrays(GL_TRIANGLES, 0, sunShadowState().drawing ? 0 : groundCount_);   // the ground casts no shadow
     glDisable(GL_BLEND);
     glDepthMask(GL_TRUE);
 

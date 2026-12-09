@@ -11,6 +11,7 @@
 #include "core/math.h"
 #include "planet/site.h"
 #include "render/gl_util.h"
+#include "render/shadow_map.h"
 
 namespace wx {
 
@@ -102,7 +103,16 @@ uniform float uCityMap;        // 1 when the map holds a city, 0 otherwise
 float cityHeightAt(vec2 xz, float lod) { return textureLod(uCityHeight, xz / 2304.0 + 0.5, lod).r; }
 // Share of the sunlight that reaches a point given in the site's metres: 0 in the shadow of a building,
 // 1 in the open, with a soft edge that widens with the distance to what casts the shadow.
+// Near the camera the sun's shadow maps answer (kSunShadowGlsl); beyond them, the map of roof heights.
+float cityShadowFar(vec3 p);
 float cityShadow(vec3 p) {
+    if (uSunSite.y <= 0.02) return 0.0;
+    float fade;
+    float mapped = sunShadowAt(uShadowOrigin + uShadowAxes * (p * 0.001), fade);
+    if (mapped >= 0.0) return fade > 0.0 ? mix(mapped, cityShadowFar(p), fade) : mapped;
+    return cityShadowFar(p);
+}
+float cityShadowFar(vec3 p) {
     if (uCityMap < 0.5 || uSunSite.y <= 0.02) return uSunSite.y <= 0.02 ? 0.0 : 1.0;
     float light = 1.0, t = 2.5;
     for (int i = 0; i < 30; ++i) {
@@ -127,7 +137,7 @@ float cityOcclusion(vec3 p) {
 // the lighting code.
 inline GLuint siteProgram(const char* name, const char* vs, const char* fs) {
     const std::string v = std::string("#version 450 core\n") + kSitePlacementGlsl + vs;
-    const std::string f = std::string("#version 450 core\n") + kSiteLightingGlsl + kCityShadowGlsl + fs;
+    const std::string f = std::string("#version 450 core\n") + kSiteLightingGlsl + kSunShadowGlsl + kCityShadowGlsl + fs;
     return makeProgram(name, v.c_str(), f.c_str());
 }
 
@@ -176,7 +186,9 @@ inline void setSiteCommon(GLuint prog, const SiteView& view, GLuint noise) {
     setFloat(prog, "uNight", 1.0 - smoothstep(-0.10, 0.18, dot(view.up, view.sunDir)));
     setFloat(prog, "uTime", std::fmod(view.time, 3600.0));
     setVec3(prog, "uSunSite", dvec3(dot(view.sunDir, view.east), dot(view.sunDir, view.up), dot(view.sunDir, view.north)));
-    setFloat(prog, "uCityMap", view.cityHeightTex ? 1.0 : 0.0);
+    // While the sun's shadow maps are drawn nothing is lit, so nothing reads the shadows.
+    setFloat(prog, "uCityMap", view.cityHeightTex && !sunShadowState().drawing ? 1.0 : 0.0);
+    bindSunShadows(prog, view.originKm, view.east, view.up, view.north);
     glActiveTexture(GL_TEXTURE5);
     glBindTexture(GL_TEXTURE_2D, view.cityHeightTex);
     setInt(prog, "uCityHeight", 5);

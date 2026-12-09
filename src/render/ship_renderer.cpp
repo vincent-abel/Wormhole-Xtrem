@@ -651,7 +651,7 @@ void main() {
 }  // namespace
 
 ShipRenderer::ShipRenderer() {
-    const std::string fs = std::string(kFsHead) + kCityShadowGlsl + kPbrGlsl + kFsBody;
+    const std::string fs = std::string(kFsHead) + kSunShadowGlsl + kCityShadowGlsl + kPbrGlsl + kFsBody;
     program_ = makeProgram("ship", kVs, fs.c_str());
     size_t plumeStart = 0;
     std::vector<ShipVertex> verts = buildShip(plumeStart);
@@ -714,6 +714,7 @@ void ShipRenderer::draw(const ShipView& view) {
                            float(view.siteUp.z),   float(view.siteNorth.x), float(view.siteNorth.y), float(view.siteNorth.z)};
     glUniformMatrix3fv(glGetUniformLocation(program_, "uSiteAxes"), 1, GL_FALSE, axes);
     setVec3(program_, "uSiteOrigin", view.siteOriginKm);
+    bindSunShadows(program_, view.siteOriginKm, view.siteEast, view.siteUp, view.siteNorth);
     setVec3(program_, "uSunSite", dvec3(dot(view.sunDir, view.siteEast), dot(view.sunDir, view.siteUp), dot(view.sunDir, view.siteNorth)));
     // Without a city the map is not read, and the sun always reaches the hull.
     setFloat(program_, "uCityMap", view.cityHeightTex ? 1.0 : 0.0);

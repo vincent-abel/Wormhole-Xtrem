@@ -36,6 +36,8 @@
 #include "render/ground_textures.h"
 #include "render/nebula_renderer.h"
 #include "render/planet_renderer.h"
+#include "render/post_effects.h"
+#include "render/shadow_map.h"
 #include "game/savegame.h"
 #include "game/settings.h"
 #include "net/client.h"
@@ -116,6 +118,8 @@ uniform float uFlash;      // 0..1, the white flash of a wormhole
 uniform float uGate;      // 1 in the tunnel between two gates
 uniform float uRush;      // how far that tunnel has been run through
 uniform float uTime, uAspect;
+uniform sampler2D uBloom;  // the glow of bright lights
+uniform float uBloomGain;
 out vec4 oCol;
 void main() {
     vec2 d = (vUv - 0.5) * vec2(uAspect, 1.0);
@@ -130,6 +134,7 @@ void main() {
     } else {
         c = texture(uHdr, vUv).rgb;
     }
+    if (uBloomGain > 0.0) c += texture(uBloom, vUv).rgb * uBloomGain;
     c = 1.0 - exp(-c * 1.15);
     if (uPortalMode != 0) {
         // Hyperspace is a tunnel of blue cloud that the ship flies along: its walls come out of the
@@ -505,6 +510,10 @@ private:
     SiteCollision solid_;               // what is solid on the gate site of the current system
     SiteView shadowSite_;               // the site drawn this frame, and its map of roof heights (0: none)
     GLuint shadowTex_ = 0;
+    std::unique_ptr<SunShadowMaps> sunShadows_;   // the sun's shadows near the camera
+    bool shadowsWanted() const { return settings_.shadows && !opt_.noShadows; }
+    std::unique_ptr<AmbientOcclusion> occlusion_;
+    std::unique_ptr<Bloom> bloom_;
     SitePortrait portrait_;             // the figures of the `portrait` scene
     double eye_ = 1.0;                  // 0..1, how much of the faint sky the eye lets through (1 in the dark)
     double eyeTime_ = -1e9;             // when it was last updated
@@ -626,6 +635,9 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     glGenVertexArrays(1, &emptyVao_);
     glfwGetFramebufferSize(window_, &fbW_, &fbH_);
     createTargets(fbW_, fbH_);
+    sunShadows_ = std::make_unique<SunShadowMaps>(2048);
+    occlusion_ = std::make_unique<AmbientOcclusion>();
+    bloom_ = std::make_unique<Bloom>();
 
     jobs_ = std::make_unique<JobSystem>(std::max(2u, std::thread::hardware_concurrency() - 1));
     text_ = std::make_unique<TextRenderer>();
@@ -698,6 +710,9 @@ Game::~Game() {
     buildRenderer_.reset();
     siteRenderer_.reset();
     ship_.reset();
+    sunShadows_.reset();
+    occlusion_.reset();
+    bloom_.reset();
     effects_.reset();
     blackHole_.reset();
     nebulaRenderer_.reset();
@@ -4004,9 +4019,62 @@ void Game::render() {
 
     shadowTex_ = 0;
     GLuint scene = hdrColor_;
+    const bool parkedInSight = onFoot_ && shipIsHere();
+    // The player's ship as it is drawn this frame, if it is: in front of the chase camera, or parked.
+    auto shipView = [&]() -> std::optional<ShipView> {
+        if (!((chaseView_ && !falling_ && !onFoot_) || parkedInSight)) return std::nullopt;
+        ShipView ship;
+        ship.cityHeightTex = shadowTex_;
+        if (shadowTex_) {
+            ship.siteOriginKm = shadowSite_.originKm;
+            ship.siteEast = shadowSite_.east;
+            ship.siteUp = shadowSite_.up;
+            ship.siteNorth = shadowSite_.north;
+        }
+        ship.positionKm = parkedInSight ? parked_.posKm - sysKm_ - cameraOffsetKm : -cameraOffsetKm;
+        ship.ship = parkedInSight ? basisFromQuat(parked_.rot) : shipBasis;
+        ship.viewProj = viewProj;
+        // Lit by the star of the system; between the stars, by the glow of the galaxy's centre.
+        float rgb[3] = {1.0f, 0.93f, 0.85f};
+        if (inSystem_) temperatureToRgb(system_.star.temp, rgb);
+        const double light = inSystem_ ? 1.0 : 0.45;
+        for (int i = 0; i < 3; ++i) ship.sunColor[i] = float(light * (0.5 + 0.5 * rgb[i]));
+        ship.sunDir = inSystem_ ? normalize(-sysKm_) : normalize(length(gal_) > 1.0 ? -gal_ : dvec3(0.3, 1.0, 0.2));
+        ship.thrust = parkedInSight ? 0.0 : thrust_;
+        ship.hyperspace = !parkedInSight && drive_ == Drive::Hyper;
+        ship.gear = parkedInSight ? 1.0 : (inSystem_ && nearPlanet_ >= 0 ? 1.0 - smoothstep(0.02, 0.08, altitudeKm_) : 0.0);
+        ship.ramp = parkedInSight ? rampDown_ : 0.0;
+        ship.time = time_;
+        ship.heat = parkedInSight ? 0.0 : shipHeat_;
+        ship.velDir = shipVelDir_;
+        // What the hull mirrors: near a world with air, its sky above and its ground below; elsewhere
+        // the dim glow of space, a little brighter towards the lit side of a nearby world.
+        if (inSystem_ && nearPlanet_ >= 0) {
+            const Planet& world = system_.planets[size_t(nearPlanet_)];
+            const dvec3 at = parkedInSight ? parked_.posKm : sysKm_;
+            const dvec3 up = normalize(at - world.posKm);
+            const double day = smoothstep(-0.15, 0.25, dot(up, normalize(-world.posKm)));
+            const double air = world.atmosphere ? std::exp(-std::max(altitudeKm_, 0.0) / 30.0) : 0.0;
+            const double close = std::exp(-std::max(altitudeKm_, 0.0) / (2.0 * world.radiusKm));
+            const bool dusty = world.type == PlanetType::Desert || world.type == PlanetType::Lava;
+            const float sky[3] = {dusty ? 0.85f : 0.35f, dusty ? 0.62f : 0.55f, dusty ? 0.45f : 1.0f};
+            ship.skyUp = up;
+            for (int i = 0; i < 3; ++i) {
+                ship.skyAbove[i] = float(0.02 + 0.42 * (0.45 * 0.6 + 0.55 * sky[i]) * day * air);
+                ship.skyBelow[i] = float(0.02 + (0.16 * air + 0.10 * (1.0 - air)) * day * close * ship.sunColor[i]);
+            }
+        }
+        if (!parkedInSight) {
+            // The hull leans into its turns and noses up or down a little ahead of the camera.
+            const Quat lean = Quat::axisAngle(shipBasis.fwd, leanRoll_) * Quat::axisAngle(shipBasis.right, leanPitch_);
+            ship.ship = {lean.rotate(shipBasis.right), lean.rotate(shipBasis.up), lean.rotate(shipBasis.fwd)};
+        }
+        return ship;
+    };
+    if (!inSystem_) sunShadows_->off();
     if (inSystem_) {
         FrameView view{sysKm_ + cameraOffsetKm, basis, viewProj, tanHalf, aspect, pixelsPerRadian, time_};
-        planets_->draw(view);
+        std::optional<SiteView> siteView;
         if (sitePlanet_ >= 0) {
             const SiteFrame f = siteFrame();
             const dvec3 origin = f.originKm - view.camKm;
@@ -4058,18 +4126,13 @@ void Game::render() {
                 }
                 sv.cameraM = toSiteM(view.camKm);
                 sv.portrait = portrait_;
-                siteRenderer_->draw(sv);
-                // Kept for the ship, on which the same towers throw their shadows.
-                shadowSite_ = sv;
-                shadowTex_ = siteRenderer_->cityHeightTex();
+                siteView = sv;
             }
         }
+        // The parcels near enough to be seen, each with the view it is drawn with.
+        std::vector<std::pair<size_t, build::BuildView>> parcelViews;
         if (nearPlanet_ >= 0 && !activeParcels_.empty()) {
             const Planet& p = system_.planets[size_t(nearPlanet_)];
-            glEnable(GL_DEPTH_TEST);
-            glDepthFunc(GL_GREATER);
-            glDepthMask(GL_TRUE);
-            glDisable(GL_CULL_FACE);
             for (size_t idx = 0; idx < activeParcels_.size(); ++idx) {
                 const ActiveParcel& ap = activeParcels_[idx];
                 const dvec3 origin = p.posKm + ap.frame.originKm - view.camKm;
@@ -4093,16 +4156,80 @@ void Game::render() {
                 for (int i = 0; i < 3; ++i) bv.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
                 bv.time = time_;
                 bv.cityHeightTex = 0;
-
+                parcelViews.emplace_back(idx, bv);
+            }
+        }
+        auto drawParcels = [&](const Mat4* caster) {
+            if (parcelViews.empty()) return;
+            glEnable(GL_DEPTH_TEST);
+            glDepthFunc(GL_GREATER);
+            glDepthMask(GL_TRUE);
+            glDisable(GL_CULL_FACE);
+            for (auto [idx, bv] : parcelViews) {
+                const ActiveParcel& ap = activeParcels_[idx];
+                const build::PlacementPreview* ghost = (buildMode_ && int(idx) == activeBuildParcel_ && buildPreview_) ? &(*buildPreview_) : nullptr;
                 if (renderedParcelId_ != ap.record.id || renderedParcelVersion_ != parcelVersion_) {
                     buildRenderer_->setStructures(ap.structures);
                     renderedParcelId_ = ap.record.id;
                     renderedParcelVersion_ = parcelVersion_;
                 }
+                if (caster) {
+                    bv.viewProj = *caster;
+                    ghost = nullptr;            // a structure not yet built casts no shadow
+                }
                 buildRenderer_->draw(bv, ghost);
             }
             glDisable(GL_DEPTH_TEST);
+        };
+
+        // The sun's shadows: what stands near the camera is drawn as seen from the sun, in the frame of
+        // the site, or else of the nearest parcel.
+        sunShadows_->off();
+        if (shadowsWanted() && (siteView || !parcelViews.empty())) {
+            SunShadowMaps::Fit fit;
+            if (siteView) {
+                fit.originKm = siteView->originKm;
+                fit.east = siteView->east; fit.up = siteView->up; fit.north = siteView->north;
+                fit.sunDir = siteView->sunDir;
+            } else {
+                const build::BuildView& bv = parcelViews.front().second;
+                fit.originKm = bv.originKm;
+                fit.east = bv.east; fit.up = bv.up; fit.north = bv.north;
+                fit.sunDir = bv.sunDir;
+            }
+            fit.camera = basis;
+            fit.fovY = fovY();
+            fit.aspect = aspect;
+            if (sunShadows_->fit(fit)) {
+                std::optional<ShipView> ship = shipView();
+                for (int i = 0; i < kSunCascades; ++i) {
+                    sunShadows_->begin(i);
+                    if (siteView) {
+                        SiteView sv = *siteView;
+                        sv.viewProj = sunShadows_->caster(i);
+                        siteRenderer_->draw(sv);
+                    }
+                    drawParcels(&sunShadows_->caster(i));
+                    if (ship) {
+                        ship->viewProj = sunShadows_->caster(i);
+                        ship_->draw(*ship);
+                    }
+                }
+                sunShadows_->end();
+                // The parked ship is in the maps: no need for the patch of shade painted under it.
+                if (siteView && ship) siteView->shipShadow = 0.0;
+                glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
+                glViewport(0, 0, fbW_, fbH_);
+            }
         }
+        planets_->draw(view);
+        if (siteView) {
+            siteRenderer_->draw(*siteView);
+            // Kept for the ship, on which the same towers throw their shadows.
+            shadowSite_ = *siteView;
+            shadowTex_ = siteRenderer_->cityHeightTex();
+        }
+        drawParcels(nullptr);
         // A black hole large enough on screen is drawn by bending the picture; otherwise, like any
         // star seen from far, as a point of light.
         const bool hole = system_.star.cls == StarClass::BlackHole;
@@ -4115,10 +4242,42 @@ void Game::render() {
         }
     }
 
+    // Near the ground of a world: the darkening of corners, and the glow of bright lights, stronger at
+    // night when the lights are what shows.
+    double surfaceDay = 1.0, nearGround = 0.0, lowAir = 0.0;
+    if (inSystem_ && nearPlanet_ >= 0) {
+        const Planet& p = system_.planets[size_t(nearPlanet_)];
+        const dvec3 camKm = sysKm_ + cameraOffsetKm;
+        const double altKm = planets_->altitude(nearPlanet_, camKm);
+        surfaceDay = smoothstep(-0.10, 0.20, dot(normalize(camKm - p.posKm), normalize(-p.posKm)));
+        nearGround = 1.0 - smoothstep(2.0, 6.0, altKm);
+        lowAir = 1.0 - smoothstep(20.0, 120.0, altKm);
+    }
+    const bool occlude = settings_.ambientOcclusion && !opt_.noAmbientOcclusion && nearGround > 0.0 && scene == hdrColor_;
+    if (occlude) {
+        AmbientOcclusion::View ao;
+        ao.camera = basis;
+        ao.tanHalf = tanHalf;
+        ao.aspect = aspect;
+        ao.nearKm = kNearKm;
+        ao.sunDir = inSystem_ ? normalize(-(sysKm_ + cameraOffsetKm)) : dvec3(0, 1, 0);
+        ao.day = surfaceDay;
+        ao.strength = nearGround;
+        occlusion_->compute(hdrDepth_, fbW_, fbH_, ao);
+        occlusion_->apply(hdrColor_, hdrDepth_, fbW_, fbH_);
+    }
+    const double bloomGain = settings_.bloom && !opt_.noBloom ? lowAir * (0.05 + 0.13 * (1.0 - surfaceDay)) : 0.0;
+    if (bloomGain > 0.0) bloom_->compute(scene, fbW_, fbH_, 1.4 + 1.6 * surfaceDay);
+
     glBindFramebuffer(GL_FRAMEBUFFER, ldrFbo_);
+    glViewport(0, 0, fbW_, fbH_);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     glUseProgram(tonemapProgram_);
+    glActiveTexture(GL_TEXTURE4);
+    glBindTexture(GL_TEXTURE_2D, bloomGain > 0.0 ? bloom_->result() : 0);
+    setInt(tonemapProgram_, "uBloom", 4);
+    setFloat(tonemapProgram_, "uBloomGain", bloomGain);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, scene);
     setInt(tonemapProgram_, "uHdr", 0);
@@ -4184,54 +4343,7 @@ void Game::render() {
     glActiveTexture(GL_TEXTURE0);
     glBindVertexArray(emptyVao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
-    const bool parkedInSight = onFoot_ && shipIsHere();
-    if ((chaseView_ && !falling_ && !onFoot_) || parkedInSight) {
-        ShipView ship;
-        ship.cityHeightTex = shadowTex_;
-        ship.siteOriginKm = shadowSite_.originKm;
-        ship.siteEast = shadowSite_.east;
-        ship.siteUp = shadowSite_.up;
-        ship.siteNorth = shadowSite_.north;
-        ship.positionKm = parkedInSight ? parked_.posKm - sysKm_ - cameraOffsetKm : -cameraOffsetKm;
-        ship.ship = parkedInSight ? basisFromQuat(parked_.rot) : shipBasis;
-        ship.viewProj = viewProj;
-        // Lit by the star of the system; between the stars, by the glow of the galaxy's centre.
-        float rgb[3] = {1.0f, 0.93f, 0.85f};
-        if (inSystem_) temperatureToRgb(system_.star.temp, rgb);
-        const double light = inSystem_ ? 1.0 : 0.45;
-        for (int i = 0; i < 3; ++i) ship.sunColor[i] = float(light * (0.5 + 0.5 * rgb[i]));
-        ship.sunDir = inSystem_ ? normalize(-sysKm_) : normalize(length(gal_) > 1.0 ? -gal_ : dvec3(0.3, 1.0, 0.2));
-        ship.thrust = parkedInSight ? 0.0 : thrust_;
-        ship.hyperspace = !parkedInSight && drive_ == Drive::Hyper;
-        ship.gear = parkedInSight ? 1.0 : (inSystem_ && nearPlanet_ >= 0 ? 1.0 - smoothstep(0.02, 0.08, altitudeKm_) : 0.0);
-        ship.ramp = parkedInSight ? rampDown_ : 0.0;
-        ship.time = time_;
-        ship.heat = parkedInSight ? 0.0 : shipHeat_;
-        ship.velDir = shipVelDir_;
-        // What the hull mirrors: near a world with air, its sky above and its ground below; elsewhere
-        // the dim glow of space, a little brighter towards the lit side of a nearby world.
-        if (inSystem_ && nearPlanet_ >= 0) {
-            const Planet& world = system_.planets[size_t(nearPlanet_)];
-            const dvec3 at = parkedInSight ? parked_.posKm : sysKm_;
-            const dvec3 up = normalize(at - world.posKm);
-            const double day = smoothstep(-0.15, 0.25, dot(up, normalize(-world.posKm)));
-            const double air = world.atmosphere ? std::exp(-std::max(altitudeKm_, 0.0) / 30.0) : 0.0;
-            const double close = std::exp(-std::max(altitudeKm_, 0.0) / (2.0 * world.radiusKm));
-            const bool dusty = world.type == PlanetType::Desert || world.type == PlanetType::Lava;
-            const float sky[3] = {dusty ? 0.85f : 0.35f, dusty ? 0.62f : 0.55f, dusty ? 0.45f : 1.0f};
-            ship.skyUp = up;
-            for (int i = 0; i < 3; ++i) {
-                ship.skyAbove[i] = float(0.02 + 0.42 * (0.45 * 0.6 + 0.55 * sky[i]) * day * air);
-                ship.skyBelow[i] = float(0.02 + (0.16 * air + 0.10 * (1.0 - air)) * day * close * ship.sunColor[i]);
-            }
-        }
-        if (!parkedInSight) {
-            // The hull leans into its turns and noses up or down a little ahead of the camera.
-            const Quat lean = Quat::axisAngle(shipBasis.fwd, leanRoll_) * Quat::axisAngle(shipBasis.right, leanPitch_);
-            ship.ship = {lean.rotate(shipBasis.right), lean.rotate(shipBasis.up), lean.rotate(shipBasis.fwd)};
-        }
-        ship_->draw(ship);
-    }
+    if (std::optional<ShipView> ship = shipView()) ship_->draw(*ship);
     if (netClient_ && netClient_->state() == net::ConnectionState::Connected && inSystem_) {
         for (const RemotePlayerState& rp : netClient_->remotePlayers()) {
             if (rp.zone.galaxy != frame_.cell || !rp.zone.inSystem || !(rp.zone.star == system_.id)) continue;
@@ -4331,6 +4443,9 @@ int Game::run() {
     auto last = std::chrono::steady_clock::now();
     const auto start = last;
     int settled = 0;
+    // For a timed screenshot, the frame rate over the second half of the run, once loading is over.
+    double rateFrom = -1.0;
+    uint64_t rateFrames = 0;
     while (!glfwWindowShouldClose(window_)) {
         glfwPollEvents();
         swallowNextChar_ = false;
@@ -4392,10 +4507,15 @@ int Game::run() {
             settled = idle ? settled + 1 : 0;
             double elapsed = std::chrono::duration<double>(now - start).count();
             const bool due = opt_.screenshotAt > 0 ? elapsed >= opt_.screenshotAt : (settled > 12 && drive_ == Drive::Normal && !falling_);
+            if (rateFrom < 0.0 && opt_.screenshotAt > 0 && elapsed >= 0.5 * opt_.screenshotAt) {
+                rateFrom = elapsed;
+                rateFrames = frameCount_;
+            }
             if (due || elapsed > 60.0) {
                 saveScreenshot(opt_.screenshot);
-                std::printf("screenshot written to %s after %.1f s (%llu frames)\n", opt_.screenshot.c_str(), elapsed,
-                            static_cast<unsigned long long>(frameCount_));
+                const double rate = rateFrom >= 0.0 && elapsed > rateFrom ? double(frameCount_ - rateFrames) / (elapsed - rateFrom) : 0.0;
+                std::printf("screenshot written to %s after %.1f s (%llu frames, %.1f fps over the second half)\n", opt_.screenshot.c_str(), elapsed,
+                            static_cast<unsigned long long>(frameCount_), rate);
                 return 0;
             }
         }

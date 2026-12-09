@@ -57,7 +57,7 @@ void main() {
 // and the thin spikes a bright point throws in any lens or eye.
 const char* kGlareVs = R"(#version 450 core
 uniform mat4 uViewProj;
-uniform vec3 uPos;      // towards the star
+uniform vec3 uPos;      // the star, relative to the camera
 uniform vec2 uSize;     // half size of the glare on screen, in clip units
 out vec2 vP;
 void main() {
@@ -71,12 +71,16 @@ const char* kGlareFs = R"(#version 450 core
 in vec2 vP;
 uniform vec3 uColor;
 uniform float uStrength;
+uniform float uDisc;     // radius of the star's disc, in the units of vP
+uniform float uCore;     // 0..1, how much of the white heart is left
 out vec4 oCol;
 void main() {
-    float r = length(vP);
+    // The glare starts at the edge of the disc and not at its centre, so the light seen grows with the
+    // disc as the ship comes near, instead of hiding it under a patch of one size.
+    float r = max(length(vP) - uDisc, 0.0) / (1.0 - uDisc);
     if (r > 1.0) discard;
     float edge = 1.0 - smoothstep(0.7, 1.0, r);
-    float core = exp(-r * r * 260.0) * 7.0 + exp(-r * r * 38.0) * 1.6;
+    float core = (exp(-r * r * 260.0) * 7.0 + exp(-r * r * 38.0) * 1.6) * uCore;
     float away = 1.0 - r;
     float halo = 0.45 / (1.0 + 60.0 * r * r) * away * away + 0.03 * away * away * away;
     float angle = atan(vP.y, vP.x);
@@ -386,16 +390,25 @@ void Starfield::draw(const dvec3& cam, const Mat4& viewProj, double exposure, do
     glBindVertexArray(0);
 }
 
-void Starfield::drawGlare(const dvec3& relativeKm, double temp, double light, const Mat4& viewProj, double aspect) {
+void Starfield::drawGlare(const dvec3& relativeKm, double temp, double light, const Mat4& viewProj, double aspect, double discHalf) {
     if (light <= 0) return;
     // `light` is what the star sends to where the ship is, 1 being the Sun seen from the Earth. The
     // eye's answer grows with its fourth root: the glare is already there at the edge of a system and
     // fills a good part of the view from close by.
-    const double seen = std::min(std::pow(light, 0.25), 2.4);
-    const double half = clampd(0.05 + 0.36 * seen, 0.05, 0.92);
+    const double seen = std::min(std::pow(light, 0.25), 1.6);
+    const double reach = clampd(0.05 + 0.36 * seen, 0.05, 0.92);
+    // The glare is what a point too bright for the eye becomes. As the disc grows into something that
+    // can be looked at, the white heart goes, then the halo and the spikes: against a star that fills
+    // the view there is no glare left, only its surface and its corona.
+    const double stop = starDiscStop(discHalf);
+    const double core = 1.0 - stop;
+    const double veil = (1.0 - 0.93 * stop) * (1.0 - smoothstep(0.9, 1.8, discHalf));
+    if (veil <= 0.0) return;
+    const double half = reach + discHalf;
     float rgb[3];
     temperatureToRgb(temp, rgb);
-    // Depth-tested against the planets, so a planet or a mountain can hide the star's glare.
+    // At the star's own distance: a planet or a mountain in front hides the glare, and so does the
+    // star's disc, which is drawn before it and shows through.
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_GREATER);
     glDepthMask(GL_FALSE);
@@ -403,10 +416,12 @@ void Starfield::drawGlare(const dvec3& relativeKm, double temp, double light, co
     glBlendFunc(GL_ONE, GL_ONE);
     glUseProgram(glareProgram_);
     setMat4(glareProgram_, "uViewProj", viewProj);
-    setVec3(glareProgram_, "uPos", normalize(relativeKm) * 1.0e6);
+    setVec3(glareProgram_, "uPos", relativeKm);
     glUniform2f(glGetUniformLocation(glareProgram_, "uSize"), float(half / aspect), float(half));
     glUniform3f(glGetUniformLocation(glareProgram_, "uColor"), rgb[0], rgb[1], rgb[2]);
-    setFloat(glareProgram_, "uStrength", 0.45 + 1.4 * seen);
+    setFloat(glareProgram_, "uStrength", (0.45 + 1.4 * seen) * veil);
+    setFloat(glareProgram_, "uDisc", discHalf / half);
+    setFloat(glareProgram_, "uCore", core / veil);
     glBindVertexArray(glareVao_);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glBindVertexArray(0);

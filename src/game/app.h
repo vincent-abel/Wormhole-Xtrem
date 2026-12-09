@@ -12,7 +12,7 @@ struct Options {
     bool mute = false;            // no sound
     bool cockpit = false;         // start in the cockpit view instead of the chase view
     bool hidden = false;          // no visible window (for screenshots)
-    std::string scene;            // optional starting point: far, disk, system, orbit, surface, tour, city, gate, gatetour, nebula, blackhole, capture, intergalactic
+    std::string scene;            // optional starting point: far, disk, system, star, orbit, surface, tour, city, gate, gatetour, nebula, blackhole, capture, intergalactic
     bool hasGateView = false;     // stand at a chosen point of a gate site: metres east and north of the gate, then the
     double gateViewEast = 0, gateViewNorth = -27, gateViewYaw = 0, gateViewPitch = 0;   // direction looked at, in degrees
     double shipViewEast = 26.0, shipViewNorth = 24.0;   // where the "ship" scene stands, in metres from the ship
@@ -30,6 +30,7 @@ struct Options {
     std::string state;            // and this state: wild, ruins, outpost or metropolis
     std::string assetsDir;        // where the game's files are; empty: $WORMHOLE_ASSETS, or `assets` near the program
     double flyMS = 0;             // for scripted checks: fly straight ahead at this speed, in metres per second
+    double starRadii = 10.0;      // the `star` scene: distance to the centre of the star, in radii of that star
     std::string planetType;       // planet wanted by the system, orbit, surface and tour scenes (e.g. "lava")
     std::string record;           // save every frame of the run into this directory (30 per simulated second)
     double recordSeconds = 40;    // length of a recording

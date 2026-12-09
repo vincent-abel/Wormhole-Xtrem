@@ -153,8 +153,9 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--jump-galaxy X,Y,Z` | Start with a hyperspace jump to the galaxy of this universe cell. |
 | `--galaxy X,Y,Z` | Start in the galaxy of this universe cell instead of the home galaxy. |
 | `--list-galaxies` | Print the galaxies around the home galaxy, with their cell, type and distance, and quit. |
-| `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit`, `surface`, `tour` (a demonstration: hyperspace to a star, then to a planet, down to the plaza of a city, then on foot to the gate, which is dialled and walked through), `city` (on foot in a city), `gate` (in front of a gate being dialled), `gatetour` (the part of the demonstration that is on foot), `ship` (on foot, looking at the parked ship), `portrait` (on foot, in front of four passers-by), `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
+| `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `star` (in front of a star, the Sun in the home galaxy), `orbit`, `surface`, `tour` (a demonstration: hyperspace to a star, then to a planet, down to the plaza of a city, then on foot to the gate, which is dialled and walked through), `city` (on foot in a city), `gate` (in front of a gate being dialled), `gatetour` (the part of the demonstration that is on foot), `ship` (on foot, looking at the parked ship), `portrait` (on foot, in front of four passers-by), `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
 | `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas`, `icegiant`, `city` (a gate world with a city; the `tour` scene's choice when none is given), `nightcity` (a city on the night side) or `gate` (a gate world without one). |
+| `--star-radii N` | In the `star` scene, the distance to the centre of the star, in radii of that star (default `10`; at `3` its disc takes two thirds of the height of the view). |
 | `--portrait-view WHO,D` | In the `portrait` scene, stand D metres in front of figure WHO (0 to 3). |
 | `--portrait-first N` | In the `portrait` scene, the figure of the cast that stands first in the row (0 to 9). |
 | `--assets DIR` | Where the game's files are. Default: `$WORMHOLE_ASSETS`, or the `assets` directory next to the program, one level above it, or in the current directory. |
@@ -234,7 +235,8 @@ window on normal space opens in the same way. A jump lasts at least 12.5 seconds
 planets of a system, of which more than 10 are spent in the tunnel: about 15 seconds to a nearby
 star, 25 across the galaxy and 31 to another galaxy. A jump to a star ends just outside its outermost planet, where the planets are
 labelled with the key that targets each (`1` to `9`, and `0` for the star); from among its planets,
-a jump to the star ends ten radii from it. A jump
+a jump to the star ends three radii from it, where its disc takes two thirds of the height of the
+view. Inside one and a half radii the ship warns of the heat, and it cannot go below 1.03. A jump
 to a planet ends three radii from its centre; a jump to a galaxy ends outside it, facing it. Moving
 during the charge cancels the jump.
 
@@ -267,8 +269,12 @@ on worker threads), then continues.
   the site is the same at every level of detail.
 - **Stars.** A star far away is a point of light, however bright: its sprite grows only slowly with
   its brightness, so a blue giant a hundred light-years off does not look like a sun close by. The
-  star of the system the ship is in is a textured sphere with a glare (a blinding centre, a halo,
-  thin spikes) that grows with the light it sends to the ship.
+  star of the system the ship is in is a sphere of its true radius (the Sun, 695,700 km: half a
+  degree across from the Earth, 39 degrees from three radii), never enlarged. Seen as a few pixels
+  it is a blinding point in a glare (a white heart, a halo, thin spikes) that starts at the edge of
+  the disc, so the light seen grows as the ship comes near. Once the disc is large it is seen as
+  through a dark glass: boiling cells of several sizes, spots, a dimmer and redder limb, and a
+  corona with its streamers, all sized in radii of the star, so that they grow with it.
 - **Exposure.** The picture adapts to where the ship is, as an eye would. In front of a sun it closes
   down: the other stars, the nebulae and the galaxies fade as they do by day, and come back in the
   shadow of a planet. Nebulae are faint unless they fill much of the view. Outside a galaxy the

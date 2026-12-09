@@ -21,13 +21,14 @@ void usage() {
         "  --no-bloom          no glow round bright lights\n"
         "  --aa N              antialiasing samples per pixel: 1 (off), 2, 4 or 8 (default: the settings, 4)\n"
         "  --cockpit           start in the cockpit view instead of the chase view\n"
-        "  --scene NAME        start at: far, disk, system, orbit, surface, tour, city, gate, gatetour,\n"
+        "  --scene NAME        start at: far, disk, system, star, orbit, surface, tour, city, gate, gatetour,\n"
         "                      ship, portrait, outpost, outpost-night, nebula, blackhole, capture or intergalactic\n"
         "                      (portrait: on foot, facing four passers-by from close)\n"
         "                      (tour: a demonstration from interstellar space down to a city, then\n"
         "                      on foot through its gate)\n"
         "  --planet TYPE       planet used by the system, orbit, surface and tour scenes:\n"
         "                      lava, barren, desert, terran, ocean, ice, gas, icegiant, city, nightcity or gate\n"
+        "  --star-radii N      in the star scene, the distance to the star's centre, in radii of the star (default 10)\n"
         "  --ship-view E,N     where the ship scene stands, in metres east and north of the ship\n"
         "  --load              start from the saved position, in the universe of its seed\n"
         "  --save-file PATH    file where F5 saves the position and F9 or --load reads it\n"
@@ -95,6 +96,7 @@ int main(int argc, char** argv) {
         else if (a == "--jump-galaxy") { if (std::sscanf(value().c_str(), "%lld,%lld,%lld", &opt.jumpGalaxyX, &opt.jumpGalaxyY, &opt.jumpGalaxyZ) != 3) { usage(); return 2; } opt.hasJumpGalaxy = true; }
         else if (a == "--list-galaxies") listGalaxies = true;
         else if (a == "--planet") opt.planetType = value();
+        else if (a == "--star-radii") opt.starRadii = std::atof(value().c_str());
         else if (a == "--load") opt.load = true;
         else if (a == "--save-file") opt.saveFile = value();
         else if (a == "--save-at") opt.saveAt = std::atof(value().c_str());

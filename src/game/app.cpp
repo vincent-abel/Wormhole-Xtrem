@@ -2299,6 +2299,13 @@ void Game::travelThroughGate() {
 // Steps out of the gate of the world that was dialled.
 void Game::arriveThroughGate() {
     const GateWorld dest = gateDest_;
+    // A ship called just before stepping in lands where it was going, on the world left behind,
+    // rather than go on flying among the coordinates of the new one.
+    if (shipArriving_ > 0) {
+        shipArriving_ = 0;
+        parked_.posKm = arriveToKm_;
+        parked_.rot = arriveRot_;
+    }
     leaveSystem();
     gal_ = Galaxy::starPosition(dest.star.cell, dest.starData);
     enterSystem({dest.star, dest.starData, gal_, 0.0, 0.0});

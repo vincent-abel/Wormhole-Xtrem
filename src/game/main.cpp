@@ -43,6 +43,8 @@ void usage() {
         "  --portrait-first N    in the portrait scene, the figure of the cast that stands first in the row\n"
         "                      (default: wormhole-xtrem/settings.txt in your configuration directory)\n"
         "  --menu NAME         for scripted checks: start with a menu open (title, main, audio, keys, galaxy, multiplayer, tutorial or tutorial:N)\n"
+        "  --panels LIST       for scripted checks: start with these panels shown, separated by commas:\n"
+        "                      help, details, directory, chat (a sample conversation), console (on foot)\n"
         "  --portrait-view WHO,D  in the portrait scene, stand D metres in front of figure WHO (0 to 3)\n"
         "  --fly SPEED         for scripted checks: the ship flies straight ahead at SPEED metres per second\n"
         "  --gate-view E,N,YAW,PITCH  in the scenes on foot, stand E metres east and N metres north of the\n"
@@ -100,6 +102,7 @@ int main(int argc, char** argv) {
         else if (a == "--save-at") opt.saveAt = std::atof(value().c_str());
         else if (a == "--walk") opt.walkMS = std::atof(value().c_str());
         else if (a == "--menu") opt.menu = value();
+        else if (a == "--panels") opt.panels = value();
         else if (a == "--settings-file") opt.settingsFile = value();
         else if (a == "--bookmarks-file") opt.bookmarksFile = value();
         else if (a == "--assets") opt.assetsDir = value();

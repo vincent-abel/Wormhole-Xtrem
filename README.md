@@ -110,9 +110,10 @@ Every push to `main` builds the game for Windows on GitHub Actions (`.github/wor
 and runs the tests there. The build's page on GitHub offers a `wormhole-xtrem-windows` archive to
 download: unzip it and start `wormhole.exe`. It holds the game, the server
 (`wormhole-server.exe`), the libraries they need and the people's files. The photographed
-materials are not in it; with Python 3, numpy and Pillow installed, `python tools/fetch_assets.py`
-run in the unzipped folder downloads and converts them, and without them the game uses its own
-materials. Settings and the saved position go to `%APPDATA%\wormhole-xtrem`.
+materials, the photographed skies and the modelled trees are not in it; with Python 3, numpy and
+Pillow installed, `python tools/fetch_assets.py` and `python tools/fetch_sky.py` run in the unzipped
+folder download and convert the first two, and `python tools/fetch_props.py --blender <path to
+blender.exe>` the trees. Without them the game uses its own materials, sky and trees. Settings and the saved position go to `%APPDATA%\wormhole-xtrem`.
 
 To build on Windows yourself, install [MSYS2](https://www.msys2.org), open its UCRT64 shell and run:
 

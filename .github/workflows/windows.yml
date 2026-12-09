@@ -48,7 +48,7 @@ jobs:
           cp -r assets package/
           cp README.md package/
           mkdir -p package/tools
-          cp tools/fetch_assets.py tools/make_figures.py package/tools/
+          cp tools/fetch_assets.py tools/fetch_sky.py tools/fetch_props.py tools/props_blender.py tools/make_figures.py package/tools/
           ls -la package
 
       - uses: actions/upload-artifact@v4

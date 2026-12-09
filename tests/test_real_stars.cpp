@@ -77,6 +77,34 @@ void testSolarSystem() {
     const Planet& earth = sys.planets[2];
     CHECK(earth.type == PlanetType::Terran && earth.atmosphere && earth.gate && earth.city);
     CHECK(std::fabs(earth.orbitAu - 1.0) < 1e-6 && std::fabs(earth.radiusKm - 6371.0) < 1e-6);
+
+    // Rings: Saturn's C, B and A rings with the Cassini division, Uranus's dark narrow ones tipped
+    // over with the planet, faint ones round Jupiter and Neptune, none round the rocky worlds.
+    const Planet& saturn = sys.planets[5];
+    CHECK(saturn.rings.style == RingStyle::Saturn);
+    CHECK(std::fabs(saturn.rings.innerRadii - 1.24) < 0.01 && std::fabs(saturn.rings.outerRadii - 2.27) < 0.01);
+    CHECK(std::fabs(planetObliquity(saturn) * 180.0 / kPi - 26.7) < 0.1);
+    CHECK(std::fabs(dot(planetAxis(saturn), dvec3(0, 1, 0)) - std::cos(planetObliquity(saturn))) < 1e-9);
+    {
+        const int n = 2048;
+        const std::vector<float> prof = ringProfile(saturn.rings, n);
+        auto tauAt = [&](double radii) {
+            const int i = int((radii - saturn.rings.innerRadii) / (saturn.rings.outerRadii - saturn.rings.innerRadii) * n);
+            return prof[size_t(i) * 4 + 3];
+        };
+        CHECK(tauAt(1.75) > 1.0);                  // B ring: opaque
+        CHECK(tauAt(1.99) < 0.3);                  // Cassini division
+        CHECK(tauAt(2.10) > 0.3 && tauAt(2.10) < 1.5);   // A ring
+        CHECK(tauAt(2.214) < 0.1);                 // Encke gap
+        CHECK(tauAt(1.40) < 0.3);                  // C ring: thin
+        for (float v : prof) CHECK(std::isfinite(v) && v >= 0.0f);
+    }
+    const Planet& uranus = sys.planets[6];
+    CHECK(uranus.rings.style == RingStyle::Uranus && std::fabs(planetObliquity(uranus) * 180.0 / kPi - 97.77) < 0.1);
+    CHECK(uranus.rings.innerRadii > 1.5 && uranus.rings.outerRadii < 2.1 && uranus.rings.color[0] < 0.4f);
+    CHECK(sys.planets[4].rings.present() && sys.planets[4].rings.opacity < 0.05);
+    CHECK(sys.planets[7].rings.present() && sys.planets[7].rings.opacity < 0.05);
+    for (size_t i = 0; i < 4; ++i) CHECK(!sys.planets[i].rings.present() && sys.planets[i].axis.y == 1.0);
 }
 
 void testNearbyAndHeroStars() {

@@ -995,11 +995,22 @@ bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
     static const char* const names[] = {"lava", "barren", "desert", "terran", "ocean", "ice", "gas", "icegiant"};
     const bool wantNight = opt_.planetType == "nightcity";
     const bool wantCity = opt_.planetType == "city" || wantNight, wantGate = opt_.planetType == "gate";
-    int wanted = wantCity || wantGate ? 100 : -1;
+    const bool wantRings = opt_.planetType == "ringed";
+    // A giant of the Solar System, by its name.
+    static const char* const giants[] = {"jupiter", "saturn", "uranus", "neptune"};
+    for (int i = 0; i < 4; ++i)
+        if (opt_.planetType == giants[i] && galaxy_->params().isMilkyWay) {
+            const std::vector<Star> sol = galaxy_->generateCell(kSolCell);
+            if (sol.empty()) return false;
+            hit = {kSolStarId, sol[0], Galaxy::starPosition(kSolCell, sol[0]), 0.0, 0.0};
+            planetIndex = 4 + i;
+            return true;
+        }
+    int wanted = wantCity || wantGate || wantRings ? 100 : -1;
     for (int i = 0; i < 8; ++i)
         if (opt_.planetType == names[i]) wanted = i;
     if (!opt_.planetType.empty() && wanted < 0)
-        throw std::runtime_error("unknown planet type '" + opt_.planetType + "' (expected lava, barren, desert, terran, ocean, ice, gas, icegiant, city, nightcity or gate)");
+        throw std::runtime_error("unknown planet type '" + opt_.planetType + "' (expected lava, barren, desert, terran, ocean, ice, gas, icegiant, ringed, city, nightcity, gate, or in the Milky Way jupiter, saturn, uranus or neptune)");
     const CellKey center = Galaxy::cellAt(1, startPosition());
     // Gates stand only on a world of the first star of a cell, so those are looked for further away.
     const bool site = wantCity || wantGate;
@@ -1019,6 +1030,8 @@ bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
                     // A city in the dark: one whose gate does not see its sun.
                     if (wantNight) rank = p.city && rank == 1 ? 3 : 0;
                     if (wantGate) rank = p.gate && !p.city ? 3 : 0;
+                    // Broad bright rings are the finest sight, then any rings.
+                    if (wantRings) rank = p.rings.style == RingStyle::Icy ? 3 : p.rings.present() ? 2 : 0;
                     if (rank > bestRank) {
                         bestRank = rank;
                         hit = {{key, i}, cell[i], sys.starPos, 0.0, 0.0};
@@ -1510,6 +1523,15 @@ void Game::placeScene(const std::string& scene) {
         rot_ = quatLookAt(-sysKm_, dvec3(0, 1, 0));
     } else if (scene == "orbit") {
         sysKm_ = p.posKm + (sunDir * 2.6 + side * 1.6 + dvec3(0, 0.9, 0)) * p.radiusKm;
+        if (opt_.hasOrbitView) {
+            // Round the planet's own axis: azimuth from the direction of the sun, elevation above the equator.
+            const dvec3 axis = planetAxis(p);
+            const dvec3 east = normalize(cross(axis, length(cross(axis, sunDir)) > 1e-6 ? sunDir : dvec3(1, 0, 0)));
+            const dvec3 toSun = cross(east, axis);
+            const double az = opt_.orbitViewAzimuth * kPi / 180.0, el = opt_.orbitViewElevation * kPi / 180.0;
+            const dvec3 dir = (toSun * std::cos(az) + east * std::sin(az)) * std::cos(el) + axis * std::sin(el);
+            sysKm_ = p.posKm + dir * (opt_.orbitViewDistance * p.radiusKm);
+        }
         rot_ = quatLookAt(p.posKm - sysKm_, dvec3(0, 1, 0));
     } else {
         if (!isLandable(p.type)) throw std::runtime_error("a " + std::string(planetTypeName(p.type)) + " has no surface to stand on; use --scene orbit");
@@ -3999,6 +4021,8 @@ std::vector<std::string> Game::planetLines(const Planet& p, double distKm) const
         fmt("Temperature  %.0f K", p.tempK),
         fmt("Atmosphere   %s        Moons %d", p.atmosphere ? "yes" : "no ", p.moons),
     };
+    if (p.rings.present())
+        lines.push_back(fmt("Ringed       %.2f to %.2f radii, tilt %.1f deg", p.rings.innerRadii, p.rings.outerRadii, planetObliquity(p) * 180.0 / kPi));
     if (civ.lightPollution > 0.01f) {
         lines.push_back(fmt("Light glow   %d %%", int(std::lround(civ.lightPollution * 100.0f))));
     }

@@ -1,9 +1,11 @@
 // Behaviour tests of the procedural generation: determinism, ranges and consistency.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
 
+#include "core/hash.h"
 #include "galaxy/galaxy.h"
 #include "galaxy/system.h"
 #include "galaxy/universe.h"
@@ -395,6 +397,85 @@ static void testGateNetwork() {
     CHECK(gates > 10 && cities > 0);
 }
 
+// A digest of every planet field that existed before rings, over a few thousand generated planets.
+// Rings and tilts draw from their own hash of each planet's seed, so this must never change: the
+// value was taken from the generator as it was before rings were added.
+static uint64_t planetDigest(int& count) {
+    uint64_t h = 0x9E3779B97F4A7C15ull;
+    count = 0;
+    for (uint64_t seed : {42ull, 7ull}) {
+        Galaxy g(seed);
+        for (int level = 0; level < kLevels; ++level) {
+            CellKey key = Galaxy::cellAt(level, {25000.0, 30.0, -2000.0});
+            auto stars = g.generateCell(key);
+            for (uint32_t i = 0; i < stars.size() && i < 200; ++i) {
+                const StarSystem sys = generateSystem(g, {key, i}, stars[i]);
+                for (const Planet& p : sys.planets) {
+                    uint64_t nameHash = 1469598103934665603ull;
+                    for (char c : p.name) nameHash = (nameHash ^ uint8_t(c)) * 1099511628211ull;
+                    h = hashCombine(h, nameHash, uint64_t(p.type), p.seed, uint64_t(std::llround(p.radiusKm * 1000.0)));
+                    h = hashCombine(h, uint64_t(std::llround(p.orbitAu * 1e9)), uint64_t(std::llround(p.massEarth * 1e6)),
+                                    uint64_t(std::llround(p.dayHours * 1e6)), uint64_t(p.moons));
+                    h = hashCombine(h, uint64_t(std::llround(p.posKm.x)), uint64_t(std::llround(p.posKm.y)), uint64_t(std::llround(p.posKm.z)),
+                                    uint64_t(p.atmosphere) | uint64_t(p.gate) << 1 | uint64_t(p.city) << 2);
+                    ++count;
+                }
+            }
+        }
+    }
+    return h;
+}
+
+static void testRings() {
+    int count = 0;
+    CHECK(planetDigest(count) == 0xE54D551FC44E038Cull);
+    CHECK(count == 2261);
+
+    Galaxy g(42);
+    int giants = 0, ringed = 0, styles[8] = {};
+    for (int level = 0; level < kLevels; ++level) {
+        CellKey key = Galaxy::cellAt(level, {25000.0, 30.0, -2000.0});
+        auto stars = g.generateCell(key);
+        for (uint32_t i = 0; i < stars.size() && i < 200; ++i) {
+            const StarSystem a = generateSystem(g, {key, i}, stars[i]);
+            const StarSystem b = generateSystem(g, {key, i}, stars[i]);
+            for (size_t k = 0; k < a.planets.size(); ++k) {
+                const Planet& p = a.planets[k];
+                const Planet& q = b.planets[k];
+                CHECK(p.rings.style == q.rings.style && p.rings.seed == q.rings.seed && p.rings.innerRadii == q.rings.innerRadii &&
+                      p.rings.outerRadii == q.rings.outerRadii && p.axis.x == q.axis.x && p.axis.y == q.axis.y && p.axis.z == q.axis.z);
+                if (isLandable(p.type)) {
+                    CHECK(!p.rings.present() && p.axis.y == 1.0);
+                    continue;
+                }
+                ++giants;
+                CHECK(std::fabs(length(p.axis) - 1.0) < 1e-9 && planetObliquity(p) < 1.8);
+                if (!p.rings.present()) {
+                    CHECK(p.rings.innerRadii == 0.0 && p.rings.outerRadii == 0.0 && p.rings.opacity == 0.0);
+                    continue;
+                }
+                ++ringed;
+                ++styles[int(p.rings.style)];
+                CHECK(p.rings.style == RingStyle::Icy || p.rings.style == RingStyle::Dusty || p.rings.style == RingStyle::Narrow);
+                CHECK(p.rings.innerRadii > 1.1 && p.rings.outerRadii > p.rings.innerRadii + 0.2 && p.rings.outerRadii < 3.5);
+                const std::vector<float> prof = ringProfile(p.rings, 256);
+                CHECK(prof == ringProfile(q.rings, 256));
+                float maxTau = 0.0f;
+                for (size_t t = 0; t < prof.size(); ++t) {
+                    CHECK(std::isfinite(prof[t]) && prof[t] >= 0.0f);
+                    if (t % 4 == 3) maxTau = std::max(maxTau, prof[t]);
+                }
+                CHECK(maxTau > 0.0f);
+            }
+        }
+    }
+    std::printf("giants %d, ringed %d (icy %d, dusty %d, narrow %d)\n", giants, ringed, styles[int(RingStyle::Icy)], styles[int(RingStyle::Dusty)], styles[int(RingStyle::Narrow)]);
+    // About a third of the cold giants have rings, of every kind.
+    CHECK(giants > 50);
+    CHECK(ringed > giants / 6 && ringed < giants / 2);
+    CHECK(styles[int(RingStyle::Icy)] > 0 && styles[int(RingStyle::Dusty)] > 0 && styles[int(RingStyle::Narrow)] > 0);
+}
+
 int main() {
     testCellsAreDeterministic();
     testNegativeCoordinates();
@@ -406,6 +487,7 @@ int main() {
     testGalaxyShapes();
     testNebulaeAndBlackHoles();
     testGateNetwork();
+    testRings();
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;

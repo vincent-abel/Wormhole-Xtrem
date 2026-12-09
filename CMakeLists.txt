@@ -24,6 +24,7 @@ add_library(wx_core STATIC
   src/galaxy/universe.cpp
   src/galaxy/system.cpp
   src/galaxy/real_stars.cpp
+  src/galaxy/rings.cpp
   src/planet/terrain.cpp
   src/planet/site.cpp
   src/planet/collision.cpp

@@ -213,6 +213,13 @@ Planet makeHandPlanet(uint64_t starSeed, int index, const std::string& name, Pla
     return p;
 }
 
+// Tilts a planet of the Solar System by its real obliquity (degrees), leaning `azimuthFromSun` radians
+// round the vertical away from the direction of the sun, and gives it its rings.
+void setRealAxisAndRings(Planet& p, double obliquityDeg, double azimuthFromSun, const PlanetRings& rings) {
+    p.axis = tiltedAxis(obliquityDeg * kPi / 180.0, std::atan2(-p.posKm.z, -p.posKm.x) + azimuthFromSun);
+    p.rings = rings;
+}
+
 void applyGateSelectionRule(const StarId& id, std::vector<Planet>& planets) {
     if (id.cell.level != 1 || id.index != 0) return;
     for (const Planet& p : planets) {
@@ -317,10 +324,20 @@ bool buildRealSystem(const Galaxy& galaxy, const StarId& id, const Star& star, S
             earth.city = true;
             outSys.planets.push_back(earth);
             outSys.planets.push_back(makeHandPlanet(seed, 3, "Mars", PlanetType::Desert, 1.524, 3390.0, 0.107, 210.0, 687.0, 24.6, 2, true, lum, mass));
-            outSys.planets.push_back(makeHandPlanet(seed, 4, "Jupiter", PlanetType::GasGiant, 5.204, 69911.0, 317.8, 165.0, 4332.6, 9.9, 95, true, lum, mass));
-            outSys.planets.push_back(makeHandPlanet(seed, 5, "Saturn", PlanetType::GasGiant, 9.582, 58232.0, 95.16, 134.0, 10759.2, 10.7, 146, true, lum, mass));
-            outSys.planets.push_back(makeHandPlanet(seed, 6, "Uranus", PlanetType::IceGiant, 19.201, 25362.0, 14.54, 76.0, 30688.5, 17.2, 28, true, lum, mass));
-            outSys.planets.push_back(makeHandPlanet(seed, 7, "Neptune", PlanetType::IceGiant, 30.047, 24622.0, 17.15, 72.0, 60195.0, 16.1, 16, true, lum, mass));
+            // The giants with their real tilts and rings. The direction each axis leans to is chosen
+            // against the sun, so that every one of them shows its rings opened.
+            Planet jupiter = makeHandPlanet(seed, 4, "Jupiter", PlanetType::GasGiant, 5.204, 69911.0, 317.8, 165.0, 4332.6, 9.9, 95, true, lum, mass);
+            setRealAxisAndRings(jupiter, 3.13, 0.5, {RingStyle::Jupiter, 1.40, 1.806, 0.012, 0.95, {0.62f, 0.52f, 0.44f}, 0});
+            outSys.planets.push_back(jupiter);
+            Planet saturn = makeHandPlanet(seed, 5, "Saturn", PlanetType::GasGiant, 9.582, 58232.0, 95.16, 134.0, 10759.2, 10.7, 146, true, lum, mass);
+            setRealAxisAndRings(saturn, 26.73, 0.0, {RingStyle::Saturn, 1.239, 2.269, 1.0, 0.15, {0.80f, 0.72f, 0.60f}, 0});
+            outSys.planets.push_back(saturn);
+            Planet uranus = makeHandPlanet(seed, 6, "Uranus", PlanetType::IceGiant, 19.201, 25362.0, 14.54, 76.0, 30688.5, 17.2, 28, true, lum, mass);
+            setRealAxisAndRings(uranus, 97.77, 0.9, {RingStyle::Uranus, 1.60, 2.03, 1.0, 0.3, {0.27f, 0.27f, 0.28f}, 0});
+            outSys.planets.push_back(uranus);
+            Planet neptune = makeHandPlanet(seed, 7, "Neptune", PlanetType::IceGiant, 30.047, 24622.0, 17.15, 72.0, 60195.0, 16.1, 16, true, lum, mass);
+            setRealAxisAndRings(neptune, 28.32, 2.2, {RingStyle::Neptune, 1.66, 2.58, 0.03, 0.8, {0.38f, 0.34f, 0.32f}, 0});
+            outSys.planets.push_back(neptune);
             break;
         }
         case RealSystemKind::Proxima: {

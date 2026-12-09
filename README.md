@@ -55,6 +55,9 @@ black holes.
   crossed once it is at rest: walking through takes you down a short tunnel to the other gate. It
   tears up when it closes. The console lists the gates nearby; planets and stars show their gate
   address in their info bubble.
+- Find a gate world's city: a jump to that planet ends high above the city, looking at it, and a
+  cyan City marker (an arrow on the edge of the view when it is out of sight, fainter when the
+  planet hides it) leads down to it from anywhere near the planet.
 - Visit the cities that surround the gates on worlds with air: a paved plaza with fountains, flags and
   trees, streets with their markings, hundreds of buildings that throw their shadows on each other.
   People are modelled and textured figures, ten men and women of different ages, each in their own

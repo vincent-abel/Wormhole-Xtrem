@@ -278,6 +278,13 @@ private:
     double glowGain() const;
     void saveGame();
     void addBookmark();                    // the system or planet the ship is at
+    // Whether the player knows where the city of a gate world is. Every city is known for now; later
+    // a probe sent to the planet will have to find it first.
+    bool citySiteKnown(int planetIndex) const { return planetIndex >= 0; }
+    // The centre of the current system's city (its gate) in system km, when there is one and it is known.
+    std::optional<dvec3> citySiteKm() const;
+    // A planet jump to a gate world ends looking at its city: the planet whose city to face, or -1.
+    int arriveFacingCity_ = -1;
     void goToBookmark(size_t index);       // targets it, or the galaxy it is in
     void storeBookmarks();
     std::string bookmarkWhere(const Bookmark& b) const;
@@ -2348,6 +2355,7 @@ void Game::startJumpBy(const dvec3& vectorLy, const std::string& label, bool for
     if ((drive_ != Drive::Normal && !forced) || length(vectorLy) <= 0) return;
     hyperVector_ = vectorLy;
     hyperLabel_ = label;
+    arriveFacingCity_ = -1;     // set again by the caller when the jump goes to a city
     hyperDone_ = 0;
     driveTime_ = 0;
     hyperForced_ = forced;
@@ -2394,6 +2402,13 @@ void Game::switchGalaxy() {
 }
 
 // Vector from the ship to the centre of a target, in light-years.
+std::optional<dvec3> Game::citySiteKm() const {
+    if (!inSystem_ || sitePlanet_ < 0 || !citySiteKnown(sitePlanet_)) return std::nullopt;
+    const Terrain* terrain = planets_->terrain(sitePlanet_);
+    if (!terrain || !terrain->hasSite()) return std::nullopt;
+    return siteFrame().originKm;
+}
+
 dvec3 Game::targetOffsetLy(const Target& t) const {
     switch (t.kind) {
         case Target::Kind::Planet: return (system_.planets[size_t(t.planetIndex)].posKm - sysKm_) / kLyKm;
@@ -2410,6 +2425,21 @@ void Game::startJump() {
     if (!target_) {
         startJumpBy(basisFromQuat(rot_).fwd * freeJumpLy_, formatDistanceKm(freeJumpLy_ * kLyKm) + " ahead");
         return;
+    }
+    // A gate world whose city is known: the jump ends high above it, a little to its south, and the
+    // ship comes out looking at it.
+    if (target_->kind == Target::Kind::Planet && target_->planetIndex == sitePlanet_) {
+        if (const std::optional<dvec3> city = citySiteKm()) {
+            const Planet& p = system_.planets[size_t(sitePlanet_)];
+            const SiteFrame f = siteFrame();
+            const dvec3 arrive = p.posKm + normalize(f.up * 1.35 - f.north * 0.45) * (p.radiusKm * 1.5);
+            const dvec3 vectorKm = arrive - sysKm_;
+            if (length(vectorKm) > p.radiusKm * 0.2) {
+                startJumpBy(vectorKm / kLyKm, target_->name);
+                if (drive_ == Drive::Charging) arriveFacingCity_ = sitePlanet_;
+            }
+            return;
+        }
     }
     const dvec3 to = targetOffsetLy(*target_);
     double stop = 0;    // light-years short of the target's centre
@@ -2934,6 +2964,7 @@ std::vector<Game::TutorialPage> Game::tutorialPages() const {
         {"5. Ring gates",
          {"One world in each region has a ring gate, often inside a city.",
           "Planets and stars show their gate address in their info bubble.",
+          "A jump to such a world ends above its city; the cyan City marker leads you down.",
           "",
           "Walk to the console in front of the ring and press " + k(Action::Interact) + ".",
           "It lists the gates nearby. Dial an address of seven signs by clicking",
@@ -3467,6 +3498,13 @@ void Game::updateShip(double dt) {
             drive_ = Drive::Normal;
             hyperForced_ = false;
             synth_->trigger(Sound::JumpEnd);
+            if (arriveFacingCity_ >= 0 && arriveFacingCity_ == sitePlanet_) {
+                if (const std::optional<dvec3> city = citySiteKm()) {
+                    rot_ = lastRot_ = quatLookAt(normalize(*city - sysKm_), siteFrame().up);
+                    notify("Above the city  -  fly down to the cyan marker");
+                }
+            }
+            arriveFacingCity_ = -1;
         }
     } else if (falling_) {
         // Captured by a black hole: the controls are dead.
@@ -4020,27 +4058,40 @@ void Game::drawHud() {
         t.line(W * 0.88f, H * 0.875f, W * 0.66f, 0, 14, frame);
     }
 
-    // Target marker; an arrow on the edge of the view when the target is not in sight.
-    if (target_) {
-        dvec3 rel = targetOffsetLy(*target_) * kLyKm;
+    // A marker round a place (rel: from the eye, km), or an arrow on the edge of the view when the
+    // place is not in sight.
+    auto marker = [&](const dvec3& rel, const std::string& name, Rgba c, Rgba textColor) {
         float x, y;
-        const Rgba c{1.0f, 0.75f, 0.3f, 0.9f};
-        const bool visible = project(rel, x, y) && x > 0 && x < W && y > 0 && y < H;
-        if (visible) {
+        const std::string label = name + "  " + formatDistanceKm(length(rel));
+        if (project(rel, x, y) && x > 0 && x < W && y > 0 && y < H) {
             t.rect(x - 14, y - 14, 8, 1, c); t.rect(x - 14, y - 14, 1, 8, c);
             t.rect(x + 6, y - 14, 8, 1, c);  t.rect(x + 13, y - 14, 1, 8, c);
             t.rect(x - 14, y + 13, 8, 1, c); t.rect(x - 14, y + 6, 1, 8, c);
             t.rect(x + 6, y + 13, 8, 1, c);  t.rect(x + 13, y + 6, 1, 8, c);
-            t.text(x + 18, y - lh / 2, target_->name + "  " + formatDistanceKm(length(rel)), amber);
-        } else {
-            float dx = float(dot(rel, basis.right)), dy = float(-dot(rel, basis.up));
-            float len = std::sqrt(dx * dx + dy * dy);
-            if (len < 1e-9f) { dx = 0; dy = 1; len = 1; }
-            dx /= len; dy /= len;
-            const float r = std::min(W, H) * 0.40f, px = cx + dx * r, py = cy + dy * r;
-            t.shape(px + dx * 16, py + dy * 16, px - dy * 9, py + dx * 9, px - dx * 4, py - dy * 4, px + dy * 9, py - dx * 9, c);
-            std::string label = target_->name + "  " + formatDistanceKm(length(rel));
-            t.text(px - dx * 26 - float(t.textWidth(label)) / 2, py - dy * 26 - lh / 2, label, amber);
+            t.text(x + 18, y - lh / 2, label, textColor);
+            return;
+        }
+        float dx = float(dot(rel, basis.right)), dy = float(-dot(rel, basis.up));
+        float len = std::sqrt(dx * dx + dy * dy);
+        if (len < 1e-9f) { dx = 0; dy = 1; len = 1; }
+        dx /= len; dy /= len;
+        const float r = std::min(W, H) * 0.40f, px = cx + dx * r, py = cy + dy * r;
+        t.shape(px + dx * 16, py + dy * 16, px - dy * 9, py + dx * 9, px - dx * 4, py - dy * 4, px + dy * 9, py - dx * 9, c);
+        t.text(px - dx * 26 - float(t.textWidth(label)) / 2, py - dy * 26 - lh / 2, label, textColor);
+    };
+
+    // Target marker.
+    if (target_) marker(targetOffsetLy(*target_) * kLyKm, target_->name, {1.0f, 0.75f, 0.3f, 0.9f}, amber);
+
+    // The city of a gate world, once known, from its planet's neighbourhood until one is in it.
+    if (const std::optional<dvec3> city = citySiteKm()) {
+        const Planet& p = system_.planets[size_t(sitePlanet_)];
+        const double away = length(*city - sysKm_);
+        if (away < p.radiusKm * 40.0 && away > 3.0) {
+            // Beyond the horizon it is still shown, fainter: the planet hides it.
+            const bool inView = dot(sysKm_ - *city, normalize(*city - p.posKm)) > 0;
+            marker(*city - sysKm_, "City", inView ? Rgba{0.45f, 0.92f, 1.0f, 0.9f} : Rgba{0.45f, 0.92f, 1.0f, 0.4f},
+                   inView ? cyan : Rgba{0.45f, 0.92f, 1.0f, 0.55f});
         }
     }
 

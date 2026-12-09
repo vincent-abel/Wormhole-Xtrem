@@ -30,7 +30,8 @@ black holes.
 - Bookmark the system or the planet you are at with `N`. Esc > Bookmarks lists them, with how far
   each is; pick one and it becomes the target, so `J` takes you there (its star first when it is in
   another system, then the planet; its galaxy first when it is in another galaxy). `Delete` removes
-  one. Up to 30 are kept in `bookmarks.txt` beside the saved position.
+  one. Each universe (seed) shows only its own bookmarks, up to 30; all are kept in `bookmarks.txt`
+  beside the saved position.
 - Read the Tutorial, in the title menu or the game's menu: eight pages, from flying and hyperspace
   to landing, the gates, claiming land, building and playing together, with your own keys.
 - Press `Esc` for the menu, which pauses the game: multiplayer, the tutorial, sound levels (master, music,

@@ -44,6 +44,15 @@ int main() {
         CHECK(samePlace(back[1], planet) && back[1].name == planet.name);
     }
 
+    // Each universe sees only its own bookmarks.
+    Bookmark other = star;
+    other.seed = 7;
+    const std::vector<Bookmark> mixed = {star, other, planet};
+    const std::vector<size_t> mine = bookmarksOfUniverse(mixed, star.seed), theirs = bookmarksOfUniverse(mixed, 7);
+    CHECK(mine.size() == 2 && mine[0] == 0 && mine[1] == 2);
+    CHECK(theirs.size() == 1 && theirs[0] == 1);
+    CHECK(bookmarksOfUniverse(mixed, 99).empty());
+
     // An empty list is a valid file.
     CHECK(writeBookmarks(path, {}, error));
     CHECK(readBookmarks(path, back, error) && back.empty());

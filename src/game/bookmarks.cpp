@@ -16,6 +16,13 @@ bool samePlace(const Bookmark& a, const Bookmark& b) {
     return a.seed == b.seed && a.galaxy == b.galaxy && a.star == b.star && a.planet == b.planet;
 }
 
+std::vector<size_t> bookmarksOfUniverse(const std::vector<Bookmark>& bookmarks, uint64_t seed) {
+    std::vector<size_t> found;
+    for (size_t i = 0; i < bookmarks.size(); ++i)
+        if (bookmarks[i].seed == seed) found.push_back(i);
+    return found;
+}
+
 std::string defaultBookmarksPath() {
     return (std::filesystem::path(defaultSavePath()).parent_path() / "bookmarks.txt").string();
 }
@@ -72,7 +79,7 @@ bool readBookmarks(const std::string& path, std::vector<Bookmark>& bookmarks, st
         }
         std::getline(fields >> std::ws, b.name);
         if (b.name.empty()) b.name = "Bookmark";
-        if (read.size() < kMaxBookmarks) read.push_back(std::move(b));
+        if (read.size() < kMaxBookmarksInFile) read.push_back(std::move(b));
     }
     bookmarks = std::move(read);
     return true;

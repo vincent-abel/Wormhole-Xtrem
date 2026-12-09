@@ -565,7 +565,9 @@ private:
     bool shipTouching_ = false;         // the ship is against a building, the platform or the ring
     Settings settings_;                 // sound levels and keys
     std::string settingsPath_;          // where they are kept; empty: nowhere (scripted runs)
-    std::vector<Bookmark> bookmarks_;   // places the player bookmarked, in the order taken
+    std::vector<Bookmark> bookmarks_;   // places the player bookmarked, in every universe, in the order taken
+    // The ones of the universe being played, the only ones shown: indices into bookmarks_.
+    std::vector<size_t> shownBookmarks() const { return bookmarksOfUniverse(bookmarks_, universe_.seed()); }
     std::string bookmarksPath_;         // where they are kept; empty: nowhere (scripted runs)
     // A bookmarked planet whose star was targeted from elsewhere: on arrival in that system, the
     // planet becomes the target.
@@ -2770,8 +2772,8 @@ void Game::addBookmark() {
             notify("Already bookmarked: " + old.name);
             return;
         }
-    if (bookmarks_.size() >= kMaxBookmarks) {
-        notify(fmt("Bookmarks full (%d): remove one in Esc > Bookmarks", int(kMaxBookmarks)));
+    if (shownBookmarks().size() >= kMaxBookmarks || bookmarks_.size() >= kMaxBookmarksInFile) {
+        notify(fmt("Bookmarks full (%d in this universe): remove one in Esc > Bookmarks", int(kMaxBookmarks)));
         return;
     }
     bookmarks_.push_back(b);
@@ -2982,7 +2984,7 @@ std::vector<Game::MenuRow> Game::menuRows() const {
                         {"Load the saved position", "", RowKind::Button, 0}, {"New galaxy from a seed", "", RowKind::Button, 0},
                         {"Tutorial", "", RowKind::Button, 0}, {"Audio", "", RowKind::Button, 0}, {"Key bindings", "", RowKind::Button, 0}, {"Quit", "", RowKind::Button, 0}};
             return {{"Resume", "", RowKind::Button, 0}, {"Multiplayer", serverStatus(), RowKind::Button, 0},
-                    {"Bookmarks", bookmarks_.empty() ? std::string() : std::to_string(bookmarks_.size()), RowKind::Button, 0},
+                    {"Bookmarks", shownBookmarks().empty() ? std::string() : std::to_string(shownBookmarks().size()), RowKind::Button, 0},
                     {"Tutorial", "", RowKind::Button, 0}, {"Audio", "", RowKind::Button, 0}, {"Key bindings", "", RowKind::Button, 0},
                     {"Save the position", keyName(settings_.key[int(Action::Save)]), RowKind::Button, 0},
                     {"Load the position", keyName(settings_.key[int(Action::Load)]), RowKind::Button, 0},
@@ -3012,7 +3014,7 @@ std::vector<Game::MenuRow> Game::menuRows() const {
         }
         case Menu::Bookmarks: {
             std::vector<MenuRow> rows;
-            for (const Bookmark& b : bookmarks_) rows.push_back({b.name, bookmarkWhere(b), RowKind::Button, 0});
+            for (size_t i : shownBookmarks()) rows.push_back({bookmarks_[i].name, bookmarkWhere(bookmarks_[i]), RowKind::Button, 0});
             rows.push_back({"Bookmark this place", keyName(settings_.key[int(Action::Bookmark)]), RowKind::Button, 0});
             rows.push_back({"Back", "", RowKind::Button, 0});
             return rows;
@@ -3097,9 +3099,12 @@ void Game::menuActivate(int row) {
             }
             break;
         case Menu::Bookmarks:
-            if (row < int(bookmarks_.size())) goToBookmark(size_t(row));
+        {
+            const std::vector<size_t> shown = shownBookmarks();
+            if (row < int(shown.size())) goToBookmark(shown[size_t(row)]);
             else addBookmark();
             break;
+        }
         case Menu::Multiplayer:
             if (row == 2) {
                 settings_.server = serverText_;
@@ -3175,9 +3180,10 @@ void Game::menuKey(int key) {
         synth_->trigger(Sound::Click);
         return;
     }
-    if (menu_ == Menu::Bookmarks && (key == GLFW_KEY_DELETE || key == GLFW_KEY_BACKSPACE) && menuItem_ < int(bookmarks_.size())) {
-        notify("Bookmark removed: " + bookmarks_[size_t(menuItem_)].name);
-        bookmarks_.erase(bookmarks_.begin() + menuItem_);
+    if (menu_ == Menu::Bookmarks && (key == GLFW_KEY_DELETE || key == GLFW_KEY_BACKSPACE) && menuItem_ < int(shownBookmarks().size())) {
+        const size_t index = shownBookmarks()[size_t(menuItem_)];
+        notify("Bookmark removed: " + bookmarks_[index].name);
+        bookmarks_.erase(bookmarks_.begin() + long(index));
         storeBookmarks();
         menuItem_ = std::min(menuItem_, int(menuRows().size()) - 1);
         return;

@@ -19,7 +19,11 @@ struct Bookmark {
     int planet = -1;       // index of the planet in the system, or -1 for the system itself
 };
 
-constexpr size_t kMaxBookmarks = 30;
+constexpr size_t kMaxBookmarks = 30;         // in one universe
+constexpr size_t kMaxBookmarksInFile = 3000;  // all universes together
+
+// The bookmarks of one universe, as indices into the whole list, in their order.
+std::vector<size_t> bookmarksOfUniverse(const std::vector<Bookmark>& bookmarks, uint64_t seed);
 
 // True when two bookmarks name the same place, whatever their names.
 bool samePlace(const Bookmark& a, const Bookmark& b);

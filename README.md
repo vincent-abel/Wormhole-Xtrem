@@ -14,6 +14,13 @@ black holes.
   altitude gauges, an artificial horizon near planets, the hyperdrive panel and a target indicator.
   The chase camera lags a little behind the ship; drag with the left button to look round it,
   `Ctrl` + wheel to move it nearer or further, `B` to bring it back, `Tab` to capture the mouse.
+  The cockpit (`V`) is a room built in 3D at the front of the bridge tower: a canopy of struts and
+  glass through which the deck and the bow are in sight, a dashboard whose three screens show the
+  speed, the throttle, the altitude or range, the target, the hyperdrive, the heading and the horizon,
+  side consoles with the throttle and the stick, a seat. The sun comes in through the panes and the
+  struts throw their shadows; at night and in space the screens and the keys light the room. The
+  pilot's head is pressed back when the engines push and swings in the turns; hold the left button
+  to look round the room.
 
 - Save your position with `F5` and come back to it with `F9`, or at the next start with `--load`. The
   save holds the seed of the universe, so it brings you back to the same place whatever seed the
@@ -176,6 +183,7 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--size WxH` | Window size (default 1600x900). |
 | `--fullscreen` | Use the whole primary monitor. |
 | `--cockpit` | Start in the cockpit view instead of the chase view. |
+| `--look YAW,PITCH` | For scripted checks: turn the view YAW degrees to the left and PITCH degrees up, as with the left mouse button (for instance `--cockpit --look 40,-25` to see the dashboard). |
 | `--mute` | No music and no sound effects. |
 | `--screenshot FILE` | Save a PPM image once everything is loaded, then quit. Add `--hidden` to do it without showing a window, and `--mouse X,Y` to place the cursor. |
 | `--precompile` | Prepare the textures and shaders of the cache (see below) without showing a window, then quit. |
@@ -319,9 +327,14 @@ on worker threads), then continues.
   own sounds: the turning band, the locks, the eruption, the hum of the open surface and the closing.
 - **Ship.** A patrol cruiser about 47 m long whose mesh is built from code: a slab-sided hull with a
   chisel bow, a deckhouse, a hangar pod with an open lit bay on each flank, a bridge tower with a
-  turning radar, an engine block with two large bells, gun turrets, six landing legs and a ramp, all
-  bevelled. The hull leans into its turns, flares and settles on its gear when it lands, and glows
-  when it meets air at speed.
+  turning radar and the pilot's glazed cockpit at its front, an engine block with two large bells,
+  gun turrets, six landing legs and a ramp, all bevelled. The hull leans into its turns, flares and
+  settles on its gear when it lands, and glows when it meets air at speed.
+- **Cockpit.** The inside of that glazed nose is a mesh built from code too, clad in the hull's
+  plating and drawn over the finished picture with a depth buffer of its own. Its screens are drawn
+  every frame into a small texture; the sun reaches a point of the room if the line to it passes
+  through one of the seven panes, which gives the shadows of the struts without a shadow map; the
+  glass adds its grime, lit round the sun, and a faint mirror of the room.
 - **Gate.** Its mesh is built from code: a section turned round the axis, bevelled blocks, domes. Two
   2048-pixel materials (alloy, stone) and the signs in relief are generated at start-up. The open
   surface is a sheet moved in the vertex shader; its light on the scene is added from the depth buffer.

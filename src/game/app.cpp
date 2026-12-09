@@ -50,6 +50,7 @@
 #include "planet/collision.h"
 #include "planet/site.h"
 #include "render/ship_renderer.h"
+#include "render/cockpit_renderer.h"
 #include "render/effects_renderer.h"
 #include "render/site_renderer.h"
 #include "render/starfield.h"
@@ -466,6 +467,8 @@ private:
     void updateHover();
     void render();
     void drawHud();
+    CockpitInstruments cockpitInstruments() const;
+    dvec3 cockpitHeadM() const;
     bool project(const dvec3& rel, float& x, float& y) const;
     std::vector<std::string> starLines(const StarHit& hit) const;
     std::vector<std::string> planetLines(const Planet& p, double distKm) const;
@@ -499,6 +502,7 @@ private:
     std::unique_ptr<NebulaRenderer> nebulaRenderer_;
     std::unique_ptr<BlackHoleRenderer> blackHole_;
     std::unique_ptr<ShipRenderer> ship_;
+    std::unique_ptr<CockpitRenderer> cockpit_;
     std::unique_ptr<EffectsRenderer> effects_;
     std::unique_ptr<Synth> synth_;
     std::unique_ptr<AudioOutput> audio_;        // absent when muted, hidden or without a sound library
@@ -857,6 +861,8 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     if (opt_.mouseX >= 0) { cursorX_ = opt_.mouseX; cursorY_ = opt_.mouseY; }
     else if (!opt_.screenshot.empty() || !opt_.record.empty()) { opt_.mouseX = opt_.mouseY = 1e9; cursorX_ = cursorY_ = 1e9; }   // no info bubble
     chaseView_ = !opt_.cockpit;
+    camYaw_ = opt_.lookYaw * kPi / 180.0;
+    camPitch_ = clampd(opt_.lookPitch * kPi / 180.0, -1.45, 1.45);
 }
 
 // While startWorld() works, the window shows a line saying so rather than the last frame, frozen.
@@ -901,6 +907,7 @@ void Game::startWorld() {
     nebulaRenderer_ = std::make_unique<NebulaRenderer>();
     blackHole_ = std::make_unique<BlackHoleRenderer>();
     ship_ = std::make_unique<ShipRenderer>();
+    cockpit_ = std::make_unique<CockpitRenderer>();
     effects_ = std::make_unique<EffectsRenderer>();
     showLoading("Loading the cities");
     siteRenderer_ = std::make_unique<SiteRenderer>(findAssetsDirectory(opt_.assetsDir));
@@ -974,6 +981,7 @@ Game::~Game() {
     audio_.reset();
     buildRenderer_.reset();
     siteRenderer_.reset();
+    cockpit_.reset();
     ship_.reset();
     sunShadows_.reset();
     occlusion_.reset();
@@ -4578,19 +4586,6 @@ void Game::drawHud() {
         return;
     }
 
-    // Cockpit view: the canopy frame and the top of the dashboard.
-    if (!chaseView_) {
-        const Rgba frame{0.05f, 0.06f, 0.08f, 0.96f}, edge{0.25f, 0.55f, 0.70f, 0.6f};
-        t.shape(0, H, 0, H * 0.86f, W * 0.30f, H * 0.90f, W * 0.30f, H, frame);
-        t.shape(W, H, W, H * 0.86f, W * 0.70f, H * 0.90f, W * 0.70f, H, frame);
-        t.shape(W * 0.30f, H, W * 0.30f, H * 0.90f, W * 0.70f, H * 0.90f, W * 0.70f, H, frame);
-        t.line(0, H * 0.86f, W * 0.30f, H * 0.90f, 2, edge);
-        t.line(W * 0.30f, H * 0.90f, W * 0.70f, H * 0.90f, 2, edge);
-        t.line(W * 0.70f, H * 0.90f, W, H * 0.86f, 2, edge);
-        t.line(W * 0.12f, H * 0.875f, W * 0.34f, 0, 14, frame);
-        t.line(W * 0.88f, H * 0.875f, W * 0.66f, 0, 14, frame);
-    }
-
     // A marker round a place (rel: from the eye, km), or an arrow on the edge of the view when the
     // place is not in sight.
     auto marker = [&](const dvec3& rel, const std::string& name, Rgba c, Rgba textColor) {
@@ -5049,6 +5044,55 @@ double Game::glowGain() const {
     return (0.28 + 0.72 * smoothstep(0.0, 3.0, outside)) * crowdDimming() * std::min(exposureGain_, 4.0) * eye_;
 }
 
+// What the screens of the cockpit show: the same flight data as the instruments of the picture.
+CockpitInstruments Game::cockpitInstruments() const {
+    CockpitInstruments c;
+    c.speedText = formatSpeedKmS(speedKmS_);
+    c.speedFraction = std::log10(std::max(speedKmS_, 1e-3) / 1e-3) / std::log10(kLightSpeedKmS / 1e-3);
+    c.speedAlert = speedKmS_ > kLightSpeedKmS * 1.001;
+    c.throttle = throttle_;
+    c.thrust = drive_ == Drive::Hyper ? 1.0 : thrust_;
+    const Planet* world = inSystem_ && nearPlanet_ >= 0 ? &system_.planets[size_t(nearPlanet_)] : nullptr;
+    const bool nearGround = world && altitudeKm_ < world->radiusKm * 4.0;
+    const double rangeKm = nearGround ? altitudeKm_ : inSystem_ ? length(sysKm_) : nearestStar_ ? nearestStar_->distance * kLyKm : kLyKm * 1e6;
+    c.rangeTitle = nearGround ? "ALT" : "RANGE";
+    c.rangeText = formatDistanceKm(rangeKm);
+    c.rangeFraction = std::log10(std::max(rangeKm, 1e-3) / 1e-3) / std::log10(kLyKm / 1e-3);
+    c.rangeAlert = nearGround && altitudeKm_ < 0.05 && !landed_;
+    if (falling_) c.driveText = "DRIVES OFFLINE";
+    else if (drive_ == Drive::Charging) { c.driveText = "CHARGING  " + hyperLabel_; c.driveProgress = driveTime_ / kChargeSeconds; }
+    else if (drive_ == Drive::Hyper) { c.driveText = std::string(hyperForced_ ? "WORMHOLE  " : "HYPERSPACE  ") + hyperLabel_; c.driveProgress = driveTime_ / hyperDuration_; }
+    else c.driveText = "HYPERDRIVE READY";
+    c.driveBusy = falling_ || drive_ != Drive::Normal;
+    c.hasTarget = target_.has_value();
+    c.targetText = target_ ? "TGT " + target_->name + "  " + formatDistanceKm(length(targetOffsetLy(*target_)) * kLyKm) : "NO TARGET";
+    // The horizon is the ground's near a world, the plane of the galaxy elsewhere.
+    const Basis ship = basisFromQuat(rot_);
+    dvec3 up(0, 1, 0), north(0, 0, -1);
+    c.ground = nearGround;
+    if (nearGround) {
+        up = normalize(sysKm_ - world->posKm);
+        const dvec3 pole = dvec3(0, 1, 0) - up * up.y;
+        if (length(pole) > 1e-6) north = normalize(pole);
+    }
+    const dvec3 east = cross(north, up);
+    c.pitch = std::asin(clampd(dot(ship.fwd, up), -1.0, 1.0));
+    c.roll = std::atan2(dot(up, ship.right), dot(up, ship.up));
+    c.heading = std::atan2(dot(ship.fwd, east), dot(ship.fwd, north));
+    c.gearDown = world && altitudeKm_ < 0.05;
+    c.landed = landed_;
+    c.warning = falling_ || danger_ || c.rangeAlert;
+    return c;
+}
+
+// The pilot's head is not bolted to the ship: it is pressed back when the engines push, swings to the
+// outside of a turn, and shakes with the engines, the air and the tunnel. Metres, in the ship's axes
+// (x right, y up, z aft).
+dvec3 Game::cockpitHeadM() const {
+    const double shake = 0.0012 * thrust_ + 0.004 * shipHeat_ + (drive_ == Drive::Hyper ? 0.0025 : 0.0);
+    return dvec3(0.012 * camSwayM_.x + shake * std::sin(time_ * 61.0), 0.012 * camSwayM_.y + shake * std::sin(time_ * 47.0 + 1.3), 0.010 * camSwayM_.z);
+}
+
 void Game::render() {
     const Basis basis = viewBasis();                 // the camera's axes
     const Basis shipBasis = basisFromQuat(rot_);     // the ship's own
@@ -5114,14 +5158,20 @@ void Game::render() {
                 cameraOffsetKm = up * 0.006 + (cameraOffsetKm - up * 0.006) * keep;
             }
         }
+    } else {
+        // Cockpit view: the eyes are in the glazed bridge in front of the tower, a little off their
+        // place of rest when the ship pushes or turns.
+        const dvec3 eye = dvec3(kCockpitEyeX, kCockpitEyeY, kCockpitEyeZ) + cockpitHeadM();
+        cameraOffsetKm = (shipBasis.right * eye.x + shipBasis.up * eye.y - shipBasis.fwd * eye.z) / 1000.0;
     }
 
     shadowTex_ = 0;
     GLuint scene = hdrColor_;
     const bool parkedInSight = onFoot_ && shipIsHere();
-    // The player's ship as it is drawn this frame, if it is: in front of the chase camera, or parked.
-    auto shipView = [&]() -> std::optional<ShipView> {
-        if (!((chaseView_ && !falling_ && !onFoot_) || parkedInSight)) return std::nullopt;
+    // The player's ship as it is drawn this frame, if it is: in front of the chase camera, round the
+    // cockpit, or parked. `always` gives it even when it is not drawn, for the light that falls on it.
+    auto shipView = [&](bool always = false) -> std::optional<ShipView> {
+        if (!always && !((!falling_ && !onFoot_) || parkedInSight)) return std::nullopt;
         ShipView ship;
         ship.cityHeightTex = shadowTex_;
         if (shadowTex_) {
@@ -5163,7 +5213,8 @@ void Game::render() {
                 ship.skyBelow[i] = float(0.02 + (0.16 * air + 0.10 * (1.0 - air)) * day * close * ship.sunColor[i]);
             }
         }
-        if (!parkedInSight) {
+        ship.cockpitOpen = !chaseView_ && !parkedInSight;
+        if (!parkedInSight && chaseView_) {
             // The hull leans into its turns and noses up or down a little ahead of the camera.
             const Quat lean = Quat::axisAngle(shipBasis.fwd, leanRoll_) * Quat::axisAngle(shipBasis.right, leanPitch_);
             ship.ship = {lean.rotate(shipBasis.right), lean.rotate(shipBasis.up), lean.rotate(shipBasis.fwd)};
@@ -5531,6 +5582,30 @@ void Game::render() {
             }
         }
         effects_->draw(ev);
+    }
+    // Cockpit view: the room round the pilot, over everything that is outside it.
+    if (!chaseView_ && !onFoot_ && !inTunnel) {
+        cockpit_->drawInstruments(*text_, cockpitInstruments());
+        CockpitView cv;
+        cv.ship = *shipView(true);
+        cv.camera = basis;
+        cv.fovY = fovY();
+        cv.aspect = aspect;
+        cv.headM = cockpitHeadM();
+        // The star's light: none in the shadow of the world the ship is near, little between the stars.
+        cv.sunVisible = !inSystem_ ? 0.5 : (system_.star.cls == StarClass::BlackHole ? 0.3 : 1.0);
+        if (inSystem_ && nearPlanet_ >= 0) {
+            const Planet& p = system_.planets[size_t(nearPlanet_)];
+            const dvec3 toStar = normalize(-sysKm_), toPlanet = p.posKm - sysKm_;
+            const double along = dot(toPlanet, toStar);
+            if (along > 0) cv.sunVisible *= smoothstep(0.997 * p.radiusKm, 1.004 * p.radiusKm, length(toPlanet - toStar * along));
+        }
+        cv.stickRoll = -leanRoll_ / 0.55;
+        cv.stickPitch = -leanTurnPitch_ / 0.22;
+        cv.pictureFbo = ldrFbo_;
+        cv.width = fbW_;
+        cv.height = fbH_;
+        cockpit_->draw(cv);
     }
     drawHud();
     if (menu_ != Menu::Closed) drawMenu();

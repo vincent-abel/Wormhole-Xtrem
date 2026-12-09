@@ -65,6 +65,7 @@ if(WX_BUILD_GAME)
     src/render/nebula_renderer.cpp
     src/render/black_hole.cpp
     src/render/ship_renderer.cpp
+    src/render/cockpit_renderer.cpp
     src/render/ground_textures.cpp
     src/render/texture_synth.cpp
     src/render/site_renderer.cpp

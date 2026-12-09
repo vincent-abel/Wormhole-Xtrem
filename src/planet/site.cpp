@@ -160,40 +160,144 @@ std::vector<PlazaThing> plazaThings() {
     return things;
 }
 
-Site generateSite(const Planet& planet) {
+Site generateSite(const Planet& planet, const CivilizationProfile* civ) {
     Site site;
-    site.city = planet.city;
     site.seed = planet.seed;
-    if (!planet.city) return site;
+    if (civ) {
+        site.era = civ->era;
+        site.state = civ->state;
+        site.city = (civ->state != SettlementState::Wild && civ->era != CivilizationEra::None);
+    } else {
+        site.city = planet.city;
+        site.era = planet.city ? CivilizationEra::SciFi : CivilizationEra::None;
+        site.state = planet.city ? SettlementState::Metropolis : SettlementState::Wild;
+    }
+    if (!site.city) {
+        site.cityRadius = 0.0f;
+        return site;
+    }
+
+    const bool ruins = (site.state == SettlementState::Ruins);
+    const bool metro = (site.state == SettlementState::Metropolis);
+    const bool hasFormalPlaza = !ruins && site.era != CivilizationEra::Prehistoric;
+
+    double radiusM = kCityRadiusM;
+    switch (site.era) {
+    case CivilizationEra::Prehistoric:
+        radiusM = ruins ? 320.0 : (metro ? 520.0 : 360.0);
+        break;
+    case CivilizationEra::Medieval:
+        radiusM = ruins ? 480.0 : (metro ? 780.0 : 500.0);
+        break;
+    case CivilizationEra::Industrial:
+        radiusM = ruins ? 620.0 : (metro ? 1020.0 : 600.0);
+        break;
+    case CivilizationEra::SciFi:
+    case CivilizationEra::None:
+        radiusM = ruins ? 640.0 : (metro ? kCityRadiusM : 620.0);
+        break;
+    }
+    site.cityRadius = float(radiusM);
+
     Rng rng(hashCombine(planet.seed, 0x43495459ull));
-    const int reach = int(kCityRadiusM / kBlock) + 1;
+    const int reach = int(radiusM / kBlock) + 1;
     // The outline of the city wobbles: a few lobes around the average radius.
     const double lobeA = rng.range(0, 2 * kPi), lobeB = rng.range(0, 2 * kPi);
     site.lobeA = float(lobeA);
     site.lobeB = float(lobeB);
+
+    const double minR = (site.era == CivilizationEra::Prehistoric) ? 84.0 : (kPlazaRadiusM + 30.0);
+    const double avenueHalfW = (site.era == CivilizationEra::Prehistoric) ? 24.0 : 40.0;
+    const double avenueLen = std::min(420.0, radiusM * 0.45);
+    const double ruinKeep = 0.46;
+
     for (int gx = -reach; gx <= reach; ++gx)
         for (int gz = -reach; gz <= reach; ++gz) {
             Rng lot(hashCombine(planet.seed, uint64_t(uint32_t(gx)), uint64_t(uint32_t(gz)), 0x4C4F54ull));
             const double cx = gx * kBlock, cz = gz * kBlock;
             const double r = std::hypot(cx, cz), angle = std::atan2(cz, cx);
-            const double edge = kCityRadiusM * (0.78 + 0.14 * std::sin(3 * angle + lobeA) + 0.08 * std::sin(5 * angle + lobeB));
-            if (r < kPlazaRadiusM + 30.0 || r > edge) continue;
-            // The avenue from the gate to the south stays open, and one lot in eight is a square.
-            if (std::fabs(cx) < 40.0 && cz < 0 && cz > -420.0) continue;
-            if (lot.uniform() < 0.12) continue;
-            const double central = std::exp(-r / 330.0);
-            Building b;
-            b.halfW = float(lot.range(13.0, 24.0));
-            b.halfD = float(lot.range(13.0, 24.0));
-            b.x = float(cx + lot.range(-4.0, 4.0));
-            b.z = float(cz + lot.range(-4.0, 4.0));
+            const double edge = radiusM * (0.78 + 0.14 * std::sin(3 * angle + lobeA) + 0.08 * std::sin(5 * angle + lobeB));
+            if (r < minR || r > edge) continue;
+            // Keep south avenue/trail open and occasional open market/clearing squares.
+            if (std::fabs(cx) < avenueHalfW && cz < 0 && cz > -avenueLen) continue;
+            if (site.era == CivilizationEra::Prehistoric) {
+                if (lot.uniform() > (ruins ? 0.28 : 0.48)) continue;
+            } else {
+                if (lot.uniform() < 0.12) continue;
+                if (ruins && lot.uniform() > ruinKeep) continue;
+            }
+
+            const double central = std::exp(-r / std::max(160.0, radiusM * 0.30));
             const double u = lot.uniform();
-            b.height = float(9.0 + 22.0 * u + 190.0 * central * u * u);
+            Building b{};
             b.style = uint8_t(lot.rangeInt(0, 3));
             b.seed = lot.next32();
+
+            switch (site.era) {
+            case CivilizationEra::Prehistoric: {
+                b.halfW = float(lot.range(6.0, 12.0));
+                b.halfD = float(lot.range(6.0, 12.0));
+                b.x = float(cx + lot.range(-10.0, 10.0));
+                b.z = float(cz + lot.range(-10.0, 10.0));
+                double h = 4.2 + 5.2 * u + (central > 0.45 ? 4.0 * u : 0.0);
+                if (b.style == 2) h = 3.5 + 6.5 * u;  // megalith stones / cairn
+                if (ruins) h *= lot.range(0.45, 0.75);
+                b.height = float(h);
+                break;
+            }
+            case CivilizationEra::Medieval: {
+                const bool focal = (b.style >= 2) && central > 0.35 && lot.uniform() < (metro ? 0.55 : 0.35);
+                if (focal) {
+                    b.halfW = float(lot.range(13.0, 21.0));
+                    b.halfD = float(lot.range(13.0, 21.0));
+                    b.height = float(28.0 + 38.0 * u * (metro ? 1.15 : 0.85));
+                } else {
+                    b.halfW = float(lot.range(9.0, 16.5));
+                    b.halfD = float(lot.range(9.0, 16.5));
+                    b.height = float(7.5 + 11.5 * u + 8.0 * central);
+                }
+                if (ruins) b.height *= float(lot.range(0.38, 0.68));
+                b.x = float(cx + lot.range(-6.0, 6.0));
+                b.z = float(cz + lot.range(-6.0, 6.0));
+                break;
+            }
+            case CivilizationEra::Industrial: {
+                const bool landmark = (b.style == 2 || b.style == 3) && central > 0.35;
+                b.halfW = float(lot.range(12.0, 22.0));
+                b.halfD = float(lot.range(12.0, 22.0));
+                b.x = float(cx + lot.range(-4.0, 4.0));
+                b.z = float(cz + lot.range(-4.0, 4.0));
+                double h = 12.0 + 22.0 * u + (landmark ? 36.0 * central * u : 16.0 * central);
+                if (metro && landmark) h *= 1.25;
+                if (ruins) h *= lot.range(0.40, 0.72);
+                b.height = float(h);
+                break;
+            }
+            case CivilizationEra::SciFi:
+            case CivilizationEra::None: {
+                b.halfW = float(lot.range(13.0, 24.0));
+                b.halfD = float(lot.range(13.0, 24.0));
+                b.x = float(cx + lot.range(-4.0, 4.0));
+                b.z = float(cz + lot.range(-4.0, 4.0));
+                const double spireScale = metro ? 190.0 : 52.0;
+                double h = 9.0 + 22.0 * u + spireScale * central * u * u;
+                if (ruins) h *= lot.range(0.35, 0.65);
+                b.height = float(h);
+                break;
+            }
+            }
             site.buildings.push_back(b);
         }
-    site.population = int(site.buildings.size()) * 420;
+
+    int popPerBuilding = 420;
+    if (ruins) popPerBuilding = 0;
+    else if (site.era == CivilizationEra::Prehistoric) popPerBuilding = 16;
+    else if (site.era == CivilizationEra::Medieval) popPerBuilding = 75;
+    else if (site.era == CivilizationEra::Industrial) popPerBuilding = 240;
+    else if (!metro) popPerBuilding = 180;
+    site.population = int(site.buildings.size()) * popPerBuilding;
+
+    if (ruins) return site;
 
     // The lot of each building, to keep people out of the walls.
     std::vector<int> lotOf(size_t(2 * reach + 3) * size_t(2 * reach + 3), -1);
@@ -208,8 +312,10 @@ Site generateSite(const Planet& planet) {
     auto open = [&](double x, double z, double margin) {
         if (std::hypot(x, z) < 10.5 + margin || std::hypot(x, z + kConsoleDistanceM) < 1.6 + margin) return false;
         if (std::fabs(x) < 3.6 + margin && z < 0 && z > -kConsoleDistanceM - 1.5) return false;      // the way from the console up to the gate
-        for (const PlazaThing& thing : things)
-            if (std::hypot(x - thing.x, z - thing.z) < thing.radius + margin) return false;
+        if (hasFormalPlaza) {
+            for (const PlazaThing& thing : things)
+                if (std::hypot(x - thing.x, z - thing.z) < thing.radius + margin) return false;
+        }
         for (int dx = -1; dx <= 1; ++dx)
             for (int dz = -1; dz <= 1; ++dz) {
                 const int index = lotOf[lotIndex(x + dx * kBlock, z + dz * kBlock)];
@@ -228,9 +334,12 @@ Site generateSite(const Planet& planet) {
         return true;
     };
 
-    // People walk the pavements of the streets, which run between the lots, and cross the plaza. One
-    // plaza walker in three stops on the way to look at the gate.
-    const int walkers = 420;
+    const int streetSpan = std::max(2, reach - 2);
+    const double alongMax = std::max(120.0, radiusM * 0.55);
+    const int walkers = (site.era == CivilizationEra::Prehistoric) ? 80
+                      : (site.era == CivilizationEra::Medieval)    ? (metro ? 240 : 140)
+                      : (site.era == CivilizationEra::Industrial)  ? (metro ? 320 : 180)
+                                                                   : (metro ? 420 : 210);
     for (int i = 0; i < walkers; ++i) {
         Walker w;
         w.seed = rng.next32();
@@ -238,15 +347,15 @@ Site generateSite(const Planet& planet) {
         w.phase = float(rng.range(0.0, 1000.0));
         bool placed = false;
         for (int attempt = 0; attempt < 24 && !placed; ++attempt) {
-            if (i < 48) {
+            if (i < 48 || site.era == CivilizationEra::Prehistoric) {
                 double a0 = rng.range(0, 2 * kPi), a1 = a0 + rng.range(0.6, 2.4);
-                double r0 = rng.range(16.0, kPlazaRadiusM), r1 = rng.range(16.0, kPlazaRadiusM);
+                double r0 = rng.range(16.0, std::min(kPlazaRadiusM, radiusM * 0.32));
+                double r1 = rng.range(16.0, std::min(kPlazaRadiusM, radiusM * 0.32));
                 w.ax = float(r0 * std::cos(a0)); w.az = float(r0 * std::sin(a0));
                 w.bx = float(r1 * std::cos(a1)); w.bz = float(r1 * std::sin(a1));
             } else {
-                // On one of the two pavements of a street, 8 m from its axis.
-                const double street = (rng.rangeInt(-9, 9) + 0.5) * kBlock + (rng.uniform() < 0.5 ? -8.2 : 8.2);
-                const double from = rng.range(-560.0, 420.0), length = rng.range(60.0, 220.0);
+                const double street = (rng.rangeInt(-streetSpan, streetSpan) + 0.5) * kBlock + (rng.uniform() < 0.5 ? -8.2 : 8.2);
+                const double from = rng.range(-alongMax, alongMax * 0.75), length = rng.range(60.0, 200.0);
                 if (rng.uniform() < 0.5) { w.ax = float(street); w.az = float(from); w.bx = float(street); w.bz = float(from + length); }
                 else { w.ax = float(from); w.az = float(street); w.bx = float(from + length); w.bz = float(street); }
             }
@@ -260,8 +369,6 @@ Site generateSite(const Planet& planet) {
         }
         site.walkers.push_back(w);
     }
-    // People who stand: groups of two or three who talk, on the plaza and at street corners, and
-    // people who came to look at the gate.
     auto stand = [&](double x, double z, double facing, WalkerKind kind) {
         Walker w;
         w.seed = rng.next32();
@@ -273,15 +380,16 @@ Site generateSite(const Planet& planet) {
         w.kind = kind;
         site.walkers.push_back(w);
     };
-    for (int group = 0; group < 44; ++group) {
+    const int groups = (site.era == CivilizationEra::Prehistoric) ? 16 : 44;
+    for (int group = 0; group < groups; ++group) {
         double cx, cz;
-        if (group < 14) {
+        if (group < 14 || site.era == CivilizationEra::Prehistoric) {
             const double a = rng.range(0, 2 * kPi), r = rng.range(18.0, kPlazaRadiusM - 6.0);
             cx = r * std::cos(a);
             cz = r * std::sin(a);
         } else {
-            // On a pavement, a few metres from a crossing.
-            const double sx = (rng.rangeInt(-8, 8) + 0.5) * kBlock, sz = (rng.rangeInt(-8, 8) + 0.5) * kBlock;
+            const double sx = (rng.rangeInt(-streetSpan, streetSpan) + 0.5) * kBlock;
+            const double sz = (rng.rangeInt(-streetSpan, streetSpan) + 0.5) * kBlock;
             const double along = rng.range(10.0, 22.0) * (rng.uniform() < 0.5 ? -1.0 : 1.0), across = (rng.uniform() < 0.5 ? -9.2 : 9.2);
             const bool alongX = rng.uniform() < 0.5;
             cx = sx + (alongX ? along : across);
@@ -296,8 +404,8 @@ Site generateSite(const Planet& planet) {
             stand(x, z, a + kPi + rng.range(-0.2, 0.2), WalkerKind::Talks);
         }
     }
-    for (int i = 0; i < 22; ++i) {
-        // In front of the gate or behind it, never in the walk from the console to the steps.
+    const int watchers = (site.era == CivilizationEra::Prehistoric) ? 10 : 22;
+    for (int i = 0; i < watchers; ++i) {
         const double a = rng.range(-1.1, 1.1) + (rng.uniform() < 0.8 ? -kPi / 2 : kPi / 2), r = rng.range(13.0, 46.0);
         const double x = r * std::cos(a), z = r * std::sin(a);
         if (std::fabs(x) < 2.6 || !open(x, z, 0.8)) continue;

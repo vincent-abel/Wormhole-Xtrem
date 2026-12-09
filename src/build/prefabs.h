@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "world/arch_shape.h"
 #include "world/types.h"
 
 namespace wx::build {
@@ -24,6 +25,8 @@ enum BoxFlags : uint8_t {
     kBoxGlass = 1u << 0,
     kBoxEmissive = 1u << 1,
     kBoxChamfer = 1u << 2,
+    kBoxFoliage = 1u << 3,
+    kBoxMarkings = 1u << 4,
 };
 
 struct LocalBox {
@@ -32,6 +35,10 @@ struct LocalBox {
     float halfW = 1.0f, halfD = 1.0f;
     uint8_t material = kMatConcrete;
     uint8_t flags = kBoxSolid;
+    ArchShape shape = ArchShape::BevelBox;
+    float yaw = 0.0f;
+    uint32_t tintRgba = 0xFFFFFFFFu;
+    bool visualOnly = false;
 };
 
 struct PrefabDesc {
@@ -51,6 +58,8 @@ struct WorldBox {
     double cosYaw = 1.0, sinYaw = 0.0;
     uint8_t material = kMatConcrete;
     uint8_t flags = kBoxSolid;
+    ArchShape shape = ArchShape::BevelBox;
+    bool visualOnly = false;
     uint32_t colorRgba = 0xFFFFFFFFu;
     StructureId structureId = 0;
 };

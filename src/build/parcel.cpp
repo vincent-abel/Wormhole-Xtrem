@@ -152,6 +152,7 @@ void ParcelCollision::setStructures(const std::vector<StructureRecord>& structur
     cells_.clear();
     for (const StructureRecord& s : structures) {
         for (const WorldBox& wb : structureBoxes(s)) {
+            if (wb.visualOnly) continue;
             const uint32_t idx = uint32_t(boxes_.size());
             boxes_.push_back(wb);
             const double rx = wb.halfW * std::fabs(wb.cosYaw) + wb.halfD * std::fabs(wb.sinYaw);

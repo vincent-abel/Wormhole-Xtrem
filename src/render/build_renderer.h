@@ -2,10 +2,12 @@
 #pragma once
 #include <epoxy/gl.h>
 
+#include <array>
 #include <vector>
 
 #include "build/placement.h"
 #include "core/math.h"
+#include "render/arch_meshes.h"
 #include "world/types.h"
 
 namespace wx::build {
@@ -32,13 +34,21 @@ public:
     void draw(const BuildView& view, const PlacementPreview* ghost = nullptr);
 
 private:
-    static void appendBoxes(const std::vector<WorldBox>& boxes, float ghostMode, std::vector<float>& out);
+    static void packBuckets(const std::array<std::vector<WorldBox>, kArchShapeCount>& buckets,
+                            float ghostMode,
+                            std::vector<float>& out,
+                            std::array<GLsizei, kArchShapeCount>& offsets,
+                            std::array<GLsizei, kArchShapeCount>& counts);
 
     GLuint program_ = 0;
     GLuint noise_ = 0;
-    GLuint vao_ = 0, cubeVbo_ = 0, instanceVbo_ = 0;
+    ArchMeshLibrary meshes_;
+    std::array<GLuint, kArchShapeCount> vaos_{};
+    GLuint instanceVbo_ = 0;
     std::vector<float> staticData_;
-    GLsizei staticCount_ = 0;
+    std::array<GLsizei, kArchShapeCount> staticOffsets_{};
+    std::array<GLsizei, kArchShapeCount> staticCounts_{};
+    GLsizei staticTotal_ = 0;
 };
 
 }  // namespace wx::build

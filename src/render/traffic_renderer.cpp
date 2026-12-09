@@ -350,8 +350,8 @@ void TrafficRenderer::setSite(const Site& site) {
     pace_.clear();
     waited_.clear();
     lastTime_ = -1;
-    if (!site.city) return;
-    const double reach = 0.70 * kCityRadiusM;
+    if (!site.city || site.era != CivilizationEra::SciFi || site.state == SettlementState::Ruins) return;
+    const double reach = 0.70 * double(site.cityRadius);
     auto paint = [](Rng& rng, Route& r) {
         // Mostly sober colours, as cars are; one in five is bright.
         const double tone = rng.uniform();

@@ -12,6 +12,7 @@
 
 #include "galaxy/galaxy.h"
 #include "galaxy/system.h"
+#include "planet/civilization.h"
 
 namespace wx {
 
@@ -77,13 +78,16 @@ struct WalkerState {
 };
 struct Site {
     bool city = false;
+    CivilizationEra era = CivilizationEra::SciFi;
+    SettlementState state = SettlementState::Metropolis;
+    float cityRadius = 1100.0f;
     int population = 0;
     uint64_t seed = 0;
     float lobeA = 0, lobeB = 0;   // phases of the two waves that shape the city's outline
     std::vector<Building> buildings;
     std::vector<Walker> walkers;
 };
-Site generateSite(const Planet& planet);
+Site generateSite(const Planet& planet, const CivilizationProfile* civ = nullptr);
 WalkerState walkerState(const Walker& w, double time);
 // The same, reduced to the place and the heading.
 void walkerPosition(const Walker& w, double time, float& x, float& z, float& heading);

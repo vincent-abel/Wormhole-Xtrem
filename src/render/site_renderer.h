@@ -2,8 +2,10 @@
 // physically based materials and with the shadows the buildings cast. The gate itself and what moves on
 // the site are drawn by their own renderers, in the right order.
 #pragma once
+#include <array>
 #include <epoxy/gl.h>
 
+#include "render/arch_meshes.h"
 #include "render/crowd_renderer.h"
 #include "render/gate_renderer.h"
 #include "render/site_common.h"
@@ -29,10 +31,14 @@ private:
     Site site_;
     GateRenderer gate_;
     CrowdRenderer crowd_;
+    ArchMeshLibrary meshes_;
     GLuint groundProgram_ = 0, buildingProgram_ = 0, noise_ = 0;
     GLuint cityHeight_ = 0;      // map of the roof heights over the city, for the shadows
     GLuint groundVao_ = 0, groundVbo_ = 0;
-    GLuint cubeVao_ = 0, cubeVbo_ = 0, buildingVbo_ = 0;
+    std::array<GLuint, kArchShapeCount> shapeVaos_{};
+    std::array<GLsizei, kArchShapeCount> shapeOffsets_{};
+    std::array<GLsizei, kArchShapeCount> shapeCounts_{};
+    GLuint buildingVbo_ = 0;
     GLsizei groundCount_ = 0, boxCount_ = 0;
 };
 

@@ -403,7 +403,7 @@ PlazaLifeRenderer::~PlazaLifeRenderer() {
 
 void PlazaLifeRenderer::setSite(const Site& site) {
     site_ = site;
-    city_ = site.city;
+    city_ = site.city && site.state != SettlementState::Ruins && site.era != CivilizationEra::Prehistoric;
     flags_.clear();
     fountains_.clear();
     trees_.clear();

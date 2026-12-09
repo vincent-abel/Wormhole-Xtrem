@@ -49,7 +49,7 @@ std::vector<SolidBox> buildingTiers(const Building& b) {
 SiteCollision::SiteCollision(const Site& site, bool trees) : city_(site.city) {
     // What stands on the plaza of a city: a walker goes round the basin, the planter or the pole; the
     // ship meets the basin's rim, the tree's crown or the pole.
-    if (site.city)
+    if (site.city && site.state != SettlementState::Ruins && site.era != CivilizationEra::Prehistoric)
         for (const PlazaThing& thing : plazaThings()) {
             if (thing.kind == PlazaThingKind::Tree && !trees) continue;
             const double r = thing.radius;

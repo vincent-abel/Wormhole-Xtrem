@@ -65,6 +65,7 @@ if(WX_BUILD_GAME)
     src/render/traffic_renderer.cpp
     src/render/plaza_life_renderer.cpp
     src/render/effects_renderer.cpp
+    src/render/arch_meshes.cpp
     src/render/build_renderer.cpp
     src/audio/output.cpp
     src/game/app.cpp

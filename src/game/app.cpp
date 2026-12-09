@@ -5192,12 +5192,19 @@ int Game::run() {
         swallowNextChar_ = false;
         int w, h;
         glfwGetFramebufferSize(window_, &w, &h);
-        if (w <= 0 || h <= 0) continue;
+        if (w <= 0 || h <= 0) {
+            // Minimised (where that leaves no picture): wait for the window to come back.
+            glfwWaitEventsTimeout(0.1);
+            continue;
+        }
         if (w != fbW_ || h != fbH_) {
             fbW_ = w;
             fbH_ = h;
             createTargets(w, h);
         }
+        // Minimised where the picture keeps its size, the frames are not waited for by the screen:
+        // the game goes on at thirty frames a second instead of as fast as it can.
+        if (!opt_.hidden && glfwGetWindowAttrib(window_, GLFW_ICONIFIED)) std::this_thread::sleep_until(last + std::chrono::milliseconds(33));
         auto now = std::chrono::steady_clock::now();
         double dt = std::min(std::chrono::duration<double>(now - last).count(), 0.1);
         last = now;

@@ -4065,7 +4065,7 @@ void Game::drawHud() {
         }
         // A marker over the parked ship.
         float x, y;
-        if (shipIsHere() && project(parked_.posKm - sysKm_, x, y) && x > 0 && x < W && y > 0 && y < H) {
+        if (shipIsHere() && gateTransit_ <= 0 && project(parked_.posKm - sysKm_, x, y) && x > 0 && x < W && y > 0 && y < H) {
             const std::string tag = "ship  " + formatDistanceKm(length(parked_.posKm - sysKm_));
             t.text(x - float(t.textWidth(tag)) / 2, y - 60, tag, label);
         }
@@ -4960,8 +4960,12 @@ void Game::render() {
     glActiveTexture(GL_TEXTURE0);
     glBindVertexArray(emptyVao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
-    if (std::optional<ShipView> ship = shipView()) ship_->draw(*ship);
-    if (netClient_ && netClient_->state() == net::ConnectionState::Connected && inSystem_) {
+    // In the tunnel between two gates nothing of the world left behind is drawn over it: the ship
+    // parked by the gate, the other players' ships and their exhaust are drawn after the tunnel, and
+    // would seem to follow the traveller into it.
+    const bool inTunnel = gateTransit_ > 0;
+    if (std::optional<ShipView> ship = shipView(); ship && !inTunnel) ship_->draw(*ship);
+    if (!inTunnel && netClient_ && netClient_->state() == net::ConnectionState::Connected && inSystem_) {
         for (const RemotePlayerState& rp : netClient_->remotePlayers()) {
             if (rp.zone.galaxy != frame_.cell || !rp.zone.inSystem || !(rp.zone.star == system_.id)) continue;
             dvec3 rpSysKm = rp.posKm;
@@ -4988,7 +4992,7 @@ void Game::render() {
     }
     // What the ship's motion throws up: exhaust, shimmer, dust, plasma. Also for a ship flying in by itself.
     const bool shipFlyingIn = parkedInSight && shipArriving_ > 0;
-    if ((!onFoot_ && !falling_) || shipFlyingIn) {
+    if (!inTunnel && ((!onFoot_ && !falling_) || shipFlyingIn)) {
         EffectsView ev;
         ev.viewProj = viewProj;
         ev.camera = basis;

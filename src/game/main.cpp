@@ -41,7 +41,7 @@ void usage() {
         "  --state STATE         and this state: wild, ruins, outpost or metropolis\n"
         "  --portrait-first N    in the portrait scene, the figure of the cast that stands first in the row\n"
         "                      (default: wormhole-xtrem/settings.txt in your configuration directory)\n"
-        "  --menu NAME         for scripted checks: start with a menu open (title, main, audio, keys, galaxy or multiplayer)\n"
+        "  --menu NAME         for scripted checks: start with a menu open (title, main, audio, keys, galaxy, multiplayer, tutorial or tutorial:N)\n"
         "  --portrait-view WHO,D  in the portrait scene, stand D metres in front of figure WHO (0 to 3)\n"
         "  --fly SPEED         for scripted checks: the ship flies straight ahead at SPEED metres per second\n"
         "  --gate-view E,N,YAW,PITCH  in the scenes on foot, stand E metres east and N metres north of the\n"

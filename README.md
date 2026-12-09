@@ -19,7 +19,7 @@ black holes.
   save holds the seed of the universe, so it brings you back to the same place whatever seed the
   game was started with.
 - The game opens on its title menu, with nothing loaded yet: Play, Multiplayer, load the saved
-  position, a new galaxy from a seed, sound levels, key bindings, Quit. The galaxy is built only
+  position, a new galaxy from a seed, the tutorial, sound levels, key bindings, Quit. The galaxy is built only
   once you choose. Any place asked on the command line (`--scene`, `--load`, `--pos`,
   `--server`...) skips the title menu.
 - Multiplayer, from the title menu or from the game's menu: type the server's address
@@ -27,7 +27,9 @@ black holes.
   server and you keep playing alone. A server is started with
   `./build/wormhole-server --port 7777 --db wormhole-server.db`; it and the players must use the
   same seed (42 unless `--seed` is given to both).
-- Press `Esc` for the menu, which pauses the game: multiplayer, sound levels (master, music,
+- Read the Tutorial, in the title menu or the game's menu: eight pages, from flying and hyperspace
+  to landing, the gates, claiming land, building and playing together, with your own keys.
+- Press `Esc` for the menu, which pauses the game: multiplayer, the tutorial, sound levels (master, music,
   effects), key bindings (click an action, press its new key), save, load, a new galaxy from a
   seed you type or draw at random, and quit. The sound levels, the keys, the last server and your
   name are kept in `wormhole-xtrem/settings.txt` in your configuration directory.

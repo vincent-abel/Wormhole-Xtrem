@@ -284,7 +284,7 @@ private:
     bool held(Action action) const;
     void press(Action action);
     // The menu opened with Esc.
-    enum class Menu { Closed, Main, Audio, Keys, NewGalaxy, Multiplayer };
+    enum class Menu { Closed, Main, Audio, Keys, NewGalaxy, Multiplayer, Tutorial };
     enum class RowKind { Button, Slider, Key, Text };
     struct MenuRow {
         std::string label, value;
@@ -304,7 +304,13 @@ private:
     void closeMenu();
     void storeSettings();
     std::vector<MenuRow> menuRows() const;
+    struct TutorialPage {
+        std::string heading;
+        std::vector<std::string> lines;
+    };
+    std::vector<TutorialPage> tutorialPages() const;
     MenuBox menuBox(int row, int count) const;
+    float tutorialBodyHeight() const;   // the room the tutorial's text takes above its rows
     int menuRowAt(double x, double y) const;
     void setVolume(int row, double value);
     void menuActivate(int row);
@@ -554,6 +560,7 @@ private:
     std::string settingsPath_;          // where they are kept; empty: nowhere (scripted runs)
     Menu menu_ = Menu::Closed;
     int menuItem_ = 0;                  // the row the keyboard is on
+    int tutorialPage_ = 0;              // the page of the tutorial last read
     int rebind_ = -1;                   // the action whose new key is awaited, in the key bindings
     std::string seedText_;              // the seed being typed for a new galaxy
     std::string notice_;                // a short message shown for a few seconds (position saved, loaded)
@@ -688,7 +695,8 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     // A plain start opens the title menu with nothing loaded; anything asked on the command line
     // (a scene, a position, a save, a recording...) goes straight into the world as before.
     const bool asked = !opt_.scene.empty() || opt_.load || opt_.hasPosition || opt_.hasGalaxy || opt_.hasJump || opt_.hasJumpGalaxy ||
-                       !opt_.record.empty() || !opt_.serverHost.empty() || (!opt_.menu.empty() && opt_.menu != "title");
+                       !opt_.record.empty() || !opt_.serverHost.empty() ||
+                       (!opt_.menu.empty() && opt_.menu != "title" && opt_.menu.rfind("tutorial", 0) != 0);
     if (asked) startWorld();
     else openMenu(Menu::Main);
     if (opt_.menu == "main") openMenu(Menu::Main);
@@ -696,7 +704,14 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     else if (opt_.menu == "keys") openMenu(Menu::Keys);
     else if (opt_.menu == "galaxy") openMenu(Menu::NewGalaxy);
     else if (opt_.menu == "multiplayer") openMenu(Menu::Multiplayer);
-    else if (!opt_.menu.empty() && opt_.menu != "title") throw std::runtime_error("unknown menu '" + opt_.menu + "' (expected title, main, audio, keys, galaxy or multiplayer)");
+    else if (opt_.menu.rfind("tutorial", 0) == 0) {
+        // "tutorial" opens its first page, "tutorial:N" its page N.
+        const size_t colon = opt_.menu.find(':');
+        const int pages = int(tutorialPages().size());
+        if (colon != std::string::npos) tutorialPage_ = std::clamp(std::atoi(opt_.menu.c_str() + colon + 1) - 1, 0, pages - 1);
+        openMenu(Menu::Tutorial);
+    } else if (!opt_.menu.empty() && opt_.menu != "title")
+        throw std::runtime_error("unknown menu '" + opt_.menu + "' (expected title, main, audio, keys, galaxy, multiplayer or tutorial[:page])");
     if (opt_.mouseX >= 0) { cursorX_ = opt_.mouseX; cursorY_ = opt_.mouseY; }
     else if (!opt_.screenshot.empty() || !opt_.record.empty()) { opt_.mouseX = opt_.mouseY = 1e9; cursorX_ = cursorY_ = 1e9; }   // no info bubble
     chaseView_ = !opt_.cockpit;
@@ -2727,6 +2742,88 @@ void Game::storeSettings() {
     if (!writeSettings(settingsPath_, settings_, error)) notify("Settings not saved: " + error);
 }
 
+// The tutorial: one page per thing to learn, in the order a new player meets them. The keys are the
+// player's own, read from the settings, so a key changed in the menu is shown changed here.
+std::vector<Game::TutorialPage> Game::tutorialPages() const {
+    auto k = [&](Action a) { return keyName(settings_.key[int(a)]); };
+    const std::string move = k(Action::Forward) + " " + k(Action::Left) + " " + k(Action::Back) + " " + k(Action::Right);
+    return {
+        {"1. Welcome",
+         {"Wormhole Xtrem is a whole universe to fly through: galaxies, stars, planets,",
+          "black holes, and on some worlds a city round a ring gate.",
+          "",
+          "Play puts you aboard your ship, in your home galaxy.",
+          "Esc opens the menu at any time and pauses the game.",
+          k(Action::Help) + " shows every control on the screen, " + k(Action::Details) + " the flight details.",
+          "These pages show your own keys: change them in Key bindings."}},
+        {"2. Flying",
+         {move + ": forward, left, back, right.   " + k(Action::Up) + " / " + k(Action::Down) + ": up, down.",
+          k(Action::RollLeft) + " / " + k(Action::RollRight) + ": roll.   Hold the right mouse button, or the arrows, to steer.",
+          "Mouse wheel: throttle.   " + k(Action::Fast) + ": ten times faster.",
+          "The speed follows the distance to the nearest thing: fast in deep space,",
+          "a few metres per second near the ground. Nothing goes faster than light.",
+          "",
+          k(Action::View) + ": chase or cockpit view.   Left button held: look round the ship.",
+          k(Action::CameraBack) + ": camera back behind the ship.   " + k(Action::MouseLook) + ": the mouse steers without a button."}},
+        {"3. Targets and hyperspace",
+         {"Hover a star, planet, nebula or galaxy for its details; click it to target it.",
+          k(Action::Jump) + ": jump through hyperspace to the target (straight ahead with no target).",
+          k(Action::JumpFurther) + " / " + k(Action::JumpNearer) + ": how far a jump straight ahead goes.",
+          k(Action::Abort) + ": abort the jump, or clear the target.",
+          "",
+          "Fly close to a star to enter its system. There, 0 targets the star",
+          "and 1 to 9 its planets: then " + k(Action::Jump) + " takes you there.",
+          k(Action::TargetCentre) + ": target the black hole at the centre of the galaxy. Keep your distance."}},
+        {"4. Landing and walking",
+         {"Rocky, desert, ice, ocean and terran worlds can be landed on.",
+          "Fly down slowly; " + k(Action::LevelHorizon) + " levels the ship. It is landed once it rests on flat ground.",
+          "",
+          "Landed, " + k(Action::Interact) + " leaves the ship. Walk with " + move + ", run with " + k(Action::Fast) + ",",
+          "look round with the right mouse button or the arrows.",
+          k(Action::CallShip) + " calls the ship to you. Next to it, " + k(Action::Interact) + " boards it again."}},
+        {"5. Ring gates",
+         {"One world in each region has a ring gate, often inside a city.",
+          "Planets and stars show their gate address in their info bubble.",
+          "",
+          "Walk to the console in front of the ring and press " + k(Action::Interact) + ".",
+          "It lists the gates nearby. Dial an address of seven signs by clicking",
+          "the signs or typing their keys. Each lock closes in turn; at the seventh",
+          "the gate opens. Wait for the pool to settle, then walk through it.",
+          "Esc closes the console."}},
+        {"6. Claiming land and building",
+         {"On foot on solid ground, P claims a parcel round you, away from the gate.",
+          "Inside your parcel, K starts building: the wheel, 1 to 0 or - and = choose a piece,",
+          "Q and R turn it, M changes its material.",
+          "Left click places the piece, right click removes the one you aim at.",
+          "",
+          "T opens the chat. Near a planet, type /claim and a name to give it that name.",
+          "Offline, parcels, buildings and names last until you quit; on a server they are kept."}},
+        {"7. Playing together",
+         {"Multiplayer, in the menu: type the server's address (host, or host:port)",
+          "and your name, then Connect. Disconnect lets you go on alone.",
+          "",
+          "T opens the chat for the players near you; start a line with /g",
+          "to speak to everyone. Other players fly and walk where you see them.",
+          "On a server, the first to /claim a planet names it, and parcels",
+          "and buildings are kept for everyone."}},
+        {"8. Saving and going further",
+         {k(Action::Save) + " saves your position, " + k(Action::Load) + " brings you back to it.",
+          "Load the saved position, in the title menu, starts from there.",
+          "New galaxy from a seed starts again in another universe: the same seed",
+          "always gives the same universe, so you can share one with friends.",
+          "",
+          "Other galaxies are visible from afar: hover one, click it and jump.",
+          "Enjoy the trip."}},
+    };
+}
+
+float Game::tutorialBodyHeight() const {
+    const float lh = float(text_->lineHeight());
+    size_t most = 0;
+    for (const TutorialPage& page : tutorialPages()) most = std::max(most, page.lines.size());
+    return lh + 10 + float(most) * (lh + 4) + 18;
+}
+
 std::vector<Game::MenuRow> Game::menuRows() const {
     auto percent = [](float v) { return fmt("%3d %%", int(std::lround(v * 100.0f))); };
     switch (menu_) {
@@ -2734,9 +2831,9 @@ std::vector<Game::MenuRow> Game::menuRows() const {
             if (!inWorld_)
                 return {{"Play", "", RowKind::Button, 0}, {"Multiplayer", settings_.server, RowKind::Button, 0},
                         {"Load the saved position", "", RowKind::Button, 0}, {"New galaxy from a seed", "", RowKind::Button, 0},
-                        {"Audio", "", RowKind::Button, 0}, {"Key bindings", "", RowKind::Button, 0}, {"Quit", "", RowKind::Button, 0}};
+                        {"Tutorial", "", RowKind::Button, 0}, {"Audio", "", RowKind::Button, 0}, {"Key bindings", "", RowKind::Button, 0}, {"Quit", "", RowKind::Button, 0}};
             return {{"Resume", "", RowKind::Button, 0}, {"Multiplayer", serverStatus(), RowKind::Button, 0},
-                    {"Audio", "", RowKind::Button, 0}, {"Key bindings", "", RowKind::Button, 0},
+                    {"Tutorial", "", RowKind::Button, 0}, {"Audio", "", RowKind::Button, 0}, {"Key bindings", "", RowKind::Button, 0},
                     {"Save the position", keyName(settings_.key[int(Action::Save)]), RowKind::Button, 0},
                     {"Load the position", keyName(settings_.key[int(Action::Load)]), RowKind::Button, 0},
                     {"New galaxy from a seed", "", RowKind::Button, 0}, {"Quit", "", RowKind::Button, 0}};
@@ -2763,6 +2860,12 @@ std::vector<Game::MenuRow> Game::menuRows() const {
             rows.push_back({"Back", "", RowKind::Button, 0});
             return rows;
         }
+        case Menu::Tutorial: {
+            const int pages = int(tutorialPages().size());
+            return {{"Next page", fmt("%d / %d", tutorialPage_ + 1, pages), RowKind::Button, 0},
+                    {"Previous page", "", RowKind::Button, 0},
+                    {"Back", "", RowKind::Button, 0}};
+        }
         case Menu::NewGalaxy:
             return {{"Seed", seedText_ + (std::fmod(glfwGetTime(), 1.0) < 0.5 ? "_" : " "), RowKind::Text, 0},
                     {"Pick a seed at random", "", RowKind::Button, 0},
@@ -2778,7 +2881,9 @@ Game::MenuBox Game::menuBox(int row, int count) const {
     const int perColumn = menu_ == Menu::Keys ? (count + 1) / 2 : count;
     const float width = menu_ == Menu::Keys ? 430.0f : 470.0f, gap = 16.0f;
     const int columns = menu_ == Menu::Keys ? 2 : 1;
-    const float left = (float(fbW_) - (width * columns + gap * (columns - 1))) / 2, top = (float(fbH_) - rowH * perColumn) / 2 + 18.0f;
+    const float body = menu_ == Menu::Tutorial ? tutorialBodyHeight() : 0.0f;
+    const float left = (float(fbW_) - (width * columns + gap * (columns - 1))) / 2,
+                top = (float(fbH_) - rowH * perColumn - body) / 2 + 18.0f + body;
     return {left + float(row / perColumn) * (width + gap), top + float(row % perColumn) * rowH, width, rowH - 4.0f};
 }
 
@@ -2813,19 +2918,21 @@ void Game::menuActivate(int row) {
                 else if (row == 1) openMenu(Menu::Multiplayer);
                 else if (row == 2) { startWorld(); closeMenu(); loadGame(); }
                 else if (row == 3) openMenu(Menu::NewGalaxy);
-                else if (row == 4) openMenu(Menu::Audio);
-                else if (row == 5) openMenu(Menu::Keys);
-                else if (row == 6) glfwSetWindowShouldClose(window_, GLFW_TRUE);
+                else if (row == 4) openMenu(Menu::Tutorial);
+                else if (row == 5) openMenu(Menu::Audio);
+                else if (row == 6) openMenu(Menu::Keys);
+                else if (row == 7) glfwSetWindowShouldClose(window_, GLFW_TRUE);
                 break;
             }
             if (row == 0) closeMenu();
             else if (row == 1) openMenu(Menu::Multiplayer);
-            else if (row == 2) openMenu(Menu::Audio);
-            else if (row == 3) openMenu(Menu::Keys);
-            else if (row == 4) { closeMenu(); saveGame(); }
-            else if (row == 5) { closeMenu(); loadGame(); }
-            else if (row == 6) openMenu(Menu::NewGalaxy);
-            else if (row == 7) glfwSetWindowShouldClose(window_, GLFW_TRUE);
+            else if (row == 2) openMenu(Menu::Tutorial);
+            else if (row == 3) openMenu(Menu::Audio);
+            else if (row == 4) openMenu(Menu::Keys);
+            else if (row == 5) { closeMenu(); saveGame(); }
+            else if (row == 6) { closeMenu(); loadGame(); }
+            else if (row == 7) openMenu(Menu::NewGalaxy);
+            else if (row == 8) glfwSetWindowShouldClose(window_, GLFW_TRUE);
             break;
         case Menu::Multiplayer:
             if (row == 2) {
@@ -2839,6 +2946,12 @@ void Game::menuActivate(int row) {
                 disconnectFromServer();
             }
             break;
+        case Menu::Tutorial: {
+            const int pages = int(tutorialPages().size());
+            if (row == 0) tutorialPage_ = std::min(tutorialPage_ + 1, pages - 1);
+            else if (row == 1) tutorialPage_ = std::max(tutorialPage_ - 1, 0);
+            break;
+        }
         case Menu::Keys:
             if (row < kActionCount) rebind_ = row;
             else {
@@ -2889,6 +3002,12 @@ void Game::menuKey(int key) {
             seedText_.pop_back();
             return;
         }
+    }
+    if (menu_ == Menu::Tutorial && (key == GLFW_KEY_LEFT || key == GLFW_KEY_RIGHT)) {
+        const int pages = int(tutorialPages().size());
+        tutorialPage_ = std::clamp(tutorialPage_ + (key == GLFW_KEY_RIGHT ? 1 : -1), 0, pages - 1);
+        synth_->trigger(Sound::Click);
+        return;
     }
     const int perColumn = menu_ == Menu::Keys ? (count + 1) / 2 : count;
     switch (key) {
@@ -2956,7 +3075,7 @@ void Game::drawMenu() {
     const std::vector<MenuRow> rows = menuRows();
     const int count = int(rows.size());
     const MenuBox first = menuBox(0, count), last = menuBox(count - 1, count);
-    const char* titles[] = {"", "WORMHOLE XTREM  -  PAUSED", "AUDIO", "KEY BINDINGS", "NEW GALAXY", "MULTIPLAYER"};
+    const char* titles[] = {"", "WORMHOLE XTREM  -  PAUSED", "AUDIO", "KEY BINDINGS", "NEW GALAXY", "MULTIPLAYER", "TUTORIAL"};
     const std::string title = menu_ == Menu::Main && !inWorld_ ? "WORMHOLE XTREM" : titles[int(menu_)];
     std::string hint = "Arrows or mouse: choose    Enter or click: select    Esc: back";
     if (menu_ == Menu::Audio) hint = "Left / Right or click on the bar: change the level    Esc: back";
@@ -2964,13 +3083,32 @@ void Game::drawMenu() {
     if (menu_ == Menu::NewGalaxy) hint = "Type the digits of a seed    Enter: start    Esc: back";
     if (menu_ == Menu::Multiplayer) hint = "Type in the fields    Tab: next    Enter: connect    Esc: back";
     if (menu_ == Menu::Main && !inWorld_) hint = "Arrows or mouse: choose    Enter or click: select";
-    const float panelW = std::max(last.x + last.w + 22 - (first.x - 22), float(t.textWidth(hint)) + 44.0f), panelX = (W - panelW) / 2;
+    if (menu_ == Menu::Tutorial) hint = "Left / Right: turn the page    Enter or click: select    Esc: back";
+    float panelW = std::max(last.x + last.w + 22 - (first.x - 22), float(t.textWidth(hint)) + 44.0f);
+    const float body = menu_ == Menu::Tutorial ? tutorialBodyHeight() : 0.0f;
+    std::vector<TutorialPage> pages;
+    if (menu_ == Menu::Tutorial) {
+        pages = tutorialPages();
+        for (const std::string& line : pages[size_t(tutorialPage_)].lines) panelW = std::max(panelW, float(t.textWidth(line)) + 60.0f);
+    }
+    const float panelX = (W - panelW) / 2;
     float bottom = first.y;
     for (int i = 0; i < count; ++i) bottom = std::max(bottom, menuBox(i, count).y + menuBox(i, count).h);
-    const float panelY = first.y - lh - 34;
+    const float panelY = first.y - body - lh - 34;
     t.rect(panelX, panelY, panelW, bottom + 22 + lh + 12 - panelY, {0.02f, 0.06f, 0.10f, 0.90f});
     t.rect(panelX, panelY, panelW, 2, cyan);
-    t.text((W - float(t.textWidth(title))) / 2, first.y - lh - 20, title, cyan);
+    t.text((W - float(t.textWidth(title))) / 2, panelY + 14, title, cyan);
+    if (menu_ == Menu::Tutorial) {
+        // The page: its heading, then its lines, left-aligned in the panel.
+        const TutorialPage& page = pages[size_t(tutorialPage_)];
+        float y = panelY + 14 + lh + 14;
+        t.text(panelX + 30, y, page.heading, amber);
+        y += lh + 10;
+        for (const std::string& line : page.lines) {
+            t.text(panelX + 30, y, line, line.empty() ? dim : white);
+            y += lh + 4;
+        }
+    }
     for (int i = 0; i < count; ++i) {
         const MenuBox b = menuBox(i, count);
         const MenuRow& row = rows[size_t(i)];

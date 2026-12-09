@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "core/hash.h"
+#include "galaxy/real_stars.h"
 
 namespace wx {
 
@@ -229,6 +230,13 @@ std::vector<Star> Galaxy::generateCell(const CellKey& key) const {
         StarInfo hole = centralBlackHoleInfo();
         stars.push_back({0.0f, 0.0f, 0.0f, float(hole.lum), float(hole.temp), uint32_t(hashCombine(p_.seed, 0x534D4248ull)), StarClass::BlackHole});
     }
+    std::vector<dvec3> realWorldPos;
+    if (p_.isMilkyWay) {
+        for (const Star& rs : realStarsInCell(key)) {
+            stars.push_back(rs);
+            realWorldPos.push_back(starPosition(key, rs));
+        }
+    }
     if (!cellInsideGalaxy(key)) return stars;
     const double s = kCellSize[key.level];
     const dvec3 origin = cellOrigin(key);
@@ -258,6 +266,14 @@ std::vector<Star> Galaxy::generateCell(const CellKey& key) const {
         uint32_t starSeed = rng.next32();
         dvec3 p = origin + dvec3(double(fx), double(fy), double(fz));
         if (accept * bound >= levelDensity(key.level, p)) continue;
+        bool tooClose = false;
+        for (const dvec3& rp : realWorldPos) {
+            if (length(p - rp) < 0.5) {
+                tooClose = true;
+                break;
+            }
+        }
+        if (tooClose) continue;
         StarInfo info = describeStar(key.level, starSeed);
         stars.push_back({fx, fy, fz, float(info.lum), float(info.temp), starSeed, info.cls});
     }
@@ -355,7 +371,20 @@ StarInfo Galaxy::centralBlackHoleInfo() const {
 }
 
 StarInfo Galaxy::describe(const StarId& id, const Star& star) const {
-    return isCentralBlackHole(id) ? centralBlackHoleInfo() : describeStar(id.cell.level, star.seed);
+    if (isCentralBlackHole(id)) return centralBlackHoleInfo();
+    if (p_.isMilkyWay) {
+        StarInfo real;
+        if (describeRealStar(id, real)) return real;
+    }
+    return describeStar(id.cell.level, star.seed);
+}
+
+std::string Galaxy::starName(const StarId& id) const {
+    if (p_.isMilkyWay) {
+        std::string real;
+        if (realStarName(id, real)) return real;
+    }
+    return wx::starName(p_.seed, id);
 }
 
 StarInfo describeStar(int level, uint32_t starSeed) {

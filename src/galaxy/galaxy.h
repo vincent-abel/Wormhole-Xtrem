@@ -51,6 +51,7 @@ struct GalaxyParams {
     double clumpiness = 0.0;           // 0..1, patchiness of irregular galaxies
     double clumpScale = 1000.0;
     bool centralBlackHole = true;
+    bool isMilkyWay = false;
 };
 
 struct CellKey {
@@ -111,6 +112,7 @@ public:
     static GalaxyParams homeParams(uint64_t seed) {
         GalaxyParams p;
         p.seed = seed;
+        p.isMilkyWay = true;
         return p;
     }
 
@@ -143,6 +145,7 @@ public:
     }
     // Properties of a star of this galaxy (the central black hole included).
     StarInfo describe(const StarId& id, const Star& star) const;
+    std::string starName(const StarId& id) const;
 
     static CellKey cellAt(int level, const dvec3& p);
     static dvec3 cellOrigin(const CellKey& key);

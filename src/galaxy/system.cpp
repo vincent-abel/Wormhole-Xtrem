@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "core/hash.h"
+#include "galaxy/real_stars.h"
 
 namespace wx {
 
@@ -65,8 +66,9 @@ const char* planetTypeName(PlanetType t) {
 
 StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& star) {
     StarSystem sys;
+    if (galaxy.params().isMilkyWay && buildRealSystem(galaxy, id, star, sys)) return sys;
     sys.id = id;
-    sys.name = starName(galaxy.seed(), id);
+    sys.name = galaxy.starName(id);
     sys.star = galaxy.describe(id, star);
     sys.starPos = Galaxy::starPosition(id.cell, star);
 

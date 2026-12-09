@@ -91,7 +91,7 @@ static void testStarsAndSystems() {
             StarSystem a = generateSystem(g, id, stars[i]);
             StarSystem b = generateSystem(g, id, stars[i]);
             CHECK(a.name == b.name && a.planets.size() == b.planets.size());
-            CHECK(a.name == starName(g.seed(), id));
+            CHECK(a.name == g.starName(id));
             double lastOrbit = 0;
             for (size_t p = 0; p < a.planets.size(); ++p) {
                 const Planet& pa = a.planets[p];

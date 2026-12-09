@@ -19,6 +19,7 @@ add_library(wx_core STATIC
   src/galaxy/galaxy.cpp
   src/galaxy/universe.cpp
   src/galaxy/system.cpp
+  src/galaxy/real_stars.cpp
   src/planet/terrain.cpp
   src/planet/site.cpp
   src/planet/collision.cpp
@@ -68,7 +69,7 @@ if(WX_BUILD_GAME)
     src/audio/output.cpp
     src/game/app.cpp
     src/game/main.cpp)
-  target_link_libraries(wormhole PRIVATE wx_core PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads ${CMAKE_DL_LIBS})
+  target_link_libraries(wormhole PRIVATE wx_net PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads ${CMAKE_DL_LIBS})
 endif()
 
 enable_testing()
@@ -100,6 +101,10 @@ add_test(NAME address COMMAND test_address)
 add_executable(test_build tests/test_build.cpp)
 target_link_libraries(test_build PRIVATE wx_core)
 add_test(NAME build COMMAND test_build)
+
+add_executable(test_real_stars tests/test_real_stars.cpp)
+target_link_libraries(test_real_stars PRIVATE wx_core)
+add_test(NAME real_stars COMMAND test_real_stars)
 
 if(WX_BUILD_SERVER)
   find_package(PkgConfig REQUIRED)

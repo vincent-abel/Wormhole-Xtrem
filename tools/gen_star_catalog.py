@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Generate src/galaxy/bright_catalog.h from the public-domain Yale Bright Star Catalog (BSC5)."""
+import gzip
+import math
+import re
+import urllib.request
+from pathlib import Path
+
+BSC5_URL = "http://tdc-www.harvard.edu/catalogs/bsc5.dat.gz"
+SOL_POS = (26000.0, 20.0, 0.0)  # ly in Galaxy frame (CellKey{1, 406, 0, 0})
+MAX_VMAG = 5.6
+
+# Curated hero stars are defined manually in src/galaxy/real_stars.cpp.
+HERO_HRS = {
+    424,   # Polaris
+    509,   # Tau Ceti
+    1084,  # Epsilon Eridani
+    1457,  # Aldebaran
+    1708,  # Capella
+    1713,  # Rigel
+    2061,  # Betelgeuse
+    2491,  # Sirius
+    2943,  # Procyon
+    2990,  # Pollux
+    3982,  # Regulus
+    5056,  # Spica
+    5340,  # Arcturus
+    5459, 5460,  # Alpha Centauri A/B
+    6134,  # Antares
+    7001,  # Vega
+    7557,  # Altair
+    7924,  # Deneb
+    8085, 8086,  # 61 Cygni A/B
+    8387,  # Epsilon Indi
+    8728,  # Fomalhaut
+}
+
+# StarClass indices matching src/galaxy/galaxy.h
+CLS_M, CLS_K, CLS_G, CLS_F, CLS_A, CLS_B, CLS_O = 0, 1, 2, 3, 4, 5, 6
+CLS_KGIANT, CLS_MGIANT, CLS_RSG, CLS_BSG = 7, 8, 9, 10
+
+
+def parse_float(s: str):
+    s = s.strip()
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def classify_spectral(sp: str, bv: float | None) -> tuple[int, float, float]:
+    """Return (StarClass, approx_abs_Vmag, fallback_temp_K)."""
+    sp_u = sp.strip().upper()
+    letter = "G"
+    for ch in sp_u:
+        if ch in "OBAFGKM":
+            letter = ch
+            break
+    supergiant = bool(re.search(r'(?<![IV])I[AB]', sp_u))
+    giant = (not supergiant) and ("III" in sp_u or "II" in sp_u)
+
+    if supergiant:
+        if letter in ("K", "M"):
+            return CLS_RSG, -5.0, 3600.0
+        return CLS_BSG, -5.5, 16000.0
+    if giant:
+        if letter == "M":
+            return CLS_MGIANT, -0.5, 3400.0
+        if letter == "K":
+            return CLS_KGIANT, 0.4, 4300.0
+        if letter in ("O", "B"):
+            return CLS_B, -3.5, 18000.0
+        if letter == "A":
+            return CLS_A, 0.0, 8200.0
+        return CLS_KGIANT, 0.8, 4900.0
+
+    defaults = {
+        "O": (CLS_O, -4.5, 35000.0),
+        "B": (CLS_B, -1.5, 18000.0),
+        "A": (CLS_A, 1.4, 8600.0),
+        "F": (CLS_F, 3.0, 6600.0),
+        "G": (CLS_G, 4.8, 5700.0),
+        "K": (CLS_K, 6.2, 4400.0),
+        "M": (CLS_M, 9.0, 3200.0),
+    }
+    cls, abs_m, temp = defaults[letter]
+    if bv is not None and bv > 1.3 and not supergiant and abs_m > 4.0:
+        temp = 3300.0
+    return cls, abs_m, temp
+
+
+def main() -> None:
+    print(f"Downloading {BSC5_URL}...")
+    raw = urllib.request.urlopen(BSC5_URL, timeout=30).read()
+    lines = gzip.decompress(raw).decode("latin1").splitlines()
+
+    entries = []
+    for line in lines:
+        if len(line) < 120:
+            continue
+        hr = parse_float(line[0:4])
+        if hr is None:
+            continue
+        hr_int = int(hr)
+        if hr_int in HERO_HRS:
+            continue
+
+        glon = parse_float(line[90:96])
+        glat = parse_float(line[96:102])
+        vmag = parse_float(line[102:107])
+        if glon is None or glat is None or vmag is None or vmag > MAX_VMAG:
+            continue
+
+        bv = parse_float(line[109:114])
+        sp = line[127:147] if len(line) >= 147 else ""
+        plx = parse_float(line[161:166]) if len(line) >= 166 else None
+
+        cls, est_abs_m, fallback_temp = classify_spectral(sp, bv)
+
+        if plx is not None and plx > 0.002:
+            dist_pc = 1.0 / plx
+        else:
+            dist_pc = 10.0 * (10.0 ** ((vmag - est_abs_m) / 5.0))
+        dist_ly = max(10.0, min(4500.0, dist_pc * 3.26156))
+
+        l_rad = math.radians(glon)
+        b_rad = math.radians(glat)
+        gx = SOL_POS[0] - dist_ly * math.cos(b_rad) * math.cos(l_rad)
+        gy = SOL_POS[1] + dist_ly * math.sin(b_rad)
+        gz = SOL_POS[2] + dist_ly * math.cos(b_rad) * math.sin(l_rad)
+
+        # Keep clear of Sol itself (0.5 ly safety sphere).
+        if math.sqrt((gx - SOL_POS[0]) ** 2 + (gy - SOL_POS[1]) ** 2 + (gz - SOL_POS[2]) ** 2) < 1.0:
+            continue
+
+        if bv is not None:
+            t_bv = 4600.0 * (1.0 / max(0.25, 0.92 * bv + 1.7) + 1.0 / max(0.25, 0.92 * bv + 0.62))
+            temp = max(2200.0, min(38000.0, t_bv))
+        else:
+            temp = fallback_temp
+
+        dist_pc_clamped = dist_ly / 3.26156
+        abs_v = vmag - 5.0 * (math.log10(dist_pc_clamped) - 1.0)
+        lum = 10.0 ** ((4.83 - abs_v) / 2.5)
+        lum = max(0.0005, min(500000.0, lum))
+
+        if lum >= 40.0:
+            level = 3
+        elif lum >= 4.0:
+            level = 2
+        elif lum >= 0.25:
+            level = 1
+        else:
+            level = 0
+
+        entries.append((gx, gy, gz, lum, temp, hr_int, cls, level))
+
+    out_path = Path(__file__).resolve().parent.parent / "src" / "galaxy" / "bright_catalog.h"
+    header = [
+        "// Generated by tools/gen_star_catalog.py from Yale Bright Star Catalog (BSC5, public domain).",
+        "// Do not edit by hand.",
+        "#pragma once",
+        "#include <cstddef>",
+        "#include <cstdint>",
+        "",
+        "namespace wx {",
+        "",
+        "struct BrightStarEntry {",
+        "    float gx, gy, gz;",
+        "    float lum, temp;",
+        "    uint16_t hr;",
+        "    uint8_t cls;",
+        "    uint8_t level;",
+        "};",
+        "",
+        f"inline constexpr size_t kBrightCatalogCount = {len(entries)};",
+        "inline constexpr BrightStarEntry kBrightCatalog[] = {",
+    ]
+    for gx, gy, gz, lum, temp, hr_int, cls, level in entries:
+        header.append(f"    {{{gx:.3f}f, {gy:.3f}f, {gz:.3f}f, {lum:.4f}f, {temp:.1f}f, {hr_int}, {cls}, {level}}},")
+    header += [
+        "};",
+        "",
+        "}  // namespace wx",
+        "",
+    ]
+    out_path.write_text("\n".join(header))
+    print(f"wrote {out_path} ({len(entries)} stars)")
+
+
+if __name__ == "__main__":
+    main()

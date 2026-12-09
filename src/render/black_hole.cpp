@@ -200,10 +200,18 @@ vec4 discLight(vec3 p, float g, float footprint) {
     float alpha = clamp(density * mix(1.1, 0.2, smoothstep(uDiscIn, uDiscOut * 0.6, r)), 0.0, 0.97);
     // The eye cannot take in the whole range of the light (the outer rim gives a ten-thousandth of the
     // inner one): its square root is drawn, so the cool outer gas still glows red.
-    float light = 0.9 * pow(max(flux, 0.0), 0.9) * (0.30 + 1.4 * lanes);
     g = clamp(g, 0.05, 6.0);
     // Received light grows as g^4 and its colour is that of a body g times hotter.
-    vec3 col = blackbody(temp * g) * light * g * g * g * g;
+    vec3 col = blackbody(temp * g) * (0.9 * pow(max(flux, 0.0), 0.9) * g * g * g * g);
+    // Close to the hole the inner disc is many times brighter than white, and every channel of it would
+    // end up white. Like the eye adapting to it, the smooth light of the gas is brought down to a range
+    // that keeps its colour (its brightest channel rolls off gently past a half), and only then are the
+    // bright lanes of the gas laid on it: they keep their contrast, and their peaks still overflow into
+    // the glow.
+    float peak = max(max(col.r, col.g), col.b);
+    float knee = 0.42;
+    float kept = peak <= knee ? peak : knee + 0.32 * log(1.0 + (peak - knee) / 0.32);
+    col *= kept / max(peak, 1e-6) * (0.30 + 1.4 * lanes);
     return vec4(col * alpha, alpha);
 }
 

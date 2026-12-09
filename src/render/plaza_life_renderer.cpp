@@ -612,21 +612,34 @@ void PlazaLifeRenderer::placeProps(const Site& site) {
                 const double ax = std::cos(thing.yaw), az = std::sin(thing.yaw);
                 const double length = std::max(thing.halfW, thing.halfD), across = std::min(thing.halfW, thing.halfD);
                 const bool alongX = thing.halfW >= thing.halfD;
-                const int count = std::max(1, int(length / 1.1));
+                const int count = std::max(1, int(length / 1.0));
                 for (int k = 0; k < count; ++k) {
                     const double t = (k + 0.5) / count * 2.0 - 1.0, d = t * (length - 0.6), side = rng.range(-0.25, 0.25) * across;
                     const double lx = alongX ? d : side, lz = alongX ? side : d;
-                    place(int(PropKind::Shrub), thing.x + lx * ax - lz * az, thing.height - 0.05, thing.z + lx * az + lz * ax, rng.range(0.9, 1.4), 0.6);
+                    // Tall enough to stand over the soil and the clipped bushes the city's own mesh puts there.
+                    place(int(PropKind::Shrub), thing.x + lx * ax - lz * az, thing.height + 0.05, thing.z + lx * az + lz * ax, rng.range(1.5, 2.1), 0.6);
                 }
             }
         }
     } else {
-        // Boulders and stones scattered over the open ground round the gate.
-        for (int i = 0; i < 46; ++i) {
-            const double a = rng.range(0, 2 * kPi), r = 16.0 + 150.0 * std::pow(rng.uniform(), 0.8);
-            const double size = rng.uniform() < 0.25 ? rng.range(1.4, 2.6) : rng.range(0.35, 1.1);
-            place(int(PropKind::Rock), r * std::sin(a), -0.12 * size, r * std::cos(a), size, 0.0);
+        // Boulders and stones scattered over the open ground round the gate, and a few wild trees
+        // further out; both keep off the paths that leave the gate along the four axes.
+        auto open = [&](double r0, double r1, double clear, double& x, double& z) {
+            for (int tries = 0; tries < 20; ++tries) {
+                const double a = rng.range(0, 2 * kPi), r = r0 + (r1 - r0) * std::pow(rng.uniform(), 0.8);
+                x = r * std::sin(a);
+                z = r * std::cos(a);
+                if (std::abs(x) > clear && std::abs(z) > clear) return true;
+            }
+            return false;
+        };
+        double x = 0, z = 0;
+        for (int i = 0; i < 40; ++i) {
+            const double size = rng.uniform() < 0.25 ? rng.range(1.3, 2.4) : rng.range(0.35, 1.0);
+            if (open(26.0, 170.0, 9.0 + size, x, z)) place(int(PropKind::Rock), x, -0.12 * size, z, size, 0.0);
         }
+        for (int i = 0; i < 14; ++i)
+            if (open(60.0, 200.0, 14.0, x, z)) place(int(PropKind::Tree), x, 0.0, z, rng.range(8.0, 12.0), 1.0);
     }
 }
 

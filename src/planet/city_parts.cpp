@@ -789,7 +789,7 @@ void prehistoricBuilding(Maker& m, const Building& b, bool ruins) {
 // ---------------------------------------------------------------------------------------------
 // The plaza: channels of water in granite kerbs, raised planters with shrubs and benches, lamp posts.
 
-void plazaFurniture(std::vector<ArchPart>& out, const Site& site, bool near) {
+void plazaFurniture(std::vector<ArchPart>& out, const Site& site, [[maybe_unused]] bool near) {
     Maker m(out, -1, 0.37f);
     const CivilizationEra era = site.era;
     const bool scifi = era == CivilizationEra::SciFi || era == CivilizationEra::None;
@@ -819,11 +819,8 @@ void plazaFurniture(std::vector<ArchPart>& out, const Site& site, bool near) {
         case PlazaThingKind::Planter:
             at(0.0f, 0.0f, ArchShape::BevelBox, PartKind::Stone, t.halfW, t.halfD, -0.3f, t.height, planter);
             at(0.0f, 0.0f, ArchShape::BevelBox, PartKind::Stone, t.halfW + 0.08f, t.halfD + 0.08f, t.height - 0.12f, t.height + 0.04f, kerb);
-            at(0.0f, 0.0f, ArchShape::BevelBox, PartKind::Foliage, t.halfW * 0.86f, t.halfD * 0.92f, t.height, t.height + 0.55f, {0.9f, 1.0f, 0.85f});
-            if (near)
-                for (float v : {-0.5f, 0.5f})
-                    at(0.0f, v * t.halfD, ArchShape::Foliage, PartKind::Foliage, t.halfW * 0.95f, t.halfW * 0.95f, t.height + 0.2f, t.height + 1.9f,
-                       {0.95f, 1.0f, 0.9f});
+            // The soil; the shrubs on it are drawn by the plaza's life (plaza_life_renderer.cpp).
+            at(0.0f, 0.0f, ArchShape::BevelBox, PartKind::Foliage, t.halfW * 0.92f, t.halfD * 0.95f, t.height - 0.1f, t.height + 0.07f, {0.9f, 1.0f, 0.85f});
             break;
         case PlazaThingKind::Bench:
             for (float v : {-0.75f, 0.75f})

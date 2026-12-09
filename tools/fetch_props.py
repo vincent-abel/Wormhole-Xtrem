@@ -40,12 +40,12 @@ RES = "1k"
 # Name used by the game, Poly Haven asset, kind, height the game wants (metres; 0 keeps the model's own),
 # triangles of each LOD (the leaves keep the same share of them as in the model).
 PROPS = [
-    ("tree_broad", "island_tree_02", "tree", 0.0, (90000, 24000, 6000)),
-    ("tree_round", "searsia_lucida", "tree", 0.0, (70000, 20000, 5000)),
-    ("tree_wide", "searsia_burchellii", "tree", 0.0, (70000, 20000, 5000)),
+    ("tree_broad", "island_tree_02", "tree", 0.0, (400000, 90000, 18000)),
+    ("tree_oak", "island_tree_01", "tree", 0.0, (400000, 90000, 18000)),
+    ("tree_slim", "tree_small_02", "tree", 0.0, (350000, 80000, 16000)),
     ("tree_quiver", "quiver_tree_02", "tree", 0.0, (40000, 12000, 3000)),
-    ("shrub_a", "shrub_02", "shrub", 0.0, (20000, 6000, 1500)),
-    ("shrub_b", "shrub_04", "shrub", 0.0, (20000, 6000, 1500)),
+    ("shrub_bush", "searsia_burchellii", "shrub", 0.0, (30000, 9000, 2000)),
+    ("shrub_rooibos", "wild_rooibos_bush", "shrub", 0.0, (30000, 9000, 2000)),
     ("rock_a", "rock_07", "rock", 0.0, (8000, 2500, 600)),
     ("rock_b", "namaqualand_boulder_04", "rock", 0.0, (8000, 2500, 600)),
 ]
@@ -120,7 +120,7 @@ def thin_leaves(pos, nrm, uv, idx, share, rng):
     np.add.at(centre, owner, p)
     np.add.at(count, owner, 1)
     centre = centre[owner] / np.maximum(count[owner], 1)[:, None]
-    grow = min(1.0 / np.sqrt(share), 2.6)
+    grow = min(share ** -0.42, 3.4)
     p = centre + (p - centre) * grow
     return p.astype(np.float32), nrm[used], uv[used], inverse.astype(np.uint32)
 
@@ -144,7 +144,14 @@ def write_picture(path, colour, alpha, size):
 
 def write_model(path, parts, lods, height_wanted):
     """parts: [(leaf, picture)], lods: [[(pos, nrm, uv, idx) per part]]."""
+    # Stand the model on y = 0 with the foot of its trunk (or its middle) on x = z = 0: the variants of a
+    # file are laid out side by side.
     allpos = np.concatenate([lods[0][i][0] for i in range(len(parts))])
+    low = allpos[:, 1].min()
+    foot = allpos[allpos[:, 1] < low + 0.04 * (allpos[:, 1].max() - low)]
+    shift = np.array([foot[:, 0].mean(), low, foot[:, 2].mean()], np.float32)
+    lods = [[(pos - shift, nrm, uv, idx) for pos, nrm, uv, idx in lod] for lod in lods]
+    allpos = allpos - shift
     lo, hi = allpos.min(0), allpos.max(0)
     with open(path, "wb") as f:
         f.write(b"WXM1" + struct.pack("<II", len(parts), len(lods)) + struct.pack("<6f", *lo, *hi))

@@ -335,15 +335,15 @@ The trees of the plazas and avenues, the shrubs in the planters and the boulders
 the wilder sites can be modelled ones instead of the ones the game builds from code. They are Poly
 Haven models, all released into the public domain (CC0 1.0), and are not part of this repository:
 
-- trees: [island_tree_02](https://polyhaven.com/a/island_tree_02), [searsia_lucida](https://polyhaven.com/a/searsia_lucida),
-  [searsia_burchellii](https://polyhaven.com/a/searsia_burchellii), [quiver_tree_02](https://polyhaven.com/a/quiver_tree_02);
-- shrubs: [shrub_02](https://polyhaven.com/a/shrub_02), [shrub_04](https://polyhaven.com/a/shrub_04);
+- trees: [island_tree_01](https://polyhaven.com/a/island_tree_01), [island_tree_02](https://polyhaven.com/a/island_tree_02),
+  [tree_small_02](https://polyhaven.com/a/tree_small_02), [quiver_tree_02](https://polyhaven.com/a/quiver_tree_02);
+- shrubs: [searsia_burchellii](https://polyhaven.com/a/searsia_burchellii), [wild_rooibos_bush](https://polyhaven.com/a/wild_rooibos_bush);
 - rocks: [rock_07](https://polyhaven.com/a/rock_07), [namaqualand_boulder_04](https://polyhaven.com/a/namaqualand_boulder_04).
 
-`tools/fetch_props.py` downloads them from Poly Haven's API (glTF with 1K pictures, about 110 MB,
+`tools/fetch_props.py` downloads them from Poly Haven's API (glTF with 1K pictures, about 450 MB,
 checked against the MD5 the API gives), runs Blender headless (`tools/props_blender.py`, only the
 bundled glTF importer) to decimate each into three levels of detail, thins out the leaf cards of the
-coarser levels, and writes `assets/props` (about 35 MB): `.wxm` meshes, QOI pictures and `props.txt`,
+coarser levels, and writes `assets/props` (about 66 MB): `.wxm` meshes, QOI pictures and `props.txt`,
 which lists each model and its source page. It needs Python 3 with numpy and Pillow, and Blender.
 
 ```bash

@@ -539,7 +539,7 @@ void buildLoftMesh(const LoftSpec& spec, float halfW, float halfD, float bottom,
     // A band stands out from the outline, but stays inside the box grown by `out`.
     const float grow = spec.kind == LoftKind::Band ? spec.out : 0.0f;
     const std::vector<OutlinePoint> ref = loftOutline(halfW, halfD, spec.exponent, around, length);
-    const uint32_t base0 = uint32_t(vertices.size());
+    const size_t firstIndex = indices.size();     // the triangles of this mesh start here
 
     auto place = [&](const OutlinePoint& o, float y, float outBy, float ny, bool flatUp) {
         const LoftFrame f = loftFrameAt(spec, y);
@@ -603,9 +603,9 @@ void buildLoftMesh(const LoftSpec& spec, float halfW, float halfD, float bottom,
         strip(t0, t1);
     }
 
-    // Wind every triangle counter-clockwise seen from outside, whatever way the rings ran.
-    for (size_t t = 0; t < indices.size(); t += 3) {
-        if (indices[t] < base0) continue;
+    // Wind every triangle of this mesh counter-clockwise seen from outside, whatever way the rings
+    // ran. Only its own: `indices` may already hold other meshes, whose vertices are elsewhere.
+    for (size_t t = firstIndex; t < indices.size(); t += 3) {
         const LoftVertex &a = vertices[indices[t]], &b = vertices[indices[t + 1]], &c = vertices[indices[t + 2]];
         const Vec3 n = cross3(Vec3{b.px - a.px, b.py - a.py, b.pz - a.pz}, Vec3{c.px - a.px, c.py - a.py, c.pz - a.pz});
         const float dot = n.x * (a.nx + b.nx + c.nx) + n.y * (a.ny + b.ny + c.ny) + n.z * (a.nz + b.nz + c.nz);

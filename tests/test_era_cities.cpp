@@ -175,6 +175,27 @@ int main() {
         CHECK(boxed);
     }
 
+    {
+        // The renderer builds every mesh of a city into one list of indices, each mesh with its own
+        // vertices: building a second mesh must leave the first one's triangles as they were.
+        LoftSpec a, b;
+        a.kind = LoftKind::Body;
+        a.exponent = 2.0f;
+        a.twist = 0.4f;
+        b.kind = LoftKind::Band;
+        b.exponent = 9.0f;
+        b.out = 0.5f;
+        std::vector<LoftVertex> va, vb;
+        std::vector<uint32_t> shared;
+        buildLoftMesh(a, 12.0f, 8.0f, 0.0f, 80.0f, 0, va, shared);
+        const std::vector<uint32_t> first = shared;
+        buildLoftMesh(b, 3.0f, 3.0f, 0.0f, 1.0f, 0, vb, shared);
+        CHECK(std::equal(first.begin(), first.end(), shared.begin()));
+        bool inRange = true;
+        for (size_t i = first.size(); i < shared.size(); ++i) inRange = inRange && shared[i] < vb.size();
+        CHECK(inRange);
+    }
+
     std::printf("era_cities checks finished (%d failures)\n", failures);
     return failures == 0 ? 0 : 1;
 }

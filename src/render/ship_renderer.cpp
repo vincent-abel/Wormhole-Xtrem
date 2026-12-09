@@ -512,7 +512,7 @@ const char* kFsHead = R"(#version 450 core
 in vec3 vNormal; in vec3 vRel; in vec3 vCol; in vec3 vModel; in vec3 vModelN; in float vPart; in float vAlong;
 uniform mat3 uShip;
 uniform vec3 uSunDir, uSunColor, uEngine, uVelDir, uSkyUp, uSkyAbove, uSkyBelow;
-uniform float uGear, uTime, uHeat, uThrust;
+uniform float uGear, uTime, uHeat;
 uniform sampler2DArray uAlbedo, uNormalMap;
 uniform vec3 uSiteOrigin;      // km, relative to the camera
 uniform mat3 uSiteAxes;        // columns: east, up, north
@@ -704,7 +704,6 @@ void ShipRenderer::draw(const ShipView& view) {
     setFloat(program_, "uTime", std::fmod(view.time, 3600.0));
     setFloat(program_, "uSpin", std::fmod(view.time * 0.9, 2.0 * kPi));
     setFloat(program_, "uHeat", view.heat);
-    setFloat(program_, "uThrust", view.hyperspace ? 1.0 : view.thrust);
     setVec3(program_, "uVelDir", view.velDir);
     setVec3(program_, "uSkyUp", view.skyUp);
     glUniform3f(glGetUniformLocation(program_, "uSkyAbove"), view.skyAbove[0], view.skyAbove[1], view.skyAbove[2]);

@@ -19,7 +19,6 @@ struct ParcelFrame {
     dvec3 east;
     dvec3 up;
     dvec3 north;
-    double planetRadiusKm = 0.0;
 };
 
 ParcelFrame makeParcelFrame(const Terrain& terrain, const dvec3& anchorDir, double anchorHeightKm);

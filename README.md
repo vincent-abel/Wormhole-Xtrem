@@ -10,10 +10,19 @@ black holes.
 
 ## What you can do
 
-- Fly your ship, seen from a chase camera or from the cockpit, with flight instruments: speed and
-  altitude gauges, an artificial horizon near planets, the hyperdrive panel and a target indicator.
+- Fly your ship, seen from a chase camera or from the cockpit, with flight instruments: two arc
+  gauges round the centre of the view (speed on the left, altitude or range on the right), an
+  artificial horizon near planets, the hyperdrive panel and a target indicator. The interface
+  scales with the window, so it reads the same at 720p and at 1440p.
   The chase camera lags a little behind the ship; drag with the left button to look round it,
   `Ctrl` + wheel to move it nearer or further, `B` to bring it back, `Tab` to capture the mouse.
+  The cockpit (`V`) is a room built in 3D at the front of the bridge tower: a canopy of struts and
+  glass through which the deck and the bow are in sight, a dashboard whose three screens show the
+  speed, the throttle, the altitude or range, the target, the hyperdrive, the heading and the horizon,
+  side consoles with the throttle and the stick, a seat. The sun comes in through the panes and the
+  struts throw their shadows; at night and in space the screens and the keys light the room. The
+  pilot's head is pressed back when the engines push and swings in the turns; hold the left button
+  to look round the room.
 
 - Save your position with `F5` and come back to it with `F9`, or at the next start with `--load`. The
   save holds the seed of the universe, so it brings you back to the same place whatever seed the
@@ -29,10 +38,13 @@ black holes.
   server and you keep playing alone. A server is started with
   `./build/wormhole-server --port 7777 --db wormhole-server.db`; it and the players must use the
   same seed (42 unless `--seed` is given to both).
-- Bookmark the system or the planet you are at with `N`. Esc > Bookmarks lists them, with how far
-  each is; pick one and it becomes the target, so `J` takes you there (its star first when it is in
-  another system, then the planet; its galaxy first when it is in another galaxy). `Delete` removes
-  one. Each universe (seed) shows only its own bookmarks, up to 30; all are kept in `bookmarks.txt`
+- Bookmark the system or the planet you are at with `N`. The BOOKMARKS tab at the top right of the
+  HUD (or `O`) opens the list beside the view, without pausing the game: each bookmark with how far
+  it is (the one of the place you are at in amber), Go and x (remove) buttons, and "Add this place".
+  Click a bookmark or Go, or choose it with Up / Down and press Enter; `Delete` removes the chosen
+  one, Esc or `O` closes the list. Esc > Bookmarks shows the same list in the menu. A bookmark
+  picked becomes the target, so `J` takes you there (its star first when it is in another system,
+  then the planet; its galaxy first when it is in another galaxy). Each universe (seed) shows only its own bookmarks, up to 30; all are kept in `bookmarks.txt`
   beside the saved position.
 - Read the Tutorial, in the title menu or the game's menu: eight pages, from flying and hyperspace
   to landing, the gates, claiming land, building and playing together, with your own keys.
@@ -55,7 +67,9 @@ black holes.
   from the rim, erupts several metres out of the ring, falls back and settles into a pool that
   ripples, bends what is seen through it and lights the platform and the people around. It can be
   crossed once it is at rest: walking through takes you down a tunnel that winds between the stars,
-  its thin walls showing the suns it swerves round, to the other gate. The way is one-way: the gate
+  its walls hardly more than a veil through which space rushes past, the galaxy's band of light, the
+  streaking stars and the suns it swerves round, to the other gate. The crossing lasts with the
+  distance: 3 s to a neighbouring cell, about 13 s across the galaxy. The way is one-way: the gate
   dialled only lets travellers out, and to come back you dial from its own console. On a server,
   players standing at the dialled gate see its locks close one by one and its surface form. It
   tears up when it closes. The console lists the gates nearby; planets and stars show their gate
@@ -102,6 +116,11 @@ black holes.
 - Go down to a planet and land on it. Rocky, desert, ice, lava, ocean and terran worlds have a solid
   surface with terrain down to about two metres of detail. Gas giants and ice giants have none: the
   ship is held above their cloud tops.
+- Visit ringed giants. In the Solar System, Saturn has its C, B and A rings with the Cassini division
+  and the Encke gap, tilted 26.7 degrees with the planet; Uranus has its dark narrow rings, turned on
+  their side with it; Jupiter and Neptune have faint dusty ones, best seen looking towards the Sun.
+  About a quarter of the other giants have rings too: broad bright icy ones, thin dusty ones or a few
+  dark ringlets. Their info bubble says "Ringed". Rings have no collision: the ship flies through them.
 
 ## Setup
 
@@ -167,7 +186,8 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--galaxy X,Y,Z` | Start in the galaxy of this universe cell instead of the home galaxy. |
 | `--list-galaxies` | Print the galaxies around the home galaxy, with their cell, type and distance, and quit. |
 | `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit`, `surface`, `tour` (a demonstration: hyperspace to a star, then to a planet, down to the plaza of a city, then on foot to the gate, which is dialled and walked through), `city` (on foot in a city), `gate` (in front of a gate being dialled), `gatetour` (the part of the demonstration that is on foot), `ship` (on foot, looking at the parked ship), `portrait` (on foot, in front of four passers-by), `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
-| `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas`, `icegiant`, `city` (a gate world with a city, seen by day; the `tour` scene's choice when none is given), `nightcity` (a city, at an hour of its night) or `gate` (a gate world without one). |
+| `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas`, `icegiant`, `city` (a gate world with a city, seen by day; the `tour` scene's choice when none is given), `nightcity` (a city, at an hour of its night), `gate` (a gate world without one), `ringed` (a giant with rings), or in the Milky Way `jupiter`, `saturn`, `uranus` or `neptune`. |
+| `--orbit-view AZ,EL,D` | In the `orbit` scene, look at the planet from AZ degrees round its axis from the direction of its sun, EL degrees above its equator (and rings), and D planet radii from its centre (for instance `--planet saturn --orbit-view 180,-15,5`: the night side of the rings, towards the Sun). |
 | `--time-of-day H` | Start a scene at hour H by the sun (0 to 24; 6 is about sunrise, 12 noon) at its place: the gate of the scene's world, or the ground under the ship. The `tour` scene takes it as the hour at which it sets off. |
 | `--time-scale X` | Game seconds per real second, when not on a server: planets turn X times faster than real ones. Default 720 (a 24-hour day in 2 minutes); 0 stops the clock. Only the turn of the planets follows it. A `--screenshot` taken once everything is loaded (without `--screenshot-at`) stops it by default, so that the same command always gives the same light. |
 | `--clock S` | The world's clock at the start, in game seconds (default 0). The same clock always gives the same turn of every planet. |
@@ -181,15 +201,32 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--save-at S` | For scripted checks: save the position S seconds after the start. |
 | `--gate-view E,N,YAW,PITCH` | In the scenes on foot, stand E metres east and N metres north of the gate, looking YAW degrees east of north and PITCH degrees up. |
 | `--settings-file PATH` | File where the sound levels and the keys are kept. Default: `wormhole-xtrem/settings.txt` in your configuration directory (`$XDG_CONFIG_HOME`, or `~/.config`). |
-| `--menu NAME` | For scripted checks: start with a menu open (`title`, `main`, `audio`, `keys`, `galaxy` or `multiplayer`). |
+| `--menu NAME` | For scripted checks: start with a menu open (`title`, `main`, `audio`, `keys`, `galaxy`, `multiplayer`, `bookmarks`, `tutorial` or `tutorial:N`; `hud-bookmarks` opens the bookmarks list of the HUD). |
+| `--panels LIST` | For scripted checks: start with these panels shown, separated by commas: `help` (the controls), `details` (the flight details), `directory` (the public beacons), `chat` (a sample conversation) and `console` (on foot: the dialling console). |
 | `--walk SPEED` | For scripted checks: on foot, walk straight ahead at SPEED metres per second. |
 | `--fly SPEED` | For scripted checks: the ship flies straight ahead at SPEED metres per second (for instance into a building, with `--scene surface --planet city`). |
 | `--record DIR` | Save every frame into `DIR` as PPM images, 30 per simulated second, each one taken once everything in view has loaded, with the soundtrack in `DIR/sound.wav`. `--record-seconds S` sets the length (default 40). |
 | `--size WxH` | Window size (default 1600x900). |
 | `--fullscreen` | Use the whole primary monitor. |
 | `--cockpit` | Start in the cockpit view instead of the chase view. |
+| `--look YAW,PITCH` | For scripted checks: turn the view YAW degrees to the left and PITCH degrees up, as with the left mouse button (for instance `--cockpit --look 40,-25` to see the dashboard). |
 | `--mute` | No music and no sound effects. |
 | `--screenshot FILE` | Save a PPM image once everything is loaded, then quit. Add `--hidden` to do it without showing a window, and `--mouse X,Y` to place the cursor. |
+| `--precompile` | Prepare the textures and shaders of the cache (see below) without showing a window, then quit. |
+
+### The cache of textures and shaders
+
+The materials, the gate's surfaces and the pictures of the people take seconds to decode, generate
+and compress, and the shaders to compile. The game does it once, in the background from the moment
+it starts (the title menu shows meanwhile), and keeps the result, ready for the graphics card, in a
+cache directory: `~/.cache/wormhole-xtrem` (or `$XDG_CACHE_HOME/wormhole-xtrem`) on Linux,
+`%LOCALAPPDATA%\wormhole-xtrem\cache` on Windows. Later starts read it, and Play takes about a
+second. It holds about 500 MB. Each entry is checked against the files and the version of the code it
+was made from, and made again when they changed; a shader is compiled again after a driver update.
+Deleting the directory is always safe: it is filled again at the next start. `WORMHOLE_CACHE=DIR`
+uses another directory, `WORMHOLE_CACHE=off` none. `tools/fetch_assets.py` runs the game once with
+`--precompile` when it is built, so even the first start is quick; entries found in `assets/cache`
+are read too, for a copy of the game that ships them.
 
 ### Controls
 
@@ -216,7 +253,8 @@ changed in the menu.
 | `X` | Abort the jump (the ship drops out where it is), or clear the target |
 | `H` | Level the ship with the horizon of the nearest planet |
 | `F5` / `F9` | Save the position (with the seed) / load it back |
-| `N` | Bookmark the system or planet you are at (Esc > Bookmarks to come back) |
+| `N` | Bookmark the system or planet you are at |
+| `O` | Open or close the bookmarks list on the HUD (also the BOOKMARKS tab, top right, or Esc > Bookmarks) |
 | `G` | Target the black hole at the centre of the galaxy |
 | `0` to `9` | In a system: target its star (`0`) or one of its planets (`1` for the first); `J` then jumps there |
 | `[` / `]` | Darker / brighter stars |
@@ -278,6 +316,14 @@ on worker threads), then continues.
   liquids, clouds and turbulent bands on gas giants. Clouds are one field of noise, drawn on the ground
   from above their layer and in the sky from below it, where they drift with the wind. The star's
   disc shows boiling cells and dark spots.
+- **Rings.** Giants have an axial tilt, and their rings lie in their equatorial plane. A ring is a flat
+  annulus whose radial profile (bands, gaps, ringlets, colour and optical depth) is computed once into
+  a mipmapped 1D texture; noise at three finer sizes adds ringlets as the ship gets close, each fading
+  out before it gets smaller than a pixel. They are lit as a thin slab of particles: brighter on the
+  sunlit face, glowing on the other side where they are thin, icy particles lighting back towards the
+  sun and dust forwards. The planet's shadow falls across the rings and theirs on the planet, both
+  computed exactly in the shaders. Rings and tilts come from their own hash of each planet's seed, so
+  adding them changed nothing else in the generated universe.
 - **Gates.** A gate's address is its cell's coordinates packed into 36 bits, scrambled by steps that
   can each be undone, and written with seven symbols out of 36: every valid address names one cell and
   every gate has one address. The ground around a gate is levelled by the terrain function itself, so
@@ -297,7 +343,7 @@ on worker threads), then continues.
   parked. Numbers are written with 17 significant digits, so the position read back is the very same.
   Since everything else is generated from the seed, nothing more needs saving.
 - **Collisions.** What is solid on a gate site is described once, in the site's own metres: the
-  tiers of each building (the same boxes the renderer draws), the platform and its ramp, the ring, the
+  tiers of each building (the same boxes the renderer draws), the platform and its steps, the ring, the
   console, the trees, fountains and flag poles of the plaza. The ship is a handful of balls moved in
   steps shorter than the smallest of them, so it cannot pass through a wall at any speed. The walker
   is an upright cylinder pushed out of what he meets, and the camera's way to its place behind the
@@ -315,9 +361,14 @@ on worker threads), then continues.
   own sounds: the turning band, the locks, the eruption, the hum of the open surface and the closing.
 - **Ship.** A patrol cruiser about 47 m long whose mesh is built from code: a slab-sided hull with a
   chisel bow, a deckhouse, a hangar pod with an open lit bay on each flank, a bridge tower with a
-  turning radar, an engine block with two large bells, gun turrets, six landing legs and a ramp, all
-  bevelled. The hull leans into its turns, flares and settles on its gear when it lands, and glows
-  when it meets air at speed.
+  turning radar and the pilot's glazed cockpit at its front, an engine block with two large bells,
+  gun turrets, six landing legs and a ramp, all bevelled. The hull leans into its turns, flares and
+  settles on its gear when it lands, and glows when it meets air at speed.
+- **Cockpit.** The inside of that glazed nose is a mesh built from code too, clad in the hull's
+  plating and drawn over the finished picture with a depth buffer of its own. Its screens are drawn
+  every frame into a small texture; the sun reaches a point of the room if the line to it passes
+  through one of the seven panes, which gives the shadows of the struts without a shadow map; the
+  glass adds its grime, lit round the sun, and a faint mirror of the room.
 - **Gate.** Its mesh is built from code: a section turned round the axis, bevelled blocks, domes. Two
   2048-pixel materials (alloy, stone) and the signs in relief are generated at start-up. The open
   surface is a sheet moved in the vertex shader; its light on the scene is added from the depth buffer.
@@ -339,8 +390,24 @@ on worker threads), then continues.
 - **Precision.** Positions are kept in light-years in the galaxy and in kilometres relative to the star
   inside a system, and everything is drawn relative to the camera with a reversed depth buffer.
 
-The generation code (`src/galaxy`, `src/planet`) has no graphics dependency. `tools/gen_font.py`
-rebuilds the embedded HUD font from the system's monospace font.
+The generation code (`src/galaxy`, `src/planet`) has no graphics dependency.
+
+### The interface
+
+The HUD and the menus are drawn by one small toolkit, `src/ui/hud_style.h`: a palette (one accent
+colour, amber for a warning, red for danger), a few text styles, and widgets such as panels of dark
+glass, buttons, sliders, keycaps, info panels, notices, arc gauges and markers. Its header lists
+them; a new panel should be built from them so that it looks like the rest. Under it,
+`src/render/text.h` draws text and antialiased shapes (lines, arcs, boxes with rounded or cut
+corners, glows) in one batch.
+
+The typeface is [Chakra Petch](https://github.com/m4rc1e/Chakra-Petch) (Medium and SemiBold),
+Copyright 2018 The Chakra Petch Project Authors, under the SIL Open Font License 1.1
+(`docs/licenses/ChakraPetch-OFL.txt`). Only the outlines of its ASCII glyphs are embedded, in
+`src/render/font_data.h`; the game rasterises them itself at the sizes the window needs, so there
+is no font file to ship and no font library to link. `tools/gen_font.py` rebuilds that header: it
+fetches the two font files into `assets/fonts-src/` (not part of this repository) and needs only
+Python 3.
 
 ### The figures of the crowd
 
@@ -373,6 +440,9 @@ numpy and Pillow.
 ```bash
 python3 tools/fetch_assets.py
 ```
+
+When the game is built, the script then runs it with `--precompile` to compress the materials for the
+graphics card into the cache directory (`--no-precompile` skips this).
 
 `assets/materials/materials.txt` lists each material, the metres one repetition covers and its source
 page. The game finds the directory like the figures (`$WORMHOLE_ASSETS`, or `assets` near the

@@ -59,7 +59,6 @@ ParcelFrame makeParcelFrame(const Terrain& terrain, const dvec3& anchorDir, doub
     const dvec3 ref = std::fabs(f.up.y) < 0.9 ? dvec3{0, 1, 0} : dvec3{0, 0, 1};
     f.east = normalize(cross(ref, f.up));
     f.north = cross(f.up, f.east);
-    f.planetRadiusKm = terrain.radiusKm();
     f.originKm = f.up * (terrain.radiusKm() + anchorHeightKm);
     return f;
 }

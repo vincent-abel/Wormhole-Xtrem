@@ -21,12 +21,8 @@ namespace wx {
 constexpr double kGameSecondsPerSecond = 720.0;
 constexpr double kGateWorldMaxTiltRad = 0.45;   // a gate world leans no further than this (about 26 degrees)
 
-// The planet's north pole in the frame of the system: the axis it turns about.
-inline dvec3 planetAxis(const Planet& p) { return p.axis; }
-// How far the axis leans from the vertical of the system, 0 to pi; more than a right angle turns backwards.
-double planetObliquity(const Planet& p);
-// The axis that leans by `obliquity` from the vertical, towards `azimuth` round it.
-dvec3 tiltedAxis(double obliquity, double azimuth);
+// The axis a planet turns about is its pole, planetAxis() (galaxy/system.h): the y axis of its own
+// frame. Its rings lie in the plane of its equator, which the turn leaves where it is.
 
 // Game seconds the sun takes to come back to the same place in the planet's sky. Planets do not move
 // along their orbit, so the turn that counts is the one seen from the sun: the planet's own turn
@@ -58,8 +54,9 @@ double clockAtSolarHour(const Planet& p, const dvec3& bodyDir, double hour, doub
 // low air, none high in orbit, and a smooth share in between, so that nothing jumps on the way.
 double carriedShare(const Planet& p, double altitudeKm);
 
-// Gives a planet its tilt, the direction it leans to and its phase, drawn from a hash of its seed
-// that nothing else uses: the rest of the system comes out as it did before planets turned.
+// Gives a planet its phase and, to a world with a ground, its tilt and the direction it leans to (a
+// giant keeps the axis of its rings: assignAxisAndRings), drawn from a hash of its seed that nothing
+// else uses: the rest of the system comes out as it did before planets turned.
 void assignSpin(Planet& p);
 // Stands the axis up to `most` when it leans further, and leans it by `obliquity`, both without
 // changing the side it leans to.

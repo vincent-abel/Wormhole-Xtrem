@@ -25,6 +25,7 @@ add_library(wx_core STATIC
   src/galaxy/system.cpp
   src/galaxy/spin.cpp
   src/galaxy/real_stars.cpp
+  src/galaxy/rings.cpp
   src/planet/terrain.cpp
   src/planet/site.cpp
   src/planet/collision.cpp
@@ -38,6 +39,7 @@ add_library(wx_core STATIC
   src/game/savegame.cpp
   src/game/settings.cpp
   src/game/bookmarks.cpp
+  src/core/disk_cache.cpp
   src/audio/synth.cpp
   src/net/protocol.cpp
   src/net/interpolator.cpp)
@@ -59,12 +61,14 @@ if(WX_BUILD_GAME)
   add_executable(wormhole
     src/render/gl_util.cpp
     src/render/text.cpp
+    src/ui/hud_style.cpp
     src/render/starfield.cpp
     src/render/planet_renderer.cpp
     src/render/far_galaxies.cpp
     src/render/nebula_renderer.cpp
     src/render/black_hole.cpp
     src/render/ship_renderer.cpp
+    src/render/cockpit_renderer.cpp
     src/render/ground_textures.cpp
     src/render/texture_synth.cpp
     src/render/site_renderer.cpp
@@ -105,6 +109,9 @@ add_test(NAME collision COMMAND test_collision)
 add_executable(test_savegame tests/test_savegame.cpp)
 target_link_libraries(test_savegame PRIVATE wx_core)
 add_test(NAME savegame COMMAND test_savegame)
+add_executable(test_disk_cache tests/test_disk_cache.cpp)
+target_link_libraries(test_disk_cache PRIVATE wx_core)
+add_test(NAME disk_cache COMMAND test_disk_cache)
 add_executable(test_settings tests/test_settings.cpp)
 target_link_libraries(test_settings PRIVATE wx_core)
 add_test(NAME settings COMMAND test_settings)

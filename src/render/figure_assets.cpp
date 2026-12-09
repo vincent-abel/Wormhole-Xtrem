@@ -246,4 +246,6 @@ std::string findAssetsDirectory(const std::string& given) {
     return there("assets") ? std::string("assets") : std::string();
 }
 
+std::string shippedCacheDirectory(const std::string& assetsDirectory) { return assetsDirectory.empty() ? std::string() : assetsDirectory + "/cache"; }
+
 }  // namespace wx

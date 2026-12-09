@@ -138,6 +138,7 @@ StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& st
         double inclination = rng.range(-0.05, 0.05);
         double a = orbit * kAuKm;
         p.posKm = {a * std::cos(phase), a * std::sin(inclination) * std::sin(phase), a * std::sin(phase)};
+        assignAxisAndRings(p);
         assignSpin(p);
         sys.planets.push_back(p);
     }

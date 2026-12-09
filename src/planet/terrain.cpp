@@ -139,9 +139,11 @@ void Terrain::color(const dvec3& dir, double rawH, double slope, float rgb[3]) c
     switch (type_) {
         case PlanetType::GasGiant:
         case PlanetType::IceGiant: {
+            // The terrain is given in the planet's own frame, whose y axis is its pole.
+            const double north = dir.y;
             double swirl = fbm(dir * 3.0 + offset_, 4, 0.5) * 0.12;
-            double band = std::sin((dir.y + swirl) * 22.0 + offset_.x) * 0.5 + 0.5;
-            double band2 = std::sin((dir.y + swirl * 0.5) * 61.0 + offset_.y) * 0.5 + 0.5;
+            double band = std::sin((north + swirl) * 22.0 + offset_.x) * 0.5 + 0.5;
+            double band2 = std::sin((north + swirl * 0.5) * 61.0 + offset_.y) * 0.5 + 0.5;
             const float gasA[3] = {0.80f, 0.62f, 0.42f}, gasB[3] = {0.55f, 0.36f, 0.24f}, gasC[3] = {0.93f, 0.86f, 0.72f};
             const float iceA[3] = {0.35f, 0.62f, 0.80f}, iceB[3] = {0.22f, 0.42f, 0.72f}, iceC[3] = {0.62f, 0.85f, 0.90f};
             const bool gas = type_ == PlanetType::GasGiant;

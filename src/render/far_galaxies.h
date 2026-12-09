@@ -65,6 +65,7 @@ private:
     std::unordered_map<GalaxyCell, GalaxyDesc, GalaxyCellHash> pending_;
     std::unordered_set<GalaxyCell, GalaxyCellHash> empty_;
     GLuint cloudProgram_ = 0, dotProgram_ = 0, emptyVao_ = 0;
+    GLint cloudRotLoc_ = -1, cloudOffsetLoc_ = -1, dotPosLoc_ = -1, dotColorLoc_ = -1;   // set for each galaxy
 };
 
 }  // namespace wx

@@ -24,13 +24,6 @@ Quat tiltOf(const Planet& p) {
 
 }  // namespace
 
-dvec3 tiltedAxis(double obliquity, double azimuth) {
-    const double s = std::sin(obliquity);
-    return {s * std::cos(azimuth), std::cos(obliquity), s * std::sin(azimuth)};
-}
-
-double planetObliquity(const Planet& p) { return std::acos(std::clamp(p.axis.y, -1.0, 1.0)); }
-
 void capObliquity(Planet& p, double most) {
     if (planetObliquity(p) > most) p.axis = tiltedAxis(most, std::atan2(p.axis.z, p.axis.x));
 }
@@ -110,7 +103,8 @@ void assignSpin(Planet& p) {
     // Most planets stand nearly upright; some lean far over, and a few turn backwards.
     const double kind = rng.uniform();
     const double obliquity = kind < 0.80 ? rng.range(0.0, 0.5) : kind < 0.95 ? rng.range(0.5, 1.3) : kPi - rng.range(0.0, 0.5);
-    p.axis = tiltedAxis(obliquity, rng.range(0.0, 2.0 * kPi));
+    const double azimuth = rng.range(0.0, 2.0 * kPi);
+    if (isLandable(p.type)) p.axis = tiltedAxis(obliquity, azimuth);
     p.spinPhaseRad = rng.range(0.0, 2.0 * kPi);
 }
 

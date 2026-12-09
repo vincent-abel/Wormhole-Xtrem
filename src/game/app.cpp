@@ -98,8 +98,13 @@ constexpr double kBoardRangeM = 16.0, kConsoleRangeM = 4.5;
 // Gate: seconds between two lock lamps, and how long an opened gate stays open.
 constexpr double kGateOpenSeconds = 38.0;
 // A lock: the band turns for 1.1 to 2.0 s according to the way to go, then the jaws take 0.8 s to
-// close. Crossing a gate is 4.5 s in its tunnel; the far side is reached half-way.
-constexpr double kClampSeconds = 0.8, kTransitSeconds = 4.5;
+// close.
+constexpr double kClampSeconds = 0.8;
+// Crossing a gate takes from 3 s in its tunnel, to a neighbouring cell, to 13 s across the galaxy;
+// the far side is reached half-way. The light of the surface fades in the first seconds, and the
+// window on the far world opens in the last ones.
+constexpr double kTransitMinSeconds = 3.0, kTransitSpanSeconds = 10.0, kTransitMaxSeconds = 15.0;
+constexpr double kTransitEnterSeconds = 0.55, kTransitExitSeconds = 1.1;
 
 const char* kBlitVs = R"(#version 450 core
 out vec2 vUv;
@@ -136,13 +141,13 @@ vec3 passingStars(float angle, float depth, float flow) {
         vec2 q = vec2(angle / 6.2831853 * n, log(depth + 1.0) * (5.0 + 2.0 * float(layer)) - flow * (0.9 + 0.5 * float(layer)));
         vec2 cell = floor(q), f = fract(q) - 0.5;
         float h = hash21(cell + float(layer) * 17.0);
-        if (h > 0.72) {
+        if (h > 0.70) {
             vec2 at = vec2(hash21(cell + 3.1) - 0.5, hash21(cell + 7.7) - 0.5) * 0.6;
             vec2 off = f - at;
             // Drawn out along the flight, and faded out before the edge of its cell so it is not cut.
-            float streak = exp(-(off.x * off.x * 90.0 + off.y * off.y * 14.0)) * (1.0 - smoothstep(0.30, 0.5, abs(f.y))) * (1.0 - smoothstep(0.35, 0.5, abs(f.x)));
+            float streak = exp(-(off.x * off.x * 240.0 + off.y * off.y * 16.0)) * (1.0 - smoothstep(0.30, 0.5, abs(f.y))) * (1.0 - smoothstep(0.35, 0.5, abs(f.x)));
             vec3 tint = mix(vec3(1.0, 0.82, 0.62), vec3(0.70, 0.85, 1.0), hash21(cell + 11.0));
-            sum += tint * streak * (h - 0.72) * 6.0;
+            sum += tint * streak * (h - 0.70) * 6.0;
         }
     }
     return sum;
@@ -172,6 +177,8 @@ void main() {
         c = texture(uHdr, vUv).rgb;
     }
     if (uBloomGain > 0.0) c += texture(uBloom, vUv).rgb * uBloomGain;
+    // A stray NaN from the scene would stay black even under the tunnel, where mixing cannot hide it.
+    if (any(isnan(c)) || any(isinf(c))) c = vec3(0.0);
     c = uFilm > 0.0 ? mix(1.0 - exp(-c * 1.15), filmic(c), uFilm) : 1.0 - exp(-c * 1.15);
     if (uPortalMode != 0) {
         // Hyperspace is a tunnel of blue cloud that the ship flies along: its walls come out of the
@@ -199,10 +206,15 @@ void main() {
         tunnel *= 0.30 + 0.95 * smoothstep(0.0, 0.55, rw);          // the walls nearest the ship are brightest
         tunnel += vec3(0.75, 0.90, 1.0) * exp(-rw * rw * 55.0) * 1.3;  // the mouth of the tunnel
         if (uGate > 0.5) {
-            // Its walls are thin: between the clouds, space shows, dark, with its stars streaming past
-            // and now and then a sun that the tunnel swerves round, going by on the outside of the bend.
-            vec3 space = vec3(0.004, 0.008, 0.022) + vec3(0.03, 0.02, 0.06) * texture(uNoise, vec3(dw * 0.7, uRush * 0.01)).r;
-            space += passingStars(angle, depth, flow);
+            // Its walls are hardly more than a veil: through them space rushes past, the galaxy's band
+            // of light across the sky, its stars streaming by and now and then a sun that the tunnel
+            // swerves round, going by on the outside of the bend.
+            vec3 space = vec3(0.001, 0.002, 0.006) + vec3(0.008, 0.006, 0.016) * texture(uNoise, vec3(dw * 0.7, uRush * 0.01)).r;
+            vec2 across = vec2(cos(0.6 + uRush * 0.004), sin(0.6 + uRush * 0.004));
+            float off = dot(dw, across);
+            float dust = texture(uNoise, vec3(angle * 0.6, log(depth + 1.0) * 1.3 - flow * 0.35, 0.3)).r;
+            space += vec3(0.090, 0.075, 0.056) * exp(-off * off * 14.0) * (0.25 + 1.1 * smoothstep(0.40, 0.70, dust)) * smoothstep(0.0, 0.25, rw);
+            space += passingStars(angle, depth, flow) * 1.5;
             for (int k = 0; k < 3; ++k) {
                 float phase = fract(uRush * 0.045 + float(k) / 3.0);
                 float side = hash21(vec2(floor(uRush * 0.045 + float(k) / 3.0), float(k))) * 6.2831853;
@@ -212,8 +224,9 @@ void main() {
                 vec3 sunTint = mix(vec3(1.0, 0.75, 0.45), vec3(0.75, 0.85, 1.0), hash21(vec2(side, 2.0)));
                 space += sunTint * (exp(-dist * dist / (sunR * sunR)) * 2.5 + exp(-dist / (sunR * 4.0)) * 0.35) * smoothstep(0.0, 0.15, phase) * (1.0 - smoothstep(0.75, 1.0, phase));
             }
-            float veil = 0.06 + 0.42 * billow * billow + 0.30 * filaments;   // how much cloud hides space
+            float veil = 0.01 + 0.10 * billow * billow + 0.12 * filaments;   // how little cloud hides space
             tunnel = mix(space, tunnel, clamp(veil, 0.0, 1.0));
+            tunnel += vec3(0.75, 0.90, 1.0) * exp(-rw * rw * 55.0) * 1.1;   // the far end still shines through
         }
 
         // The window between the two spaces: a circle with a ragged, turning, burning edge.
@@ -564,6 +577,7 @@ private:
     double gateAge_ = 1e9;              // seconds since the surface formed
     bool gateClosing_ = false;          // the surface is tearing up
     double gateTransit_ = 0;            // seconds left in the tunnel between two gates
+    double gateTransitSeconds_ = kTransitMinSeconds;   // how long that tunnel takes, by the distance crossed
     double rippleAge_ = 1e9;            // seconds since something crossed the surface
     float rippleAt_[2] = {0, 0};
     GateWorld gateDest_;
@@ -2178,7 +2192,9 @@ void Game::updateOnFoot(double dt) {
     // stops whoever walks into it.
     if (gate_ == GateState::Open && gateOpen_ > 0.3 && nearPlanet_ == sitePlanet_ && gateTransit_ <= 0) {
         const dvec3 was = toSiteM(before), now = toSiteM(sysKm_);
-        const bool crossed = (was.z < 0) != (now.z < 0) || std::fabs(now.z) < 0.35;
+        // The surface is entered a little before the eye reaches it: closer, the near plane, whose
+        // corners lie up to 0.7 m from the eye, would cut it and show the plaza behind the ring.
+        const bool crossed = (was.z < 0) != (now.z < 0) || std::fabs(now.z) < 0.8;
         if (crossed && std::hypot(now.x, now.y - kGateCentreHeightM) < 3.9) {
             if (!gateIncoming_ && gateOpen_ > 0.9) travelThroughGate();
             else if (gateIncoming_) {
@@ -2311,7 +2327,7 @@ void Game::updateGate(double dt) {
     if (gateTransit_ > 0) {
         const double before = gateTransit_;
         gateTransit_ = std::max(0.0, gateTransit_ - dt);
-        if (before > kTransitSeconds * 0.5 && gateTransit_ <= kTransitSeconds * 0.5) arriveThroughGate();
+        if (before > gateTransitSeconds_ * 0.5 && gateTransit_ <= gateTransitSeconds_ * 0.5) arriveThroughGate();
         if (gateTransit_ <= 0) {
             rippleAge_ = 0;
             rippleAt_[0] = 0;
@@ -2400,7 +2416,13 @@ void Game::updateGate(double dt) {
 // Walking into the open gate: the traveller is taken into the tunnel that joins the two gates.
 void Game::travelThroughGate() {
     if (gateTransit_ > 0) return;
-    gateTransit_ = kTransitSeconds;
+    // The longer the way between the two stars, the longer the tunnel: the time grows with the
+    // logarithm of the distance, from the 64 light-years between neighbouring cells to the galaxy's
+    // diameter.
+    const double ly = length(Galaxy::starPosition(gateDest_.star.cell, gateDest_.starData) - system_.starPos);
+    const double reach = std::log(std::max(ly, 64.0) / 64.0) / std::log(std::max(2.0 * galaxy_->radius(), 128.0) / 64.0);
+    gateTransitSeconds_ = clampd(kTransitMinSeconds + kTransitSpanSeconds * reach, kTransitMinSeconds, kTransitMaxSeconds);
+    gateTransit_ = gateTransitSeconds_;
     const dvec3 at = toSiteM(sysKm_);
     rippleAge_ = 0;
     rippleAt_[0] = float(at.x);
@@ -2435,7 +2457,7 @@ void Game::arriveThroughGate() {
     shownAddress_.clear();      // an incoming traveller dialled from the other side
     gateOpen_ = 1.0;
     gateAge_ = 1e3;             // long open: no eruption on this side
-    gateHold_ = 4.0 + kTransitSeconds * 0.5;
+    gateHold_ = 4.0 + gateTransitSeconds_ * 0.5;
     locks_ = kGateLength;
     lockMove_.fill(1.0f);
 }
@@ -5045,21 +5067,22 @@ void Game::render() {
         burst = 0.45 * std::exp(-since * 3.5);
         stretch = 0.4 * std::exp(-since * 3.0);
     }
-    // Between two gates the same tunnel is crossed in a rush: a window opens on it as the traveller
-    // steps into the surface, and another on the far world at the end.
-    const double transit = gateTransit_ > 0 ? 1.0 - gateTransit_ / kTransitSeconds : 0.0;
+    // Between two gates the same tunnel is crossed in a rush: the traveller steps into the light of the
+    // surface, which fades on the tunnel all round, and a window opens on the far world at the end.
+    // Nothing of the world left behind shows: past the surface it is the plaza behind the ring.
+    const double inside = gateTransit_ > 0 ? gateTransitSeconds_ - gateTransit_ : 0.0;   // seconds in the tunnel
     if (gateTransit_ > 0) {
         portalMode = 1;
         portal = 3.0;
-        if (transit < 0.2) portal = 0.10 * std::pow(3.0 / 0.10, transit / 0.2);
-        else if (transit > 0.75) {
+        if (inside < kTransitEnterSeconds) burst = std::max(burst, 0.85 * (1.0 - smoothstep(0.0, kTransitEnterSeconds, inside)));
+        else if (gateTransit_ < kTransitExitSeconds) {
             portalMode = 2;
-            portal = 0.012 * std::pow(3.0 / 0.012, (transit - 0.75) / 0.25);
+            portal = 0.012 * std::pow(3.0 / 0.012, 1.0 - gateTransit_ / kTransitExitSeconds);
         }
-        burst = std::max(burst, 0.5 * std::exp(-std::pow((transit - 0.95) / 0.10, 2.0)));
+        burst = std::max(burst, 0.5 * std::exp(-std::pow((gateTransit_ - 0.225) / 0.45, 2.0)));
     }
     setFloat(tonemapProgram_, "uGate", gateTransit_ > 0 ? 1.0 : 0.0);
-    setFloat(tonemapProgram_, "uRush", transit * kTransitSeconds * 7.0);
+    setFloat(tonemapProgram_, "uRush", inside * 8.0);
     setInt(tonemapProgram_, "uPortalMode", portalMode);
     setFloat(tonemapProgram_, "uPortal", portal);
     setFloat(tonemapProgram_, "uStretch", stretch);

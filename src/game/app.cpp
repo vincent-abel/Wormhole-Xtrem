@@ -1565,8 +1565,9 @@ void Game::startJump() {
             const double starKm = sys.star.radius * kSolarRadiusKm;
             double arriveKm = std::max(2.0 * kAuKm, starKm * 30.0);
             if (!sys.planets.empty()) arriveKm = std::max(arriveKm, 1.25 * sys.planets.back().orbitAu * kAuKm);
-            // From inside the system, a jump to its star goes close: ten radii, where it fills the view.
-            if (sys.star.cls != StarClass::BlackHole && inSystem_ && system_.id == target_->star.id) arriveKm = starKm * 10.0;
+            // From among its planets, a jump to the star goes close: ten radii, where it fills the view.
+            // From further out the jump still ends at the edge of the system, for the view of the whole.
+            if (sys.star.cls != StarClass::BlackHole && inSystem_ && system_.id == target_->star.id && length(sysKm_) < 3.0 * arriveKm) arriveKm = starKm * 10.0;
             if (sys.star.cls == StarClass::BlackHole) {
                 // A black hole is too large to be approached on normal engines: light itself takes
                 // minutes to cross what is left. The first jump ends where it fills the view, outside

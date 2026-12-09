@@ -175,8 +175,8 @@ into streaks, and flies along a tunnel of blue cloud whose walls sweep past it; 
 window on normal space opens in the same way. A jump lasts at least 12.5 seconds, even between two
 planets of a system, of which more than 10 are spent in the tunnel: about 15 seconds to a nearby
 star, 25 across the galaxy and 31 to another galaxy. A jump to a star ends just outside its outermost planet, where the planets are
-labelled with the key that targets each (`1` to `9`, and `0` for the star); from inside the system, a
-jump to its star ends ten radii from it. A jump
+labelled with the key that targets each (`1` to `9`, and `0` for the star); from among its planets,
+a jump to the star ends ten radii from it. A jump
 to a planet ends three radii from its centre; a jump to a galaxy ends outside it, facing it. Moving
 during the charge cancels the jump.
 

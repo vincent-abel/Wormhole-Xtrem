@@ -89,7 +89,11 @@ vec3 bumped(vec3 n, float height) {
     vec3 r1 = cross(dp2, n), r2 = cross(n, dp1);
     float det = dot(dp1, r1);
     vec3 grad = sign(det) * (dh1 * r1 + dh2 * r2);
-    return normalize(abs(det) * n - grad);
+    // On the slivers where two parts of a figure meet (the jaw over the neck) the derivatives vanish
+    // or overflow, and the bent normal would be 0/0: the plain normal is kept there.
+    vec3 bent = abs(det) * n - grad;
+    float len2 = dot(bent, bent);
+    return len2 > 1e-30 && len2 < 1e30 ? bent * inversesqrt(len2) : n;
 }
 // A soft bump at a place of the face (see figure_mesh.cpp for the places), and the same on both sides.
 float spot(vec2 p, vec2 c, vec2 s) { vec2 e = (p - c) / s; return exp(-0.5 * dot(e, e)); }

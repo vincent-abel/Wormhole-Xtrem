@@ -12,20 +12,34 @@ black holes.
 
 - Fly your ship, seen from a chase camera or from the cockpit, with flight instruments: speed and
   altitude gauges, an artificial horizon near planets, the hyperdrive panel and a target indicator.
+  The chase camera lags a little behind the ship; drag with the left button to look round it,
+  `Ctrl` + wheel to move it nearer or further, `B` to bring it back, `Tab` to capture the mouse.
 
 - Save your position with `F5` and come back to it with `F9`, or at the next start with `--load`. The
   save holds the seed of the universe, so it brings you back to the same place whatever seed the
   game was started with.
-- Leave the ship on foot once landed, walk around, and call the ship to you when it is far.
-- Fly between the towers of a city: buildings, the gate's platform and its ring are solid, the ship
-  slides along what it meets, and it can land on a roof.
+- Leave the ship on foot once landed: the pilot walks out from the hull. Walk around, and call the
+  ship to you when it is far: it flies in and lands on open ground. Engines raise dust near the ground,
+  hot exhaust shimmers in air, and a fast entry wraps the hull in plasma.
+- Fly between the towers of a city: buildings, the gate's platform and its ring, the trees and the
+  fountains are solid. The ship slides along what it meets and can land on a roof; the chase camera
+  comes nearer rather than enter a building; on foot you go round walls, the console and the parked
+  ship, and you fall if you step off a roof.
 - Use the gate network: a ring gate stands on one world of every 64-light-year cell that has a suitable
-  planet, the most hospitable one of the cell's first star. Walk to its console, dial a seven-symbol
-  address (by clicking the symbols or typing their keys), watch the signs of the address light up on
-  the ring as the seven lamps lock, and walk through to the other world. The console lists the gates
-  nearby; planets and stars show their gate address in their info bubble.
-- Visit the cities that surround the gates on worlds with air: a paved plaza, streets with their
-  markings, hundreds of buildings, people walking, aircars flying over the streets.
+  planet, the most hospitable one of the cell's first star. Walk to its console and dial a seven-symbol
+  address (by clicking the symbols or typing their keys). The ring carries a band of the 36 signs that
+  turns, like the dial of a safe, to bring each sign of the address under its lock; the lock bites on
+  it, its lens lights, and the console key stays down. When the seventh lock closes, the surface forms
+  from the rim, erupts several metres out of the ring, falls back and settles into a pool that
+  ripples, bends what is seen through it and lights the platform and the people around. It can be
+  crossed once it is at rest: walking through takes you down a short tunnel to the other gate. It
+  tears up when it closes. The console lists the gates nearby; planets and stars show their gate
+  address in their info bubble.
+- Visit the cities that surround the gates on worlds with air: a paved plaza with fountains, flags and
+  trees, streets with their markings, hundreds of buildings that throw their shadows on each other.
+  People are smooth jointed figures in four builds; they walk the pavements without sliding, stand and
+  talk, stop to look at the gate, and step aside from you and your ship. Aircars circle the blocks and
+  taxis hop between roofs, braking for corners and leaning into them.
 - See the whole galaxy from outside, then fly into it.
 - Travel to other galaxies, without limit: spirals, barred spirals, ellipticals, lenticulars, irregulars,
   ring galaxies and dwarfs. They are visible from afar with their real shape; hover one for its name,
@@ -97,6 +111,7 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--load` | Start from the saved position, in the universe of its seed. |
 | `--save-file PATH` | File where `F5` saves the position and `F9` or `--load` reads it. Default: `wormhole-xtrem/position.txt` in your data directory (`$XDG_DATA_HOME`, or `~/.local/share`). |
 | `--save-at S` | For scripted checks: save the position S seconds after the start. |
+| `--gate-view E,N,YAW,PITCH` | In the scenes on foot, stand E metres east and N metres north of the gate, looking YAW degrees east of north and PITCH degrees up. |
 | `--fly SPEED` | For scripted checks: the ship flies straight ahead at SPEED metres per second (for instance into a building, with `--scene surface --planet city`). |
 | `--record DIR` | Save every frame into `DIR` as PPM images, 30 per simulated second, each one taken once everything in view has loaded, with the soundtrack in `DIR/sound.wav`. `--record-seconds S` sets the length (default 40). |
 | `--size WxH` | Window size (default 1600x900). |
@@ -111,13 +126,17 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 |---|---|
 | `W` / `S` | Forward / back |
 | `A` / `D` | Left / right |
-| `R` / `F` (or `Space` / `Ctrl`) | Up / down |
-| Right mouse button held, or arrow keys | Look around |
+| `R` / `F` (or `Space` for up) | Up / down |
+| Right mouse button held, or arrow keys | Steer the ship; on foot, look around |
+| Left mouse button held | Turn the camera round the ship without turning the ship (free look in the cockpit) |
+| `Ctrl` + mouse wheel | Bring the chase camera nearer or further |
+| `B`, or middle click | Bring the camera back behind the ship |
+| `Tab` | Capture the mouse: it steers without a button held; `Tab` again releases it |
 | `Q` / `E` | Roll |
 | Mouse wheel | Throttle, from x0.02 to x50 (never faster than light) |
 | `Shift` | Ten times faster |
 | Mouse over a star, planet, nebula or galaxy | Info bubble |
-| Left click | Set the hovered object as the target |
+| Left click (without dragging) | Set the hovered object as the target |
 | `J` | Hyperspace jump to the target; with no target, straight ahead |
 | `PgUp` / `PgDn` | Distance of a jump straight ahead, from 0.001 to 100,000 light-years |
 | `X` | Abort the jump (the ship drops out where it is), or clear the target |
@@ -194,21 +213,40 @@ on worker threads), then continues.
   parked. Numbers are written with 17 significant digits, so the position read back is the very same.
   Since everything else is generated from the seed, nothing more needs saving.
 - **Collisions.** What is solid on a gate site is described once, in the site's own metres: the
-  tiers of each building, the platform's steps, the ring, the console. The ship is a handful of balls
-  moved in steps shorter than the smallest of them, so it cannot pass through a wall at any speed.
-- **Ground materials.** Six tileable 1024-pixel textures (grass, rock, sand, snow, regolith, basalt)
-  with normal maps are generated at start-up and projected on the terrain along three axes, at two
-  sizes, blended by the share of each material at each point.
-- **Sound.** Everything is synthesised sample by sample: no audio file is shipped.
-- **Ship.** A survey corvette whose mesh is built from code: a broad hull with a blunt bow, a bridge,
-  two fuel tanks, three engine bells, landing legs and a boarding ramp. Its shader lays the plating
-  (seams, fasteners, heat-shield tiles, portholes, grime) from the model's own coordinates. The sensor
-  dish turns, the position lights blink, the flames flicker, the hull leans into its turns and glows
-  when it meets air at speed, and the ramp comes down when the pilot steps out.
-- **Sites.** The ground of a gate site is a disc laid over the levelled terrain, on which a shader
-  draws the slabs of the plaza, the roadways, the pavements and the lots. Buildings are boxes stacked
-  in tiers, with facades, shop fronts, roofs and lights drawn by their shader; lit windows change
-  through the night. Walkers are jointed figures whose legs and arms are moved in the vertex shader.
+  tiers of each building (the same boxes the renderer draws), the platform and its ramp, the ring, the
+  console, the trees, fountains and flag poles of the plaza. The ship is a handful of balls moved in
+  steps shorter than the smallest of them, so it cannot pass through a wall at any speed. The walker
+  is an upright cylinder pushed out of what he meets, and the camera's way to its place behind the
+  ship is tested with a ball.
+- **Materials.** Fifteen tileable 2048-pixel materials are generated from code while the galaxy is
+  built: six natural grounds (grass, rock, sand, snow, regolith, basalt) and nine built ones (hull
+  plating, concrete, brick, cut stone, asphalt, paving, metal cladding, roof gravel, lawn), each with
+  a normal map. They are block-compressed (DXT5 and RGTC2) on the CPU to keep graphics memory low.
+  The grounds are projected on the terrain along three axes, at two sizes, blended by the share of
+  each material at each point.
+- **Shading.** The ship, the gate, the buildings, the city ground and the terrain are lit with a
+  physically based model: a GGX highlight from the sun, and the light of the sky above and the ground
+  below, which metal and glass mirror.
+- **Sound.** Everything is synthesised sample by sample: no audio file is shipped. The gate has its
+  own sounds: the turning band, the locks, the eruption, the hum of the open surface and the closing.
+- **Ship.** A patrol cruiser about 47 m long whose mesh is built from code: a slab-sided hull with a
+  chisel bow, a deckhouse, a hangar pod with an open lit bay on each flank, a bridge tower with a
+  turning radar, an engine block with two large bells, gun turrets, six landing legs and a ramp, all
+  bevelled. The hull leans into its turns, flares and settles on its gear when it lands, and glows
+  when it meets air at speed.
+- **Gate.** Its mesh is built from code: a section turned round the axis, bevelled blocks, domes. Two
+  2048-pixel materials (alloy, stone) and the signs in relief are generated at start-up. The open
+  surface is a sheet moved in the vertex shader; its light on the scene is added from the depth buffer.
+- **Sites.** The ground of a gate site is a disc laid over the levelled terrain, textured with the
+  plaza's stone, the asphalt of the roadways, the paving and the lawns. Every window of a building is
+  an opening cut into the wall: the shader finds whether the eye meets the glass, set back in the
+  wall, or a side of the cut, and behind the glass draws a room with its far wall, ceiling lights and
+  blinds. Cornices, parapets, ledges, plinths and roof machinery are real boxes. A map of roof heights
+  lets the buildings cast soft shadows on the streets, on each other and on the gate.
+- **People and traffic.** A walker is a smooth figure of about twenty thousand triangles at its finest
+  level of detail, whose points follow thirteen bones; the bones are placed from the distance walked,
+  so the feet stay planted. Everything that moves throws a shadow. Aircars follow circuits round the
+  blocks; flags, fountains, trees and birds animate the plaza.
 - **Nebulae.** Each is a sphere of noise-shaped gas, ray-marched per pixel.
 - **Black holes.** The finished picture is bent by integrating the path of light for every pixel, which
   gives the shadow, the photon ring and an accretion disk that wraps over the hole.

@@ -548,10 +548,39 @@ void buildLeg(MeshBuilder& m, const dvec3& top, double swing, bool fine) {
         m.rod(k + dvec3(-0.14, 0, 0), k + dvec3(0.14, 0, 0), 0.05, kChrome, kGearPart, 6);
         m.rod(top + dvec3(0.24, -0.1, swing * 0.05), top + dvec3(0.24, -knee, swing * 0.05), 0.022, kDarkSteel, kGearPart, 6);
     }
-    // The doors of the bay hang open on either side.
-    for (double side : {-1.0, 1.0})
-        m.box(Frame{top + dvec3(side * 0.98, -0.36, 0), {std::cos(0.2), side * std::sin(0.2), 0}, {-side * std::sin(0.2), std::cos(0.2), 0}, {0, 0, 1}}, {0.02, 0.36, 0.72}, 0.012,
-              kDarkSteel, kGearPart);
+    // The doors of the bay hang open on either side from their hinges, leaning out: a thick skin, and
+    // on its inner face a frame round the edge, ribs across it, the hinges' knuckles and brackets
+    // along the top, and the jack that opens it.
+    constexpr double kLean = 0.45, kHalfHeight = 0.37, kHalfLength = 0.72, kSkin = 0.03;
+    const int corners = m.corners;
+    m.corners = 1;
+    for (double side : {-1.0, 1.0}) {
+        const dvec3 hinge = top + dvec3(side * 0.60, 0.02, 0);
+        const dvec3 out(side * std::cos(kLean), std::sin(kLean), 0), hang(side * std::sin(kLean), -std::cos(kLean), 0), along(0, 0, 1);
+        // A box on the door: `across` metres down from the hinge, `off` metres out of the skin's middle (negative: inwards).
+        auto onDoor = [&](double across, double off, double z, const dvec3& half, double bevel, Color c) {
+            m.box(Frame{hinge + hang * across + out * off + along * z, out, hang, along}, half, bevel, c, kGearPart);
+        };
+        onDoor(0.04 + kHalfHeight, 0.0, 0.0, {kSkin, kHalfHeight, kHalfLength}, 0.02, kDarkSteel);
+        if (!fine) continue;
+        const double inner = -kSkin - 0.028;
+        onDoor(0.07, inner, 0.0, {0.028, 0.03, kHalfLength - 0.03}, 0.008, kSteel);
+        onDoor(0.04 + 2 * kHalfHeight - 0.04, inner, 0.0, {0.028, 0.03, kHalfLength - 0.03}, 0.008, kSteel);
+        for (double z : {-1.0, 1.0}) onDoor(0.04 + kHalfHeight, inner, z * (kHalfLength - 0.05), {0.028, kHalfHeight - 0.03, 0.025}, 0.008, kSteel);
+        for (double z : {-0.36, 0.0, 0.36}) onDoor(0.04 + kHalfHeight, -kSkin - 0.02, z, {0.02, kHalfHeight - 0.06, 0.014}, 0.006, kSteel);
+        onDoor(0.04 + kHalfHeight, -kSkin - 0.016, 0.0, {0.016, 0.016, kHalfLength - 0.06}, 0.005, kSteel);
+        for (double z : {-0.52, 0.0, 0.52}) {
+            m.rod(hinge + along * (z - 0.07), hinge + along * (z + 0.07), 0.034, kChrome, kGearPart, 8);
+            onDoor(0.07, -kSkin - 0.02, z, {0.02, 0.06, 0.045}, 0.006, kSteel);
+            m.box(Frame{hinge + dvec3(-side * 0.03, 0.05, z), {1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {0.05, 0.05, 0.045}, 0.0, kDarkSteel, kGearPart);
+        }
+        // The jack: a sleeve from the top of the bay to a cylinder rod on the door's middle.
+        const dvec3 base = top + dvec3(side * 0.30, -0.02, 0.0), end = hinge + hang * 0.42 - out * (kSkin + 0.05);
+        const dvec3 mid = base + (end - base) * 0.55;
+        m.rod(base, mid, 0.038, kSteel, kGearPart, 10);
+        m.rod(mid - (end - base) * 0.05, end, 0.020, kChrome, kGearPart, 8);
+    }
+    m.corners = corners;
 }
 
 // A block of three small thrusters that steer the ship in space. `f`: x out of the hull, z along the block.

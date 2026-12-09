@@ -405,16 +405,33 @@ void medievalBuilding(Maker& m, const Building& b, bool ruins) {
         const bool turned = hw > hd;
         const float ridgeYaw = turned ? yawCardinal + kHalfPi : yawCardinal;
         const float rw = turned ? hd : hw, rd = turned ? hw : hd;
-        const float roofH = std::clamp(rw * 0.72f, 3.8f, 8.5f);
-        m.add(ArchShape::BevelBox, PartKind::Facade, b.x, b.z, hw * 0.94f, hd * 0.94f, -3.0f, groundH, yawCardinal, {0.78f, 0.73f, 0.64f}, 2.0f);
-        m.add(ArchShape::BevelBox, PartKind::Stone, b.x, b.z, hw * 0.99f, hd * 0.99f, groundH - 0.25f, groundH + 0.12f, yawCardinal, oak);
-        m.add(ArchShape::BevelBox, PartKind::Facade, b.x, b.z, hw, hd, groundH + 0.1f, wallTop, yawCardinal, {0.92f, 0.87f, 0.76f}, 0.0f).shades =
-            true;
+        const float roofH = std::clamp(rw * float(rng.range(0.62, 1.05)), 3.8f, 10.0f);
+        // Stone ground floor with softened edges, then each floor of timber jettied out over the one
+        // below on an oak sill: the street front steps out as it rises.
+        LoftSpec walls;
+        walls.exponent = 40.0f;
+        m.loft(LoftKind::Body, PartKind::Facade, b.x, b.z, hw * 0.92f, hd * 0.92f, -3.0f, groundH, {0.78f, 0.73f, 0.64f}, 2.0f, walls).yaw =
+            yawCardinal;
+        const int floors = std::max(1, int(std::round((wallTop - groundH) / 3.1f)));
+        const float floorH = (wallTop - groundH) / float(floors);
+        const float jetty = std::min(0.32f, std::min(hw, hd) * 0.05f);
+        for (int k = 0; k < floors; ++k) {
+            const float grow = 0.96f + float(k + 1) * jetty / std::min(hw, hd);
+            const float fw = hw * std::min(grow, 1.12f), fd = hd * std::min(grow, 1.12f);
+            const float y0 = groundH + floorH * float(k);
+            m.loft(LoftKind::Band, PartKind::Stone, b.x, b.z, fw - jetty, fd - jetty, y0 - 0.2f, y0 + 0.14f, oak, 0.0f, walls, jetty + 0.12f).yaw =
+                yawCardinal;
+            ArchPart& f = m.loft(LoftKind::Body, PartKind::Facade, b.x, b.z, fw, fd, y0 + 0.1f, y0 + floorH + (k == floors - 1 ? 0.0f : 0.1f),
+                                 {0.92f, 0.87f, 0.76f}, 0.0f, walls);
+            f.yaw = yawCardinal;
+            f.shades = true;
+        }
         const bool redTile = rng.uniform() < 0.70;
         const Rgb tile = redTile ? Rgb{0.76f, 0.36f, 0.24f} : Rgb{0.38f, 0.42f, 0.48f};
-        m.add(ArchShape::GableRoof, PartKind::Roof, b.x, b.z, rw * 1.08f, rd * 1.05f, wallTop - 0.15f, wallTop + roofH, ridgeYaw, tile).roof = true;
+        // Eaves well over the jettied top floor, bargeboards over the gables.
+        m.add(ArchShape::GableRoof, PartKind::Roof, b.x, b.z, rw * 1.22f, rd * 1.16f, wallTop - 0.35f, wallTop + roofH, ridgeYaw, tile).roof = true;
         // Bargeboards along the gables, a ridge of tiles.
-        m.addIn(b.x, b.z, ridgeYaw, 0.0f, 0.0f, ArchShape::BevelBox, PartKind::Stone, 0.22f, rd * 1.07f, wallTop + roofH - 0.25f,
+        m.addIn(b.x, b.z, ridgeYaw, 0.0f, 0.0f, ArchShape::BevelBox, PartKind::Stone, 0.22f, rd * 1.18f, wallTop + roofH - 0.25f,
                 wallTop + roofH + 0.18f, 0.0f, {tile.r * 0.8f, tile.g * 0.8f, tile.b * 0.8f});
         if (!ruins) dormers(b.x, b.z, ridgeYaw, rw * 1.08f, rd, wallTop - 0.15f, roofH, tile);
         m.addIn(b.x, b.z, ridgeYaw, rw * 0.42f, -rd * 0.30f, ArchShape::BevelBox, PartKind::Stone, 0.65f, 0.65f, wallTop, wallTop + roofH + 1.8f, 0.0f,
@@ -429,9 +446,11 @@ void medievalBuilding(Maker& m, const Building& b, bool ruins) {
         const float rw = turned ? hd : hw, rd = turned ? hw : hd;
         const float roofH = std::clamp(rw * 0.60f, 3.5f, 7.5f);
         m.add(ArchShape::BevelBox, PartKind::Stone, b.x, b.z, hw + 0.25f, hd + 0.25f, -3.0f, 1.0f, 0.0f, {0.66f, 0.62f, 0.55f});
-        m.add(ArchShape::BevelBox, PartKind::Facade, b.x, b.z, hw, hd, 0.9f, wallTop, 0.0f, {0.88f, 0.82f, 0.72f}, 1.0f).shades = true;
+        LoftSpec walls;
+        walls.exponent = 40.0f;
+        m.loft(LoftKind::Body, PartKind::Facade, b.x, b.z, hw, hd, 0.9f, wallTop, {0.88f, 0.82f, 0.72f}, 1.0f, walls).shades = true;
         for (float y : {wallTop * 0.5f, wallTop - 0.4f})
-            m.add(ArchShape::BevelBox, PartKind::Stone, b.x, b.z, hw + 0.18f, hd + 0.18f, y - 0.2f, y + 0.25f, 0.0f, stone);
+            m.loft(LoftKind::Band, PartKind::Stone, b.x, b.z, hw, hd, y - 0.2f, y + 0.25f, stone, 0.0f, walls, 0.2f);
         const Rgb tile{0.64f, 0.34f, 0.24f};
         m.add(ArchShape::HipRoof, PartKind::Roof, b.x, b.z, rw * 1.08f, rd * 1.08f, wallTop - 0.12f, wallTop + roofH, ridgeYaw, tile).roof = true;
         if (!ruins) dormers(b.x, b.z, ridgeYaw, rw * 1.08f, rd * 0.7f, wallTop - 0.12f, roofH, tile);
@@ -446,7 +465,13 @@ void medievalBuilding(Maker& m, const Building& b, bool ruins) {
         const float kw = hw * 0.70f, kd = hd * 0.70f;
         const Rgb keepStone{0.84f, 0.79f, 0.69f}, wallStone{0.76f, 0.71f, 0.62f};
         m.add(ArchShape::TaperBox, PartKind::Stone, b.x, b.z, kw * 1.12f, kd * 1.12f, -4.0f, 3.5f, 0.0f, {0.70f, 0.66f, 0.58f});
-        m.add(ArchShape::BevelBox, PartKind::Facade, b.x, b.z, kw, kd, 3.2f, b.height, 0.0f, keepStone, 2.0f).shades = true;
+        LoftSpec keep;
+        keep.exponent = 30.0f;
+        m.loft(LoftKind::Body, PartKind::Facade, b.x, b.z, kw, kd, 3.2f, b.height, keepStone, 2.0f, keep).shades = true;
+        // String courses up the keep, and corbels under the parapet.
+        for (float y = 3.2f + 9.0f; y < b.height - 4.0f; y += 9.0f)
+            m.loft(LoftKind::Band, PartKind::Stone, b.x, b.z, kw, kd, y - 0.25f, y + 0.2f, wallStone, 0.0f, keep, 0.18f);
+        m.loft(LoftKind::Band, PartKind::Stone, b.x, b.z, kw, kd, b.height - 2.2f, b.height - 1.1f, wallStone, 0.0f, keep, 0.3f);
         m.add(ArchShape::BevelBox, PartKind::Stone, b.x, b.z, kw + 0.45f, kd + 0.45f, b.height - 1.1f, b.height, 0.0f, wallStone);
         for (int f = 0; f < 4; ++f)
             m.onFace(f, b.x, b.z, kw + 0.45f, kd + 0.45f, 0.0f, -0.5f, ArchShape::Crenel, PartKind::Stone, faceHalf(f, kw + 0.45f, kd + 0.45f), 0.5f,
@@ -478,7 +503,11 @@ void medievalBuilding(Maker& m, const Building& b, bool ruins) {
         const float naveH = b.height * 0.55f;
         const float nw = hw * 0.74f, nd = hd * 0.74f;
         const Rgb churchStone{0.82f, 0.77f, 0.68f};
-        m.add(ArchShape::BevelBox, PartKind::Facade, b.x, b.z, nw, nd, -4.0f, naveH, 0.0f, churchStone, 3.0f).shades = true;
+        LoftSpec nave;
+        nave.exponent = 30.0f;
+        m.loft(LoftKind::Body, PartKind::Facade, b.x, b.z, nw, nd, -4.0f, naveH, churchStone, 3.0f, nave).shades = true;
+        m.loft(LoftKind::Band, PartKind::Stone, b.x, b.z, nw, nd, -0.2f, 0.9f, churchStone, 0.0f, nave, 0.22f);
+        m.loft(LoftKind::Band, PartKind::Stone, b.x, b.z, nw, nd, naveH - 0.7f, naveH - 0.1f, churchStone, 0.0f, nave, 0.25f);
         m.add(ArchShape::GableRoof, PartKind::Roof, b.x, b.z, nw * 1.06f, nd * 1.02f, naveH - 0.1f, naveH + std::clamp(nw * 0.9f, 5.0f, 10.0f), 0.0f,
               slate);
         const float reach = std::clamp((hw - nw) * 0.8f, 1.2f, 3.2f) * 0.5f;
@@ -501,7 +530,9 @@ void medievalBuilding(Maker& m, const Building& b, bool ruins) {
         const float tw = std::min(hw, hd) * 0.40f;
         const float tz = b.z - nd + tw;
         const float towerTop = b.height * 0.86f;
-        m.add(ArchShape::BevelBox, PartKind::Facade, b.x, tz, tw, tw, -2.0f, towerTop, 0.0f, {0.84f, 0.79f, 0.70f}, 3.0f).shades = true;
+        m.loft(LoftKind::Body, PartKind::Facade, b.x, tz, tw, tw, -2.0f, towerTop, {0.84f, 0.79f, 0.70f}, 3.0f, nave).shades = true;
+        for (float y = towerTop * 0.35f; y < towerTop - tw * 2.0f; y += towerTop * 0.3f)
+            m.loft(LoftKind::Band, PartKind::Stone, b.x, tz, tw, tw, y - 0.2f, y + 0.2f, churchStone, 0.0f, nave, 0.2f);
         m.add(ArchShape::BevelBox, PartKind::Stone, b.x, tz, tw + 0.3f, tw + 0.3f, towerTop - 0.6f, towerTop + 0.2f, 0.0f, churchStone);
         // Belfry openings on all four sides.
         m.add(ArchShape::Arch, PartKind::Stone, b.x, tz, tw * 0.75f, tw + 0.05f, towerTop - tw * 2.0f, towerTop - 0.8f, 0.0f, churchStone);
@@ -550,7 +581,9 @@ void industrialBuilding(Maker& m, const Building& b, bool ruins) {
         // Factory hall: brick with piers, a sawtooth roof, a chimney and a water tower.
         const float hallH = std::min(b.height, 26.0f);
         m.add(ArchShape::BevelBox, PartKind::Stone, b.x, b.z, hw, hd, -4.0f, 1.6f, 0.0f, {0.56f, 0.54f, 0.52f});
-        m.add(ArchShape::BevelBox, PartKind::Facade, b.x, b.z, hw * 0.96f, hd * 0.96f, 1.5f, hallH, 0.0f, {0.88f, 0.44f, 0.32f}, 0.0f).shades = true;
+        LoftSpec brickWalls;
+        brickWalls.exponent = 40.0f;
+        m.loft(LoftKind::Body, PartKind::Facade, b.x, b.z, hw * 0.96f, hd * 0.96f, 1.5f, hallH, {0.88f, 0.44f, 0.32f}, 0.0f, brickWalls).shades = true;
         for (int f = 0; f < 4; ++f) {
             const float half = faceHalf(f, hw * 0.96f, hd * 0.96f);
             const int piers = std::max(2, int(half / 3.4f));
@@ -559,7 +592,7 @@ void industrialBuilding(Maker& m, const Building& b, bool ruins) {
                 m.onFace(f, b.x, b.z, hw * 0.96f, hd * 0.96f, along, 0.25f, ArchShape::BevelBox, PartKind::Stone, 0.42f, 0.25f, 1.5f, hallH + 0.3f, brick);
             }
         }
-        m.add(ArchShape::BevelBox, PartKind::Stone, b.x, b.z, hw * 0.96f + 0.4f, hd * 0.96f + 0.4f, hallH - 0.6f, hallH + 0.1f, 0.0f, sandstone);
+        m.loft(LoftKind::Band, PartKind::Stone, b.x, b.z, hw * 0.96f, hd * 0.96f, hallH - 0.6f, hallH + 0.1f, sandstone, 0.0f, brickWalls, 0.4f);
         m.add(ArchShape::Sawtooth, PartKind::Roof, b.x, b.z, hw * 0.98f, hd * 0.98f, hallH - 0.1f, hallH + 4.8f, yawCardinal, {0.48f, 0.54f, 0.60f}).roof =
             true;
         const float sx = b.x + hw * 0.68f, sz = b.z + hd * 0.68f;
@@ -571,10 +604,17 @@ void industrialBuilding(Maker& m, const Building& b, bool ruins) {
         // Warehouse or tenement: stone ground floor, brick above, a cornice, chimney stacks along the
         // hipped roof, and an iron fire escape.
         const float wallTop = b.height;
-        m.add(ArchShape::BevelBox, PartKind::Facade, b.x, b.z, hw, hd, -4.0f, 4.2f, 0.0f, {0.76f, 0.72f, 0.65f}, 2.0f);
-        m.add(ArchShape::BevelBox, PartKind::Stone, b.x, b.z, hw + 0.2f, hd + 0.2f, 4.0f, 4.5f, 0.0f, sandstone);
-        m.add(ArchShape::BevelBox, PartKind::Facade, b.x, b.z, hw * 0.94f, hd * 0.94f, 4.0f, wallTop, 0.0f, {0.86f, 0.46f, 0.34f}, 1.0f).shades = true;
-        m.add(ArchShape::BevelBox, PartKind::Stone, b.x, b.z, hw * 0.94f + 0.55f, hd * 0.94f + 0.55f, wallTop - 0.7f, wallTop + 0.1f, 0.0f, sandstone);
+        // Rusticated stone ground floor, brick above with a stone sill course at every floor and a
+        // deep cornice, every edge softened.
+        LoftSpec walls;
+        walls.exponent = 36.0f;
+        m.loft(LoftKind::Body, PartKind::Facade, b.x, b.z, hw, hd, -4.0f, 4.2f, {0.76f, 0.72f, 0.65f}, 2.0f, walls);
+        m.loft(LoftKind::Band, PartKind::Stone, b.x, b.z, hw, hd, 4.0f, 4.5f, sandstone, 0.0f, walls, 0.2f);
+        m.loft(LoftKind::Body, PartKind::Facade, b.x, b.z, hw * 0.94f, hd * 0.94f, 4.0f, wallTop, {0.86f, 0.46f, 0.34f}, 1.0f, walls).shades = true;
+        for (float y = 4.5f + 3.5f; y < wallTop - 2.0f; y += 3.5f)
+            m.loft(LoftKind::Band, PartKind::Stone, b.x, b.z, hw * 0.94f, hd * 0.94f, y - 0.12f, y + 0.08f, sandstone, 0.0f, walls, 0.08f);
+        m.loft(LoftKind::Band, PartKind::Stone, b.x, b.z, hw * 0.94f, hd * 0.94f, wallTop - 1.1f, wallTop - 0.7f, sandstone, 0.0f, walls, 0.25f);
+        m.loft(LoftKind::Band, PartKind::Stone, b.x, b.z, hw * 0.94f, hd * 0.94f, wallTop - 0.7f, wallTop + 0.1f, sandstone, 0.0f, walls, 0.55f);
         m.add(ArchShape::HipRoof, PartKind::Roof, b.x, b.z, hw * 0.98f, hd * 0.98f, wallTop - 0.1f, wallTop + 4.5f, 0.0f, {0.34f, 0.36f, 0.40f}).roof = true;
         const bool longX = hw > hd;
         for (float s : {-0.55f, 0.0f, 0.55f}) {
@@ -597,8 +637,11 @@ void industrialBuilding(Maker& m, const Building& b, bool ruins) {
         const float domeR = std::min(hw, hd) * 0.60f;
         const float drumH = std::clamp(domeR * 0.42f, 2.5f, 5.2f);
         const float domeH = domeR * 0.82f;
-        m.add(ArchShape::BevelBox, PartKind::Facade, b.x, b.z, hw, hd, -4.0f, hallTop, 0.0f, {0.86f, 0.80f, 0.70f}, 2.0f).shades = true;
-        m.add(ArchShape::BevelBox, PartKind::Stone, b.x, b.z, hw + 0.5f, hd + 0.5f, hallTop - 0.9f, hallTop, 0.0f, sandstone);
+        LoftSpec walls;
+        walls.exponent = 36.0f;
+        m.loft(LoftKind::Body, PartKind::Facade, b.x, b.z, hw, hd, -4.0f, hallTop, {0.86f, 0.80f, 0.70f}, 2.0f, walls).shades = true;
+        m.loft(LoftKind::Band, PartKind::Stone, b.x, b.z, hw, hd, 1.2f, 1.6f, sandstone, 0.0f, walls, 0.18f);
+        m.loft(LoftKind::Band, PartKind::Stone, b.x, b.z, hw, hd, hallTop - 0.9f, hallTop, sandstone, 0.0f, walls, 0.5f);
         m.onFace(0, b.x, b.z, hw, hd, 0.0f, 0.0f, ArchShape::Arch, PartKind::Stone, hw * 0.55f, 1.4f, 0.0f, 7.5f, {0.80f, 0.75f, 0.66f});
         for (float sx : {-1.0f, 1.0f})
             for (float sz : {-1.0f, 1.0f}) {

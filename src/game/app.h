@@ -33,6 +33,8 @@ struct Options {
     std::string assetsDir;        // where the game's files are; empty: $WORMHOLE_ASSETS, or `assets` near the program
     double flyMS = 0;             // for scripted checks: fly straight ahead at this speed, in metres per second
     std::string planetType;       // planet wanted by the system, orbit, surface and tour scenes (e.g. "lava")
+    bool hasOrbitView = false;    // the orbit scene: look at the planet from this direction (degrees from the
+    double orbitViewAzimuth = 0, orbitViewElevation = 20, orbitViewDistance = 4;   // sun round its axis, above its equator) and distance (radii)
     std::string record;           // save every frame of the run into this directory (30 per simulated second)
     double recordSeconds = 40;    // length of a recording
     bool hasPosition = false;     // start at these galactic coordinates (light-years)

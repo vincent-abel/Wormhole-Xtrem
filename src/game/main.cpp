@@ -28,7 +28,10 @@ void usage() {
         "                      (tour: a demonstration from interstellar space down to a city, then\n"
         "                      on foot through its gate)\n"
         "  --planet TYPE       planet used by the system, orbit, surface and tour scenes:\n"
-        "                      lava, barren, desert, terran, ocean, ice, gas, icegiant, city, nightcity or gate\n"
+        "                      lava, barren, desert, terran, ocean, ice, gas, icegiant, ringed, city, nightcity or gate;\n"
+        "                      in the Milky Way also jupiter, saturn, uranus or neptune\n"
+        "  --orbit-view AZ,EL,D  in the orbit scene, look at the planet from AZ degrees round its axis from\n"
+        "                      the sun, EL degrees above its equator and D radii from its centre\n"
         "  --ship-view E,N     where the ship scene stands, in metres east and north of the ship\n"
         "  --load              start from the saved position, in the universe of its seed\n"
         "  --save-file PATH    file where F5 saves the position and F9 or --load reads it\n"
@@ -100,6 +103,7 @@ int main(int argc, char** argv) {
         else if (a == "--jump-galaxy") { if (std::sscanf(value().c_str(), "%lld,%lld,%lld", &opt.jumpGalaxyX, &opt.jumpGalaxyY, &opt.jumpGalaxyZ) != 3) { usage(); return 2; } opt.hasJumpGalaxy = true; }
         else if (a == "--list-galaxies") listGalaxies = true;
         else if (a == "--planet") opt.planetType = value();
+        else if (a == "--orbit-view") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf", &opt.orbitViewAzimuth, &opt.orbitViewElevation, &opt.orbitViewDistance) != 3) { usage(); return 2; } opt.hasOrbitView = true; }
         else if (a == "--load") opt.load = true;
         else if (a == "--save-file") opt.saveFile = value();
         else if (a == "--save-at") opt.saveAt = std::atof(value().c_str());

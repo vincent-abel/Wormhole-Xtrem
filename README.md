@@ -101,6 +101,11 @@ black holes.
 - Go down to a planet and land on it. Rocky, desert, ice, lava, ocean and terran worlds have a solid
   surface with terrain down to about two metres of detail. Gas giants and ice giants have none: the
   ship is held above their cloud tops.
+- Visit ringed giants. In the Solar System, Saturn has its C, B and A rings with the Cassini division
+  and the Encke gap, tilted 26.7 degrees with the planet; Uranus has its dark narrow rings, turned on
+  their side with it; Jupiter and Neptune have faint dusty ones, best seen looking towards the Sun.
+  About a quarter of the other giants have rings too: broad bright icy ones, thin dusty ones or a few
+  dark ringlets. Their info bubble says "Ringed". Rings have no collision: the ship flies through them.
 
 ## Setup
 
@@ -166,7 +171,8 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--galaxy X,Y,Z` | Start in the galaxy of this universe cell instead of the home galaxy. |
 | `--list-galaxies` | Print the galaxies around the home galaxy, with their cell, type and distance, and quit. |
 | `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit`, `surface`, `tour` (a demonstration: hyperspace to a star, then to a planet, down to the plaza of a city, then on foot to the gate, which is dialled and walked through), `city` (on foot in a city), `gate` (in front of a gate being dialled), `gatetour` (the part of the demonstration that is on foot), `ship` (on foot, looking at the parked ship), `portrait` (on foot, in front of four passers-by), `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
-| `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas`, `icegiant`, `city` (a gate world with a city; the `tour` scene's choice when none is given), `nightcity` (a city on the night side) or `gate` (a gate world without one). |
+| `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas`, `icegiant`, `city` (a gate world with a city; the `tour` scene's choice when none is given), `nightcity` (a city on the night side), `gate` (a gate world without one), `ringed` (a giant with rings), or in the Milky Way `jupiter`, `saturn`, `uranus` or `neptune`. |
+| `--orbit-view AZ,EL,D` | In the `orbit` scene, look at the planet from AZ degrees round its axis from the direction of its sun, EL degrees above its equator (and rings), and D planet radii from its centre (for instance `--planet saturn --orbit-view 180,-15,5`: the night side of the rings, towards the Sun). |
 | `--portrait-view WHO,D` | In the `portrait` scene, stand D metres in front of figure WHO (0 to 3). |
 | `--portrait-first N` | In the `portrait` scene, the figure of the cast that stands first in the row (0 to 9). |
 | `--assets DIR` | Where the game's files are. Default: `$WORMHOLE_ASSETS`, or the `assets` directory next to the program, one level above it, or in the current directory. |
@@ -290,6 +296,14 @@ on worker threads), then continues.
   liquids, clouds and turbulent bands on gas giants. Clouds are one field of noise, drawn on the ground
   from above their layer and in the sky from below it, where they drift with the wind. The star's
   disc shows boiling cells and dark spots.
+- **Rings.** Giants have an axial tilt, and their rings lie in their equatorial plane. A ring is a flat
+  annulus whose radial profile (bands, gaps, ringlets, colour and optical depth) is computed once into
+  a mipmapped 1D texture; noise at three finer sizes adds ringlets as the ship gets close, each fading
+  out before it gets smaller than a pixel. They are lit as a thin slab of particles: brighter on the
+  sunlit face, glowing on the other side where they are thin, icy particles lighting back towards the
+  sun and dust forwards. The planet's shadow falls across the rings and theirs on the planet, both
+  computed exactly in the shaders. Rings and tilts come from their own hash of each planet's seed, so
+  adding them changed nothing else in the generated universe.
 - **Gates.** A gate's address is its cell's coordinates packed into 36 bits, scrambled by steps that
   can each be undone, and written with seven symbols out of 36: every valid address names one cell and
   every gate has one address. The ground around a gate is levelled by the terrain function itself, so

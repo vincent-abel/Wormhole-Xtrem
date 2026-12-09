@@ -137,6 +137,7 @@ StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& st
         double inclination = rng.range(-0.05, 0.05);
         double a = orbit * kAuKm;
         p.posKm = {a * std::cos(phase), a * std::sin(inclination) * std::sin(phase), a * std::sin(phase)};
+        assignAxisAndRings(p);
         sys.planets.push_back(p);
     }
     // The gate network: one gate per 64-light-year cell, on a world of the cell's first star. Its

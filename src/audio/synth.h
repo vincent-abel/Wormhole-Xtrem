@@ -21,6 +21,8 @@ struct AudioState {
     float gate = 0;        // an open gate nearby
     float gateTurn = 0;    // the band of signs of a gate turning
     float music = 1;       // music level
+    float effects = 1;     // level of everything that is not music (the player's setting)
+    float master = 1;      // level of the whole (the player's setting)
 };
 
 enum class Sound { Click, Target, JumpStart, JumpEnd, Land, Step, Board, GateLock, GateOpen, GateFail, GateTravel, Capture, Warning, GateClose };

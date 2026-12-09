@@ -21,12 +21,16 @@ void usage() {
         "                      (tour: a demonstration from interstellar space down to a city, then\n"
         "                      on foot through its gate)\n"
         "  --planet TYPE       planet used by the system, orbit, surface and tour scenes:\n"
-        "                      lava, barren, desert, terran, ocean, ice, gas, icegiant, city or gate\n"
+        "                      lava, barren, desert, terran, ocean, ice, gas, icegiant, city, nightcity or gate\n"
         "  --ship-view E,N     where the ship scene stands, in metres east and north of the ship\n"
         "  --load              start from the saved position, in the universe of its seed\n"
         "  --save-file PATH    file where F5 saves the position and F9 or --load reads it\n"
         "                      (default: wormhole-xtrem/position.txt in your data directory)\n"
         "  --save-at S         for scripted checks: save the position S seconds after the start\n"
+        "  --walk SPEED        for scripted checks: on foot, walk straight ahead at SPEED metres per second\n"
+        "  --settings-file PATH  file where the sound levels and the keys are kept\n"
+        "                      (default: wormhole-xtrem/settings.txt in your configuration directory)\n"
+        "  --menu NAME         for scripted checks: start with a menu open (main, audio, keys or galaxy)\n"
         "  --fly SPEED         for scripted checks: the ship flies straight ahead at SPEED metres per second\n"
         "  --gate-view E,N,YAW,PITCH  in the scenes on foot, stand E metres east and N metres north of the\n"
         "                      gate, looking YAW degrees east of north and PITCH degrees up\n"
@@ -74,6 +78,9 @@ int main(int argc, char** argv) {
         else if (a == "--load") opt.load = true;
         else if (a == "--save-file") opt.saveFile = value();
         else if (a == "--save-at") opt.saveAt = std::atof(value().c_str());
+        else if (a == "--walk") opt.walkMS = std::atof(value().c_str());
+        else if (a == "--menu") opt.menu = value();
+        else if (a == "--settings-file") opt.settingsFile = value();
         else if (a == "--fly") opt.flyMS = std::atof(value().c_str());
         else if (a == "--gate-view") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf,%lf", &opt.gateViewEast, &opt.gateViewNorth, &opt.gateViewYaw, &opt.gateViewPitch) != 4) { usage(); return 2; } opt.hasGateView = true; }
         else if (a == "--ship-view") { if (std::sscanf(value().c_str(), "%lf,%lf", &opt.shipViewEast, &opt.shipViewNorth) != 2) { usage(); return 2; } }

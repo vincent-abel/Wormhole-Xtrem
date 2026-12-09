@@ -57,6 +57,10 @@ public:
     // touched anything and `normal` the direction of the last push.
     dvec3 moveBody(const dvec3& from, const dvec3& to, const std::vector<BodyBall>& balls, bool* hit = nullptr, dvec3* normal = nullptr) const;
 
+    // Height of the highest roof within `radius` of a point, 0 over open ground. For a flight that
+    // must stay above what it passes over.
+    double highestWithin(double x, double z, double radius) const;
+
     // How far a ball can go from one point towards another before it meets something solid: 1 when
     // the way is free, less when it is not. For the camera that follows the ship.
     double freeFraction(const dvec3& from, const dvec3& to, double radius) const;

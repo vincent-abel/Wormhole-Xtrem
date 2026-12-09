@@ -11,6 +11,7 @@
 #include <fstream>
 #include <future>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
@@ -29,6 +30,7 @@
 #include "render/nebula_renderer.h"
 #include "render/planet_renderer.h"
 #include "game/savegame.h"
+#include "game/settings.h"
 #include "planet/collision.h"
 #include "planet/site.h"
 #include "render/ship_renderer.h"
@@ -212,6 +214,34 @@ private:
     double glowGain() const;
     void saveGame();
     void loadGame();
+    bool applySave(const SaveGame& s, std::string& error);
+    void newUniverse(uint64_t seed);
+    // Keys.
+    bool held(Action action) const;
+    void press(Action action);
+    // The menu opened with Esc.
+    enum class Menu { Closed, Main, Audio, Keys, NewGalaxy };
+    enum class RowKind { Button, Slider, Key, Text };
+    struct MenuRow {
+        std::string label, value;
+        RowKind kind;
+        double fraction;      // of a slider
+    };
+    struct MenuBox {
+        float x, y, w, h;
+    };
+    void openMenu(Menu menu);
+    void closeMenu();
+    void storeSettings();
+    std::vector<MenuRow> menuRows() const;
+    MenuBox menuBox(int row, int count) const;
+    int menuRowAt(double x, double y) const;
+    void setVolume(int row, double value);
+    void menuActivate(int row);
+    void menuKey(int key);
+    void menuClick();
+    void menuPointer();
+    void drawMenu();
     void notify(const std::string& text);
     std::string savePath() const;
     void enterSystem(const StarHit& hit);
@@ -415,8 +445,15 @@ private:
     GLuint shadowTex_ = 0;
     double eye_ = 1.0;                  // 0..1, how much of the faint sky the eye lets through (1 in the dark)
     double eyeTime_ = -1e9;             // when it was last updated
+    double tourClearKm_ = 0;            // height the demonstration's glide keeps, to pass over the roofs
     double fallMS_ = 0;                 // speed at which the walker is falling, metres per second
     bool shipTouching_ = false;         // the ship is against a building, the platform or the ring
+    Settings settings_;                 // sound levels and keys
+    std::string settingsPath_;          // where they are kept; empty: nowhere (scripted runs)
+    Menu menu_ = Menu::Closed;
+    int menuItem_ = 0;                  // the row the keyboard is on
+    int rebind_ = -1;                   // the action whose new key is awaited, in the key bindings
+    std::string seedText_;              // the seed being typed for a new galaxy
     std::string notice_;                // a short message shown for a few seconds (position saved, loaded)
     double noticeTime_ = -1e9;
     // Camera. The view can be turned away from the ship's attitude: the ship flies along rot_, the
@@ -515,6 +552,17 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     if (opt_.hasPosition) gal_ = {opt_.posX, opt_.posY, opt_.posZ};
     if (!opt_.scene.empty()) placeScene(opt_.scene);
     if (opt_.load) loadGame();
+    // The player's settings; scripted runs keep the defaults unless a file is named.
+    settingsPath_ = !opt_.settingsFile.empty() ? opt_.settingsFile : (opt_.hidden ? std::string() : defaultSettingsPath());
+    if (!settingsPath_.empty()) {
+        std::string error;
+        readSettings(settingsPath_, settings_, error);
+    }
+    if (opt_.menu == "main") openMenu(Menu::Main);
+    else if (opt_.menu == "audio") openMenu(Menu::Audio);
+    else if (opt_.menu == "keys") openMenu(Menu::Keys);
+    else if (opt_.menu == "galaxy") openMenu(Menu::NewGalaxy);
+    else if (!opt_.menu.empty()) throw std::runtime_error("unknown menu '" + opt_.menu + "' (expected main, audio, keys or galaxy)");
     if (opt_.hasJumpGalaxy) {
         auto desc = universe_.galaxyAt({opt_.jumpGalaxyX, opt_.jumpGalaxyY, opt_.jumpGalaxyZ});
         if (!desc) throw std::runtime_error(fmt("universe cell %lld,%lld,%lld holds no galaxy (try --list-galaxies)", opt_.jumpGalaxyX, opt_.jumpGalaxyY, opt_.jumpGalaxyZ));
@@ -604,12 +652,13 @@ int Game::gateWorldAppeal(const Planet& p) {
 // --planet, or else a landable planet with an atmosphere (a terran one if possible).
 bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
     static const char* const names[] = {"lava", "barren", "desert", "terran", "ocean", "ice", "gas", "icegiant"};
-    const bool wantCity = opt_.planetType == "city", wantGate = opt_.planetType == "gate";
+    const bool wantNight = opt_.planetType == "nightcity";
+    const bool wantCity = opt_.planetType == "city" || wantNight, wantGate = opt_.planetType == "gate";
     int wanted = wantCity || wantGate ? 100 : -1;
     for (int i = 0; i < 8; ++i)
         if (opt_.planetType == names[i]) wanted = i;
     if (!opt_.planetType.empty() && wanted < 0)
-        throw std::runtime_error("unknown planet type '" + opt_.planetType + "' (expected lava, barren, desert, terran, ocean, ice, gas, icegiant, city or gate)");
+        throw std::runtime_error("unknown planet type '" + opt_.planetType + "' (expected lava, barren, desert, terran, ocean, ice, gas, icegiant, city, nightcity or gate)");
     const CellKey center = Galaxy::cellAt(1, startPosition());
     // Gates stand only on a world of the first star of a cell, so those are looked for further away.
     const bool site = wantCity || wantGate;
@@ -626,6 +675,8 @@ bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
                     if (wanted >= 0) rank = int(p.type) == wanted ? 3 : 0;
                     // Any city will do, but one in daylight is the better sight, and best under a blue sky.
                     if (wantCity) rank = p.city ? gateWorldAppeal(p) : 0;
+                    // A city in the dark: one whose gate does not see its sun.
+                    if (wantNight) rank = p.city && rank == 1 ? 3 : 0;
                     if (wantGate) rank = p.gate && !p.city ? 3 : 0;
                     if (rank > bestRank) {
                         bestRank = rank;
@@ -785,7 +836,20 @@ void Game::updateTour(double dt) {
             const double glideKm = 3.0 * std::min(alt, 6.0) * slide;
             const dvec3 dir = normalize(tourStartDir_ * (1.0 - slide) + tourEndDir_ * slide - landing.fwd * (glideKm / p.radiusKm));
             const double ground = planets_->terrain(tourPlanet_)->surfaceHeight(dir);
-            sysKm_ = p.posKm + dir * (p.radiusKm + ground + alt);
+            // Over a city the glide stays above every roof between the ship and its landing ground: it
+            // comes down in steps, each tower once passed.
+            double clearKm = 0.0;
+            if (sitePlanet_ == tourPlanet_ && slide > 0.97 && glideKm < 3.0) {
+                const SiteFrame f = siteFrame();
+                const dvec3 spot = toSiteM(p.posKm + tourEndDir_ * (p.radiusKm + ground));
+                const double fx = dot(landing.fwd, f.east), fz = dot(landing.fwd, f.north);
+                for (double back = 0.0; back <= glideKm * 1000.0 + 30.0; back += 8.0) {
+                    const double roof = solid_.highestWithin(spot.x - fx * back, spot.z - fz * back, 27.0);
+                    if (roof > 0) clearKm = std::max(clearKm, (roof + 14.0) / 1000.0);
+                }
+            }
+            tourClearKm_ = clearKm > tourClearKm_ ? clearKm : tourClearKm_ + (clearKm - tourClearKm_) * std::min(1.0, 1.6 * dt);
+            sysKm_ = p.posKm + dir * (p.radiusKm + ground + std::max(alt, tourClearKm_));
             gal_ = system_.starPos + sysKm_ / kLyKm;
             // Nose down from orbit, level with the horizon near the ground.
             const double level = 1.0 - smoothstep(std::log10(4.0), std::log10(2500.0), std::log10(std::max(alt, 1e-3)));
@@ -1185,19 +1249,20 @@ void Game::interact() {
 }
 
 std::string Game::footPrompt() const {
-    if (dialUi_) return "Type or click seven symbols    Backspace: erase    E: close";
+    const std::string use = keyName(settings_.key[int(Action::Interact)]);
+    if (dialUi_) return "Type or click seven symbols    Backspace: erase    " + use + ": close";
     if (gate_ == GateState::Open) return gateIncoming_ ? "You have arrived" : "The gate is open - walk through it";
     if (gate_ == GateState::Dialling) return "Dialling...";
     if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && length(toSiteM(sysKm_) - dvec3(0, kEyeM, -kConsoleDistanceM - 1.2)) < kConsoleRangeM)
-        return "E: use the dialling console";
-    if (shipIsHere() && length(parked_.posKm - sysKm_) * 1000.0 < kBoardRangeM) return "E: board the ship";
-    return "WASD: walk    Shift: run    C: call the ship";
+        return use + ": use the dialling console";
+    if (shipIsHere() && length(parked_.posKm - sysKm_) * 1000.0 < kBoardRangeM) return use + ": board the ship";
+    auto key = [&](Action a) { return keyName(settings_.key[int(a)]); };
+    return key(Action::Forward) + key(Action::Left) + key(Action::Back) + key(Action::Right) + ": walk    " + key(Action::Fast) + ": run    " + key(Action::CallShip) + ": call the ship";
 }
 
 void Game::updateOnFoot(double dt) {
     const Planet& p = system_.planets[size_t(nearPlanet_)];
     dvec3 up = normalize(sysKm_ - p.posKm);
-    auto down = [&](int key) { return glfwGetKey(window_, key) == GLFW_PRESS; };
     const dvec3 before = sysKm_;
     updateShipArrival(dt);
 
@@ -1214,11 +1279,14 @@ void Game::updateOnFoot(double dt) {
     } else if (!dialUi_ && tour_ == Tour::Off) {
         const dvec3 side = normalize(cross(footHeading_, up));
         dvec3 move;
-        if (down(GLFW_KEY_W)) move += footHeading_;
-        if (down(GLFW_KEY_S)) move -= footHeading_;
-        if (down(GLFW_KEY_D)) move += side;
-        if (down(GLFW_KEY_A)) move -= side;
-        if (length(move) > 0) wanted += normalize(move) * ((down(GLFW_KEY_LEFT_SHIFT) ? kRunMS : kWalkMS) * dt / 1000.0);
+        if (held(Action::Forward)) move += footHeading_;
+        if (held(Action::Back)) move -= footHeading_;
+        if (held(Action::Right)) move += side;
+        if (held(Action::Left)) move -= side;
+        // For scripted checks: the walker goes straight ahead at a set speed, as if a key were held.
+        if (opt_.walkMS != 0 && !dialUi_ && tour_ == Tour::Off) move += footHeading_ * (opt_.walkMS > 0 ? 1.0 : -1.0);
+        const double pace = opt_.walkMS != 0 ? std::fabs(opt_.walkMS) : (held(Action::Fast) ? kRunMS : kWalkMS);
+        if (length(move) > 0) wanted += normalize(move) * (pace * dt / 1000.0);
     }
     // Walls, the ring's sides, the console, the plaza's trees and fountains and the parked ship are
     // solid: the walker slides along them. While he walks away from the hull, or while the called ship
@@ -1475,8 +1543,9 @@ void Game::onChar(GLFWwindow* w, unsigned int codepoint) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
     if (!g->dialUi_ || codepoint > 127) return;
     const int symbol = gateSymbolFromChar(char(codepoint));
-    // "E" closes the console (see interact), every other letter and digit is a symbol.
-    if (symbol >= 0 && codepoint != 'e' && codepoint != 'E') g->dialSymbol(symbol);
+    // The key that closes the console (see interact) is not a symbol; every other letter and digit is.
+    const int closes = g->settings_.key[int(Action::Interact)];
+    if (g->menu_ == Menu::Closed && symbol >= 0 && std::toupper(int(codepoint)) != closes) g->dialSymbol(symbol);
 }
 
 void Game::moveBy(const dvec3& ly) {
@@ -1682,6 +1751,7 @@ double Game::referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const {
 
 void Game::onScroll(GLFWwindow* w, double, double dy) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
+    if (g->menu_ != Menu::Closed) return;
     // With Ctrl held the wheel moves the chase camera nearer or further; alone it is the throttle.
     if (glfwGetKey(w, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS)
         g->camBackKm_ = clampd(g->camBackKm_ * std::pow(1.15, -dy), kChaseBackKm * kChaseNearFactor, kChaseBackKm * kChaseFarFactor);
@@ -1710,6 +1780,13 @@ Quat Game::viewRotation() const {
 
 void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
+    if (g->menu_ != Menu::Closed) {
+        if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) {
+            g->menuPointer();
+            g->menuClick();
+        }
+        return;
+    }
     if (button == GLFW_MOUSE_BUTTON_RIGHT) {
         // Held: the mouse steers the ship, or the walker's look.
         g->looking_ = action == GLFW_PRESS;
@@ -1734,47 +1811,321 @@ void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
 void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
     if (action != GLFW_PRESS) return;
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
-    switch (key) {
-        case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(w, GLFW_TRUE); break;
-        case GLFW_KEY_F1: g->showHelp_ = !g->showHelp_; break;
-        case GLFW_KEY_F2: g->showDetails_ = !g->showDetails_; break;
-        case GLFW_KEY_F5: g->saveGame(); break;
-        case GLFW_KEY_G: if (!g->onFoot_ && !g->dialUi_) g->targetGalacticCentre(); break;
-        case GLFW_KEY_0: case GLFW_KEY_1: case GLFW_KEY_2: case GLFW_KEY_3: case GLFW_KEY_4:
-        case GLFW_KEY_5: case GLFW_KEY_6: case GLFW_KEY_7: case GLFW_KEY_8: case GLFW_KEY_9:
-            if (!g->onFoot_ && !g->dialUi_) g->targetBody(key - GLFW_KEY_0);
-            break;
-        case GLFW_KEY_F9: g->loadGame(); break;
-        case GLFW_KEY_V: g->chaseView_ = !g->chaseView_; break;
-        case GLFW_KEY_TAB: g->setMouseLook(!g->mouseLook_); break;
-        case GLFW_KEY_B: if (!g->dialUi_) g->camRecentre_ = true; break;
-        case GLFW_KEY_E: if (g->onFoot_ || g->landed_) g->interact(); break;
-        case GLFW_KEY_C: g->callShip(); break;
-        case GLFW_KEY_BACKSPACE: if (g->dialUi_ && !g->dialled_.empty()) g->dialled_.pop_back(); break;
-        case GLFW_KEY_J: if (!g->onFoot_) g->startJump(); break;
-        case GLFW_KEY_X:
-            if (g->drive_ != Drive::Normal) {
-                if (!g->hyperForced_) {   // drop out of hyperspace here; a wormhole cannot be left
-                    g->drive_ = Drive::Normal;
-                    g->hyperGalaxy_.reset();
+    if (g->menu_ != Menu::Closed) {
+        g->menuKey(key);
+        return;
+    }
+    // Keys that are not the player's to change: Esc, the digits and Backspace.
+    if (key == GLFW_KEY_ESCAPE) {
+        if (g->dialUi_) g->dialUi_ = false;
+        else g->openMenu(Menu::Main);
+        return;
+    }
+    if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9 && !g->onFoot_ && !g->dialUi_) g->targetBody(key - GLFW_KEY_0);
+    if (key == GLFW_KEY_BACKSPACE && g->dialUi_ && !g->dialled_.empty()) g->dialled_.pop_back();
+    // A key may be bound to several actions (E rolls the ship in flight and opens its door on the ground).
+    for (int i = 0; i < kActionCount; ++i)
+        if (g->settings_.key[i] == key) g->press(Action(i));
+}
+
+bool Game::held(Action action) const { return glfwGetKey(window_, settings_.key[int(action)]) == GLFW_PRESS; }
+
+// What a key does when it goes down; the keys that act while held are read in handleInput and updateShip.
+void Game::press(Action action) {
+    switch (action) {
+        case Action::Help: showHelp_ = !showHelp_; break;
+        case Action::Details: showDetails_ = !showDetails_; break;
+        case Action::Save: saveGame(); break;
+        case Action::Load: loadGame(); break;
+        case Action::TargetCentre: if (!onFoot_ && !dialUi_) targetGalacticCentre(); break;
+        case Action::View: chaseView_ = !chaseView_; break;
+        case Action::MouseLook: setMouseLook(!mouseLook_); break;
+        case Action::CameraBack: if (!dialUi_) camRecentre_ = true; break;
+        case Action::Interact: if (onFoot_ || landed_) interact(); break;
+        case Action::CallShip: callShip(); break;
+        case Action::Jump: if (!onFoot_) startJump(); break;
+        case Action::Abort:
+            if (drive_ != Drive::Normal) {
+                if (!hyperForced_) {   // drop out of hyperspace here; a wormhole cannot be left
+                    drive_ = Drive::Normal;
+                    hyperGalaxy_.reset();
                 }
             }
-            else g->target_.reset();
+            else target_.reset();
             break;
-        case GLFW_KEY_PAGE_UP: g->freeJumpLy_ = std::min(g->freeJumpLy_ * 10.0, 100000.0); break;
-        case GLFW_KEY_PAGE_DOWN: g->freeJumpLy_ = std::max(g->freeJumpLy_ / 10.0, 0.001); break;
-        case GLFW_KEY_LEFT_BRACKET: g->exposureGain_ = std::max(g->exposureGain_ / 1.5, 0.01); break;
-        case GLFW_KEY_RIGHT_BRACKET: g->exposureGain_ = std::min(g->exposureGain_ * 1.5, 1000.0); break;
-        case GLFW_KEY_H:
-            if (g->inSystem_ && g->nearPlanet_ >= 0) {
-                dvec3 up = normalize(g->sysKm_ - g->system_.planets[size_t(g->nearPlanet_)].posKm);
-                dvec3 fwd = basisFromQuat(g->rot_).fwd;
+        case Action::JumpFurther: freeJumpLy_ = std::min(freeJumpLy_ * 10.0, 100000.0); break;
+        case Action::JumpNearer: freeJumpLy_ = std::max(freeJumpLy_ / 10.0, 0.001); break;
+        case Action::Darker: exposureGain_ = std::max(exposureGain_ / 1.5, 0.01); break;
+        case Action::Brighter: exposureGain_ = std::min(exposureGain_ * 1.5, 1000.0); break;
+        case Action::LevelHorizon:
+            if (inSystem_ && nearPlanet_ >= 0) {
+                dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
+                dvec3 fwd = basisFromQuat(rot_).fwd;
                 dvec3 flat = fwd - up * dot(fwd, up);
-                if (length(flat) > 1e-6) g->rot_ = quatLookAt(flat, up);
+                if (length(flat) > 1e-6) rot_ = quatLookAt(flat, up);
             }
             break;
         default: break;
     }
+}
+
+// ---- The menu (Esc) ----------------------------------------------------------------------------
+
+void Game::openMenu(Menu menu) {
+    if (menu_ == Menu::Closed) {
+        // The game stands still behind the menu, and the cursor is free.
+        setMouseLook(false);
+        looking_ = orbiting_ = leftDown_ = false;
+        glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+    }
+    menu_ = menu;
+    menuItem_ = 0;
+    rebind_ = -1;
+    if (menu == Menu::NewGalaxy) seedText_ = std::to_string(universe_.seed());
+}
+
+void Game::closeMenu() {
+    menu_ = Menu::Closed;
+    rebind_ = -1;
+    glfwGetCursorPos(window_, &lastX_, &lastY_);
+}
+
+void Game::storeSettings() {
+    if (settingsPath_.empty()) return;
+    std::string error;
+    if (!writeSettings(settingsPath_, settings_, error)) notify("Settings not saved: " + error);
+}
+
+std::vector<Game::MenuRow> Game::menuRows() const {
+    auto percent = [](float v) { return fmt("%3d %%", int(std::lround(v * 100.0f))); };
+    switch (menu_) {
+        case Menu::Main:
+            return {{"Resume", "", RowKind::Button, 0}, {"Audio", "", RowKind::Button, 0}, {"Key bindings", "", RowKind::Button, 0},
+                    {"Save the position", keyName(settings_.key[int(Action::Save)]), RowKind::Button, 0},
+                    {"Load the position", keyName(settings_.key[int(Action::Load)]), RowKind::Button, 0},
+                    {"New galaxy from a seed", "", RowKind::Button, 0}, {"Quit", "", RowKind::Button, 0}};
+        case Menu::Audio:
+            return {{"Master volume", percent(settings_.master), RowKind::Slider, settings_.master},
+                    {"Music", percent(settings_.music), RowKind::Slider, settings_.music},
+                    {"Effects", percent(settings_.effects), RowKind::Slider, settings_.effects},
+                    {"Back", "", RowKind::Button, 0}};
+        case Menu::Keys: {
+            std::vector<MenuRow> rows;
+            for (int i = 0; i < kActionCount; ++i)
+                rows.push_back({actionInfo(Action(i)).label, rebind_ == i ? "press a key..." : keyName(settings_.key[i]), RowKind::Key, 0});
+            rows.push_back({"Restore the default keys", "", RowKind::Button, 0});
+            rows.push_back({"Back", "", RowKind::Button, 0});
+            return rows;
+        }
+        case Menu::NewGalaxy:
+            return {{"Seed", seedText_ + (std::fmod(glfwGetTime(), 1.0) < 0.5 ? "_" : " "), RowKind::Text, 0},
+                    {"Pick a seed at random", "", RowKind::Button, 0},
+                    {"Start in this galaxy", "", RowKind::Button, 0},
+                    {"Back", "", RowKind::Button, 0}};
+        default: return {};
+    }
+}
+
+// Where a row of the open menu is drawn: one column, or two for the long list of keys.
+Game::MenuBox Game::menuBox(int row, int count) const {
+    const float lh = float(text_->lineHeight()), rowH = lh + 14.0f;
+    const int perColumn = menu_ == Menu::Keys ? (count + 1) / 2 : count;
+    const float width = menu_ == Menu::Keys ? 430.0f : 470.0f, gap = 16.0f;
+    const int columns = menu_ == Menu::Keys ? 2 : 1;
+    const float left = (float(fbW_) - (width * columns + gap * (columns - 1))) / 2, top = (float(fbH_) - rowH * perColumn) / 2 + 18.0f;
+    return {left + float(row / perColumn) * (width + gap), top + float(row % perColumn) * rowH, width, rowH - 4.0f};
+}
+
+int Game::menuRowAt(double x, double y) const {
+    const int count = int(menuRows().size());
+    for (int i = 0; i < count; ++i) {
+        const MenuBox b = menuBox(i, count);
+        if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) return i;
+    }
+    return -1;
+}
+
+void Game::setVolume(int row, double value) {
+    float& level = row == 0 ? settings_.master : (row == 1 ? settings_.music : settings_.effects);
+    level = float(clampd(std::round(value * 20.0) / 20.0, 0.0, 1.0));
+    storeSettings();
+    synth_->trigger(Sound::Click);
+}
+
+void Game::menuActivate(int row) {
+    const std::vector<MenuRow> rows = menuRows();
+    if (row < 0 || row >= int(rows.size())) return;
+    synth_->trigger(Sound::Click);
+    if (rows[size_t(row)].label == "Back") {
+        openMenu(Menu::Main);
+        return;
+    }
+    switch (menu_) {
+        case Menu::Main:
+            if (row == 0) closeMenu();
+            else if (row == 1) openMenu(Menu::Audio);
+            else if (row == 2) openMenu(Menu::Keys);
+            else if (row == 3) { closeMenu(); saveGame(); }
+            else if (row == 4) { closeMenu(); loadGame(); }
+            else if (row == 5) openMenu(Menu::NewGalaxy);
+            else if (row == 6) glfwSetWindowShouldClose(window_, GLFW_TRUE);
+            break;
+        case Menu::Keys:
+            if (row < kActionCount) rebind_ = row;
+            else {
+                const Settings defaults;
+                for (int i = 0; i < kActionCount; ++i) settings_.key[i] = defaults.key[i];
+                storeSettings();
+            }
+            break;
+        case Menu::NewGalaxy:
+            if (row == 1) {
+                std::random_device random;
+                seedText_ = std::to_string(uint64_t(random()) % 1000000ull * 1000000ull + uint64_t(random()) % 1000000ull);
+            } else if (row == 2 && !seedText_.empty()) {
+                const uint64_t seed = std::strtoull(seedText_.c_str(), nullptr, 10);
+                closeMenu();
+                newUniverse(seed);
+            }
+            break;
+        default: break;
+    }
+}
+
+void Game::menuKey(int key) {
+    const int count = int(menuRows().size());
+    if (rebind_ >= 0) {
+        // The next key pressed becomes the action's key; Esc leaves it as it was. The digits and
+        // Backspace have their own work and cannot be taken.
+        if (key != GLFW_KEY_ESCAPE && !(key >= GLFW_KEY_0 && key <= GLFW_KEY_9) && key != GLFW_KEY_BACKSPACE) {
+            settings_.key[rebind_] = key;
+            storeSettings();
+        }
+        rebind_ = -1;
+        return;
+    }
+    if (menu_ == Menu::NewGalaxy) {
+        const int digit = key >= GLFW_KEY_0 && key <= GLFW_KEY_9 ? key - GLFW_KEY_0 : (key >= GLFW_KEY_KP_0 && key <= GLFW_KEY_KP_9 ? key - GLFW_KEY_KP_0 : -1);
+        if (digit >= 0 && seedText_.size() < 19) {
+            seedText_ += char('0' + digit);
+            return;
+        }
+        if (key == GLFW_KEY_BACKSPACE && !seedText_.empty()) {
+            seedText_.pop_back();
+            return;
+        }
+    }
+    const int perColumn = menu_ == Menu::Keys ? (count + 1) / 2 : count;
+    switch (key) {
+        case GLFW_KEY_ESCAPE: if (menu_ == Menu::Main) closeMenu(); else openMenu(Menu::Main); break;
+        case GLFW_KEY_UP: menuItem_ = (menuItem_ + count - 1) % count; break;
+        case GLFW_KEY_DOWN: menuItem_ = (menuItem_ + 1) % count; break;
+        case GLFW_KEY_LEFT:
+        case GLFW_KEY_RIGHT:
+            if (menu_ == Menu::Audio && menuItem_ < 3) {
+                const float level = menuItem_ == 0 ? settings_.master : (menuItem_ == 1 ? settings_.music : settings_.effects);
+                setVolume(menuItem_, double(level) + (key == GLFW_KEY_LEFT ? -0.05 : 0.05));
+            } else if (menu_ == Menu::Keys) {
+                menuItem_ = std::min(count - 1, (menuItem_ + perColumn) % (2 * perColumn));
+            }
+            break;
+        case GLFW_KEY_ENTER:
+        case GLFW_KEY_KP_ENTER:
+        case GLFW_KEY_SPACE:
+            menuActivate(menuItem_ == 0 && menu_ == Menu::NewGalaxy ? 2 : menuItem_);
+            break;
+        default: break;
+    }
+}
+
+// A click in the open menu: on a slider it sets the level where it lands, elsewhere it activates the row.
+void Game::menuClick() {
+    const int row = menuRowAt(cursorX_, cursorY_);
+    if (row < 0) return;
+    menuItem_ = row;
+    const std::vector<MenuRow> rows = menuRows();
+    if (rows[size_t(row)].kind == RowKind::Slider) {
+        const MenuBox b = menuBox(row, int(rows.size()));
+        setVolume(row, (cursorX_ - (b.x + b.w * 0.42)) / (b.w * 0.38));
+    } else {
+        menuActivate(row);
+    }
+}
+
+// While the menu is open the game does not read the mouse: only where the cursor is.
+void Game::menuPointer() {
+    double x, y;
+    glfwGetCursorPos(window_, &x, &y);
+    int winW, winH;
+    glfwGetWindowSize(window_, &winW, &winH);
+    if (opt_.mouseX < 0) {
+        const double cx = x * fbW_ / std::max(winW, 1), cy = y * fbH_ / std::max(winH, 1);
+        if (cx != cursorX_ || cy != cursorY_) {
+            cursorX_ = cx;
+            cursorY_ = cy;
+            const int row = menuRowAt(cx, cy);
+            if (row >= 0 && rebind_ < 0) menuItem_ = row;
+        }
+    }
+    lastX_ = x;
+    lastY_ = y;
+}
+
+void Game::drawMenu() {
+    TextRenderer& t = *text_;
+    const Rgba white{0.92f, 0.96f, 1.0f, 1.0f}, dim{0.60f, 0.72f, 0.82f, 0.95f}, cyan{0.45f, 0.92f, 1.0f, 1.0f}, amber{1.0f, 0.78f, 0.35f, 1.0f};
+    const float W = float(fbW_), H = float(fbH_), lh = float(t.lineHeight());
+    t.rect(0, 0, W, H, {0.0f, 0.02f, 0.05f, 0.62f});
+    const std::vector<MenuRow> rows = menuRows();
+    const int count = int(rows.size());
+    const MenuBox first = menuBox(0, count), last = menuBox(count - 1, count);
+    const char* titles[] = {"", "WORMHOLE XTREM  -  PAUSED", "AUDIO", "KEY BINDINGS", "NEW GALAXY"};
+    const std::string title = titles[int(menu_)];
+    std::string hint = "Arrows or mouse: choose    Enter or click: select    Esc: back";
+    if (menu_ == Menu::Audio) hint = "Left / Right or click on the bar: change the level    Esc: back";
+    if (menu_ == Menu::Keys) hint = rebind_ >= 0 ? "Press the new key    Esc: keep the old one" : "Enter or click: change a key    Esc: back";
+    if (menu_ == Menu::NewGalaxy) hint = "Type the digits of a seed    Enter: start    Esc: back";
+    const float panelW = std::max(last.x + last.w + 22 - (first.x - 22), float(t.textWidth(hint)) + 44.0f), panelX = (W - panelW) / 2;
+    float bottom = first.y;
+    for (int i = 0; i < count; ++i) bottom = std::max(bottom, menuBox(i, count).y + menuBox(i, count).h);
+    const float panelY = first.y - lh - 34;
+    t.rect(panelX, panelY, panelW, bottom + 22 + lh + 12 - panelY, {0.02f, 0.06f, 0.10f, 0.90f});
+    t.rect(panelX, panelY, panelW, 2, cyan);
+    t.text((W - float(t.textWidth(title))) / 2, first.y - lh - 20, title, cyan);
+    for (int i = 0; i < count; ++i) {
+        const MenuBox b = menuBox(i, count);
+        const MenuRow& row = rows[size_t(i)];
+        const bool chosen = i == menuItem_;
+        t.rect(b.x, b.y, b.w, b.h, chosen ? Rgba{0.10f, 0.32f, 0.44f, 0.95f} : Rgba{0.05f, 0.11f, 0.16f, 0.85f});
+        if (chosen) t.rect(b.x, b.y, 3, b.h, cyan);
+        const float ty = b.y + (b.h - lh) / 2;
+        t.text(b.x + 14, ty, row.label, chosen ? white : dim);
+        if (row.kind == RowKind::Slider) {
+            const float sx = b.x + b.w * 0.42f, sw = b.w * 0.38f;
+            t.rect(sx, b.y + b.h / 2 - 2, sw, 4, {0.20f, 0.30f, 0.38f, 1.0f});
+            t.rect(sx, b.y + b.h / 2 - 2, sw * float(row.fraction), 4, cyan);
+            t.rect(sx + sw * float(row.fraction) - 4, b.y + b.h / 2 - 8, 8, 16, white);
+        }
+        if (!row.value.empty())
+            t.text(b.x + b.w - 14 - float(t.textWidth(row.value)), ty, row.value, rebind_ == i && menu_ == Menu::Keys ? amber : (chosen ? white : cyan));
+    }
+    t.text((W - float(t.textWidth(hint))) / 2, bottom + 22, hint, dim);
+    t.flush(fbW_, fbH_);
+}
+
+// A new universe from a seed: the ship starts in its home galaxy, where it starts a new game.
+void Game::newUniverse(uint64_t seed) {
+    SaveGame s;
+    s.seed = seed;
+    const double radius = Universe(seed).home().params.radius;
+    s.gal = {radius * (26.0 / 60.0), 20.0, radius * 0.005};
+    s.rot = quatLookAt(dvec3(-1, 0, 0), dvec3(0, 1, 0));
+    s.throttle = throttle_;
+    s.exposure = 1.0;
+    s.chaseView = chaseView_;
+    std::string error;
+    if (applySave(s, error)) notify(fmt("New galaxy  -  seed %llu", static_cast<unsigned long long>(seed)));
+    else notify("No galaxy: " + error);
 }
 
 void Game::handleInput(double dt) {
@@ -1826,8 +2177,8 @@ void Game::handleInput(double dt) {
     }
     if (down(GLFW_KEY_UP)) pitch += turn;
     if (down(GLFW_KEY_DOWN)) pitch -= turn;
-    if (down(GLFW_KEY_Q)) roll += turn;
-    if (down(GLFW_KEY_E)) roll -= turn;
+    if (held(Action::RollLeft)) roll += turn;
+    if (held(Action::RollRight)) roll -= turn;
     if (onFoot_) {
         // A walker turns about the vertical and looks up or down; no roll.
         if (nearPlanet_ >= 0 && tour_ == Tour::Off && leavingShip_ <= 0) {
@@ -1885,12 +2236,12 @@ void Game::updateShip(double dt) {
     const Basis b = basisFromQuat(rot_);
     auto down = [&](int key) { return glfwGetKey(window_, key) == GLFW_PRESS; };
     dvec3 dir;
-    if (down(GLFW_KEY_W)) dir += b.fwd;
-    if (down(GLFW_KEY_S)) dir -= b.fwd;
-    if (down(GLFW_KEY_D)) dir += b.right;
-    if (down(GLFW_KEY_A)) dir -= b.right;
-    if (down(GLFW_KEY_R) || down(GLFW_KEY_SPACE)) dir += b.up;
-    if (down(GLFW_KEY_F)) dir -= b.up;      // Ctrl is kept for the camera (Ctrl + wheel)
+    if (held(Action::Forward)) dir += b.fwd;
+    if (held(Action::Back)) dir -= b.fwd;
+    if (held(Action::Right)) dir += b.right;
+    if (held(Action::Left)) dir -= b.right;
+    if (held(Action::Up) || down(GLFW_KEY_SPACE)) dir += b.up;
+    if (held(Action::Down)) dir -= b.up;      // Ctrl is kept for the camera (Ctrl + wheel)
 
     const double wanted = drive_ == Drive::Hyper ? 1.0 : (length(dir) > 0 && !falling_ ? 0.8 : 0.0);
     thrust_ += (wanted - thrust_) * std::min(1.0, 6.0 * dt);
@@ -1928,7 +2279,7 @@ void Game::updateShip(double dt) {
         }
     } else if (length(dir) > 0) {
         // Normal engines: the speed follows the distance to the nearest body and never exceeds light.
-        double boost = down(GLFW_KEY_LEFT_SHIFT) ? 10.0 : 1.0;
+        double boost = held(Action::Fast) ? 10.0 : 1.0;
         double step = std::min(throttle_ * boost * ref, kLightSpeedLyS) * dt;
         if (inSystem_) step = std::min(step, 0.5 * ref);   // never jump through a planet
         moveBy(normalize(dir) * step);
@@ -2142,6 +2493,8 @@ void Game::updateHover() {
 // Tells the synthesiser what the ship is doing.
 void Game::updateAudio() {
     AudioState a;
+    a.master = settings_.master;
+    a.effects = settings_.effects;
     a.thrust = float(drive_ == Drive::Hyper ? 0.35 : thrust_);
     a.charge = drive_ == Drive::Charging ? float(driveTime_ / kChargeSeconds) : 0.0f;
     a.tunnel = drive_ == Drive::Hyper ? 1.0f : 0.0f;
@@ -2158,6 +2511,7 @@ void Game::updateAudio() {
         a.gate = float(gateOpen_ * nearness);
         a.gateTurn = float(saturate(bandSpeed_ / 0.45) * nearness);
     }
+    a.music *= settings_.music;
     synth_->setState(a);
 
     if (landed_ && !wasLanded_) synth_->trigger(Sound::Land);
@@ -2583,18 +2937,16 @@ void Game::drawHud() {
     }
 
     if (showHelp_) {
-        t.panel(cx - 330, H * 0.56f, {"Controls  (F1 hides this)",
-                                  "W/S forward, back    A/D left, right    R/F up, down",
-                                  "Right drag or arrows: steer    Tab: capture the mouse to steer    Q/E roll    H level horizon",
-                                  "Left drag: look round the ship    Ctrl + wheel: camera distance    B or middle click: camera back behind",
-                                  "Mouse wheel: throttle    Shift: x10    V: chase or cockpit view",
-                                  "Hover a star, planet, nebula or galaxy for details, click to target",
-                                  "J hyperspace jump to the target, or straight ahead (PgUp/PgDn distance)",
-                                  "X abort the jump or clear the target    [ ] exposure    Esc quit",
-                                  "F5 save the position (with the seed)    F9 load it back",
-                                  "G target the black hole at the centre of the galaxy; J again to jump closer to it",
-                                  "In a system: 0 targets its star, 1-9 its planets; J jumps there (to the star: close to it)"},
-                dim, fbW_, fbH_);
+        // The keys as they are bound now, two to a line, then what the mouse does.
+        std::vector<std::string> lines = {"Controls  (" + keyName(settings_.key[int(Action::Help)]) + " hides this, Esc opens the menu to change the keys)"};
+        for (int i = 0; i + 1 < kActionCount; i += 2) {
+            auto entry = [&](int k) { return fmt("%-27s %-11s", actionInfo(Action(k)).label, keyName(settings_.key[k]).c_str()); };
+            lines.push_back(entry(i) + "  " + entry(i + 1));
+        }
+        lines.push_back("Right drag or arrows: steer    Left drag: look round the ship    Ctrl + wheel: camera distance");
+        lines.push_back("Mouse wheel: throttle    Hover a star, planet, nebula or galaxy for details, click to target");
+        lines.push_back("In a system: 0 targets its star, 1-9 its planets; the jump key then goes there");
+        t.panel(cx - 380, H * 0.40f, lines, dim, fbW_, fbH_);
     }
 
     // Centre messages.
@@ -2673,15 +3025,21 @@ void Game::saveGame() {
 void Game::loadGame() {
     SaveGame s;
     std::string error;
-    if (!readSave(savePath(), s, error)) {
+    if (!readSave(savePath(), s, error) || !applySave(s, error)) {
         notify("Not loaded: " + error);
         return;
     }
+    notify(fmt("Position loaded  -  seed %llu", static_cast<unsigned long long>(s.seed)));
+}
+
+// Puts the pilot where a save says, in the universe of its seed. Nothing changes, and `error` says
+// why, when the save names a place that does not exist.
+bool Game::applySave(const SaveGame& s, std::string& error) {
     const Universe universe(s.seed);
     const std::optional<GalaxyDesc> desc = universe.galaxyAt(s.galaxy);
     if (!desc) {
-        notify("Not loaded: the saved galaxy does not exist");
-        return;
+        error = "the saved galaxy does not exist";
+        return false;
     }
     const bool sameGalaxy = s.seed == universe_.seed() && s.galaxy == frame_.cell;
     std::shared_ptr<const Galaxy> galaxy = sameGalaxy ? galaxy_ : std::make_shared<const Galaxy>(desc->params);
@@ -2689,8 +3047,8 @@ void Game::loadGame() {
     if (s.inSystem) {
         cell = galaxy->generateCell(s.star.cell);
         if (s.star.index >= cell.size()) {
-            notify("Not loaded: the saved star does not exist");
-            return;
+            error = "the saved star does not exist";
+            return false;
         }
     }
 
@@ -2740,7 +3098,7 @@ void Game::loadGame() {
             footPitch_ = clampd(s.footPitch, -1.4, 1.4);
         }
     }
-    notify(fmt("Position loaded  -  seed %llu", static_cast<unsigned long long>(s.seed)));
+    return true;
 }
 
 // 0 to 9: in a system, takes its star (0) or one of its planets (1 for the first, b) as the target,
@@ -3111,6 +3469,7 @@ void Game::render() {
         effects_->draw(ev);
     }
     drawHud();
+    if (menu_ != Menu::Closed) drawMenu();
 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, ldrFbo_);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
@@ -3162,8 +3521,12 @@ int Game::run() {
         last = now;
         if (!opt_.record.empty()) dt = 1.0 / kRecordFps;   // a recording advances by its own clock
 
-        handleInput(dt);
-        updateShip(dt);
+        if (menu_ != Menu::Closed) {
+            menuPointer();      // the game stands still behind the menu
+        } else {
+            handleInput(dt);
+            updateShip(dt);
+        }
         stars_->update(gal_);
         far_->update(frame_, gal_);
         updateHover();

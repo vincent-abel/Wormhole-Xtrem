@@ -193,6 +193,8 @@ void Synth::render(float* out, int frames) {
         state_.gate += (target.gate - state_.gate) * ease;
         state_.gateTurn += (target.gateTurn - state_.gateTurn) * ease;
         state_.music += (target.music - state_.music) * ease;
+        state_.effects += (target.effects - state_.effects) * ease;
+        state_.master += (target.master - state_.master) * ease;
 
         float left = 0, right = 0;
         music(left, right);
@@ -230,18 +232,20 @@ void Synth::render(float* out, int frames) {
         const float grind = (lowpass(filter_[10], white, 240.0, dt_) * 0.55f + float(std::sin(kTau * phase_[10])) * 0.10f + lowpass(filter_[11], tick, 2600.0, dt_)) *
                             state_.gateTurn;
 
-        const float centre = engine + hyper + wind + rumble + gate + grind;
+        const float centre = (engine + hyper + wind + rumble + gate + grind) * state_.effects;
         left += centre;
         right += centre;
 
         for (size_t v = 0; v < voices.size();) {
             bool alive = false;
             const float s = oneShot(voices[v], alive);
-            left += s * (0.5f - 0.5f * voices[v].pan) * 2.0f;
-            right += s * (0.5f + 0.5f * voices[v].pan) * 2.0f;
+            left += s * (0.5f - 0.5f * voices[v].pan) * 2.0f * state_.effects;
+            right += s * (0.5f + 0.5f * voices[v].pan) * 2.0f * state_.effects;
             if (alive) ++v;
             else voices.erase(voices.begin() + long(v));
         }
+        left *= state_.master;
+        right *= state_.master;
         out[i * 2] = softClip(left * 0.9f);
         out[i * 2 + 1] = softClip(right * 0.9f);
         time_ += dt_;

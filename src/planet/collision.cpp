@@ -183,6 +183,14 @@ bool SiteCollision::pushBallOut(dvec3& c, double radius, dvec3* normal) const {
     return touched;
 }
 
+double SiteCollision::highestWithin(double x, double z, double radius) const {
+    double highest = 0.0;
+    forBoxesNear(x, z, radius, [&](const SolidBox& box) {
+        if (std::fabs(x - box.x) <= box.halfW + radius && std::fabs(z - box.z) <= box.halfD + radius) highest = std::max(highest, box.top);
+    });
+    return highest;
+}
+
 double SiteCollision::freeFraction(const dvec3& from, const dvec3& to, double radius) const {
     const double span = length(to - from);
     const int steps = std::clamp(int(std::ceil(span / std::max(0.5 * radius, 0.25))), 1, 600);

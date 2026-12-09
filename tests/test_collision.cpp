@@ -132,6 +132,10 @@ int main() {
     CHECK(part > 0.2 && part < 0.5);
     CHECK(solid.freeFraction({0, 900, 0}, {300, 900, 0}, 1.0) == 1.0);
 
+    // The highest roof near a point: the tower's own top beside it, nothing over the plaza.
+    CHECK(solid.highestWithin(wall.x + wall.halfW + 10.0, wall.z, 26.0) >= wall.top);
+    CHECK(solid.highestWithin(0.0, -40.0, 26.0) == 0.0);
+
     // A gate without a city still has its platform, ring and console.
     Planet bare{};
     bare.seed = 7;

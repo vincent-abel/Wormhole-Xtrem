@@ -21,6 +21,7 @@ add_library(wx_core STATIC
   src/planet/site.cpp
   src/planet/collision.cpp
   src/game/savegame.cpp
+  src/game/settings.cpp
   src/audio/synth.cpp)
 target_include_directories(wx_core PUBLIC src)
 
@@ -68,6 +69,9 @@ add_test(NAME collision COMMAND test_collision)
 add_executable(test_savegame tests/test_savegame.cpp)
 target_link_libraries(test_savegame PRIVATE wx_core)
 add_test(NAME savegame COMMAND test_savegame)
+add_executable(test_settings tests/test_settings.cpp)
+target_link_libraries(test_settings PRIVATE wx_core)
+add_test(NAME settings COMMAND test_settings)
 add_executable(test_figure tests/test_figure.cpp src/render/figure_mesh.cpp src/render/figure_pose.cpp)
 target_include_directories(test_figure PRIVATE src)
 target_link_libraries(test_figure PRIVATE wx_core)

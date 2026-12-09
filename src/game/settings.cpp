@@ -1,0 +1,153 @@
+#include "game/settings.h"
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+namespace wx {
+
+namespace {
+
+// GLFW key codes used here (GLFW/glfw3.h): letters and digits are their ASCII codes.
+constexpr int kSpace = 32, kLeftBracket = 91, kRightBracket = 93, kTab = 258, kPageUp = 266, kPageDown = 267, kF1 = 290, kLeftShift = 340;
+
+const ActionInfo kActions[kActionCount] = {
+    {"forward", "Forward", 'W'},
+    {"back", "Back", 'S'},
+    {"left", "Left", 'A'},
+    {"right", "Right", 'D'},
+    {"up", "Up", 'R'},
+    {"down", "Down", 'F'},
+    {"roll_left", "Roll left", 'Q'},
+    {"roll_right", "Roll right", 'E'},
+    {"fast", "Ten times faster / run", kLeftShift},
+    {"jump", "Hyperspace jump", 'J'},
+    {"abort", "Abort jump / clear target", 'X'},
+    {"jump_further", "Free jump: further", kPageUp},
+    {"jump_nearer", "Free jump: nearer", kPageDown},
+    {"target_centre", "Target the galaxy's centre", 'G'},
+    {"level", "Level with the horizon", 'H'},
+    {"view", "Chase / cockpit view", 'V'},
+    {"camera_back", "Camera behind the ship", 'B'},
+    {"mouse_look", "Capture the mouse", kTab},
+    {"interact", "Leave / board / use", 'E'},
+    {"call_ship", "Call the ship", 'C'},
+    {"darker", "Darker stars", kLeftBracket},
+    {"brighter", "Brighter stars", kRightBracket},
+    {"help", "Show the controls", kF1},
+    {"details", "Flight details", kF1 + 1},
+    {"save", "Save the position", kF1 + 4},
+    {"load", "Load the position", kF1 + 8},
+};
+
+}  // namespace
+
+const ActionInfo& actionInfo(Action action) { return kActions[int(action)]; }
+
+Settings::Settings() {
+    for (int i = 0; i < kActionCount; ++i) key[i] = kActions[i].defaultKey;
+}
+
+std::string keyName(int key) {
+    if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) return std::string(1, char(key));
+    if (key >= kF1 && key < kF1 + 25) return "F" + std::to_string(key - kF1 + 1);
+    if (key >= 320 && key <= 329) return "Keypad " + std::to_string(key - 320);
+    switch (key) {
+        case kSpace: return "Space";
+        case 39: return "'";
+        case 44: return ",";
+        case 45: return "-";
+        case 46: return ".";
+        case 47: return "/";
+        case 59: return ";";
+        case 61: return "=";
+        case kLeftBracket: return "[";
+        case 92: return "\\";
+        case kRightBracket: return "]";
+        case 96: return "`";
+        case 257: return "Enter";
+        case kTab: return "Tab";
+        case 259: return "Backspace";
+        case 260: return "Insert";
+        case 261: return "Delete";
+        case 262: return "Right";
+        case 263: return "Left";
+        case 264: return "Down";
+        case 265: return "Up";
+        case kPageUp: return "Page Up";
+        case kPageDown: return "Page Down";
+        case 268: return "Home";
+        case 269: return "End";
+        case 280: return "Caps Lock";
+        case 330: return "Keypad .";
+        case 331: return "Keypad /";
+        case 332: return "Keypad *";
+        case 333: return "Keypad -";
+        case 334: return "Keypad +";
+        case 335: return "Keypad Enter";
+        case kLeftShift: return "Left Shift";
+        case 341: return "Left Ctrl";
+        case 342: return "Left Alt";
+        case 344: return "Right Shift";
+        case 345: return "Right Ctrl";
+        case 346: return "Right Alt";
+        default: return "Key " + std::to_string(key);
+    }
+}
+
+std::string defaultSettingsPath() {
+    std::string base;
+    if (const char* config = std::getenv("XDG_CONFIG_HOME"); config && *config) base = config;
+    else if (const char* home = std::getenv("HOME"); home && *home) base = std::string(home) + "/.config";
+    else base = ".";
+    return base + "/wormhole-xtrem/settings.txt";
+}
+
+bool writeSettings(const std::string& path, const Settings& s, std::string& error) {
+    std::error_code ec;
+    const std::filesystem::path file(path);
+    if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
+    std::ofstream out(path, std::ios::trunc);
+    if (!out) {
+        error = "cannot write " + path;
+        return false;
+    }
+    out << "wormhole-xtrem settings 1\n";
+    out << "volume_master " << s.master << "\n";
+    out << "volume_music " << s.music << "\n";
+    out << "volume_effects " << s.effects << "\n";
+    for (int i = 0; i < kActionCount; ++i) out << "key_" << kActions[i].id << " " << s.key[i] << "\n";
+    out.flush();
+    if (!out) {
+        error = "cannot write " + path;
+        return false;
+    }
+    return true;
+}
+
+bool readSettings(const std::string& path, Settings& s, std::string& error) {
+    std::ifstream in(path);
+    if (!in) {
+        error = "no settings at " + path;
+        return false;
+    }
+    auto level = [](double v) { return float(v < 0 ? 0 : (v > 1 ? 1 : v)); };
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream words(line);
+        std::string name;
+        double value = 0;
+        if (!(words >> name >> value)) continue;
+        if (name == "volume_master") s.master = level(value);
+        else if (name == "volume_music") s.music = level(value);
+        else if (name == "volume_effects") s.effects = level(value);
+        else if (name.rfind("key_", 0) == 0 && value >= 32 && value <= 348) {
+            for (int i = 0; i < kActionCount; ++i)
+                if (name.substr(4) == kActions[i].id) s.key[i] = int(value);
+        }
+    }
+    return true;
+}
+
+}  // namespace wx

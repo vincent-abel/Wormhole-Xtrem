@@ -1831,7 +1831,7 @@ double Game::groundRadiusKm(int planet, const dvec3& posKm) const {
         const dvec3 m = toSiteM(posKm);
         const double r = std::hypot(m.x, m.z);
         if (r < kCityRadiusM + 100.0) {
-            // The platform with its steps and ramp, or a roof that is under the feet.
+            // The platform with its steps, or a roof that is under the feet.
             const double floor = std::max(gatePlatformHeightM(m.x, m.z), solid_.floorUnder(m.x, m.z, m.y - kEyeM));
             // Buildings stand on the flat plane of the site, the terrain follows the planet's curve:
             // a roof is as much higher above the ground as the ground has dropped under that plane.

@@ -118,7 +118,7 @@ constexpr double kConsoleDistanceM = 16.0;    // the dialling console stands thi
 constexpr double kGatePlatformM = 1.2;        // height of the platform's top step, on which the ring stands
 
 // Height of what one walks on at a point of the site, above the levelled ground: the three round
-// steps of the gate's platform and the ramp that climbs them from the south.
+// steps of the gate's platform.
 double gatePlatformHeightM(double x, double z);
 
 // The ring carries a band of the 36 signs that turns, and nine lock housings that do not. Positions

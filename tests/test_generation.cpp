@@ -325,10 +325,13 @@ static void testGateNetwork() {
             }
         }
     CHECK(gateBandTravel(0.0, 18, 0) > 0.0 && gateBandTravel(0.0, 18, 1) < 0.0);
-    // The platform: three steps, a ramp from the south that reaches the top one, flat ground beyond.
+    // The platform: three round steps, whole all the way round, and flat ground beyond.
     CHECK(gatePlatformHeightM(0.0, 0.0) == kGatePlatformM && gatePlatformHeightM(8.0, 0.0) == 0.4 && gatePlatformHeightM(20.0, 5.0) == 0.0);
-    CHECK(gatePlatformHeightM(0.0, -12.7) == 0.0 && std::fabs(gatePlatformHeightM(0.0, -5.95) - kGatePlatformM) < 0.02);
-    for (double z = -12.6; z < -5.9; z += 0.1) CHECK(gatePlatformHeightM(0.0, z + 0.1) >= gatePlatformHeightM(0.0, z) - 1e-12);
+    for (int i = 0; i < 36; ++i) {
+        const double a = 2 * kPi * i / 36, x = std::sin(a), z = std::cos(a);
+        CHECK(gatePlatformHeightM(5.5 * x, 5.5 * z) == kGatePlatformM && gatePlatformHeightM(6.8 * x, 6.8 * z) == 0.8);
+        CHECK(gatePlatformHeightM(8.2 * x, 8.2 * z) == 0.4 && gatePlatformHeightM(9.5 * x, 9.5 * z) == 0.0);
+    }
     // The opening of the ring starts just above the platform, so that one can walk through it.
     CHECK(kGateCentreHeightM - kGateBoreM > kGatePlatformM && kGateCentreHeightM - kGateBoreM < kGatePlatformM + 0.3);
 

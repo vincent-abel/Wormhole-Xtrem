@@ -280,7 +280,7 @@ on worker threads), then continues.
   parked. Numbers are written with 17 significant digits, so the position read back is the very same.
   Since everything else is generated from the seed, nothing more needs saving.
 - **Collisions.** What is solid on a gate site is described once, in the site's own metres: the
-  tiers of each building (the same boxes the renderer draws), the platform and its ramp, the ring, the
+  tiers of each building (the same boxes the renderer draws), the platform and its steps, the ring, the
   console, the trees, fountains and flag poles of the plaza. The ship is a handful of balls moved in
   steps shorter than the smallest of them, so it cannot pass through a wall at any speed. The walker
   is an upright cylinder pushed out of what he meets, and the camera's way to its place behind the

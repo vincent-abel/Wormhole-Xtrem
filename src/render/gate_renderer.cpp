@@ -24,7 +24,7 @@ double gateJetLengthM(double age) {
 namespace {
 
 // What a vertex belongs to; the shaders move and shade each kind in its own way.
-constexpr float kRing = 0, kBand = 1, kTrack = 2, kLockBody = 3, kChevron = 4, kBandRib = 5, kDeck = 6, kLens = 7, kSteps = 8, kStone = 9,
+constexpr float kRing = 0, kBand = 1, kTrack = 2, kLockBody = 3, kChevron = 4, kBandRib = 5, kLens = 7, kSteps = 8, kStone = 9,
                 kAlloy = 10, kKey = 11, kDome = 12, kPlate = 13, kLamp = 14;
 constexpr double kPanelTilt = 0.49;      // radians: slope of the console's panel
 constexpr int kRingSegments = 360;
@@ -163,18 +163,6 @@ public:
                 push(p00, n00, 0, 0, kind, aux); push(p11, n11, 0, 0, kind, aux); push(p10, n10, 0, 0, kind, aux);
             }
     }
-    // A slab under a four-sided top (given anticlockwise seen from above), down to height `floor`.
-    void slab(const dvec3 top[4], double floor, float kind) {
-        dvec3 centre;
-        for (int i = 0; i < 4; ++i) centre += top[i] / 4.0;
-        centre.y = floor;
-        quad(top[0], top[1], top[2], top[3], centre, kind, 0);
-        for (int i = 0; i < 4; ++i) {
-            const dvec3& a = top[i];
-            const dvec3& b = top[(i + 1) % 4];
-            quad(a, b, dvec3(b.x, floor, b.z), dvec3(a.x, floor, a.z), centre, kind, 0);
-        }
-    }
 };
 
 
@@ -254,34 +242,7 @@ std::vector<GateVertex> buildGate() {
     for (int i = 0; i < 28; ++i) {
         const double a = 2 * kPi * (i + 0.5) / 28;
         const dvec3 radial(std::sin(a), 0, std::cos(a)), tangent(std::cos(a), 0, -std::sin(a));
-        if (std::fabs(6.0 * radial.x) < 2.2 && radial.z < 0) continue;      // where the ramp comes up
         b.chamferBox({radial * 6.01 + up * 1.0, tangent, up, radial}, {0.16, 0.022, 0.02}, 0.008, kLamp, 0);
-    }
-    // The ramp that climbs the steps from the south: a stone bed with a ribbed metal deck, metal
-    // kerbs with lamps along their inner face, and a railing on each side.
-    {
-        const double z0 = -12.6, z1 = -5.9, top = kGatePlatformM;
-        const dvec3 deck[4] = {{-1.6, 0, z0}, {1.6, 0, z0}, {1.6, top, z1}, {-1.6, top, z1}};
-        b.slab(deck, -0.4, kStone);
-        const dvec3 slope = normalize(dvec3(0, top, z1 - z0)), normal = normalize(cross(slope, east)) * -1.0;
-        const double length = std::hypot(top, z1 - z0);
-        const dvec3 middle(0, top * 0.5, 0.5 * (z0 + z1));
-        const dvec3 n = normal.y > 0 ? normal : -normal;
-        b.chamferBox({middle + n * 0.01, east, n, slope}, {1.58, 0.022, length * 0.5}, 0.012, kDeck, 0, true);
-        for (double side : {-1.0, 1.0}) {
-            b.chamferBox({middle + east * (side * 1.71) + n * 0.06, east, n, slope}, {0.11, 0.12, length * 0.5 + 0.05}, 0.025, kAlloy, 0);
-            for (int i = 0; i < 9; ++i) {
-                const double t = (i + 0.5) / 9.0;
-                b.chamferBox({middle + slope * ((t - 0.5) * length) + east * (side * 1.597) + n * 0.10, slope, east, n}, {0.07, 0.006, 0.018}, 0.003, kLamp, 1);
-            }
-            for (int i = 0; i <= 5; ++i) {
-                const double t = 0.04 + 0.92 * i / 5.0;
-                const dvec3 foot = middle + slope * ((t - 0.5) * length) + east * (side * 1.71) + n * 0.18;
-                b.chamferBox({foot + up * 0.50, east, up, north}, {0.032, 0.50, 0.032}, 0.01, kAlloy, 0);
-            }
-            for (double height : {0.62, 1.0})
-                b.chamferBox({middle + east * (side * 1.71) + n * 0.18 + up * height, east, n, slope}, {0.03, 0.03, length * 0.47}, 0.012, kAlloy, 0);
-        }
     }
     // Two stone blocks hold the foot of the ring, and a metal sill bridges its opening.
     for (double side : {-1.0, 1.0}) {
@@ -642,29 +603,12 @@ void main() {
                 s.metal = mix(s.metal, 1.0, inlay);
                 s.rough = mix(s.rough, 0.28, inlay);
             }
-        } else if (abs(vRest.x) < 1.6 && vRest.z < -5.9 && n.y > 0.7) {
-            float groove = line(fract(vRest.z / 0.42) - 0.5, 0.045);
-            s.albedo *= 1.0 - 0.45 * groove;
-            s.ao *= 1.0 - 0.4 * groove;
-        }
-    } else if (kind == 6) {
-        // The ramp's deck: metal plates with raised bars across them for a footing.
-        triplanar(vRest, n, 0.0, 1.0, s);
-        s.albedo *= vec3(0.80, 0.88, 1.0) * (0.75 + 0.4 * patches) * (0.8 + 0.3 * streaks);
-        if (n.y > 0.7) {
-            float plateJoint = line(fract(vUv.y * 5.0) - 0.5, 0.004) + line(vUv.x - 0.5, 0.002);
-            float bars = fract(vRest.z / 0.16);
-            float bar = smoothstep(0.0, 0.1, bars) * smoothstep(0.45, 0.35, bars);
-            float tilt = bars < 0.1 ? -0.5 : bars > 0.35 && bars < 0.45 ? 0.5 : 0.0;
-            s.n = normalize(s.n + vec3(0.0, 0.0, tilt * visible(0.16, vRest.z)));
-            s.albedo *= mix(0.7, 1.15, bar) * (1.0 - 0.6 * plateJoint);
-            s.rough = mix(s.rough, s.rough * 0.7, bar);
         }
     } else if (kind == 14) {
-        // Lamps in the steps and along the ramp: a dim warm light at rest, cold blue light that runs up
-        // to the gate while it dials, and a steady blue while it is open.
+        // Lamps in the riser of the top step: a dim warm light at rest, cold blue light that runs round
+        // them while the gate dials, and a steady blue while it is open.
         s.albedo = vec3(0.05); s.metal = 0.0; s.rough = 0.2; s.ao = 1.0; s.n = n;
-        float run = vAux > 0.5 ? fract(-vRest.z / 6.7 - uTime * 0.9) : fract(atan(vRest.x, vRest.z) / 6.2831853 * 3.0 - uTime * 0.5);
+        float run = fract(atan(vRest.x, vRest.z) / 6.2831853 * 3.0 - uTime * 0.5);
         glow += vec3(1.6, 1.1, 0.6) * 0.12 * (0.4 + 0.6 * uNight) * (1.0 - uOpen)
               + vec3(0.35, 0.75, 1.6) * (uDial * pow(run, 6.0) * 2.5 + uOpen * 1.4);
     } else if (kind == 11) {

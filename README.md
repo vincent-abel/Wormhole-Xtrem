@@ -102,6 +102,26 @@ Run the tests (they need no graphics card):
 ctest --test-dir build --output-on-failure
 ```
 
+### Windows
+
+Every push to `main` builds the game for Windows on GitHub Actions (`.github/workflows/windows.yml`)
+and runs the tests there. The build's page on GitHub offers a `wormhole-xtrem-windows` archive to
+download: unzip it and start `wormhole.exe`. It holds the game, the server
+(`wormhole-server.exe`), the libraries they need and the people's files. The photographed
+materials are not in it; with Python 3, numpy and Pillow installed, `python tools/fetch_assets.py`
+run in the unzipped folder downloads and converts them, and without them the game uses its own
+materials. Settings and the saved position go to `%APPDATA%\wormhole-xtrem`.
+
+To build on Windows yourself, install [MSYS2](https://www.msys2.org), open its UCRT64 shell and run:
+
+```bash
+pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-glfw mingw-w64-ucrt-x86_64-libepoxy mingw-w64-ucrt-x86_64-sqlite3
+```
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build
+```
+
 ## Usage
 
 Sound (a soft generated music and effects) needs the PulseAudio client library at run time, which

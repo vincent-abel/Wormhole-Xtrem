@@ -98,6 +98,9 @@ std::string keyName(int key) {
 
 std::string defaultSettingsPath() {
     std::string base;
+#ifdef _WIN32
+    if (const char* appData = std::getenv("APPDATA"); appData && *appData) return std::string(appData) + "/wormhole-xtrem/settings.txt";
+#endif
     if (const char* config = std::getenv("XDG_CONFIG_HOME"); config && *config) base = config;
     else if (const char* home = std::getenv("HOME"); home && *home) base = std::string(home) + "/.config";
     else base = ".";

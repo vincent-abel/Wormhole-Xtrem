@@ -65,6 +65,9 @@ bool readIntegers(const std::string& text, size_t count, std::vector<long long>&
 
 std::string defaultSavePath() {
     std::string base;
+#ifdef _WIN32
+    if (const char* appData = std::getenv("APPDATA"); appData && *appData) return std::string(appData) + "/wormhole-xtrem/position.txt";
+#endif
     if (const char* data = std::getenv("XDG_DATA_HOME"); data && *data) base = data;
     else if (const char* home = std::getenv("HOME"); home && *home) base = std::string(home) + "/.local/share";
     else base = ".";

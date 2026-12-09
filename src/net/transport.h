@@ -1,4 +1,4 @@
-// Non-blocking POSIX TCP socket and listener with length-prefixed framing.
+// Non-blocking TCP socket and listener with length-prefixed framing.
 #pragma once
 #include <cstdint>
 #include <optional>

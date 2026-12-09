@@ -70,11 +70,16 @@ int main() {
     untouched.master = 0.3f;
     CHECK(!readSettings((dir / "absent.txt").string(), untouched, error) && untouched.master == 0.3f);
 
+#ifdef _WIN32
+    _putenv_s("APPDATA", "C:/Users/user/AppData/Roaming");
+    CHECK(defaultSettingsPath() == "C:/Users/user/AppData/Roaming/wormhole-xtrem/settings.txt");
+#else
     setenv("XDG_CONFIG_HOME", "/config/home", 1);
     CHECK(defaultSettingsPath() == "/config/home/wormhole-xtrem/settings.txt");
     unsetenv("XDG_CONFIG_HOME");
     setenv("HOME", "/home/user", 1);
     CHECK(defaultSettingsPath() == "/home/user/.config/wormhole-xtrem/settings.txt");
+#endif
 
     std::filesystem::remove_all(dir);
     if (failures == 0) std::printf("settings: all checks passed\n");

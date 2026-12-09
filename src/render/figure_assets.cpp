@@ -1,3 +1,10 @@
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 #include "render/figure_assets.h"
 
 #include <algorithm>
@@ -6,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <system_error>
 
 namespace wx {
@@ -205,13 +213,31 @@ bool loadFigureCast(const std::string& directory, FigureCast& out, std::string& 
     return true;
 }
 
+namespace {
+// The running program's own file, to look for the game's files beside it.
+std::filesystem::path programPath(std::error_code& ec) {
+#ifdef _WIN32
+    wchar_t buffer[32768];
+    const DWORD n = GetModuleFileNameW(nullptr, buffer, DWORD(std::size(buffer)));
+    if (n == 0 || n >= std::size(buffer)) {
+        ec = std::make_error_code(std::errc::no_such_file_or_directory);
+        return {};
+    }
+    ec.clear();
+    return std::filesystem::path(std::wstring(buffer, n));
+#else
+    return std::filesystem::read_symlink("/proc/self/exe", ec);
+#endif
+}
+}  // namespace
+
 std::string findAssetsDirectory(const std::string& given) {
     namespace fs = std::filesystem;
     std::error_code ec;
     auto there = [&](const fs::path& p) { return fs::is_directory(p, ec); };
     if (!given.empty()) return there(given) ? given : std::string();
     if (const char* env = std::getenv("WORMHOLE_ASSETS"); env && *env) return there(env) ? std::string(env) : std::string();
-    const fs::path program = fs::read_symlink("/proc/self/exe", ec);
+    const fs::path program = programPath(ec);
     if (!ec && program.has_parent_path()) {
         const fs::path beside = program.parent_path() / "assets", above = program.parent_path().parent_path() / "assets";
         if (there(beside)) return beside.string();

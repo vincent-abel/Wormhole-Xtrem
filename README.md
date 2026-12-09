@@ -13,6 +13,13 @@ black holes.
 - Fly your ship, seen from a chase camera or from the cockpit, with flight instruments: speed and
   altitude gauges, an artificial horizon near planets, the hyperdrive panel and a target indicator.
 
+- Leave the ship on foot once landed, walk around, and call the ship to you when it is far.
+- Use the gate network: a ring gate stands on one world of every 64-light-year cell that has a suitable
+  planet. Walk to its console, dial a seven-symbol address (by clicking the symbols or typing their
+  keys), watch the seven lamps lock, and walk through to the other world. The console lists the gates
+  nearby; planets and stars show their gate address in their info bubble.
+- Visit the cities that surround the gates on worlds with air: hundreds of buildings and people walking
+  the streets and the plaza.
 - See the whole galaxy from outside, then fly into it.
 - Travel to other galaxies, without limit: spirals, barred spirals, ellipticals, lenticulars, irregulars,
   ring galaxies and dwarfs. They are visible from afar with their real shape; hover one for its name,
@@ -75,8 +82,8 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--jump-galaxy X,Y,Z` | Start with a hyperspace jump to the galaxy of this universe cell. |
 | `--galaxy X,Y,Z` | Start in the galaxy of this universe cell instead of the home galaxy. |
 | `--list-galaxies` | Print the galaxies around the home galaxy, with their cell, type and distance, and quit. |
-| `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit`, `surface`, `tour` (a demonstration flight: hyperspace to a star, then to a planet, then down to the ground), `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
-| `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas` or `icegiant`. |
+| `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit`, `surface`, `tour` (a demonstration flight: hyperspace to a star, then to a planet, then down to the ground), `city` (on foot in a city), `gate` (in front of a gate being dialled), `gatetour` (a demonstration on foot: dialling a gate and walking through), `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
+| `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas`, `icegiant`, `city` (a gate world with a city) or `gate` (a gate world without one). |
 | `--record DIR` | Save every frame into `DIR` as PPM images, 30 per simulated second, each one taken once everything in view has loaded, with the soundtrack in `DIR/sound.wav`. `--record-seconds S` sets the length (default 40). |
 | `--size WxH` | Window size (default 1600x900). |
 | `--fullscreen` | Use the whole primary monitor. |
@@ -103,6 +110,8 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `H` | Level the ship with the horizon of the nearest planet |
 | `[` / `]` | Darker / brighter stars |
 | `V` | Switch between the chase view and the cockpit view |
+| `E` | Landed: leave the ship. On foot: board the ship, or use the gate console, when next to them |
+| `C` | On foot: call the ship, which lands a few steps ahead |
 | `F1` | Show or hide the controls |
 | `F2` | Show or hide the flight details panel |
 | `Esc` | Quit |
@@ -150,6 +159,10 @@ on worker threads), then continues.
   refine around the ship. Heights come from layered noise evaluated in double precision. On top of the
   mesh, the shader adds grain and relief at three sizes on the ground, planet-wide markings, waves on
   liquids, clouds seen from above and turbulent bands on gas giants.
+- **Gates.** A gate's address is its cell's coordinates packed into 36 bits, scrambled by steps that
+  can each be undone, and written with seven symbols out of 36: every valid address names one cell and
+  every gate has one address. The ground around a gate is levelled by the terrain function itself, so
+  the site is the same at every level of detail.
 - **Ground materials.** Six tileable 1024-pixel textures (grass, rock, sand, snow, regolith, basalt)
   with normal maps are generated at start-up and projected on the terrain along three axes, at two
   sizes, blended by the share of each material at each point.

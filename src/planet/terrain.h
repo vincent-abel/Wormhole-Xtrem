@@ -25,6 +25,14 @@ public:
     // Deepest quadtree level worth generating (about 2 m between vertices).
     int maxLevel() const { return maxLevel_; }
 
+    // The gate site, on worlds that have one: a patch of ground levelled around a chosen point.
+    bool hasSite() const { return site_; }
+    const dvec3& siteDir() const { return siteDir_; }        // unit vector from the planet's centre
+    double siteHeightKm() const { return siteHeight_; }       // height of the levelled ground
+    // Axes of the site on the ground: east and north, perpendicular to siteDir().
+    dvec3 siteEast() const;
+    dvec3 siteNorth() const;
+
     // Raw terrain height in km relative to the reference radius. Negative means below sea level
     // on worlds that have a sea.
     double rawHeight(const dvec3& dir, int octaves) const;
@@ -37,6 +45,7 @@ public:
     void materials(const dvec3& dir, double rawH, double slope, uint8_t out[4]) const;
 
 private:
+    double naturalHeight(const dvec3& dir, int octaves) const;
     double noise(const dvec3& p) const;
     double fbm(dvec3 p, int octaves, double gain) const;
     double ridged(dvec3 p, int octaves) const;
@@ -51,6 +60,9 @@ private:
     dvec3 offset_;
     int maxLevel_;
     float tint_[3];
+    bool site_ = false;
+    dvec3 siteDir_{0, 0, 1};
+    double siteHeight_ = 0, siteFlatKm_ = 0, siteBlendKm_ = 0;
 };
 
 struct ChunkVertex {

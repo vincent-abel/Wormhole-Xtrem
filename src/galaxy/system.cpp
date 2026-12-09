@@ -137,6 +137,15 @@ StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& st
         p.posKm = {a * std::cos(phase), a * std::sin(inclination) * std::sin(phase), a * std::sin(phase)};
         sys.planets.push_back(p);
     }
+    // The gate network: the first landable planet of the first star of each 64-light-year cell.
+    if (id.cell.level == 1 && id.index == 0) {
+        for (Planet& p : sys.planets) {
+            if (!isLandable(p.type)) continue;
+            p.gate = true;
+            p.city = p.atmosphere && p.type != PlanetType::Lava && p.type != PlanetType::Barren;
+            break;
+        }
+    }
     return sys;
 }
 

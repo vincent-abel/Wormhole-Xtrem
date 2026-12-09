@@ -18,6 +18,7 @@ add_library(wx_core STATIC
   src/galaxy/universe.cpp
   src/galaxy/system.cpp
   src/planet/terrain.cpp
+  src/planet/site.cpp
   src/audio/synth.cpp)
 target_include_directories(wx_core PUBLIC src)
 
@@ -36,6 +37,7 @@ if(WX_BUILD_GAME)
     src/render/black_hole.cpp
     src/render/ship_renderer.cpp
     src/render/ground_textures.cpp
+    src/render/site_renderer.cpp
     src/audio/output.cpp
     src/game/app.cpp
     src/game/main.cpp)

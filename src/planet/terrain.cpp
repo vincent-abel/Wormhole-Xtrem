@@ -47,7 +47,26 @@ Terrain::Terrain(const Planet& planet) : radius_(planet.radiusKm), type_(planet.
     }
     // Stop subdividing when a chunk edge is about 64 m, i.e. 2 m between vertices.
     maxLevel_ = solid() ? std::clamp(int(std::ceil(std::log2(2.0 * radius_ / 0.064))), 4, kMaxOctaves - 5) : 6;
+
+    if (planet.gate && solid()) {
+        // The site: somewhere away from the poles, on dry land where there is a sea.
+        dvec3 chosen(1, 0, 0);
+        double height = 0;
+        for (int attempt = 0; attempt < 200; ++attempt) {
+            chosen = normalize(dvec3(rng.range(-1, 1), rng.range(-0.6, 0.6), rng.range(-1, 1)));
+            height = naturalHeight(chosen, 14);
+            if (!sea_ || height > 0.15) break;
+        }
+        siteDir_ = chosen;
+        siteHeight_ = sea_ ? std::max(height, 0.15) : height;
+        siteFlatKm_ = planet.city ? 1.5 : 0.15;
+        siteBlendKm_ = planet.city ? 3.2 : 0.7;
+        site_ = true;
+    }
 }
+
+dvec3 Terrain::siteEast() const { return normalize(cross(dvec3(0, 1, 0), siteDir_)); }
+dvec3 Terrain::siteNorth() const { return cross(siteDir_, siteEast()); }
 
 double Terrain::noise(const dvec3& p) const {
     double fx = std::floor(p.x), fy = std::floor(p.y), fz = std::floor(p.z);
@@ -87,6 +106,15 @@ double Terrain::ridged(dvec3 p, int octaves) const {
 }
 
 double Terrain::rawHeight(const dvec3& dir, int octaves) const {
+    const double h = naturalHeight(dir, octaves);
+    if (!site_) return h;
+    // Level ground around the gate, easing back into the natural relief.
+    const double distanceKm = length(dir - siteDir_) * radius_;
+    if (distanceKm >= siteBlendKm_) return h;
+    return lerp(siteHeight_, h, smoothstep(siteFlatKm_, siteBlendKm_, distanceKm));
+}
+
+double Terrain::naturalHeight(const dvec3& dir, int octaves) const {
     if (!solid()) return 0.0;
     octaves = std::clamp(octaves, 1, kMaxOctaves);
     dvec3 p = dir * 1.7 + offset_;

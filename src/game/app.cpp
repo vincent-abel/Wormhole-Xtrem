@@ -28,7 +28,9 @@
 #include "render/gl_util.h"
 #include "render/nebula_renderer.h"
 #include "render/planet_renderer.h"
+#include "planet/site.h"
 #include "render/ship_renderer.h"
+#include "render/site_renderer.h"
 #include "render/starfield.h"
 #include "render/text.h"
 
@@ -54,6 +56,11 @@ constexpr double kRecordFps = 30.0;
 // Chase camera: behind and above the ship, in km.
 constexpr double kChaseBackKm = 0.046, kChaseUpKm = 0.011;
 constexpr double kDescentSeconds = 24.0;
+// On foot.
+constexpr double kEyeM = 1.7, kWalkMS = 5.0, kRunMS = 11.0;
+constexpr double kBoardRangeM = 16.0, kConsoleRangeM = 4.5;
+// Gate: seconds between two lock lamps, and how long an opened gate stays open.
+constexpr double kLockSeconds = 0.55, kGateOpenSeconds = 38.0;
 
 const char* kBlitVs = R"(#version 450 core
 out vec2 vUv;
@@ -239,12 +246,74 @@ private:
     bool hyperForced_ = false;          // a wormhole: cannot be aborted
 
     // Demonstration flight (scene "tour"): jump to a star, jump to one of its planets, go down and land.
-    enum class Tour { Off, Start, ToStar, AtStar, ToPlanet, AtPlanet, Descent, Done };
+    enum class Tour { Off, Start, ToStar, AtStar, ToPlanet, AtPlanet, Descent, Done, FootStart, FootToConsole, FootDial, FootWait, FootThrough, FootArrived };
     Tour tour_ = Tour::Off;
     StarHit tourStar_;
     int tourPlanet_ = 0;
     double tourTime_ = 0, tourStartAltKm_ = 0;
     dvec3 tourStartDir_, tourEndDir_;
+
+    // The gate site of the current system, if one of its planets has a gate.
+    struct SiteFrame {
+        dvec3 originKm;            // the ground at the gate, relative to the star
+        dvec3 east, up, north;
+    };
+    std::unique_ptr<SiteRenderer> siteRenderer_;
+    int sitePlanet_ = -1;
+    Site site_;
+    SiteFrame siteFrame() const;
+    dvec3 toSiteM(const dvec3& posKm) const;
+    dvec3 fromSiteM(const dvec3& metres) const;
+    double groundRadiusKm(int planet, const dvec3& posKm) const;
+
+    // On foot. The ship stays parked where the pilot left it.
+    struct Parked {
+        bool valid = false;
+        GalaxyCell galaxy;
+        StarId system;
+        int planet = 0;
+        dvec3 posKm;
+        Quat rot;
+    };
+    bool onFoot_ = false;
+    Parked parked_;
+    dvec3 footHeading_{1, 0, 0};       // which way the walker faces, along the ground
+    double footPitch_ = 0, stepDistance_ = 0;
+    bool shipIsHere() const;
+    void leaveShip();
+    void boardShip();
+    void callShip();
+    void interact();
+    void updateOnFoot(double dt);
+    std::string footPrompt() const;
+
+    // The gate and its dialling console.
+    enum class GateState { Idle, Dialling, Open };
+    GateState gate_ = GateState::Idle;
+    bool dialUi_ = false;
+    std::vector<uint8_t> dialled_;      // symbols entered so far
+    int locks_ = 0;
+    double gateTimer_ = 0, gateOpen_ = 0, gateHold_ = 0;
+    GateWorld gateDest_;
+    bool gateValid_ = false;
+    bool gateIncoming_ = false;         // the open gate is the one just arrived through: it cannot be entered
+    std::string gateMessage_;
+    double gateMessageTime_ = -100;
+    struct KnownGate {
+        GateAddress address;
+        std::string name;
+        bool city, daylight;
+    };
+    size_t tourGate_ = 0;               // entry of the address list the demonstration dials
+    std::vector<KnownGate> addressBook_;
+    void dialSymbol(int symbol);
+    void updateGate(double dt);
+    void travelThroughGate();
+    void buildAddressBook();
+    void drawGlyph(int symbol, float x, float y, float size, Rgba color);
+    void drawDialUi();
+    bool dialUiClick();
+    static void onChar(GLFWwindow* w, unsigned int codepoint);
 
     // Black hole capture.
     bool falling_ = false, danger_ = false;
@@ -287,6 +356,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     glfwSetScrollCallback(window_, onScroll);
     glfwSetMouseButtonCallback(window_, onMouseButton);
     glfwSetKeyCallback(window_, onKey);
+    glfwSetCharCallback(window_, onChar);
 
     // Reversed depth (1 at the near plane, 0 at infinity) keeps precision from one metre to light-years.
     glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
@@ -314,6 +384,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     nebulaRenderer_ = std::make_unique<NebulaRenderer>();
     blackHole_ = std::make_unique<BlackHoleRenderer>();
     ship_ = std::make_unique<ShipRenderer>();
+    siteRenderer_ = std::make_unique<SiteRenderer>();
     synth_ = std::make_unique<Synth>(opt_.seed);
     if (!opt_.hidden && !opt_.mute) audio_ = std::make_unique<AudioOutput>(*synth_);
 
@@ -341,6 +412,7 @@ Game::~Game() {
     loading_.reset();      // waits for the worker threads of a galaxy still being generated
     abandoned_.clear();
     audio_.reset();
+    siteRenderer_.reset();
     ship_.reset();
     blackHole_.reset();
     nebulaRenderer_.reset();
@@ -401,11 +473,12 @@ void Game::createTargets(int w, int h) {
 // --planet, or else a landable planet with an atmosphere (a terran one if possible).
 bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
     static const char* const names[] = {"lava", "barren", "desert", "terran", "ocean", "ice", "gas", "icegiant"};
-    int wanted = -1;
+    const bool wantCity = opt_.planetType == "city", wantGate = opt_.planetType == "gate";
+    int wanted = wantCity || wantGate ? 100 : -1;
     for (int i = 0; i < 8; ++i)
         if (opt_.planetType == names[i]) wanted = i;
     if (!opt_.planetType.empty() && wanted < 0)
-        throw std::runtime_error("unknown planet type '" + opt_.planetType + "' (expected lava, barren, desert, terran, ocean, ice, gas or icegiant)");
+        throw std::runtime_error("unknown planet type '" + opt_.planetType + "' (expected lava, barren, desert, terran, ocean, ice, gas, icegiant, city or gate)");
     const CellKey center = Galaxy::cellAt(1, startPosition());
     const int reach = wanted >= 0 ? 4 : 1;
     int bestRank = 0;
@@ -418,6 +491,8 @@ bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
                 for (const Planet& p : sys.planets) {
                     int rank = p.type == PlanetType::Terran ? 3 : (isLandable(p.type) && p.atmosphere ? 2 : (isLandable(p.type) ? 1 : 0));
                     if (wanted >= 0) rank = int(p.type) == wanted ? 3 : 0;
+                    if (wantCity) rank = p.city ? 3 : 0;
+                    if (wantGate) rank = p.gate && !p.city ? 3 : 0;
                     if (rank > bestRank) {
                         bestRank = rank;
                         hit = {{key, i}, cell[i], sys.starPos, 0.0, 0.0};
@@ -436,6 +511,8 @@ dvec3 Game::landingDirection(int planetIndex) const {
     const Terrain* terrain = planets_->terrain(planetIndex);
     const dvec3 sunDir = normalize(-p.posKm);
     const dvec3 side = normalize(cross(sunDir, dvec3(0, 1, 0)));
+    // On a gate world, the landing ground is the plaza, a little south-east of the gate.
+    if (terrain->hasSite()) return normalize(terrain->siteDir() + (terrain->siteEast() * 0.040 - terrain->siteNorth() * 0.070) / p.radiusKm);
     dvec3 dir = normalize(sunDir + side * 1.2);
     for (int i = 0; i < 400 && terrain->hasSea() && terrain->rawHeight(dir, kMaxOctaves) < 0.05; ++i)
         dir = normalize(sunDir + side * (1.2 * std::cos(i * 0.3)) + dvec3(0, 1, 0) * (1.2 * std::sin(i * 0.3)) + side * (i * 0.004));
@@ -456,6 +533,63 @@ void Game::updateTour(double dt) {
     switch (tour_) {
         case Tour::Off:
         case Tour::Done: break;
+        case Tour::FootStart:
+            if (tourTime_ > 2.5) { tour_ = Tour::FootToConsole; tourTime_ = 0; }
+            break;
+        case Tour::FootToConsole:
+        case Tour::FootThrough:
+        case Tour::FootArrived: {
+            // Walk towards a point of the site, turning to face it.
+            const SiteFrame f = siteFrame();
+            const dvec3 goalM = tour_ == Tour::FootToConsole ? dvec3(0, 0, -kConsoleDistanceM - 2.2)
+                              : tour_ == Tour::FootThrough ? dvec3(0, 0, 3.0) : dvec3(-9.0, 0, -34.0);
+            const dvec3 here = toSiteM(sysKm_);
+            dvec3 to(goalM.x - here.x, 0, goalM.z - here.z);
+            const double left = length(to);
+            if (left > 0.4) {
+                const dvec3 wish = normalize(f.east * to.x + f.north * to.z);
+                footHeading_ = normalize(footHeading_ + (wish - footHeading_) * std::min(1.0, 3.5 * dt));
+                sysKm_ += footHeading_ * (std::min(kWalkMS * 0.75 * dt, left) / 1000.0);
+            } else if (tour_ == Tour::FootToConsole) {
+                footHeading_ = normalize(footHeading_ + (f.north - footHeading_) * std::min(1.0, 3.0 * dt));
+                if (tourTime_ > 1.0 && !addressBook_.empty()) {
+                    // Prefer a city in daylight, then any gate in daylight.
+                    tourGate_ = 0;
+                    for (size_t i = addressBook_.size(); i-- > 0;)
+                        if (addressBook_[i].daylight && !addressBook_[i].city) tourGate_ = i;
+                    for (size_t i = addressBook_.size(); i-- > 0;)
+                        if (addressBook_[i].daylight && addressBook_[i].city) tourGate_ = i;
+                    dialUi_ = true;
+                    dialled_.clear();
+                    tour_ = Tour::FootDial;
+                    tourTime_ = 0;
+                }
+            } else if (tour_ == Tour::FootArrived) {
+                // Turn round for a last look at the gate.
+                const dvec3 back = normalize(f.north * 0.95 + f.east * 0.3);
+                footHeading_ = normalize(footHeading_ + (back - footHeading_) * std::min(1.0, 2.0 * dt));
+                footPitch_ += (0.12 - footPitch_) * std::min(1.0, 1.5 * dt);
+                if (tourTime_ > 14.0) { tour_ = Tour::Done; tourTime_ = 0; }
+            }
+            if (tour_ == Tour::FootThrough && !(system_.id == tourStar_.id)) { tour_ = Tour::FootArrived; tourTime_ = 0; }
+            break;
+        }
+        case Tour::FootDial:
+            // One symbol every half second, as a player would.
+            if (tourTime_ > 0.5 && dialUi_ && !addressBook_.empty()) {
+                dialSymbol(addressBook_[tourGate_].address.symbol[dialled_.size()]);
+                tourTime_ = 0;
+            }
+            if (!dialUi_) { tour_ = Tour::FootWait; tourTime_ = 0; }
+            break;
+        case Tour::FootWait:
+            footPitch_ += (0.16 - footPitch_) * std::min(1.0, 1.5 * dt);
+            if (gate_ == GateState::Open && gateOpen_ > 0.95 && tourTime_ > 1.5) {
+                tourStar_.id = system_.id;      // remembered, to notice the arrival on another world
+                tour_ = Tour::FootThrough;
+                tourTime_ = 0;
+            }
+            break;
         case Tour::Start:
             if (tourTime_ > 2.0) {
                 Target t;
@@ -580,8 +714,10 @@ void Game::placeScene(const std::string& scene) {
         rot_ = quatLookAt(center - gal_, dvec3(0, 1, 0));
         return;
     }
-    if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour")
-        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, orbit, surface, tour, nebula, blackhole, capture or intergalactic)");
+    const bool footScene = scene == "city" || scene == "gate" || scene == "gatetour";
+    if (footScene && opt_.planetType.empty()) opt_.planetType = scene == "city" ? "city" : "city";
+    if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour" && !footScene)
+        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, orbit, surface, tour, city, gate, gatetour, nebula, blackhole, capture or intergalactic)");
     StarHit hit;
     int planetIndex = 0;
     if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no suitable planet found near the starting point for this seed");
@@ -596,6 +732,30 @@ void Game::placeScene(const std::string& scene) {
         return;
     }
     enterSystem(hit);
+    if (footScene) {
+        if (sitePlanet_ < 0) throw std::runtime_error("the planet found has no gate");
+        // The ship is parked on the plaza; the pilot stands in front of the gate.
+        nearPlanet_ = sitePlanet_;
+        const SiteFrame f = siteFrame();
+        parked_ = {true, frame_.cell, system_.id, sitePlanet_, fromSiteM({46.0, 1.8, -44.0}), quatLookAt(f.north + f.east * 0.4, f.up)};
+        onFoot_ = true;
+        footPitch_ = scene == "city" ? 0.10 : 0.06;
+        if (scene == "city") {
+            sysKm_ = fromSiteM({-26.0, kEyeM, -64.0});
+            footHeading_ = normalize(f.north * 0.9 + f.east * 0.35);
+        } else {
+            sysKm_ = fromSiteM({scene == "gate" ? 3.5 : 26.0, kEyeM, scene == "gate" ? -27.0 : -62.0});
+            footHeading_ = normalize(f.north + f.east * (scene == "gate" ? -0.12 : 0.35));
+        }
+        gal_ = system_.starPos + sysKm_ / kLyKm;
+        if (scene == "gate" && !addressBook_.empty()) {
+            // Already dialled: the gate opens as the scene starts.
+            dialUi_ = true;
+            for (uint8_t symbol : addressBook_[0].address.symbol) dialSymbol(symbol);
+        }
+        if (scene == "gatetour") { tour_ = Tour::FootStart; tourTime_ = 0; }
+        return;
+    }
     const Planet& p = system_.planets[size_t(planetIndex)];
     const dvec3 sunDir = normalize(-p.posKm);
     const dvec3 side = normalize(cross(sunDir, dvec3(0, 1, 0)));
@@ -621,6 +781,19 @@ void Game::enterSystem(const StarHit& hit) {
     inSystem_ = true;
     planets_->setSystem(&system_);
     if (target_ && target_->kind == Target::Kind::Planet) target_.reset();
+    sitePlanet_ = -1;
+    for (const Planet& p : system_.planets)
+        if (p.gate) sitePlanet_ = p.index;
+    gate_ = GateState::Idle;
+    gateOpen_ = 0;
+    locks_ = 0;
+    dialled_.clear();
+    dialUi_ = false;
+    if (sitePlanet_ >= 0) {
+        site_ = generateSite(system_.planets[size_t(sitePlanet_)]);
+        siteRenderer_->setSite(site_);
+        buildAddressBook();
+    }
 }
 
 void Game::leaveSystem() {
@@ -628,9 +801,262 @@ void Game::leaveSystem() {
     inSystem_ = false;
     nearPlanet_ = -1;
     planets_->setSystem(nullptr);
+    sitePlanet_ = -1;
+    dialUi_ = false;
     if (target_ && target_->kind == Target::Kind::Planet) target_.reset();
     hoverPlanet_ = -1;
     falling_ = danger_ = false;
+}
+
+Game::SiteFrame Game::siteFrame() const {
+    const Planet& p = system_.planets[size_t(sitePlanet_)];
+    const Terrain* t = planets_->terrain(sitePlanet_);
+    return {p.posKm + t->siteDir() * (p.radiusKm + t->siteHeightKm()), t->siteEast(), t->siteDir(), t->siteNorth()};
+}
+
+// A position of the current system in the site's metres (x east, y up, z north), and back.
+dvec3 Game::toSiteM(const dvec3& posKm) const {
+    const SiteFrame f = siteFrame();
+    const dvec3 rel = (posKm - f.originKm) * 1000.0;
+    return {dot(rel, f.east), dot(rel, f.up), dot(rel, f.north)};
+}
+dvec3 Game::fromSiteM(const dvec3& m) const {
+    const SiteFrame f = siteFrame();
+    return f.originKm + (f.east * m.x + f.up * m.y + f.north * m.z) / 1000.0;
+}
+
+// Distance from a planet's centre to the surface one can stand on under a point: the terrain, and
+// the steps of the gate's platform.
+double Game::groundRadiusKm(int planet, const dvec3& posKm) const {
+    const Planet& p = system_.planets[size_t(planet)];
+    const dvec3 dir = normalize(posKm - p.posKm);
+    double radius = p.radiusKm + planets_->terrain(planet)->surfaceHeight(dir);
+    if (planet == sitePlanet_) {
+        const dvec3 m = toSiteM(posKm);
+        const double r = std::hypot(m.x, m.z);
+        radius += (r < 6.0 ? 1.2 : r < 7.5 ? 0.8 : r < 9.0 ? 0.4 : 0.0) / 1000.0;
+    }
+    return radius;
+}
+
+bool Game::shipIsHere() const {
+    return parked_.valid && inSystem_ && parked_.galaxy == frame_.cell && parked_.system == system_.id;
+}
+
+void Game::leaveShip() {
+    if (onFoot_ || !landed_ || nearPlanet_ < 0) return;
+    const Basis b = basisFromQuat(rot_);
+    parked_ = {true, frame_.cell, system_.id, nearPlanet_, sysKm_, rot_};
+    const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
+    footHeading_ = normalize(b.fwd - up * dot(b.fwd, up));
+    footPitch_ = 0;
+    sysKm_ += normalize(b.right - up * dot(b.right, up)) * 0.012;      // step out on the right of the ship
+    onFoot_ = true;
+    drive_ = Drive::Normal;
+    target_.reset();
+    synth_->trigger(Sound::Board);
+}
+
+void Game::boardShip() {
+    sysKm_ = parked_.posKm;
+    rot_ = parked_.rot;
+    onFoot_ = false;
+    dialUi_ = false;
+    synth_->trigger(Sound::Board);
+}
+
+// The ship comes on its own and lands a few steps ahead of the walker.
+void Game::callShip() {
+    if (!onFoot_ || nearPlanet_ < 0) return;
+    const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
+    dvec3 spot = sysKm_ + footHeading_ * 0.030;
+    const dvec3 centre = system_.planets[size_t(nearPlanet_)].posKm;
+    spot = centre + normalize(spot - centre) * (groundRadiusKm(nearPlanet_, spot) + kEyeHeightKm);
+    parked_ = {true, frame_.cell, system_.id, nearPlanet_, spot, quatLookAt(footHeading_, up)};
+    gateMessage_ = "Your ship has landed ahead of you";
+    gateMessageTime_ = time_;
+    synth_->trigger(Sound::Land);
+}
+
+// The E key: leave the ship, board it, or use the dialling console.
+void Game::interact() {
+    if (!onFoot_) {
+        leaveShip();
+        return;
+    }
+    if (dialUi_) {
+        dialUi_ = false;
+        return;
+    }
+    if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && gate_ == GateState::Idle &&
+        length(toSiteM(sysKm_) - dvec3(0, kEyeM, -kConsoleDistanceM - 1.2)) < kConsoleRangeM) {
+        dialUi_ = true;
+        dialled_.clear();
+        synth_->trigger(Sound::Click);
+        return;
+    }
+    if (shipIsHere() && length(parked_.posKm - sysKm_) * 1000.0 < kBoardRangeM) boardShip();
+}
+
+std::string Game::footPrompt() const {
+    if (dialUi_) return "Type or click seven symbols    Backspace: erase    E: close";
+    if (gate_ == GateState::Open) return gateIncoming_ ? "You have arrived" : "The gate is open - walk through it";
+    if (gate_ == GateState::Dialling) return "Dialling...";
+    if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && length(toSiteM(sysKm_) - dvec3(0, kEyeM, -kConsoleDistanceM - 1.2)) < kConsoleRangeM)
+        return "E: use the dialling console";
+    if (shipIsHere() && length(parked_.posKm - sysKm_) * 1000.0 < kBoardRangeM) return "E: board the ship";
+    return "WASD: walk    Shift: run    C: call the ship";
+}
+
+void Game::updateOnFoot(double dt) {
+    const Planet& p = system_.planets[size_t(nearPlanet_)];
+    dvec3 up = normalize(sysKm_ - p.posKm);
+    auto down = [&](int key) { return glfwGetKey(window_, key) == GLFW_PRESS; };
+    const dvec3 before = sysKm_;
+    if (!dialUi_ && tour_ == Tour::Off) {
+        const dvec3 side = normalize(cross(footHeading_, up));
+        dvec3 move;
+        if (down(GLFW_KEY_W)) move += footHeading_;
+        if (down(GLFW_KEY_S)) move -= footHeading_;
+        if (down(GLFW_KEY_D)) move += side;
+        if (down(GLFW_KEY_A)) move -= side;
+        if (length(move) > 0) sysKm_ += normalize(move) * ((down(GLFW_KEY_LEFT_SHIFT) ? kRunMS : kWalkMS) * dt / 1000.0);
+    }
+    // Buildings are solid: step back out of any footprint entered.
+    if (nearPlanet_ == sitePlanet_ && site_.city) {
+        dvec3 m = toSiteM(sysKm_);
+        for (const Building& b : site_.buildings) {
+            const double dx = m.x - b.x, dz = m.z - b.z, hw = b.halfW + 0.5, hd = b.halfD + 0.5;
+            if (std::fabs(dx) >= hw || std::fabs(dz) >= hd) continue;
+            if (hw - std::fabs(dx) < hd - std::fabs(dz)) m.x = b.x + (dx < 0 ? -hw : hw);
+            else m.z = b.z + (dz < 0 ? -hd : hd);
+        }
+        sysKm_ = fromSiteM(m);
+    }
+    // Feet on the ground, eyes above it; keep facing along the ground as the planet curves.
+    up = normalize(sysKm_ - p.posKm);
+    sysKm_ = p.posKm + up * (groundRadiusKm(nearPlanet_, sysKm_) + kEyeM / 1000.0);
+    footHeading_ = normalize(footHeading_ - up * dot(footHeading_, up));
+    rot_ = quatLookAt(normalize(footHeading_ * std::cos(footPitch_) + up * std::sin(footPitch_)), up);
+    gal_ = system_.starPos + sysKm_ / kLyKm;
+
+    const double walked = length(sysKm_ - before) * 1000.0;
+    speedKmS_ = dt > 0 ? walked / 1000.0 / dt : 0.0;
+    stepDistance_ += walked;
+    if (stepDistance_ > 0.8) {
+        stepDistance_ = 0;
+        synth_->trigger(Sound::Step);
+    }
+    altitudeKm_ = kEyeM / 1000.0;
+    landed_ = false;
+
+    // Walking into the open gate.
+    if (gate_ == GateState::Open && gateOpen_ > 0.9 && nearPlanet_ == sitePlanet_ && !gateIncoming_) {
+        const dvec3 was = toSiteM(before), now = toSiteM(sysKm_);
+        const bool crossed = (was.z < 0) != (now.z < 0) || std::fabs(now.z) < 0.35;
+        if (crossed && std::hypot(now.x, now.y - kGateCentreHeightM) < 3.9) travelThroughGate();
+    }
+}
+
+// The gate worlds around this one, for the console's address list.
+void Game::buildAddressBook() {
+    addressBook_.clear();
+    const CellKey here = system_.id.cell;
+    for (int radius = 1; radius <= 3 && addressBook_.size() < 7; ++radius)
+        for (int dx = -radius; dx <= radius && addressBook_.size() < 7; ++dx)
+            for (int dz = -radius; dz <= radius && addressBook_.size() < 7; ++dz) {
+                if (std::max(std::abs(dx), std::abs(dz)) != radius) continue;
+                const CellKey cell{1, here.x + dx, here.y, here.z + dz};
+                GateWorld w;
+                GateAddress a;
+                if (!gateWorldOfCell(*galaxy_, cell, w) || !encodeGateAddress(cell, a)) continue;
+                const StarSystem sys = generateSystem(*galaxy_, w.star, w.starData);
+                const Planet& planet = sys.planets[size_t(w.planet)];
+                // Is it day at that gate? The site looks at its sun or away from it.
+                const Terrain there(planet);
+                const bool daylight = dot(there.siteDir(), normalize(-planet.posKm)) > 0.15;
+                addressBook_.push_back({a, planet.name + (planet.city ? "  city" : "") + (daylight ? "  day" : "  night"), planet.city, daylight});
+            }
+}
+
+void Game::dialSymbol(int symbol) {
+    if (!dialUi_ || gate_ != GateState::Idle || int(dialled_.size()) >= kGateLength) return;
+    dialled_.push_back(uint8_t(symbol));
+    synth_->trigger(Sound::Click);
+    if (int(dialled_.size()) < kGateLength) return;
+    // Seven symbols: the gate starts locking them one by one.
+    dialUi_ = false;
+    gate_ = GateState::Dialling;
+    locks_ = 0;
+    gateTimer_ = 0;
+}
+
+void Game::updateGate(double dt) {
+    if (sitePlanet_ < 0) return;
+    if (gate_ == GateState::Dialling) {
+        gateTimer_ += dt;
+        if (locks_ < kGateLength && gateTimer_ >= kLockSeconds) {
+            gateTimer_ = 0;
+            ++locks_;
+            synth_->trigger(Sound::GateLock);
+        } else if (locks_ == kGateLength && gateTimer_ >= kLockSeconds) {
+            GateAddress address;
+            for (int i = 0; i < kGateLength; ++i) address.symbol[size_t(i)] = dialled_[size_t(i)];
+            CellKey cell;
+            gateValid_ = decodeGateAddress(address, cell) && gateWorldOfCell(*galaxy_, cell, gateDest_) && !(gateDest_.star == system_.id);
+            if (gateValid_) {
+                gate_ = GateState::Open;
+                gateIncoming_ = false;
+                gateHold_ = kGateOpenSeconds;
+                synth_->trigger(Sound::GateOpen);
+            } else {
+                gate_ = GateState::Idle;
+                locks_ = 0;
+                gateMessage_ = "No lock: this address leads nowhere";
+                gateMessageTime_ = time_;
+                synth_->trigger(Sound::GateFail);
+            }
+            dialled_.clear();
+        }
+    } else if (gate_ == GateState::Open) {
+        gateHold_ -= dt;
+        if (gateHold_ <= 0) {
+            gate_ = GateState::Idle;
+            locks_ = 0;
+        }
+    }
+    const double wanted = gate_ == GateState::Open ? 1.0 : 0.0;
+    gateOpen_ += clampd(wanted - gateOpen_, -dt / 0.8, dt / 0.9);
+}
+
+// Steps out of the gate of the world that was dialled.
+void Game::travelThroughGate() {
+    const GateWorld dest = gateDest_;
+    leaveSystem();
+    gal_ = Galaxy::starPosition(dest.star.cell, dest.starData);
+    enterSystem({dest.star, dest.starData, gal_, 0.0, 0.0});
+    nearPlanet_ = dest.planet;
+    const SiteFrame f = siteFrame();
+    sysKm_ = fromSiteM({0.0, 1.2 + kEyeM, -2.5});
+    footHeading_ = -f.north;
+    footPitch_ = 0;
+    gal_ = system_.starPos + sysKm_ / kLyKm;
+    // The gate behind stays open a moment, then closes.
+    gate_ = GateState::Open;
+    gateIncoming_ = true;
+    gateOpen_ = 1.0;
+    gateHold_ = 4.0;
+    locks_ = kGateLength;
+    flash_ = 1.0;
+    synth_->trigger(Sound::GateTravel);
+}
+
+void Game::onChar(GLFWwindow* w, unsigned int codepoint) {
+    auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
+    if (!g->dialUi_ || codepoint > 127) return;
+    const int symbol = gateSymbolFromChar(char(codepoint));
+    // "E" closes the console (see interact), every other letter and digit is a symbol.
+    if (symbol >= 0 && codepoint != 'e' && codepoint != 'E') g->dialSymbol(symbol);
 }
 
 void Game::moveBy(const dvec3& ly) {
@@ -848,7 +1274,10 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         case GLFW_KEY_F1: g->showHelp_ = !g->showHelp_; break;
         case GLFW_KEY_F2: g->showDetails_ = !g->showDetails_; break;
         case GLFW_KEY_V: g->chaseView_ = !g->chaseView_; break;
-        case GLFW_KEY_J: g->startJump(); break;
+        case GLFW_KEY_E: if (g->onFoot_ || g->landed_) g->interact(); break;
+        case GLFW_KEY_C: g->callShip(); break;
+        case GLFW_KEY_BACKSPACE: if (g->dialUi_ && !g->dialled_.empty()) g->dialled_.pop_back(); break;
+        case GLFW_KEY_J: if (!g->onFoot_) g->startJump(); break;
         case GLFW_KEY_X:
             if (g->drive_ != Drive::Normal) {
                 if (!g->hyperForced_) {   // drop out of hyperspace here; a wormhole cannot be left
@@ -897,6 +1326,16 @@ void Game::handleInput(double dt) {
     if (down(GLFW_KEY_DOWN)) pitch -= turn;
     if (down(GLFW_KEY_Q)) roll += turn;
     if (down(GLFW_KEY_E)) roll -= turn;
+    if (onFoot_) {
+        // A walker turns about the vertical and looks up or down; no roll.
+        if (nearPlanet_ >= 0 && tour_ == Tour::Off) {
+            const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
+            footHeading_ = normalize(Quat::axisAngle(up, yaw).rotate(footHeading_));
+            footPitch_ = clampd(footPitch_ + pitch, -1.4, 1.4);
+        }
+        return;
+    }
+    if (landed_) roll = 0;   // E leaves the ship when it stands on the ground
     rot_ = (rot_ * Quat::axisAngle({0, 1, 0}, yaw) * Quat::axisAngle({1, 0, 0}, pitch) * Quat::axisAngle({0, 0, 1}, roll)).normalized();
 }
 
@@ -923,6 +1362,13 @@ void Game::updateShip(double dt) {
     // In hyperspace, the systems crossed on the way are not entered.
     const bool passingBy = drive_ == Drive::Hyper;
     if (!inSystem_ && !passingBy && nearestStar_ && nearestStar_->distance < kEnterSystemLy) enterSystem(*nearestStar_);
+
+    updateGate(dt);
+    if (onFoot_ && inSystem_ && nearPlanet_ >= 0) {
+        updateTour(dt);
+        updateOnFoot(dt);
+        return;
+    }
 
     const dvec3 before = inSystem_ ? sysKm_ : gal_ * kLyKm;
     const bool wasInSystem = inSystem_;
@@ -1016,6 +1462,15 @@ dvec3 Game::cursorRay() const {
 }
 
 void Game::updateHover() {
+    if (dialUi_) {
+        hoverStar_.reset();
+        hoverGalaxy_.reset();
+        hoverNebula_.reset();
+        hoverPlanet_ = -1;
+        if (clickPending_) dialUiClick();
+        clickPending_ = false;
+        return;
+    }
     if (looking_ || cursorX_ < 0 || cursorY_ < 0 || cursorX_ >= fbW_ || cursorY_ >= fbH_) {
         hoverStar_.reset();
         hoverGalaxy_.reset();
@@ -1124,6 +1579,8 @@ void Game::updateAudio() {
     }
     if (inSystem_ && system_.star.cls == StarClass::BlackHole)
         a.danger = float(saturate((kPullRadius - length(sysKm_) / blackHoleRadiusKm()) / (kPullRadius - kCaptureRadius)));
+    if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && gateOpen_ > 0)
+        a.gate = float(gateOpen_ * saturate(1.0 - length(toSiteM(sysKm_)) / 120.0));
     synth_->setState(a);
 
     if (landed_ && !wasLanded_) synth_->trigger(Sound::Land);
@@ -1159,7 +1616,11 @@ std::vector<std::string> Game::starLines(const StarHit& hit) const {
     } else {
         lines.push_back(fmt("Planets      %zu  (%d landable, %d giant%s)", sys.planets.size(), landable, giants, giants == 1 ? "" : "s"));
         for (const Planet& p : sys.planets)
-            lines.push_back(fmt("  %c  %-13s %7.2f AU  %6.0f km", 'b' + p.index, planetTypeName(p.type), p.orbitAu, p.radiusKm));
+            lines.push_back(fmt("  %c  %-13s %7.2f AU  %6.0f km%s", 'b' + p.index, planetTypeName(p.type), p.orbitAu, p.radiusKm,
+                                p.city ? "  gate, city" : p.gate ? "  gate" : ""));
+        GateAddress address;
+        for (const Planet& p : sys.planets)
+            if (p.gate && encodeGateAddress(hit.id.cell, address)) lines.push_back("Gate address " + gateAddressText(address));
     }
     return lines;
 }
@@ -1191,7 +1652,7 @@ std::vector<std::string> Game::nebulaLines(const Nebula& n) const {
 }
 
 std::vector<std::string> Game::planetLines(const Planet& p, double distKm) const {
-    return {
+    std::vector<std::string> lines = {
         p.name,
         fmt("Type         %s", planetTypeName(p.type)),
         fmt("Landing      %s", isLandable(p.type) ? "possible" : "impossible (no solid surface)"),
@@ -1202,6 +1663,12 @@ std::vector<std::string> Game::planetLines(const Planet& p, double distKm) const
         fmt("Temperature  %.0f K", p.tempK),
         fmt("Atmosphere   %s        Moons %d", p.atmosphere ? "yes" : "no ", p.moons),
     };
+    if (p.gate) {
+        GateAddress address;
+        if (encodeGateAddress(system_.id.cell, address)) lines.push_back("Gate         address " + gateAddressText(address));
+        if (p.city) lines.push_back(fmt("City         %d inhabitants around the gate", generateSite(p).population));
+    }
+    return lines;
 }
 
 bool Game::project(const dvec3& rel, float& x, float& y) const {
@@ -1212,6 +1679,89 @@ bool Game::project(const dvec3& rel, float& x, float& y) const {
     x = float((dot(rel, b.right) / (z * tanX) * 0.5 + 0.5) * fbW_);
     y = float((0.5 - dot(rel, b.up) / (z * tanY) * 0.5) * fbH_);
     return x > -200 && x < fbW_ + 200 && y > -200 && y < fbH_ + 200;
+}
+
+// A symbol of the gates: strokes between the points of a 3x3 grid.
+void Game::drawGlyph(int symbol, float x, float y, float size, Rgba color) {
+    for (const GlyphStroke& stroke : gateGlyph(symbol)) {
+        const float step = size / 2;
+        text_->line(x + float(stroke.from % 3) * step, y + float(stroke.from / 3) * step, x + float(stroke.to % 3) * step,
+                    y + float(stroke.to / 3) * step, 2.0f, color);
+    }
+}
+
+namespace {
+// Layout of the dialling console on screen, shared by drawing and clicking.
+struct DialLayout {
+    float x, y, cell;          // top-left of the 6x6 grid of symbols, and the size of a key
+    float bookX, bookY, bookW, bookRow;
+};
+DialLayout dialLayout(int width, int height) {
+    const float cell = 62;
+    return {float(width) / 2 - 3 * cell - 150, float(height) / 2 - 3 * cell + 30, cell, float(width) / 2 + 3 * cell - 110, float(height) / 2 - 3 * cell + 30,
+            330, 30};
+}
+}  // namespace
+
+void Game::drawDialUi() {
+    TextRenderer& t = *text_;
+    const DialLayout l = dialLayout(fbW_, fbH_);
+    const Rgba cyan{0.45f, 0.92f, 1.0f, 0.95f}, amber{1.0f, 0.85f, 0.45f, 1.0f}, dim{0.62f, 0.90f, 1.0f, 0.75f}, glass{0.02f, 0.05f, 0.09f, 0.88f};
+    const float lh = float(t.lineHeight());
+    t.rect(l.x - 24, l.y - 130, l.bookX + l.bookW - l.x + 48, 6 * l.cell + 170, glass);
+    t.rect(l.x - 24, l.y - 130, l.bookX + l.bookW - l.x + 48, 1, cyan);
+    t.text(l.x, l.y - 118, "GATE CONSOLE  -  dial seven symbols", cyan);
+
+    // The seven slots of the address being dialled.
+    for (int i = 0; i < kGateLength; ++i) {
+        const float sx = l.x + float(i) * 54;
+        t.rect(sx, l.y - 88, 46, 64, {0.10f, 0.20f, 0.28f, 0.8f});
+        if (i < int(dialled_.size())) {
+            drawGlyph(dialled_[size_t(i)], sx + 9, l.y - 82, 28, amber);
+            t.text(sx + 18, l.y - 46, std::string(1, gateSymbolChar(dialled_[size_t(i)])), amber);
+        }
+    }
+    // The 36 symbols, each with the key that types it.
+    for (int s = 0; s < kGateSymbols; ++s) {
+        const float kx = l.x + float(s % 6) * l.cell, ky = l.y + float(s / 6) * l.cell;
+        const bool hot = cursorX_ >= kx && cursorX_ < kx + l.cell - 6 && cursorY_ >= ky && cursorY_ < ky + l.cell - 6;
+        t.rect(kx, ky, l.cell - 6, l.cell - 6, hot ? Rgba{0.16f, 0.36f, 0.48f, 0.95f} : Rgba{0.07f, 0.15f, 0.21f, 0.9f});
+        drawGlyph(s, kx + 12, ky + 8, 30, cyan);
+        t.text(kx + l.cell - 22, ky + l.cell - 6 - lh, std::string(1, gateSymbolChar(s)), dim);
+    }
+    // Known addresses: click one to dial it.
+    t.text(l.bookX, l.bookY - 30, "Gates nearby (click to dial)", cyan);
+    for (size_t i = 0; i < addressBook_.size(); ++i) {
+        const float by = l.bookY + float(i) * l.bookRow * 2;
+        const bool hot = cursorX_ >= l.bookX && cursorX_ < l.bookX + l.bookW && cursorY_ >= by && cursorY_ < by + l.bookRow * 2 - 6;
+        t.rect(l.bookX, by, l.bookW, l.bookRow * 2 - 6, hot ? Rgba{0.16f, 0.36f, 0.48f, 0.95f} : Rgba{0.07f, 0.15f, 0.21f, 0.9f});
+        t.text(l.bookX + 8, by + 4, addressBook_[i].name, dim);
+        t.text(l.bookX + 8, by + 4 + lh, gateAddressText(addressBook_[i].address), amber);
+        for (int k = 0; k < kGateLength; ++k) drawGlyph(addressBook_[i].address.symbol[size_t(k)], l.bookX + 110 + float(k) * 30, by + 8 + lh, 14, cyan);
+    }
+    GateAddress own;
+    if (encodeGateAddress(system_.id.cell, own)) t.text(l.x, l.y + 6 * l.cell + 8, "This gate: " + gateAddressText(own), dim);
+}
+
+// A click while the console is open: a symbol key or an entry of the address list.
+bool Game::dialUiClick() {
+    const DialLayout l = dialLayout(fbW_, fbH_);
+    for (int s = 0; s < kGateSymbols; ++s) {
+        const float kx = l.x + float(s % 6) * l.cell, ky = l.y + float(s / 6) * l.cell;
+        if (cursorX_ >= kx && cursorX_ < kx + l.cell - 6 && cursorY_ >= ky && cursorY_ < ky + l.cell - 6) {
+            dialSymbol(s);
+            return true;
+        }
+    }
+    for (size_t i = 0; i < addressBook_.size(); ++i) {
+        const float by = l.bookY + float(i) * l.bookRow * 2;
+        if (cursorX_ >= l.bookX && cursorX_ < l.bookX + l.bookW && cursorY_ >= by && cursorY_ < by + l.bookRow * 2 - 6) {
+            dialled_.clear();
+            for (uint8_t symbol : addressBook_[i].address.symbol) dialSymbol(symbol);
+            return true;
+        }
+    }
+    return false;
 }
 
 void Game::drawHud() {
@@ -1253,6 +1803,39 @@ void Game::drawHud() {
     const float W = float(fbW_), H = float(fbH_), cx = W / 2, cy = H / 2;
     const double pixelsPerRadian = fbH_ / (2.0 * std::tan(kFovY * 0.5));
     const Basis basis = basisFromQuat(rot_);
+
+    // On foot: no flight instruments, just where one is and what can be done.
+    if (onFoot_) {
+        const Planet& p = system_.planets[size_t(nearPlanet_)];
+        std::string where = "On foot  -  " + p.name + "  -  " + planetTypeName(p.type);
+        std::string second = frame_.name + " (" + frame_.classLabel + ")";
+        GateAddress own;
+        if (p.gate && encodeGateAddress(system_.id.cell, own)) second += "   gate address " + gateAddressText(own);
+        const float w = float(std::max(t.textWidth(where), t.textWidth(second))) + 28;
+        t.rect(cx - w / 2, 10, w, 2 * lh + 12, glass);
+        t.rect(cx - w / 2, 10, w, 1, faint);
+        t.text(cx - float(t.textWidth(where)) / 2, 16, where, cyan);
+        t.text(cx - float(t.textWidth(second)) / 2, 16 + lh, second, label);
+        t.rect(cx - 1, cy - 1, 3, 3, cyan);
+        const std::string prompt = footPrompt();
+        const float pw = float(t.textWidth(prompt)) + 28;
+        t.rect(cx - pw / 2, H - lh - 34, pw, lh + 14, glass);
+        t.text(cx - float(t.textWidth(prompt)) / 2, H - lh - 27, prompt, cyan);
+        if (time_ - gateMessageTime_ < 4.0) {
+            const float mw = float(t.textWidth(gateMessage_));
+            t.rect((W - mw) / 2 - 12, H * 0.16f - 6, mw + 24, lh + 12, {0.02f, 0.05f, 0.1f, 0.75f});
+            t.text((W - mw) / 2, H * 0.16f, gateMessage_, amber);
+        }
+        // A marker over the parked ship.
+        float x, y;
+        if (shipIsHere() && project(parked_.posKm - sysKm_, x, y) && x > 0 && x < W && y > 0 && y < H) {
+            const std::string tag = "ship  " + formatDistanceKm(length(parked_.posKm - sysKm_));
+            t.text(x - float(t.textWidth(tag)) / 2, y - 60, tag, label);
+        }
+        if (dialUi_) drawDialUi();
+        t.flush(fbW_, fbH_);
+        return;
+    }
 
     // Cockpit view: the canopy frame and the top of the dashboard.
     if (!chaseView_) {
@@ -1482,7 +2065,7 @@ void Game::render() {
 
     // Chase view: the camera sits behind and above the ship, and never below the ground.
     dvec3 cameraOffsetKm;
-    if (chaseView_) {
+    if (chaseView_ && !onFoot_) {
         cameraOffsetKm = basis.up * kChaseUpKm - basis.fwd * kChaseBackKm;
         if (inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < 1.0) {
             const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
@@ -1495,6 +2078,31 @@ void Game::render() {
     if (inSystem_) {
         FrameView view{sysKm_ + cameraOffsetKm, basis, viewProj, tanHalf, aspect, pixelsPerRadian, time_};
         planets_->draw(view);
+        if (sitePlanet_ >= 0) {
+            const SiteFrame f = siteFrame();
+            const dvec3 origin = f.originKm - view.camKm;
+            if (length(origin) < 80.0) {
+                const Planet& p = system_.planets[size_t(sitePlanet_)];
+                SiteView sv;
+                sv.originKm = origin;
+                sv.east = f.east; sv.up = f.up; sv.north = f.north;
+                sv.viewProj = viewProj;
+                sv.sunDir = normalize(-p.posKm);
+                float rgb[3];
+                temperatureToRgb(system_.star.temp, rgb);
+                for (int i = 0; i < 3; ++i) sv.sunColor[i] = 0.6f + 0.4f * rgb[i];
+                // The colour of the air lights the shadows; none without an atmosphere.
+                const float air[3] = {p.type == PlanetType::Desert ? 0.85f : 0.35f, p.type == PlanetType::Desert ? 0.62f : 0.55f,
+                                      p.type == PlanetType::Desert ? 0.45f : 1.0f};
+                const double day = smoothstep(-0.15, 0.25, dot(f.up, sv.sunDir));
+                for (int i = 0; i < 3; ++i) sv.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
+                sv.time = time_;
+                sv.gateOpen = gateOpen_;
+                sv.locks = locks_;
+                sv.cameraM = toSiteM(view.camKm);
+                siteRenderer_->draw(sv);
+            }
+        }
         // A black hole large enough on screen is drawn by bending the picture; otherwise, like any
         // star seen from far, as a point of light.
         const bool hole = system_.star.cls == StarClass::BlackHole;
@@ -1527,10 +2135,11 @@ void Game::render() {
     glActiveTexture(GL_TEXTURE0);
     glBindVertexArray(emptyVao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
-    if (chaseView_ && !falling_) {
+    const bool parkedInSight = onFoot_ && shipIsHere();
+    if ((chaseView_ && !falling_ && !onFoot_) || parkedInSight) {
         ShipView ship;
-        ship.positionKm = -cameraOffsetKm;
-        ship.ship = basis;
+        ship.positionKm = parkedInSight ? parked_.posKm - sysKm_ : -cameraOffsetKm;
+        ship.ship = parkedInSight ? basisFromQuat(parked_.rot) : basis;
         ship.viewProj = viewProj;
         // Lit by the star of the system; between the stars, by the glow of the galaxy's centre.
         float rgb[3] = {1.0f, 0.93f, 0.85f};
@@ -1538,9 +2147,9 @@ void Game::render() {
         const double light = inSystem_ ? 1.0 : 0.45;
         for (int i = 0; i < 3; ++i) ship.sunColor[i] = float(light * (0.5 + 0.5 * rgb[i]));
         ship.sunDir = inSystem_ ? normalize(-sysKm_) : normalize(length(gal_) > 1.0 ? -gal_ : dvec3(0.3, 1.0, 0.2));
-        ship.thrust = thrust_;
-        ship.hyperspace = drive_ == Drive::Hyper;
-        ship.gear = inSystem_ && nearPlanet_ >= 0 ? 1.0 - smoothstep(0.02, 0.08, altitudeKm_) : 0.0;
+        ship.thrust = parkedInSight ? 0.0 : thrust_;
+        ship.hyperspace = !parkedInSight && drive_ == Drive::Hyper;
+        ship.gear = parkedInSight ? 1.0 : (inSystem_ && nearPlanet_ >= 0 ? 1.0 - smoothstep(0.02, 0.08, altitudeKm_) : 0.0);
         ship_->draw(ship);
     }
     drawHud();

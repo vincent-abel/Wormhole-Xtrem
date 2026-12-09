@@ -7,6 +7,7 @@
 #include "galaxy/galaxy.h"
 #include "galaxy/system.h"
 #include "galaxy/universe.h"
+#include "planet/site.h"
 #include "planet/terrain.h"
 
 using namespace wx;
@@ -280,6 +281,71 @@ static void testNebulaeAndBlackHoles() {
     CHECK(g.generateNebulae({0, 0, 0, 0}).empty());
 }
 
+static void testGateNetwork() {
+    // Addresses and cells correspond one to one.
+    for (int x : {-1407, -300, 0, 5, 406, 1407})
+        for (int y : {-128, -1, 0, 77})
+            for (int z : {-900, 0, 33, 1200}) {
+                CellKey cell{1, x, y, z}, back;
+                GateAddress a;
+                CHECK(encodeGateAddress(cell, a));
+                CHECK(decodeGateAddress(a, back) && back == cell);
+                for (uint8_t symbol : a.symbol) CHECK(symbol < kGateSymbols);
+                CHECK(gateAddressText(a).size() == size_t(kGateLength));
+            }
+    GateAddress a, b;
+    encodeGateAddress({1, 406, 0, 4}, a);
+    encodeGateAddress({1, 407, 0, 4}, b);
+    int different = 0;
+    for (int i = 0; i < kGateLength; ++i) different += a.symbol[size_t(i)] != b.symbol[size_t(i)];
+    CHECK(different >= 3);                                   // neighbours do not look alike
+    GateAddress invalid;
+    invalid.symbol.fill(35);
+    CellKey none;
+    CHECK(!decodeGateAddress(invalid, none));
+    CHECK(!encodeGateAddress({1, 5000, 0, 0}, a) && !encodeGateAddress({0, 1, 1, 1}, a));
+    for (int s = 0; s < kGateSymbols; ++s) {
+        CHECK(gateSymbolFromChar(gateSymbolChar(s)) == s);
+        CHECK(gateGlyph(s).size() >= 3);
+    }
+
+    // Gate worlds: found again from their cell, landable, and some of them have a city.
+    Galaxy g(42);
+    int gates = 0, cities = 0;
+    for (int x = 400; x < 412; ++x)
+        for (int z = 0; z < 8; ++z) {
+            GateWorld w;
+            if (!gateWorldOfCell(g, {1, x, 0, z}, w)) continue;
+            ++gates;
+            StarSystem sys = generateSystem(g, w.star, w.starData);
+            const Planet& p = sys.planets[size_t(w.planet)];
+            CHECK(p.gate && isLandable(p.type) && w.star.index == 0);
+            int marked = 0;
+            for (const Planet& q : sys.planets) marked += q.gate;
+            CHECK(marked == 1);
+            if (!p.city) continue;
+            ++cities;
+            Site site = generateSite(p), again = generateSite(p);
+            CHECK(site.city && site.buildings.size() > 100 && site.buildings.size() == again.buildings.size() && site.population > 0);
+            CHECK(site.walkers.size() > 100);
+            for (const Building& bld : site.buildings) {
+                CHECK(std::hypot(bld.x, bld.z) > kPlazaRadiusM && std::hypot(bld.x, bld.z) < kCityRadiusM * 1.1 && bld.height > 5);
+            }
+            // The ground is level under the city and still natural far away.
+            Terrain t(p);
+            CHECK(t.hasSite());
+            const dvec3 d = t.siteDir(), e = t.siteEast();
+            CHECK(std::fabs(dot(d, e)) < 1e-9 && std::fabs(dot(d, t.siteNorth())) < 1e-9);
+            for (double metres : {0.0, 300.0, 1000.0})
+                CHECK(std::fabs(t.surfaceHeight(normalize(d + e * (metres / 1000.0 / p.radiusKm))) - t.siteHeightKm()) < 1e-6);
+            float wx_, wz_, heading;
+            walkerPosition(site.walkers[50], 12.5, wx_, wz_, heading);
+            CHECK(std::isfinite(wx_) && std::isfinite(wz_) && std::isfinite(heading));
+        }
+    std::printf("gate worlds in 96 cells: %d, with a city: %d\n", gates, cities);
+    CHECK(gates > 10 && cities > 0);
+}
+
 int main() {
     testCellsAreDeterministic();
     testNegativeCoordinates();
@@ -290,6 +356,7 @@ int main() {
     testUniverse();
     testGalaxyShapes();
     testNebulaeAndBlackHoles();
+    testGateNetwork();
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;

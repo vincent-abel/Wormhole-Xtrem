@@ -23,6 +23,8 @@ struct Planet {
     double dayHours = 0;
     int moons = 0;
     bool atmosphere = false;
+    bool gate = false;         // a gate of the network stands on this world
+    bool city = false;         // ...with a city around it
     dvec3 posKm;               // position relative to the star
 };
 

@@ -19,6 +19,7 @@ add_library(wx_core STATIC
   src/galaxy/system.cpp
   src/planet/terrain.cpp
   src/planet/site.cpp
+  src/planet/collision.cpp
   src/audio/synth.cpp)
 target_include_directories(wx_core PUBLIC src)
 
@@ -53,3 +54,6 @@ add_test(NAME generation COMMAND test_generation)
 add_executable(test_audio tests/test_audio.cpp)
 target_link_libraries(test_audio PRIVATE wx_core)
 add_test(NAME audio COMMAND test_audio)
+add_executable(test_collision tests/test_collision.cpp)
+target_link_libraries(test_collision PRIVATE wx_core)
+add_test(NAME collision COMMAND test_collision)

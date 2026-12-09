@@ -28,6 +28,7 @@
 #include "render/gl_util.h"
 #include "render/nebula_renderer.h"
 #include "render/planet_renderer.h"
+#include "planet/collision.h"
 #include "planet/site.h"
 #include "render/ship_renderer.h"
 #include "render/site_renderer.h"
@@ -156,6 +157,7 @@ private:
     Quat groundView(int planetIndex, const dvec3& dir) const;
     void updateTour(double dt);
     void updateShipLook(double dt);
+    void collideShip(const dvec3& beforeKm);
     void enterSystem(const StarHit& hit);
     void leaveSystem();
     void handleInput(double dt);
@@ -333,6 +335,8 @@ private:
     double shipHeat_ = 0;               // 0..1, glow of the hull rubbing against the air
     dvec3 shipVelDir_{0, 0, -1};
     double rampDown_ = 0;               // 0..1, boarding ramp of the parked ship
+    SiteCollision solid_;               // what is solid on the gate site of the current system
+    bool shipTouching_ = false;         // the ship is against a building, the platform or the ring
     double lastX_ = 0, lastY_ = 0, cursorX_ = 0, cursorY_ = 0;
     bool clickPending_ = false;
     std::optional<StarHit> hoverStar_;
@@ -830,6 +834,7 @@ void Game::enterSystem(const StarHit& hit) {
     dialUi_ = false;
     if (sitePlanet_ >= 0) {
         site_ = generateSite(system_.planets[size_t(sitePlanet_)]);
+        solid_ = SiteCollision(site_);
         siteRenderer_->setSite(site_);
         buildAddressBook();
     }
@@ -864,8 +869,8 @@ dvec3 Game::fromSiteM(const dvec3& m) const {
     return f.originKm + (f.east * m.x + f.up * m.y + f.north * m.z) / 1000.0;
 }
 
-// Distance from a planet's centre to the surface one can stand on under a point: the terrain, and
-// the steps of the gate's platform.
+// Distance from a planet's centre to the surface one can stand on under a point at eye height: the
+// terrain, the steps of the gate's platform, and the roofs that are under the feet.
 double Game::groundRadiusKm(int planet, const dvec3& posKm) const {
     const Planet& p = system_.planets[size_t(planet)];
     const dvec3 dir = normalize(posKm - p.posKm);
@@ -873,9 +878,49 @@ double Game::groundRadiusKm(int planet, const dvec3& posKm) const {
     if (planet == sitePlanet_) {
         const dvec3 m = toSiteM(posKm);
         const double r = std::hypot(m.x, m.z);
-        radius += (r < 6.0 ? 1.2 : r < 7.5 ? 0.8 : r < 9.0 ? 0.4 : 0.0) / 1000.0;
+        if (r < kCityRadiusM + 100.0) {
+            const double floor = solid_.floorUnder(m.x, m.z, m.y - kEyeM);
+            // Buildings stand on the flat plane of the site, the terrain follows the planet's curve:
+            // a roof is as much higher above the ground as the ground has dropped under that plane.
+            const double drop = floor > 1.5 ? r * r / (2.0 * p.radiusKm * 1000.0) : 0.0;
+            radius += (floor + drop) / 1000.0;
+        }
     }
     return radius;
+}
+
+// The ship against the buildings, the gate's platform and its ring: it slides along what it meets,
+// however fast it came, and may come to rest on a roof. `beforeKm` is where it was a frame ago.
+void Game::collideShip(const dvec3& beforeKm) {
+    // The hull as a few balls, in the ship's own metres (x right, y up, bow towards -z); their
+    // undersides are level with the landing feet.
+    static const double kHull[][4] = {{0.0, 0.45, -9.5, 2.2}, {0.0, 1.05, -3.5, 2.8}, {0.0, 1.05, 3.0, 2.8},  {0.0, 0.85, 8.6, 2.6},
+                                      {-4.7, 0.0, 4.0, 1.75}, {4.7, 0.0, 4.0, 1.75},  {-4.7, 0.0, 9.5, 1.75}, {4.7, 0.0, 9.5, 1.75}};
+    const dvec3 to = toSiteM(sysKm_);
+    if (std::hypot(to.x, to.z) > kCityRadiusM + 200.0 || to.y > 600.0) {
+        shipTouching_ = false;
+        return;
+    }
+    dvec3 from = toSiteM(beforeKm);
+    if (length(to - from) > 5000.0) from = to;      // it has just arrived from far away
+    const SiteFrame f = siteFrame();
+    const Basis b = basisFromQuat(rot_);
+    std::vector<BodyBall> balls;
+    for (const auto& ball : kHull) {
+        const dvec3 w = b.right * ball[0] + b.up * ball[1] - b.fwd * ball[2];
+        balls.push_back({{dot(w, f.east), dot(w, f.up), dot(w, f.north)}, ball[3]});
+    }
+    bool hit = false;
+    dvec3 normal;
+    const dvec3 end = solid_.moveBody(from, to, balls, &hit, &normal);
+    if (hit) {
+        sysKm_ = fromSiteM(end);
+        altitudeKm_ = std::min(altitudeKm_, planets_->altitude(nearPlanet_, sysKm_));
+        // Standing on a roof or on the platform is being landed.
+        if (normal.y > 0.7) landed_ = true;
+        if (!shipTouching_) synth_->trigger(Sound::Land);
+    }
+    shipTouching_ = hit;
 }
 
 bool Game::shipIsHere() const {
@@ -1491,6 +1536,8 @@ void Game::updateShip(double dt) {
         moveBy(normalize(dir) * step);
     }
 
+    // For scripted checks: the ship flies straight ahead at a set speed, as if the pilot held the stick.
+    if (opt_.flyMS != 0 && inSystem_ && !onFoot_ && drive_ == Drive::Normal) moveBy(b.fwd * (opt_.flyMS * dt / 1000.0 / kLyKm));
     // Stay out of the star and above the ground.
     landed_ = giantFloor_ = false;
     nearPlanet_ = -1;
@@ -1510,6 +1557,8 @@ void Game::updateShip(double dt) {
             }
             landed_ = solid && altitudeKm_ < kEyeHeightKm * 2.0;
             giantFloor_ = !solid && altitudeKm_ < floor * 1.5;
+            // What is built on a gate site is solid too.
+            if (solid && nearPlanet_ == sitePlanet_ && drive_ == Drive::Normal && wasInSystem && (tour_ == Tour::Off || tour_ == Tour::Done)) collideShip(before);
         }
         gal_ = system_.starPos + sysKm_ / kLyKm;
     }

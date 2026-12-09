@@ -1,0 +1,71 @@
+// What is solid on a gate site, for the walker and for the ship: the buildings, the gate's platform,
+// its ring and its console, and the parked ship. Coordinates are the site's metres: x east, y up from
+// the levelled ground at the gate, z north.
+#pragma once
+#include <cstdint>
+#include <unordered_map>
+#include <vector>
+
+#include "core/math.h"
+#include "planet/site.h"
+
+namespace wx {
+
+// A box standing on the ground, up to `top`: one tier of a building.
+struct SolidBox {
+    double x, z, halfW, halfD, top;
+};
+
+// The tiers a building is made of: a tall one is a stack of boxes, each narrower than the one below,
+// and the tallest carry a mast. Every box is given from the ground up, so each contains the next.
+std::vector<SolidBox> buildingTiers(const Building& b);
+
+// The parked ship as a walker meets it: a rectangle on the ground.
+struct ShipFootprint {
+    double x = 0, z = 0;          // centre
+    double dirX = 0, dirZ = 1;    // unit vector along the hull
+    double halfWidth = 6.2, halfLength = 13.8;
+};
+
+// A ball of a moving body: its centre relative to the body's own position, and its radius.
+struct BodyBall {
+    dvec3 offset;
+    double radius;
+};
+
+class SiteCollision {
+public:
+    SiteCollision() = default;
+    explicit SiteCollision(const Site& site);
+
+    // Height of what carries a walker whose feet are at `feetY` over (x, z): the ground, a step of
+    // the gate's platform, or a roof that he is on or above. A roof more than a step above his feet
+    // does not carry him: it belongs to a wall in his way.
+    double floorUnder(double x, double z, double feetY) const;
+
+    // Moves a walker out of what is solid. He is an upright cylinder of the given radius whose feet
+    // are at pos.y; only x and z change. `ship`, if given, is the parked ship.
+    dvec3 pushWalkerOut(dvec3 pos, double radius, const ShipFootprint* ship = nullptr) const;
+
+    // Moves a ball out of the buildings, the platform and the ring. Returns true when it touched
+    // something; `normal` then receives the direction it was pushed in.
+    bool pushBallOut(dvec3& centre, double radius, dvec3* normal = nullptr) const;
+
+    // Moves a body made of balls from one position to another in steps short enough that it cannot
+    // pass through a wall, sliding along what it meets. Returns where it ends; `hit` tells whether it
+    // touched anything and `normal` the direction of the last push.
+    dvec3 moveBody(const dvec3& from, const dvec3& to, const std::vector<BodyBall>& balls, bool* hit = nullptr, dvec3* normal = nullptr) const;
+
+    // Height by which feet may rise in one step: kerbs, steps and the edge of a roof one lands on.
+    static constexpr double kStepM = 0.6;
+
+private:
+    template <typename Fn>
+    void forBoxesNear(double x, double z, double reach, Fn&& fn) const;
+
+    std::vector<SolidBox> boxes_;
+    std::unordered_map<uint64_t, std::vector<uint32_t>> lots_;   // boxes of each 64 m lot
+    bool city_ = false;
+};
+
+}  // namespace wx

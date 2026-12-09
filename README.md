@@ -14,6 +14,8 @@ black holes.
   altitude gauges, an artificial horizon near planets, the hyperdrive panel and a target indicator.
 
 - Leave the ship on foot once landed, walk around, and call the ship to you when it is far.
+- Fly between the towers of a city: buildings, the gate's platform and its ring are solid, the ship
+  slides along what it meets, and it can land on a roof.
 - Use the gate network: a ring gate stands on one world of every 64-light-year cell that has a suitable
   planet, the most hospitable one of the cell's first star. Walk to its console, dial a seven-symbol
   address (by clicking the symbols or typing their keys), watch the signs of the address light up on
@@ -86,6 +88,7 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit`, `surface`, `tour` (a demonstration: hyperspace to a star, then to a planet, down to the plaza of a city, then on foot to the gate, which is dialled and walked through), `city` (on foot in a city), `gate` (in front of a gate being dialled), `gatetour` (the part of the demonstration that is on foot), `ship` (on foot, looking at the parked ship), `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
 | `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas`, `icegiant`, `city` (a gate world with a city; the `tour` scene's choice when none is given) or `gate` (a gate world without one). |
 | `--ship-view E,N` | Where the `ship` scene stands, in metres east and north of the ship (default `26,24`). |
+| `--fly SPEED` | For scripted checks: the ship flies straight ahead at SPEED metres per second (for instance into a building, with `--scene surface --planet city`). |
 | `--record DIR` | Save every frame into `DIR` as PPM images, 30 per simulated second, each one taken once everything in view has loaded, with the soundtrack in `DIR/sound.wav`. `--record-seconds S` sets the length (default 40). |
 | `--size WxH` | Window size (default 1600x900). |
 | `--fullscreen` | Use the whole primary monitor. |
@@ -169,6 +172,9 @@ on worker threads), then continues.
   can each be undone, and written with seven symbols out of 36: every valid address names one cell and
   every gate has one address. The ground around a gate is levelled by the terrain function itself, so
   the site is the same at every level of detail.
+- **Collisions.** What is solid on a gate site is described once, in the site's own metres: the
+  tiers of each building, the platform's steps, the ring, the console. The ship is a handful of balls
+  moved in steps shorter than the smallest of them, so it cannot pass through a wall at any speed.
 - **Ground materials.** Six tileable 1024-pixel textures (grass, rock, sand, snow, regolith, basalt)
   with normal maps are generated at start-up and projected on the terrain along three axes, at two
   sizes, blended by the share of each material at each point.

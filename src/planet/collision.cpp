@@ -1,0 +1,191 @@
+#include "planet/collision.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace wx {
+
+namespace {
+
+constexpr double kLotM = 64.0;                 // one building per lot of this size, centred on its multiples
+constexpr double kFoundationM = -4.0;          // buildings go this far under the ground
+constexpr double kRingMinorM = 0.62;           // half thickness of the ring, a little more than the mesh
+// The platform's three round steps: radius and height of each.
+constexpr double kSteps[3][2] = {{9.0, 0.4}, {7.5, 0.8}, {6.0, 1.2}};
+
+uint64_t lotKey(int lx, int lz) { return (uint64_t(uint32_t(lx)) << 32) | uint64_t(uint32_t(lz)); }
+int lotOf(double v) { return int(std::lround(v / kLotM)); }
+
+// Pushes a circle out of a rectangle given by its centre and half sizes; returns true if it overlapped.
+bool pushCircleOutOfRect(double& x, double& z, double radius, double cx, double cz, double halfW, double halfD) {
+    const double dx = x - cx, dz = z - cz;
+    const double nx = clampd(dx, -halfW, halfW), nz = clampd(dz, -halfD, halfD);
+    const double ox = dx - nx, oz = dz - nz;
+    const double dist2 = ox * ox + oz * oz;
+    if (dist2 >= radius * radius) return false;
+    if (dist2 > 1e-12) {
+        // Outside the rectangle but too close to it: move away from the nearest point of its edge.
+        const double dist = std::sqrt(dist2);
+        x = cx + nx + ox / dist * radius;
+        z = cz + nz + oz / dist * radius;
+        return true;
+    }
+    // Inside: leave by the nearest side.
+    const double toX = halfW - std::fabs(dx), toZ = halfD - std::fabs(dz);
+    if (toX < toZ) x = cx + (dx < 0 ? -1.0 : 1.0) * (halfW + radius);
+    else z = cz + (dz < 0 ? -1.0 : 1.0) * (halfD + radius);
+    return true;
+}
+
+}  // namespace
+
+std::vector<SolidBox> buildingTiers(const Building& b) {
+    const double x = b.x, z = b.z, w = b.halfW, d = b.halfD, h = b.height;
+    if (h < 62.0) return {{x, z, w, d, h}};
+    if (h < 125.0) return {{x, z, w, d, h * 0.64}, {x, z, w * 0.72, d * 0.72, h}};
+    return {{x, z, w, d, h * 0.55}, {x, z, w * 0.74, d * 0.74, h * 0.88}, {x, z, w * 0.50, d * 0.50, h * 1.10}, {x, z, 0.5, 0.5, h * 1.32}};
+}
+
+SiteCollision::SiteCollision(const Site& site) : city_(site.city) {
+    for (const Building& b : site.buildings)
+        for (const SolidBox& box : buildingTiers(b)) {
+            lots_[lotKey(lotOf(box.x), lotOf(box.z))].push_back(uint32_t(boxes_.size()));
+            boxes_.push_back(box);
+        }
+}
+
+// Calls fn for every box whose lot lies within `reach` of the point. A building never leaves its lot.
+template <typename Fn>
+void SiteCollision::forBoxesNear(double x, double z, double reach, Fn&& fn) const {
+    if (boxes_.empty()) return;
+    for (int lx = lotOf(x - reach); lx <= lotOf(x + reach); ++lx)
+        for (int lz = lotOf(z - reach); lz <= lotOf(z + reach); ++lz) {
+            const auto it = lots_.find(lotKey(lx, lz));
+            if (it == lots_.end()) continue;
+            for (uint32_t index : it->second) fn(boxes_[index]);
+        }
+}
+
+double SiteCollision::floorUnder(double x, double z, double feetY) const {
+    double floor = 0.0;
+    const double r = std::hypot(x, z);
+    for (const auto& step : kSteps)
+        if (r < step[0]) floor = step[1];
+    forBoxesNear(x, z, 0.0, [&](const SolidBox& box) {
+        if (std::fabs(x - box.x) <= box.halfW && std::fabs(z - box.z) <= box.halfD && box.top <= feetY + kStepM) floor = std::max(floor, box.top);
+    });
+    return floor;
+}
+
+dvec3 SiteCollision::pushWalkerOut(dvec3 pos, double radius, const ShipFootprint* ship) const {
+    // A few rounds, so that a corner between two walls is settled.
+    for (int round = 0; round < 3; ++round) {
+        bool moved = false;
+        // Walls: every box that rises more than a step above the feet.
+        forBoxesNear(pos.x, pos.z, radius, [&](const SolidBox& box) {
+            if (box.top <= pos.y + kStepM) return;
+            moved = pushCircleOutOfRect(pos.x, pos.z, radius, box.x, box.z, box.halfW, box.halfD) || moved;
+        });
+        // The two sides of the ring, where it comes down to the platform; its opening stays free.
+        if (pos.y < kGateCentreHeightM + kGateRadiusM) {
+            const double inner = kGateRadiusM - 1.5, outer = kGateRadiusM + kRingMinorM;
+            for (double side : {-1.0, 1.0})
+                moved = pushCircleOutOfRect(pos.x, pos.z, radius, side * 0.5 * (inner + outer), 0.0, 0.5 * (outer - inner), 0.45) || moved;
+        }
+        // The console.
+        if (pos.y < 1.3) moved = pushCircleOutOfRect(pos.x, pos.z, radius, 0.0, -kConsoleDistanceM, 0.65, 0.50) || moved;
+        // The parked ship: its rectangle is turned, so the walker is taken into the ship's own axes.
+        if (ship) {
+            const double dx = pos.x - ship->x, dz = pos.z - ship->z;
+            double across = dx * ship->dirZ - dz * ship->dirX, along = dx * ship->dirX + dz * ship->dirZ;
+            if (pushCircleOutOfRect(across, along, radius, 0.0, 0.0, ship->halfWidth, ship->halfLength)) {
+                pos.x = ship->x + across * ship->dirZ + along * ship->dirX;
+                pos.z = ship->z - across * ship->dirX + along * ship->dirZ;
+                moved = true;
+            }
+        }
+        if (!moved) break;
+    }
+    return pos;
+}
+
+bool SiteCollision::pushBallOut(dvec3& c, double radius, dvec3* normal) const {
+    bool touched = false;
+    auto push = [&](const dvec3& n, double depth) {
+        c += n * depth;
+        if (normal) *normal = n;
+        touched = true;
+    };
+    // Buildings: the nearest point of each box, or the nearest face when the centre is inside.
+    forBoxesNear(c.x, c.z, radius, [&](const SolidBox& box) {
+        if (c.y - radius >= box.top) return;
+        const dvec3 rel(c.x - box.x, c.y, c.z - box.z);
+        const dvec3 nearest(clampd(rel.x, -box.halfW, box.halfW), clampd(rel.y, kFoundationM, box.top), clampd(rel.z, -box.halfD, box.halfD));
+        const dvec3 out = rel - nearest;
+        const double dist = length(out);
+        if (dist >= radius) return;
+        if (dist > 1e-9) {
+            push(out / dist, radius - dist);
+            return;
+        }
+        const double toX = box.halfW - std::fabs(rel.x), toZ = box.halfD - std::fabs(rel.z), toTop = box.top - rel.y;
+        if (toTop <= toX && toTop <= toZ) push({0, 1, 0}, toTop + radius);
+        else if (toX < toZ) push({rel.x < 0 ? -1.0 : 1.0, 0, 0}, toX + radius);
+        else push({0, 0, rel.z < 0 ? -1.0 : 1.0}, toZ + radius);
+    });
+    // The platform: each step is a low drum. The ball is lifted onto it or kept off its side,
+    // whichever is the shorter way.
+    const double r = std::hypot(c.x, c.z);
+    for (const auto& step : kSteps) {
+        const double up = step[1] + radius - c.y, side = step[0] + radius - r;
+        if (up <= 0 || side <= 0) continue;
+        if (r < step[0] || up < side || r < 1e-9) push({0, 1, 0}, up);
+        else push({c.x / r, 0, c.z / r}, side);
+    }
+    // The ring: a torus standing in the plane z = 0.
+    {
+        const double dy = c.y - kGateCentreHeightM;
+        const double fromAxis = std::hypot(c.x, dy);
+        const double inPlane = fromAxis - kGateRadiusM;
+        const double dist = std::hypot(inPlane, c.z);
+        if (dist < kRingMinorM + radius && fromAxis > 1e-9) {
+            dvec3 n = dist > 1e-9 ? dvec3(c.x / fromAxis * inPlane, dy / fromAxis * inPlane, c.z) / dist : dvec3(0, 0, 1);
+            push(n, kRingMinorM + radius - dist);
+        }
+    }
+    return touched;
+}
+
+dvec3 SiteCollision::moveBody(const dvec3& from, const dvec3& to, const std::vector<BodyBall>& balls, bool* hit, dvec3* normal) const {
+    if (hit) *hit = false;
+    double smallest = 1e9;
+    for (const BodyBall& b : balls) smallest = std::min(smallest, b.radius);
+    if (balls.empty()) return to;
+    // Steps of half the smallest ball: a wall cannot be stepped over.
+    const double stride = std::max(0.5 * smallest, 0.05);
+    const int steps = std::clamp(int(std::ceil(length(to - from) / stride)), 1, 4000);
+    const dvec3 delta = (to - from) / double(steps);
+    // What the obstacles have added to the straight path so far; with none, the body ends exactly at `to`.
+    dvec3 pushed;
+    dvec3 pos = from;
+    for (int i = 0; i < steps; ++i) {
+        pos = (i + 1 == steps ? to : from + delta * double(i + 1)) + pushed;
+        for (int round = 0; round < 2; ++round) {
+            bool moved = false;
+            for (const BodyBall& b : balls) {
+                dvec3 c = pos + b.offset;
+                dvec3 n;
+                if (!pushBallOut(c, b.radius, &n)) continue;
+                pushed += c - b.offset - pos;
+                pos = c - b.offset;
+                moved = true;
+                if (hit) *hit = true;
+                if (normal) *normal = n;
+            }
+            if (!moved) break;
+        }
+    }
+    return pos;
+}
+
+}  // namespace wx

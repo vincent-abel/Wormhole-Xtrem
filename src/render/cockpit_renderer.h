@@ -30,6 +30,7 @@ struct CockpitInstruments {
     std::string driveText;            // "HYPERDRIVE READY"
     double driveProgress = -1;        // 0..1 while the drive charges or runs, negative otherwise
     bool driveBusy = false;           // charging, in hyperspace or out of order
+    std::string driveHint;            // what the jump key does now ("J  JUMP TO TARGET"), or more on the drive
     std::string targetText;           // "TARGET  name  distance", or what to do without one
     bool hasTarget = false;
     double pitch = 0, roll = 0;       // radians, against the ground below or the plane of the galaxy

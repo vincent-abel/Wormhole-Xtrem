@@ -67,6 +67,7 @@ constexpr int kFaceFrom = 3, kFaceTo = 4;
 
 // The texture the screens are drawn into, and the part of it each screen shows (pixels, from the top left).
 constexpr int kAtlasW = 512, kAtlasH = 256;
+constexpr float kScreenTextScale = 0.62f;   // the text of the screens: about 14 pixels a line in the atlas
 struct Rect {
     float x, y, w, h;
 };
@@ -865,6 +866,10 @@ CockpitRenderer::~CockpitRenderer() {
 }
 
 void CockpitRenderer::drawInstruments(TextRenderer& t, const CockpitInstruments& d) {
+    // The screens are a texture of their own: their text has one size whatever the window's (the HUD
+    // sets the renderer's scale from the window), and the HUD sets it again for its own frame.
+    const float hudScale = t.scale();
+    t.setScale(kScreenTextScale);
     const Rgba cyan{0.45f, 0.92f, 1.0f, 1.0f}, faint{0.45f, 0.92f, 1.0f, 0.45f}, label{0.62f, 0.90f, 1.0f, 0.85f}, amber{1.0f, 0.80f, 0.35f, 1.0f},
         track{0.30f, 0.50f, 0.60f, 0.40f}, green{0.35f, 1.0f, 0.50f, 1.0f}, red{1.0f, 0.30f, 0.22f, 1.0f};
     const float cw = float(t.charWidth()), lh = float(t.lineHeight());
@@ -917,11 +922,13 @@ void CockpitRenderer::drawInstruments(TextRenderer& t, const CockpitInstruments&
         const Rgba color = d.rangeAlert ? amber : cyan;
         t.text(r.x + 8, r.y + 4, d.rangeTitle, label);
         t.text(r.x + r.w - 8 - float(t.textWidth(d.rangeText)), r.y + 4, d.rangeText, color);
-        bar(r.x + 12, r.y + 26, r.w - 24, d.rangeFraction, color, {{0.0, "1m"}, {0.188, "km"}, {0.375, "1000"}, {0.699, "AU"}, {1.0, "ly"}});
-        t.text(r.x + 8, r.y + 60, fit(d.targetText, r.w - 16), d.hasTarget ? amber : faint);
-        t.text(r.x + 8, r.y + 60 + lh - 2, fit(d.driveText, r.w - 16), d.driveBusy ? amber : cyan);
-        t.rect(r.x + 8, r.y + r.h - 7, r.w - 16, 3, track);
-        if (d.driveProgress >= 0) t.rect(r.x + 8, r.y + r.h - 7, (r.w - 16) * float(saturate(d.driveProgress)), 3, amber);
+        const float barY = r.y + lh + 8, rows = barY + 14 + lh + 2;     // under the bar's marks
+        bar(r.x + 12, barY, r.w - 24, d.rangeFraction, color, {{0.0, "1m"}, {0.188, "km"}, {0.375, "1000"}, {0.699, "AU"}, {1.0, "ly"}});
+        t.text(r.x + 8, rows, fit(d.targetText, r.w - 16), d.hasTarget ? amber : faint);
+        t.text(r.x + 8, rows + lh, fit(d.driveText, r.w - 16), d.driveBusy ? amber : cyan);
+        t.text(r.x + 8, rows + 2 * lh, fit(d.driveHint, r.w - 16), label);
+        t.rect(r.x + 8, r.y + r.h - 5, r.w - 16, 2, track);
+        if (d.driveProgress >= 0) t.rect(r.x + 8, r.y + r.h - 5, (r.w - 16) * float(saturate(d.driveProgress)), 2, amber);
     }
     // Middle: the heading on a tape, the horizon, four lamps.
     const Rect& r = kAttitudeRect;
@@ -982,6 +989,7 @@ void CockpitRenderer::drawInstruments(TextRenderer& t, const CockpitInstruments&
         t.rect(ballX + ballW, r.y + 2, 1, r.h - 4, faint);
         t.flush(kAtlasW, kAtlasH);
     }
+    t.setScale(hudScale);
     glBindTexture(GL_TEXTURE_2D, instrumentTex_);
     glGenerateMipmap(GL_TEXTURE_2D);
     glBindTexture(GL_TEXTURE_2D, 0);

@@ -44,6 +44,7 @@
 #include "render/shadow_map.h"
 #include "game/savegame.h"
 #include "game/bookmarks.h"
+#include "game/input_focus.h"
 #include "game/settings.h"
 #include "net/client.h"
 #include "net/protocol.h"
@@ -365,6 +366,10 @@ private:
     // Neither the tab nor the list is shown at the gate's console or in the demonstration.
     bool bookmarkHudShown() const { return !dialUi_ && tour_ == Tour::Off; }
     bool bookmarkListOpen() const { return bookmarkPanel_ && bookmarkHudShown(); }
+    // Who the keys go to now (see game/input_focus.h).
+    KeyFocus keyFocus() const {
+        return wx::keyFocus({chatInput_, menu_ != Menu::Closed, dialUi_, buildMode_ && onFoot_, bookmarkListOpen()});
+    }
     int bookmarkItem_ = 0;                  // the row the keyboard is on; the last one adds this place
     int bookmarkScroll_ = 0;                // the first bookmark shown when they do not all fit
     int bookmarkVisible_ = 1;               // how many bookmarks the list had room for last frame
@@ -3338,7 +3343,11 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         g->menuKey(key);
         return;
     }
-    if (g->bookmarkListOpen() && g->bookmarkPanelKey(key)) return;
+    // One owner for each key (see game/input_focus.h): the open bookmarks list takes its keys before
+    // the game, and the console's symbols are typed (onChar), not taken as actions as well.
+    const KeyFocus focus = g->keyFocus();
+    if (focus == KeyFocus::BookmarkList && g->bookmarkPanelKey(key)) return;
+    if (focus == KeyFocus::Console && consoleSymbolKey(key, g->settings_.key[int(Action::Interact)])) return;
     // Keys that are not the player's to change: Esc, the digits and Backspace.
     if (key == GLFW_KEY_ESCAPE) {
         if (g->dialUi_) g->dialUi_ = false;
@@ -3381,6 +3390,7 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         } else if (g->activeParcels_.empty()) {
             g->notify("No parcel here - press " + keyName(g->settings_.key[int(Action::ClaimParcel)]) + " to claim a parcel first");
         } else {
+            g->setBookmarkPanel(false);     // build mode and the list both want Backspace and the wheel
             g->buildMode_ = true;
             g->updateBuildPreview();
             if (g->activeBuildParcel_ < 0) {
@@ -3614,6 +3624,10 @@ void Game::setBookmarkPanel(bool open) {
     bookmarkPanel_ = open;
     if (!open) return;
     showDirectory_ = false;                  // they share the right of the screen
+    if (buildMode_) {                        // the list and build mode both want Backspace and the wheel
+        buildMode_ = false;
+        buildPreview_.reset();
+    }
     if (mouseLook_) setMouseLook(false);     // the list wants the cursor
 }
 

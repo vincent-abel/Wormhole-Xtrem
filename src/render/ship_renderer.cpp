@@ -1307,13 +1307,13 @@ vec3 gas(vec3 q) {
     float cell = 1.25 + 0.85 * uThrust;
     float k = z / cell - 0.6, index = floor(k + 0.5), dz = (k - index) * cell;
     float order = uAir * smoothstep(0.30, 0.85, uThrust);
-    float lc = (0.7 + 2.2 * uThrust) * (1.0 + 0.5 * uAir);
+    float lc = (0.9 + 3.2 * uThrust) * (1.0 + 0.6 * uAir);
     float rc = mix(0.56, 0.44, uAir) * (1.0 + 0.10 * z / (lc + 1.0)) * (1.0 + 0.16 * order * cos(6.2832 * (k + 0.5)));
     float core = exp(-2.2 * rho * rho / (rc * rc)) * exp(-pow(z / lc, 1.5)) * (1.0 - 0.55 * order * (0.5 + 0.5 * cos(6.2832 * (k + 0.5))));
     float disc = order * step(-0.5, index) * exp(-0.45 * max(index, 0.0)) * exp(-dz * dz / 0.030 - rho * rho / (0.28 * rc * rc)) * fade;
     // Round the core, a sheath of thinner gas that churns: wide in vacuum, close to the jet in air.
     float rs = 0.72 + mix(0.30, 0.07, uAir) * z;
-    float sheath = exp(-1.5 * rho * rho / (rs * rs)) / (rs * rs) * exp(-z / (0.40 * uBox.y)) * clamp(1.0 + 1.1 * churn, 0.0, 2.2) * fade;
+    float sheath = exp(-1.5 * rho * rho / (rs * rs)) / (rs * rs) * exp(-z / (0.50 * uBox.y)) * clamp(1.0 + 1.1 * churn, 0.0, 2.2) * fade;
     // A faint glow round it all, the light the gas throws into the air.
     float halo = exp(-0.5 * rho * rho / (rs * rs + 1.0)) * exp(-z / (0.25 * uBox.y)) * fade;
     vec3 white = vec3(1.0, 0.98, 0.95);
@@ -1324,7 +1324,7 @@ vec3 gas(vec3 q) {
     vec3 sheathCol = mix(blue, tail, smoothstep(0.08, 0.6, u + 0.12 * churn));
     // Nothing reaches the walls of the box.
     float kept = (1.0 - smoothstep(0.55 * uBox.x, 0.97 * uBox.x, rho)) * (1.0 - smoothstep(0.85, 1.0, u));
-    return (coreCol * core * 2.6 + vec3(1.0, 0.92, 0.78) * disc * 7.0 + sheathCol * sheath * 0.42 + sheathCol * halo * 0.05) * kept;
+    return (coreCol * core * 3.4 + vec3(1.0, 0.92, 0.78) * disc * 8.0 + sheathCol * sheath * 1.0 + sheathCol * halo * 0.06) * kept;
 }
 void main() {
     float thick = (uDepth.y - uDepth.x) / uDepth.z, depth = dot(vRel, uCamFwd);
@@ -1362,7 +1362,7 @@ void main() {
     else if (mode > 3.5) {
         // An engine's glare, seen best from behind.
         colour = uEngine / max(max(uEngine.r, uEngine.g), max(uEngine.b, 1e-3));
-        on = uBurn * 0.65 * smoothstep(0.0, 0.85, dot(toEye, uShip * vec3(0.0, 0.0, 1.0)));
+        on = uBurn * 0.6 * smoothstep(0.45, 0.95, dot(toEye, uShip * vec3(0.0, 0.0, 1.0)));
     }
     float dist = length(c) * 1000.0;
     // From far a light stays a point of a pixel or two rather than vanish.
@@ -1506,7 +1506,7 @@ ShipRenderer::ShipRenderer() {
     glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, sizeof(ShipVertex), reinterpret_cast<void*>(offsetof(ShipVertex, extra)));
 
     // The glows: those of the lights, and one behind each engine.
-    for (const auto& en : kEngines) lamps.push_back({float(en[0]), float(en[1]), float(en[2] + 0.3 * en[3]), 1.0f, 1.0f, 1.0f, float(2.3 * en[3]), kEngineLamp, 0.0f});
+    for (const auto& en : kEngines) lamps.push_back({float(en[0]), float(en[1]), float(en[2] + 0.3 * en[3]), 1.0f, 1.0f, 1.0f, float(1.7 * en[3]), kEngineLamp, 0.0f});
     std::vector<Lamp> corners;
     for (const Lamp& l : lamps) corners.insert(corners.end(), 6, l);
     lampCount_ = GLsizei(corners.size());

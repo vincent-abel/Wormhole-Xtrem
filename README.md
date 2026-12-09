@@ -13,6 +13,9 @@ black holes.
 - Fly your ship, seen from a chase camera or from the cockpit, with flight instruments: speed and
   altitude gauges, an artificial horizon near planets, the hyperdrive panel and a target indicator.
 
+- Save your position with `F5` and come back to it with `F9`, or at the next start with `--load`. The
+  save holds the seed of the universe, so it brings you back to the same place whatever seed the
+  game was started with.
 - Leave the ship on foot once landed, walk around, and call the ship to you when it is far.
 - Fly between the towers of a city: buildings, the gate's platform and its ring are solid, the ship
   slides along what it meets, and it can land on a roof.
@@ -88,6 +91,9 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit`, `surface`, `tour` (a demonstration: hyperspace to a star, then to a planet, down to the plaza of a city, then on foot to the gate, which is dialled and walked through), `city` (on foot in a city), `gate` (in front of a gate being dialled), `gatetour` (the part of the demonstration that is on foot), `ship` (on foot, looking at the parked ship), `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
 | `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas`, `icegiant`, `city` (a gate world with a city; the `tour` scene's choice when none is given) or `gate` (a gate world without one). |
 | `--ship-view E,N` | Where the `ship` scene stands, in metres east and north of the ship (default `26,24`). |
+| `--load` | Start from the saved position, in the universe of its seed. |
+| `--save-file PATH` | File where `F5` saves the position and `F9` or `--load` reads it. Default: `wormhole-xtrem/position.txt` in your data directory (`$XDG_DATA_HOME`, or `~/.local/share`). |
+| `--save-at S` | For scripted checks: save the position S seconds after the start. |
 | `--fly SPEED` | For scripted checks: the ship flies straight ahead at SPEED metres per second (for instance into a building, with `--scene surface --planet city`). |
 | `--record DIR` | Save every frame into `DIR` as PPM images, 30 per simulated second, each one taken once everything in view has loaded, with the soundtrack in `DIR/sound.wav`. `--record-seconds S` sets the length (default 40). |
 | `--size WxH` | Window size (default 1600x900). |
@@ -113,6 +119,7 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `PgUp` / `PgDn` | Distance of a jump straight ahead, from 0.001 to 100,000 light-years |
 | `X` | Abort the jump (the ship drops out where it is), or clear the target |
 | `H` | Level the ship with the horizon of the nearest planet |
+| `F5` / `F9` | Save the position (with the seed) / load it back |
 | `[` / `]` | Darker / brighter stars |
 | `V` | Switch between the chase view and the cockpit view |
 | `E` | Landed: leave the ship. On foot: board the ship, or use the gate console, when next to them |
@@ -174,6 +181,10 @@ on worker threads), then continues.
   can each be undone, and written with seven symbols out of 36: every valid address names one cell and
   every gate has one address. The ground around a gate is levelled by the terrain function itself, so
   the site is the same at every level of detail.
+- **Saved positions.** A save is a short text file, one named value per line: the seed, the galaxy's
+  cell, the position and attitude, the star system, whether the pilot is on foot, and where the ship is
+  parked. Numbers are written with 17 significant digits, so the position read back is the very same.
+  Since everything else is generated from the seed, nothing more needs saving.
 - **Collisions.** What is solid on a gate site is described once, in the site's own metres: the
   tiers of each building, the platform's steps, the ring, the console. The ship is a handful of balls
   moved in steps shorter than the smallest of them, so it cannot pass through a wall at any speed.

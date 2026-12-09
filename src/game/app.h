@@ -14,6 +14,9 @@ struct Options {
     bool hidden = false;          // no visible window (for screenshots)
     std::string scene;            // optional starting point: far, disk, system, orbit, surface, tour, city, gate, gatetour, nebula, blackhole, capture, intergalactic
     double shipViewEast = 26.0, shipViewNorth = 24.0;   // where the "ship" scene stands, in metres from the ship
+    bool load = false;            // start from the saved position (and its seed)
+    std::string saveFile;         // file positions are saved in and loaded from; empty: the user's data directory
+    double saveAt = -1;           // for scripted checks: save the position after this many seconds
     double flyMS = 0;             // for scripted checks: fly straight ahead at this speed, in metres per second
     std::string planetType;       // planet wanted by the system, orbit, surface and tour scenes (e.g. "lava")
     std::string record;           // save every frame of the run into this directory (30 per simulated second)

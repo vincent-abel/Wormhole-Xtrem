@@ -1,0 +1,45 @@
+// A saved position: where the pilot is, in which galaxy of which universe, and where the ship was
+// left. It is written as a small text file, one named value per line, that can be read, copied and
+// shared: the seed and the coordinates are enough to find the same place again.
+#pragma once
+#include <cstdint>
+#include <string>
+
+#include "core/math.h"
+#include "galaxy/galaxy.h"
+#include "galaxy/universe.h"
+
+namespace wx {
+
+struct SaveGame {
+    uint64_t seed = 0;            // seed of the universe
+    GalaxyCell galaxy;            // universe cell of the galaxy the pilot is in
+    dvec3 gal;                    // position in that galaxy's frame, light-years
+    Quat rot;                     // attitude of the ship (or of the pilot's last flight)
+    bool inSystem = false;
+    StarId star;                  // the system, when in one
+    dvec3 sysKm;                  // position relative to its star, kilometres
+    bool onFoot = false;
+    dvec3 footHeading{0, 0, -1};  // which way the walker faces
+    double footPitch = 0;
+    bool parked = false;          // the ship was left on the ground somewhere
+    GalaxyCell parkedGalaxy;
+    StarId parkedStar;
+    int parkedPlanet = 0;
+    dvec3 parkedKm;
+    Quat parkedRot;
+    double throttle = 1.0, exposure = 1.0;
+    bool chaseView = true;
+};
+
+// Where positions are saved unless told otherwise: wormhole-xtrem/position.txt in the user's data
+// directory ($XDG_DATA_HOME, or .local/share in the home directory).
+std::string defaultSavePath();
+
+// Writes a save, creating the directory if needed. Returns false and sets `error` on failure.
+bool writeSave(const std::string& path, const SaveGame& save, std::string& error);
+// Reads one back, exactly as it was written. Returns false and sets `error` when the file is
+// missing, incomplete or not a save.
+bool readSave(const std::string& path, SaveGame& save, std::string& error);
+
+}  // namespace wx

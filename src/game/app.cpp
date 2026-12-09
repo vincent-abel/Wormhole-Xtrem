@@ -28,6 +28,7 @@
 #include "render/gl_util.h"
 #include "render/nebula_renderer.h"
 #include "render/planet_renderer.h"
+#include "game/savegame.h"
 #include "planet/collision.h"
 #include "planet/site.h"
 #include "render/ship_renderer.h"
@@ -185,6 +186,10 @@ private:
     void updateTour(double dt);
     void updateShipLook(double dt);
     void collideShip(const dvec3& beforeKm);
+    void saveGame();
+    void loadGame();
+    void notify(const std::string& text);
+    std::string savePath() const;
     void enterSystem(const StarHit& hit);
     void leaveSystem();
     void handleInput(double dt);
@@ -366,6 +371,8 @@ private:
     double rampDown_ = 0;               // 0..1, boarding ramp of the parked ship
     SiteCollision solid_;               // what is solid on the gate site of the current system
     bool shipTouching_ = false;         // the ship is against a building, the platform or the ring
+    std::string notice_;                // a short message shown for a few seconds (position saved, loaded)
+    double noticeTime_ = -1e9;
     double lastX_ = 0, lastY_ = 0, cursorX_ = 0, cursorY_ = 0;
     bool clickPending_ = false;
     std::optional<StarHit> hoverStar_;
@@ -435,6 +442,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     rot_ = quatLookAt(dvec3(-1, 0, 0), dvec3(0, 1, 0));
     if (opt_.hasPosition) gal_ = {opt_.posX, opt_.posY, opt_.posZ};
     if (!opt_.scene.empty()) placeScene(opt_.scene);
+    if (opt_.load) loadGame();
     if (opt_.hasJumpGalaxy) {
         auto desc = universe_.galaxyAt({opt_.jumpGalaxyX, opt_.jumpGalaxyY, opt_.jumpGalaxyZ});
         if (!desc) throw std::runtime_error(fmt("universe cell %lld,%lld,%lld holds no galaxy (try --list-galaxies)", opt_.jumpGalaxyX, opt_.jumpGalaxyY, opt_.jumpGalaxyZ));
@@ -1411,6 +1419,8 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(w, GLFW_TRUE); break;
         case GLFW_KEY_F1: g->showHelp_ = !g->showHelp_; break;
         case GLFW_KEY_F2: g->showDetails_ = !g->showDetails_; break;
+        case GLFW_KEY_F5: g->saveGame(); break;
+        case GLFW_KEY_F9: g->loadGame(); break;
         case GLFW_KEY_V: g->chaseView_ = !g->chaseView_; break;
         case GLFW_KEY_E: if (g->onFoot_ || g->landed_) g->interact(); break;
         case GLFW_KEY_C: g->callShip(); break;
@@ -1502,6 +1512,11 @@ void Game::updateShip(double dt) {
     if (!inSystem_ && !passingBy && nearestStar_ && nearestStar_->distance < kEnterSystemLy) enterSystem(*nearestStar_);
 
     updateGate(dt);
+    // For scripted checks: the position is saved once, at a set time, as if the pilot pressed F5.
+    if (opt_.saveAt >= 0 && time_ >= opt_.saveAt) {
+        saveGame();
+        opt_.saveAt = -1;
+    }
     if (onFoot_ && inSystem_ && nearPlanet_ >= 0) {
         updateTour(dt);
         updateOnFoot(dt);
@@ -2180,13 +2195,15 @@ void Game::drawHud() {
                                   "Mouse wheel: throttle    Shift: x10    V: chase or cockpit view",
                                   "Hover a star, planet, nebula or galaxy for details, click to target",
                                   "J hyperspace jump to the target, or straight ahead (PgUp/PgDn distance)",
-                                  "X abort the jump or clear the target    [ ] exposure    Esc quit"},
+                                  "X abort the jump or clear the target    [ ] exposure    Esc quit",
+                                  "F5 save the position (with the seed)    F9 load it back"},
                 dim, fbW_, fbH_);
     }
 
     // Centre messages.
     std::string message;
-    if (falling_) message = "CAPTURED BY THE BLACK HOLE";
+    if (time_ - noticeTime_ < 4.0) message = notice_;
+    else if (falling_) message = "CAPTURED BY THE BLACK HOLE";
     else if (drive_ == Drive::Hyper && hyperForced_) message = "WORMHOLE";
     else if (danger_) message = "DANGER - BLACK HOLE GRAVITY - FULL THRUST AWAY OR JUMP";
     else if (landed_) message = "LANDED";
@@ -2209,6 +2226,124 @@ void Game::drawHud() {
         t.panel(float(cursorX_) + 18, float(cursorY_) + 18, galaxyLines(*hoverGalaxy_), white, fbW_, fbH_);
     }
     t.flush(fbW_, fbH_);
+}
+
+// Where positions are saved: the file given with --save-file, or the user's data directory.
+std::string Game::savePath() const { return opt_.saveFile.empty() ? defaultSavePath() : opt_.saveFile; }
+
+// Shows a short message for a few seconds, in flight and on foot.
+void Game::notify(const std::string& text) {
+    notice_ = gateMessage_ = text;
+    noticeTime_ = gateMessageTime_ = time_;
+}
+
+// F5: writes where the pilot is, with the seed of the universe, so that F9 or --load brings him back.
+void Game::saveGame() {
+    if (falling_) {
+        notify("Cannot save while falling into a black hole");
+        return;
+    }
+    SaveGame s;
+    s.seed = universe_.seed();
+    s.galaxy = frame_.cell;
+    s.gal = gal_;
+    s.rot = rot_;
+    s.inSystem = inSystem_;
+    if (inSystem_) {
+        s.star = system_.id;
+        s.sysKm = sysKm_;
+    }
+    s.onFoot = onFoot_;
+    s.footHeading = footHeading_;
+    s.footPitch = footPitch_;
+    s.parked = parked_.valid;
+    s.parkedGalaxy = parked_.galaxy;
+    s.parkedStar = parked_.system;
+    s.parkedPlanet = parked_.planet;
+    s.parkedKm = parked_.posKm;
+    s.parkedRot = parked_.rot;
+    s.throttle = throttle_;
+    s.exposure = exposureGain_;
+    s.chaseView = chaseView_;
+    std::string error;
+    if (writeSave(savePath(), s, error)) notify(fmt("Position saved  -  seed %llu", static_cast<unsigned long long>(s.seed)));
+    else notify("Not saved: " + error);
+}
+
+// F9: goes back to the saved position, rebuilding the universe of its seed and its galaxy if they
+// are not the current ones. Nothing changes when the file cannot be read or names a place that does
+// not exist.
+void Game::loadGame() {
+    SaveGame s;
+    std::string error;
+    if (!readSave(savePath(), s, error)) {
+        notify("Not loaded: " + error);
+        return;
+    }
+    const Universe universe(s.seed);
+    const std::optional<GalaxyDesc> desc = universe.galaxyAt(s.galaxy);
+    if (!desc) {
+        notify("Not loaded: the saved galaxy does not exist");
+        return;
+    }
+    const bool sameGalaxy = s.seed == universe_.seed() && s.galaxy == frame_.cell;
+    std::shared_ptr<const Galaxy> galaxy = sameGalaxy ? galaxy_ : std::make_shared<const Galaxy>(desc->params);
+    std::vector<Star> cell;
+    if (s.inSystem) {
+        cell = galaxy->generateCell(s.star.cell);
+        if (s.star.index >= cell.size()) {
+            notify("Not loaded: the saved star does not exist");
+            return;
+        }
+    }
+
+    // Whatever was going on stops.
+    tour_ = Tour::Off;
+    drive_ = Drive::Normal;
+    hyperGalaxy_.reset();
+    hyperForced_ = false;
+    falling_ = danger_ = false;
+    flash_ = 0;
+    if (inSystem_) leaveSystem();
+    onFoot_ = false;
+    target_.reset();
+    hoverStar_.reset();
+    hoverGalaxy_.reset();
+    hoverNebula_.reset();
+    nearestStar_.reset();
+    if (loading_) abandoned_.push_back(std::move(loading_->future));
+    loading_.reset();
+
+    if (s.seed != universe_.seed()) {
+        universe_ = universe;
+        far_ = std::make_unique<FarGalaxies>(universe_, *jobs_);
+    }
+    if (!sameGalaxy) {
+        frame_ = *desc;
+        galaxy_ = galaxy;
+        stars_ = std::make_unique<Starfield>(buildGalaxyData(galaxy_), *jobs_);
+    }
+    gal_ = s.gal;
+    rot_ = lastRot_ = s.rot.normalized();
+    throttle_ = clampd(s.throttle, 0.02, 50.0);
+    exposureGain_ = clampd(s.exposure, 0.01, 1000.0);
+    chaseView_ = s.chaseView;
+    parked_ = {s.parked, s.parkedGalaxy, s.parkedStar, s.parkedPlanet, s.parkedKm, s.parkedRot.normalized()};
+    if (s.inSystem) {
+        const Star& star = cell[s.star.index];
+        const dvec3 starPos = Galaxy::starPosition(s.star.cell, star);
+        gal_ = starPos + s.sysKm / kLyKm;
+        enterSystem({s.star, star, starPos, 0.0, 0.0});
+        sysKm_ = s.sysKm;
+        gal_ = system_.starPos + sysKm_ / kLyKm;
+        referenceDistanceLy(&nearPlanet_, &altitudeKm_);
+        if (s.onFoot && nearPlanet_ >= 0 && isLandable(system_.planets[size_t(nearPlanet_)].type)) {
+            onFoot_ = true;
+            footHeading_ = normalize(s.footHeading);
+            footPitch_ = clampd(s.footPitch, -1.4, 1.4);
+        }
+    }
+    notify(fmt("Position loaded  -  seed %llu", static_cast<unsigned long long>(s.seed)));
 }
 
 void Game::render() {

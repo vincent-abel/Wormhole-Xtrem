@@ -23,6 +23,10 @@ void usage() {
         "  --planet TYPE       planet used by the system, orbit, surface and tour scenes:\n"
         "                      lava, barren, desert, terran, ocean, ice, gas, icegiant, city or gate\n"
         "  --ship-view E,N     where the ship scene stands, in metres east and north of the ship\n"
+        "  --load              start from the saved position, in the universe of its seed\n"
+        "  --save-file PATH    file where F5 saves the position and F9 or --load reads it\n"
+        "                      (default: wormhole-xtrem/position.txt in your data directory)\n"
+        "  --save-at S         for scripted checks: save the position S seconds after the start\n"
         "  --fly SPEED         for scripted checks: the ship flies straight ahead at SPEED metres per second\n"
         "  --record DIR        save every frame into DIR as PPM images, 30 per simulated second\n"
         "  --record-seconds S  length of a recording (default 40)\n"
@@ -65,6 +69,9 @@ int main(int argc, char** argv) {
         else if (a == "--jump-galaxy") { if (std::sscanf(value().c_str(), "%lld,%lld,%lld", &opt.jumpGalaxyX, &opt.jumpGalaxyY, &opt.jumpGalaxyZ) != 3) { usage(); return 2; } opt.hasJumpGalaxy = true; }
         else if (a == "--list-galaxies") listGalaxies = true;
         else if (a == "--planet") opt.planetType = value();
+        else if (a == "--load") opt.load = true;
+        else if (a == "--save-file") opt.saveFile = value();
+        else if (a == "--save-at") opt.saveAt = std::atof(value().c_str());
         else if (a == "--fly") opt.flyMS = std::atof(value().c_str());
         else if (a == "--ship-view") { if (std::sscanf(value().c_str(), "%lf,%lf", &opt.shipViewEast, &opt.shipViewNorth) != 2) { usage(); return 2; } }
         else if (a == "--record") opt.record = value();

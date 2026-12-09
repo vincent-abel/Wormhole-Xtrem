@@ -407,6 +407,26 @@ bool decodeChatSend(const uint8_t* data, size_t len, ChatSendMsg& out) {
     return r.done();
 }
 
+std::vector<uint8_t> encodeGateEvent(const GateEventMsg& m) {
+    ByteWriter w;
+    w.planetKey(m.from);
+    w.planetKey(m.to);
+    w.u8(uint8_t(m.kind));
+    w.u8(m.locks);
+    return w.take();
+}
+
+bool decodeGateEvent(const uint8_t* data, size_t len, GateEventMsg& out) {
+    ByteReader r(data, len);
+    out.from = r.planetKey();
+    out.to = r.planetKey();
+    const uint8_t kind = r.u8();
+    out.locks = r.u8();
+    if (kind > uint8_t(GateEventKind::Close) || out.locks > 7) return false;
+    out.kind = GateEventKind(kind);
+    return r.done();
+}
+
 std::vector<uint8_t> encodeChatRecv(const ChatMessage& m) {
     ByteWriter w;
     w.u64(m.senderId);

@@ -52,7 +52,10 @@ black holes.
   it, its lens lights, and the console key stays down. When the seventh lock closes, the surface forms
   from the rim, erupts several metres out of the ring, falls back and settles into a pool that
   ripples, bends what is seen through it and lights the platform and the people around. It can be
-  crossed once it is at rest: walking through takes you down a short tunnel to the other gate. It
+  crossed once it is at rest: walking through takes you down a tunnel that winds between the stars,
+  its thin walls showing the suns it swerves round, to the other gate. The way is one-way: the gate
+  dialled only lets travellers out, and to come back you dial from its own console. On a server,
+  players standing at the dialled gate see its locks close one by one and its surface form. It
   tears up when it closes. The console lists the gates nearby; planets and stars show their gate
   address in their info bubble.
 - Find a gate world's city: a jump to that planet ends high above the city, looking at it, and a

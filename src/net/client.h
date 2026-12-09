@@ -32,6 +32,7 @@ public:
     bool sendPlayerState(const RemotePlayerState& state);
     bool sendChat(bool global, const ZoneKey& zone, const std::string& text);
     bool subscribePlanet(const PlanetKey& planet);
+    bool sendGateEvent(const GateEventMsg& event);
     uint32_t claimPlanet(const PlanetKey& planet, const std::string& customName);
     uint32_t claimParcel(const PlanetKey& planet, const std::string& title, const dvec3& anchorDir,
                          double anchorHeightKm, float radiusM, uint32_t flags = kParcelPublicVisit);
@@ -44,6 +45,7 @@ public:
     std::vector<DeltaBroadcastMsg> drainDeltas();
     std::vector<ActionResultMsg> drainActionResults();
     std::vector<DirectoryResponseMsg> drainDirectory();
+    std::vector<GateEventMsg> drainGateEvents();     // calls coming in to a gate of this system
 
 private:
     bool sendHello();
@@ -67,6 +69,7 @@ private:
     std::vector<DeltaBroadcastMsg> deltas_;
     std::vector<ActionResultMsg> actionResults_;
     std::vector<DirectoryResponseMsg> directory_;
+    std::vector<GateEventMsg> gateEvents_;
 };
 
 }  // namespace wx::net

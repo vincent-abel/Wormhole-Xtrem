@@ -32,6 +32,8 @@ enum class MsgType : uint16_t {
     ActionResult = 37,
     DirectoryRequest = 40,
     DirectoryResponse = 41,
+    GateEvent = 50,       // client -> server: what the gate it dials is doing
+    GateIncoming = 51,    // server -> clients in the dialled system: the same, to show it there
 };
 
 enum class FrameStatus : uint8_t { Ok, NeedMoreData, Invalid };
@@ -57,6 +59,16 @@ struct ChatSendMsg {
     bool global = false;
     ZoneKey zone;
     std::string text;
+};
+
+// A gate dialling another: each lock that closes, the opening, the closing. The far gate shows the
+// same locks and the same surface, so that someone standing there sees the call come in.
+enum class GateEventKind : uint8_t { Lock = 0, Open = 1, Close = 2 };
+struct GateEventMsg {
+    PlanetKey from;       // the world of the gate that dials
+    PlanetKey to;         // the world of the gate dialled
+    GateEventKind kind = GateEventKind::Lock;
+    uint8_t locks = 0;    // locks closed so far, 1 to 7
 };
 
 struct SubscribePlanetMsg {
@@ -152,6 +164,9 @@ bool decodeChatSend(const uint8_t* data, size_t len, ChatSendMsg& out);
 
 std::vector<uint8_t> encodeChatRecv(const ChatMessage& m);
 bool decodeChatRecv(const uint8_t* data, size_t len, ChatMessage& out);
+
+std::vector<uint8_t> encodeGateEvent(const GateEventMsg& m);
+bool decodeGateEvent(const uint8_t* data, size_t len, GateEventMsg& out);
 
 std::vector<uint8_t> encodeSubscribePlanet(const SubscribePlanetMsg& m);
 bool decodeSubscribePlanet(const uint8_t* data, size_t len, SubscribePlanetMsg& out);

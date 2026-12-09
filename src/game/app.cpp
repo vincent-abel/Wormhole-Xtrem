@@ -97,9 +97,9 @@ constexpr double kEyeM = 1.7, kWalkMS = 5.0, kRunMS = 11.0;
 constexpr double kBoardRangeM = 16.0, kConsoleRangeM = 4.5;
 // Gate: seconds between two lock lamps, and how long an opened gate stays open.
 constexpr double kGateOpenSeconds = 38.0;
-// A lock: the band turns for 0.7 to 1.4 s according to the way to go, then the jaws take half a second to
-// close. Crossing a gate is 2.4 s in its tunnel; the far side is reached half-way.
-constexpr double kClampSeconds = 0.5, kTransitSeconds = 2.4;
+// A lock: the band turns for 1.1 to 2.0 s according to the way to go, then the jaws take 0.8 s to
+// close. Crossing a gate is 4.5 s in its tunnel; the far side is reached half-way.
+constexpr double kClampSeconds = 0.8, kTransitSeconds = 4.5;
 
 const char* kBlitVs = R"(#version 450 core
 out vec2 vUv;
@@ -126,6 +126,27 @@ uniform float uBloomGain;
 uniform float uFilm;       // 0 in space .. 1 near the ground of a world: how much of the filmic curve is used
 uniform float uFilmExposure;
 out vec4 oCol;
+float hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// The stars seen through the walls of a gate's tunnel: they come out of the far end and stream past,
+// in three layers at different speeds. `angle` and `depth` are polar coordinates round the tunnel.
+vec3 passingStars(float angle, float depth, float flow) {
+    vec3 sum = vec3(0.0);
+    for (int layer = 0; layer < 3; ++layer) {
+        float n = 26.0 + 18.0 * float(layer);
+        vec2 q = vec2(angle / 6.2831853 * n, log(depth + 1.0) * (5.0 + 2.0 * float(layer)) - flow * (0.9 + 0.5 * float(layer)));
+        vec2 cell = floor(q), f = fract(q) - 0.5;
+        float h = hash21(cell + float(layer) * 17.0);
+        if (h > 0.72) {
+            vec2 at = vec2(hash21(cell + 3.1) - 0.5, hash21(cell + 7.7) - 0.5) * 0.6;
+            vec2 off = f - at;
+            // Drawn out along the flight, and faded out before the edge of its cell so it is not cut.
+            float streak = exp(-(off.x * off.x * 90.0 + off.y * off.y * 14.0)) * (1.0 - smoothstep(0.30, 0.5, abs(f.y))) * (1.0 - smoothstep(0.35, 0.5, abs(f.x)));
+            vec3 tint = mix(vec3(1.0, 0.82, 0.62), vec3(0.70, 0.85, 1.0), hash21(cell + 11.0));
+            sum += tint * streak * (h - 0.72) * 6.0;
+        }
+    }
+    return sum;
+}
 // The filmic curve near the ground: Stephen Hill's fit of the ACES transforms, shadows darker and
 // highlights rolling off, then a touch more saturation. Space keeps its plain exponential curve.
 vec3 filmic(vec3 c) {
@@ -155,8 +176,14 @@ void main() {
     if (uPortalMode != 0) {
         // Hyperspace is a tunnel of blue cloud that the ship flies along: its walls come out of the
         // bright mouth far ahead, grow and sweep past the ship, twisting slowly.
-        float angle = atan(d.y, d.x);
-        float depth = 0.30 / r;
+        // A gate's tunnel winds between the stars: its far end swings from side to side, the more so
+        // the deeper, so that the way ahead bends round the suns met on the way.
+        vec2 bend = uGate * vec2(0.26 * sin(uRush * 0.31) + 0.10 * sin(uRush * 0.83 + 1.3),
+                                 0.18 * cos(uRush * 0.27 + 0.4) + 0.08 * sin(uRush * 0.71));
+        vec2 dw = d - bend * (1.0 - smoothstep(0.0, 0.9, r));
+        float rw = length(dw) + 1e-4;
+        float angle = atan(dw.y, dw.x);
+        float depth = 0.30 / rw;
         float flow = uTime + uRush;
         float twist = angle + depth * 0.22 + flow * 0.12;
         vec3 p1 = vec3(cos(twist) * 0.9, sin(twist) * 0.9, depth * 0.55 + flow * 1.5);
@@ -169,8 +196,25 @@ void main() {
         tunnel += vec3(0.45, 0.75, 1.0) * billow * billow * 0.35;
         tunnel += vec3(0.65, 0.88, 1.0) * filaments * (0.14 + 0.55 * uGate);
         tunnel = mix(tunnel, tunnel.grb * vec3(0.9, 1.25, 1.1) + vec3(0.02, 0.10, 0.16), uGate * 0.55);      // a gate's tunnel is paler and greener
-        tunnel *= 0.30 + 0.95 * smoothstep(0.0, 0.55, r);           // the walls nearest the ship are brightest
-        tunnel += vec3(0.75, 0.90, 1.0) * exp(-r * r * 55.0) * 1.3;  // the mouth of the tunnel
+        tunnel *= 0.30 + 0.95 * smoothstep(0.0, 0.55, rw);          // the walls nearest the ship are brightest
+        tunnel += vec3(0.75, 0.90, 1.0) * exp(-rw * rw * 55.0) * 1.3;  // the mouth of the tunnel
+        if (uGate > 0.5) {
+            // Its walls are thin: between the clouds, space shows, dark, with its stars streaming past
+            // and now and then a sun that the tunnel swerves round, going by on the outside of the bend.
+            vec3 space = vec3(0.004, 0.008, 0.022) + vec3(0.03, 0.02, 0.06) * texture(uNoise, vec3(dw * 0.7, uRush * 0.01)).r;
+            space += passingStars(angle, depth, flow);
+            for (int k = 0; k < 3; ++k) {
+                float phase = fract(uRush * 0.045 + float(k) / 3.0);
+                float side = hash21(vec2(floor(uRush * 0.045 + float(k) / 3.0), float(k))) * 6.2831853;
+                vec2 sunAt = vec2(cos(side), sin(side)) * (0.04 * exp(phase * 4.2));
+                float sunR = 0.006 * exp(phase * 4.0);
+                float dist = length(dw - sunAt);
+                vec3 sunTint = mix(vec3(1.0, 0.75, 0.45), vec3(0.75, 0.85, 1.0), hash21(vec2(side, 2.0)));
+                space += sunTint * (exp(-dist * dist / (sunR * sunR)) * 2.5 + exp(-dist / (sunR * 4.0)) * 0.35) * smoothstep(0.0, 0.15, phase) * (1.0 - smoothstep(0.75, 1.0, phase));
+            }
+            float veil = 0.06 + 0.42 * billow * billow + 0.30 * filaments;   // how much cloud hides space
+            tunnel = mix(space, tunnel, clamp(veil, 0.0, 1.0));
+        }
 
         // The window between the two spaces: a circle with a ragged, turning, burning edge.
         float ragged = texture(uNoise, vec3(cos(angle) * 0.9, sin(angle) * 0.9, uTime * 0.5)).r - 0.5;
@@ -523,6 +567,11 @@ private:
     double rippleAge_ = 1e9;            // seconds since something crossed the surface
     float rippleAt_[2] = {0, 0};
     GateWorld gateDest_;
+    // The world being dialled, known from the moment the seven signs are in, so that its gate can be
+    // told of each lock on a server; empty when the address leads nowhere.
+    std::optional<PlanetKey> dialTarget_;
+    void sendGateEvent(net::GateEventKind kind);      // to the dialled gate, through the server
+    void receiveGateEvent(const net::GateEventMsg& event);
     bool gateValid_ = false;
     bool gateIncoming_ = false;         // the open gate is the one just arrived through: it cannot be entered
     std::string gateMessage_;
@@ -2124,11 +2173,21 @@ void Game::updateOnFoot(double dt) {
     altitudeKm_ = kEyeM / 1000.0;
     landed_ = false;
 
-    // Walking into the open gate.
-    if (gate_ == GateState::Open && gateOpen_ > 0.9 && nearPlanet_ == sitePlanet_ && !gateIncoming_) {
+    // Walking into the open gate. A gate that receives a call only lets travellers out: its surface
+    // stops whoever walks into it.
+    if (gate_ == GateState::Open && gateOpen_ > 0.3 && nearPlanet_ == sitePlanet_ && gateTransit_ <= 0) {
         const dvec3 was = toSiteM(before), now = toSiteM(sysKm_);
         const bool crossed = (was.z < 0) != (now.z < 0) || std::fabs(now.z) < 0.35;
-        if (crossed && std::hypot(now.x, now.y - kGateCentreHeightM) < 3.9) travelThroughGate();
+        if (crossed && std::hypot(now.x, now.y - kGateCentreHeightM) < 3.9) {
+            if (!gateIncoming_ && gateOpen_ > 0.9) travelThroughGate();
+            else if (gateIncoming_) {
+                sysKm_ = before;
+                if (time_ - gateMessageTime_ > 3.0) {
+                    gateMessage_ = "This gate only receives: dial out from its console";
+                    gateMessageTime_ = time_;
+                }
+            }
+        }
     }
 }
 
@@ -2183,7 +2242,56 @@ void Game::dialSymbol(int symbol) {
     gate_ = GateState::Dialling;
     shownAddress_ = dialled_;
     locks_ = 0;
+    dialTarget_.reset();
+    {
+        GateAddress address;
+        for (int i = 0; i < kGateLength; ++i) address.symbol[size_t(i)] = dialled_[size_t(i)];
+        CellKey cell;
+        GateWorld world;
+        if (decodeGateAddress(address, cell) && gateWorldOfCell(*galaxy_, cell, world) && !(world.star == system_.id))
+            dialTarget_ = PlanetKey{frame_.cell, world.star, world.planet};
+    }
     startBandTurn();
+}
+
+void Game::sendGateEvent(net::GateEventKind kind) {
+    if (!dialTarget_ || !netClient_ || netClient_->state() != net::ConnectionState::Connected) return;
+    netClient_->sendGateEvent({PlanetKey{frame_.cell, system_.id, sitePlanet_}, *dialTarget_, kind, uint8_t(locks_)});
+}
+
+// A call coming in to the gate of this system: its locks close one by one as the far side's do, then
+// the surface forms. It only receives: nobody can go back through it.
+void Game::receiveGateEvent(const net::GateEventMsg& event) {
+    if (!inSystem_ || sitePlanet_ < 0 || event.to != PlanetKey{frame_.cell, system_.id, sitePlanet_}) return;
+    if (gate_ == GateState::Dialling || (gate_ == GateState::Open && !gateIncoming_)) return;   // busy dialling out
+    switch (event.kind) {
+        case net::GateEventKind::Lock:
+            gate_ = GateState::Idle;
+            locks_ = std::clamp(int(event.locks), 1, kGateLength);
+            clamping_ = true;
+            lockFlash_ = 1.0;
+            shownAddress_.clear();
+            synth_->trigger(Sound::GateLock);
+            break;
+        case net::GateEventKind::Open:
+            gate_ = GateState::Open;
+            gateIncoming_ = true;
+            gateClosing_ = false;
+            gateOpen_ = 0;
+            gateAge_ = 0;
+            gateHold_ = kGateOpenSeconds + 5.0;     // the far side closes it
+            locks_ = kGateLength;
+            synth_->trigger(Sound::GateOpen);
+            break;
+        case net::GateEventKind::Close:
+            if (gate_ == GateState::Open) {
+                gate_ = GateState::Idle;
+                gateClosing_ = true;
+                synth_->trigger(Sound::GateClose);
+            }
+            locks_ = 0;
+            break;
+    }
 }
 
 // Sets the band turning to bring the next sign of the address under the next lock.
@@ -2191,7 +2299,7 @@ void Game::startBandTurn() {
     bandFrom_ = bandTurn_ - std::floor(bandTurn_);
     bandTurn_ = bandFrom_;
     bandTravel_ = gateBandTravel(bandFrom_, shownAddress_[size_t(locks_)], locks_);
-    turnSeconds_ = 0.7 + 1.2 * std::fabs(bandTravel_);
+    turnSeconds_ = 1.1 + 1.8 * std::fabs(bandTravel_);
     clamping_ = false;
     gateTimer_ = 0;
 }
@@ -2234,6 +2342,7 @@ void Game::updateGate(double dt) {
                 ++locks_;
                 lockFlash_ = 1.0;
                 synth_->trigger(Sound::GateLock);
+                sendGateEvent(net::GateEventKind::Lock);
             }
         } else if (gateTimer_ >= kClampSeconds) {
             if (locks_ < kGateLength) {
@@ -2251,6 +2360,7 @@ void Game::updateGate(double dt) {
                     gateAge_ = 0;
                     gateHold_ = kGateOpenSeconds;
                     synth_->trigger(Sound::GateOpen);
+                    sendGateEvent(net::GateEventKind::Open);
                 } else {
                     gate_ = GateState::Idle;
                     locks_ = 0;
@@ -2264,6 +2374,7 @@ void Game::updateGate(double dt) {
     } else if (gate_ == GateState::Open) {
         gateHold_ -= dt;
         if (gateHold_ <= 0) {
+            if (!gateIncoming_) sendGateEvent(net::GateEventKind::Close);
             gate_ = GateState::Idle;
             locks_ = 0;
             gateClosing_ = true;
@@ -5284,6 +5395,7 @@ void Game::updateNetwork(double dt) {
         netClient_->sendPlayerState(ps);
     }
 
+    for (const net::GateEventMsg& e : netClient_->drainGateEvents()) receiveGateEvent(e);
     for (ChatMessage& m : netClient_->drainChat()) {
         addChatLine(m.senderName, m.text, m.global);
     }

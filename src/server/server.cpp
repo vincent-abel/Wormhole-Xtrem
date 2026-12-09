@@ -170,6 +170,17 @@ void GameServer::handleFrame(Peer& peer, const net::Frame& frame) {
             }
             break;
         }
+        case net::MsgType::GateEvent: {
+            // Passed on to everyone in the dialled system, so that its gate shows the call.
+            net::GateEventMsg event;
+            if (!net::decodeGateEvent(p, n, event) || event.to.planet < 0 || event.to == event.from) return;
+            ZoneKey zone;
+            zone.galaxy = event.to.galaxy;
+            zone.inSystem = true;
+            zone.star = event.to.star;
+            broadcastToSystem(zone, net::MsgType::GateIncoming, net::encodeGateEvent(event), peer.playerId);
+            break;
+        }
         case net::MsgType::SubscribePlanet: {
             net::SubscribePlanetMsg req;
             if (!net::decodeSubscribePlanet(p, n, req)) return;

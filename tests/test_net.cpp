@@ -88,6 +88,14 @@ void testProtocolRoundTrip() {
         CHECK(decodePlayerLeft(bytes.data(), bytes.size(), out) && out.playerId == 99);
     }
     {
+        GateEventMsg in{samplePlanet(0), samplePlanet(1), GateEventKind::Lock, 4}, out;
+        auto bytes = encodeGateEvent(in);
+        CHECK(decodeGateEvent(bytes.data(), bytes.size(), out) && out.from == in.from && out.to == in.to &&
+              out.kind == GateEventKind::Lock && out.locks == 4);
+        bytes[bytes.size() - 1] = 9;   // more locks than a gate has
+        CHECK(!decodeGateEvent(bytes.data(), bytes.size(), out));
+    }
+    {
         ChatSendMsg in{false, {{0, 0, 0}, true, {{1, 1, 2, 3}, 0}, 1}, "Hello system"}, out;
         auto bytes = encodeChatSend(in);
         CHECK(decodeChatSend(bytes.data(), bytes.size(), out) && !out.global && out.zone == in.zone && out.text == in.text);
@@ -419,6 +427,24 @@ void testLoopbackServerAndClients() {
     stAlice.zone = sysB;
     alice.sendPlayerState(stAlice);
     CHECK(pump([&] { return bob.remotePlayers().empty(); }, 200, &charlie));
+
+    // A gate dialled from sysA towards sysB: the call reaches the players in sysB, not the caller's system.
+    {
+        const PlanetKey from{hub.galaxy, hub.star, hub.planet}, to{sysB.galaxy, sysB.star, 0};
+        CHECK(bob.sendGateEvent({from, to, GateEventKind::Lock, 1}));
+        CHECK(bob.sendGateEvent({from, to, GateEventKind::Open, 7}));
+        std::vector<GateEventMsg> charlieGate, bobGate;
+        CHECK(pump(
+            [&] {
+                for (auto& e : charlie.drainGateEvents()) charlieGate.push_back(e);
+                for (auto& e : bob.drainGateEvents()) bobGate.push_back(e);
+                return charlieGate.size() >= 2;
+            },
+            200, &charlie));
+        CHECK(charlieGate.size() == 2 && charlieGate[0].kind == GateEventKind::Lock && charlieGate[1].kind == GateEventKind::Open &&
+              charlieGate[1].to == to);
+        CHECK(bobGate.empty());
+    }
 
     // Subscriptions, parcel claim, structure placement, real-time delta, late snapshot, permissions, directory.
     CHECK(alice.subscribePlanet(hub));

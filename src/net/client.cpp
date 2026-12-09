@@ -165,6 +165,11 @@ void NetClient::handleFrame(const Frame& f) {
             if (decodePlayerLeft(p, n, m)) interpolator_.removePlayer(m.playerId);
             break;
         }
+        case MsgType::GateIncoming: {
+            GateEventMsg m;
+            if (decodeGateEvent(p, n, m)) gateEvents_.push_back(m);
+            break;
+        }
         case MsgType::ChatRecv: {
             ChatMessage m;
             if (decodeChatRecv(p, n, m)) chat_.push_back(std::move(m));
@@ -202,6 +207,11 @@ bool NetClient::sendPlayerState(const RemotePlayerState& state) {
 bool NetClient::sendChat(bool global, const ZoneKey& zone, const std::string& text) {
     if (state_ != ConnectionState::Connected || text.empty()) return false;
     return socket_.queueFrame(MsgType::ChatSend, encodeChatSend({global, zone, text.substr(0, kMaxChatLen)}));
+}
+
+bool NetClient::sendGateEvent(const GateEventMsg& event) {
+    if (state_ != ConnectionState::Connected) return false;
+    return socket_.queueFrame(MsgType::GateEvent, encodeGateEvent(event));
 }
 
 bool NetClient::subscribePlanet(const PlanetKey& planet) {
@@ -245,6 +255,7 @@ bool NetClient::requestDirectory(uint32_t maxEntries) {
 }
 
 std::vector<ChatMessage> NetClient::drainChat() { return takeQueue(chat_); }
+std::vector<GateEventMsg> NetClient::drainGateEvents() { return takeQueue(gateEvents_); }
 std::vector<PlanetSnapshotMsg> NetClient::drainSnapshots() { return takeQueue(snapshots_); }
 std::vector<DeltaBroadcastMsg> NetClient::drainDeltas() { return takeQueue(deltas_); }
 std::vector<ActionResultMsg> NetClient::drainActionResults() { return takeQueue(actionResults_); }

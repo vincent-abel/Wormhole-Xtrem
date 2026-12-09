@@ -448,6 +448,7 @@ private:
     void submitChat();
     void addChatLine(const std::string& sender, const std::string& text, bool global);
     void drawMultiplayerOverlay();
+    void drawControls();
     void handleInput(double dt);
     void updateShip(double dt);
     void moveBy(const dvec3& ly);
@@ -923,6 +924,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     showHelp_ = opt_.panels.find("help") != std::string::npos;
     showDetails_ = opt_.panels.find("details") != std::string::npos;
     showDirectory_ = opt_.panels.find("directory") != std::string::npos;
+    if (showDirectory_) bookmarkPanel_ = false;    // as with the keys: they share the right of the screen
     if (opt_.panels.find("chat") != std::string::npos) {
         ChatMessage nearby, everyone;
         nearby.senderName = "Ada";
@@ -3717,121 +3719,129 @@ void Game::drawBookmarkHud(float topRight, float topBottom, float bottomLimit) {
     bookmarkButtons_.clear();
     if (!bookmarkHudShown()) return;
     TextRenderer& t = *text_;
-    const Rgba white{0.86f, 0.92f, 1.0f, 1.0f}, dim{0.55f, 0.68f, 0.82f, 1.0f}, amber{1.0f, 0.85f, 0.45f, 1.0f},
-               cyan{0.45f, 0.92f, 1.0f, 0.95f}, faint{0.45f, 0.92f, 1.0f, 0.40f}, label{0.62f, 0.90f, 1.0f, 0.80f},
-               glass{0.02f, 0.06f, 0.10f, 0.55f}, hotBack{0.07f, 0.20f, 0.28f, 0.88f}, chosenBack{0.10f, 0.32f, 0.44f, 0.92f};
-    const float W = float(fbW_), lh = float(t.lineHeight()), margin = 8, tabH = lh + 10;
+    ui::Canvas& ui = *ui_;
+    using ui::Align;
+    using ui::Tone;
+    using ui::Type;
+    const Rgba amber{1.0f, 0.85f, 0.45f, 1.0f};
+    const float W = float(fbW_), lh = ui.lineHeight(), lhSmall = ui.lineHeight(Type::Small), lhLabel = ui.lineHeight(Type::Label);
+    const float margin = ui.px(12), top = ui.px(14), tabH = std::round(lh + ui.px(14)), pad = ui.px(14), signW = ui.px(16), gap = ui.px(9);
     const std::vector<size_t> shown = shownBookmarks();
     const int count = int(shown.size());
-    const std::string keyText = "[" + keyName(settings_.key[int(Action::BookmarksList)]) + "]";
-    const std::string title = fmt("BOOKMARKS  %d", count);
+    const std::string key = keyName(settings_.key[int(Action::BookmarksList)]);
+    const std::string title = fmt("Bookmarks  %d", count);
     auto hovered = [&](float x, float y, float w, float h) {
         return !mouseLook_ && !looking_ && cursorX_ >= x && cursorX_ < x + w && cursorY_ >= y && cursorY_ < y + h;
     };
-    // A small four-pointed star, the sign of the bookmarks.
-    auto star = [&](float x, float y, float r, Rgba c) {
-        t.shape(x, y - r, x + r * 0.3f, y, x, y + r, x - r * 0.3f, y, c);
-        t.shape(x - r, y, x, y - r * 0.3f, x + r, y, x, y + r * 0.3f, c);
+    // A small four-pointed star, the sign of the bookmarks, with a dark copy under it for bright skies.
+    auto star = [&](float x, float y) {
+        const float r = ui.px(8);
+        for (int pass = 0; pass < 2; ++pass) {
+            const float o = pass == 0 ? 1.0f : 0.0f;
+            const Rgba c = pass == 0 ? Rgba{0.0f, 0.012f, 0.03f, 0.45f} : amber;
+            t.shape(x + o, y - r + o, x + r * 0.3f + o, y + o, x + o, y + r + o, x - r * 0.3f + o, y + o, c);
+            t.shape(x - r + o, y + o, x + o, y - r * 0.3f + o, x + r + o, y + o, x + o, y + r * 0.3f + o, c);
+        }
+    };
+    // The heading of the tab and of the list: the sign and the count, in small capitals.
+    auto heading = [&](float x, float y, float h, bool hot) {
+        star(x + pad + signW / 2, y + h / 2);
+        ui.text(x + pad + signW + gap, y + std::round((h - lhLabel) / 2), title, Type::Label, hot ? ui.tone(Tone::Text) : ui.tone(Tone::Accent));
     };
 
     if (!bookmarkPanel_) {
-        const float w = 30 + float(t.textWidth(title)) + 14 + float(t.textWidth(keyText)) + 12;
-        const float x = W - margin - w, y = x < topRight + 8 ? topBottom + 6 : 10;
+        const float w = std::round(pad + signW + gap + ui.textWidth(title, Type::Label) + gap + ui.keycapWidth(key) + pad);
+        const float x = W - margin - w, y = x < topRight + ui.px(10) ? topBottom + ui.px(8) : top;
         const bool hot = hovered(x, y, w, tabH);
-        t.rect(x, y, w, tabH, hot ? hotBack : glass);
-        t.rect(x, y, w, 1, faint);
-        star(x + 16, y + tabH / 2, 7, amber);
-        t.text(x + 30, y + 5, title, hot ? white : cyan);
-        t.text(x + w - 12 - float(t.textWidth(keyText)), y + 5, keyText, label);
+        ui.panel({x, y, w, tabH}, 0.62f, hot);
+        heading(x, y, tabH, hot);
+        ui.keycap(x + w - pad - ui.keycapWidth(key), y + std::round((tabH - lhSmall) / 2), key);
         bookmarkButtons_.push_back({x, y, w, tabH, HudHit::Tab, -1});
         return;
     }
 
     // Open: as wide as a third of the screen, kept clear of the place's name.
-    float width = std::clamp(W * 0.30f, 360.0f, 460.0f), x = W - margin - width, y = 10;
-    if (x < topRight + 8) {
-        if (W - margin - (topRight + 8) >= 340) {
-            x = topRight + 8;
+    float width = std::round(std::clamp(W * 0.30f, ui.px(460), ui.px(600))), x = W - margin - width, y = top;
+    if (x < topRight + ui.px(10)) {
+        if (W - margin - (topRight + ui.px(10)) >= ui.px(440)) {
+            x = topRight + ui.px(10);
             width = W - margin - x;
-        } else y = topBottom + 6;
+        } else y = topBottom + ui.px(8);
     }
-    const float rowH = lh + 6, rowsTop = y + tabH + 4;
+    const float inner = ui.px(8), rowH = std::round(lh + ui.px(8)), rowGap = ui.px(2), step = rowH + rowGap, rowsTop = y + tabH + ui.px(4);
+    const float hintH = lhSmall + ui.px(14);
     // As many bookmarks as fit above the limit, with room for the last row and the hint; on a small
     // screen the hint gives its room to the bookmarks.
-    const int withHint = int((bottomLimit - rowsTop - rowH - lh - 10) / rowH), withoutHint = int((bottomLimit - rowsTop - rowH - 6) / rowH);
+    const int withHint = int((bottomLimit - rowsTop - step - hintH - inner) / step), withoutHint = int((bottomLimit - rowsTop - step - inner) / step);
     const bool showHint = withHint >= 4 || withHint >= count;
     bookmarkVisible_ = std::max(2, showHint ? withHint : withoutHint);
     const int visible = std::min(count, bookmarkVisible_);
     bookmarkItem_ = std::clamp(bookmarkItem_, 0, count);
     bookmarkScroll_ = std::clamp(bookmarkScroll_, 0, std::max(0, count - visible));
     const int listed = std::max(visible, 1);     // an empty list still takes a row, to say so
-    const float addY = rowsTop + float(listed) * rowH, hintY = addY + rowH + 2, height = (showHint ? hintY + lh + 6 : addY + rowH + 3) - y;
+    const float addY = rowsTop + float(listed) * step, hintY = addY + step, height = std::round((showHint ? hintY + hintH : addY + rowH + inner) - y);
 
-    t.rect(x, y, width, height, {0.02f, 0.06f, 0.10f, 0.82f});
-    t.rect(x, y, width, 2, cyan);
+    ui.panel({x, y, width, height}, 0.86f, true);
     bookmarkButtons_.push_back({x, y, width, height, HudHit::Panel, -1});
     // The heading: the sign, the count, which ones are shown when they do not all fit, and a close button.
-    star(x + 16, y + tabH / 2, 7, amber);
-    t.text(x + 30, y + 5, title, cyan);
-    const float closeW = 26, closeX = x + width - 6 - closeW;
-    const bool closeHot = hovered(closeX, y + 3, closeW, tabH - 6);
-    if (closeHot) t.rect(closeX, y + 3, closeW, tabH - 6, hotBack);
-    t.text(closeX + (closeW - float(t.textWidth("x"))) / 2, y + 5, "x", closeHot ? white : label);
-    bookmarkButtons_.push_back({closeX, y + 3, closeW, tabH - 6, HudHit::Close, -1});
-    std::string range = keyText;
-    if (count > visible) range = fmt("%d-%d of %d   ", bookmarkScroll_ + 1, bookmarkScroll_ + visible, count) + keyText;
-    t.text(closeX - 8 - float(t.textWidth(range)), y + 5, range, label);
+    heading(x, y, tabH, false);
+    const float closeW = std::round(lh + ui.px(8)), closeH = tabH - ui.px(12), closeX = x + width - inner - closeW, closeY = y + ui.px(6);
+    const bool closeHot = hovered(closeX, closeY, closeW, closeH);
+    ui.button({closeX, closeY, closeW, closeH}, "", "", closeHot);
+    ui.text(closeX + closeW / 2, closeY + std::round((closeH - lh) / 2), "x", Type::Body, ui.tone(closeHot ? Tone::Text : Tone::Dim), Align::Centre);
+    bookmarkButtons_.push_back({closeX, closeY, closeW, closeH, HudHit::Close, -1});
+    float headRight = closeX - gap;
+    headRight -= ui.keycapWidth(key);
+    ui.keycap(headRight, y + std::round((tabH - lhSmall) / 2), key);
+    if (count > visible)
+        ui.text(headRight - gap, y + std::round((tabH - lhSmall) / 2), fmt("%d-%d of %d", bookmarkScroll_ + 1, bookmarkScroll_ + visible, count), Type::Small,
+                ui.tone(Tone::Dim), Align::Right);
 
     // The bookmarks: the name, where it is, Go and x (remove). The one of this place is in amber.
     const std::optional<Bookmark> here = placeHere();
-    auto fit = [&](std::string text, float room) {
-        if (float(t.textWidth(text)) <= room) return text;
-        while (!text.empty() && float(t.textWidth(text + "..")) > room) text.pop_back();
-        return text + "..";
-    };
-    if (count == 0) t.text(x + 14, rowsTop + 4, "No bookmarks in this universe yet", dim);
+    const float rowX = x + inner, rowW = width - 2 * inner - (count > visible ? ui.px(8) : 0.0f);
+    if (count == 0) ui.text(rowX + ui.px(10), rowsTop + std::round((rowH - lh) / 2), "No bookmarks in this universe yet", Type::Body, ui.tone(Tone::Dim));
     for (int r = 0; r < visible; ++r) {
         const int i = bookmarkScroll_ + r;
         const Bookmark& b = bookmarks_[shown[size_t(i)]];
-        const float ry = rowsTop + float(r) * rowH, rh = rowH - 3;
+        const float ry = rowsTop + float(r) * step;
         const bool chosen = i == bookmarkItem_, isHere = here && samePlace(b, *here);
-        const float removeW = 24, removeX = x + width - 8 - removeW, goW = 34, goX = removeX - 4 - goW;
-        const bool rowHot = hovered(x + 6, ry, goX + goW - (x + 6), rh), removeHot = hovered(removeX, ry, removeW, rh);
-        t.rect(x + 6, ry, width - 12, rh, chosen ? chosenBack : (rowHot ? hotBack : Rgba{0.05f, 0.11f, 0.16f, 0.80f}));
-        if (chosen) t.rect(x + 6, ry, 3, rh, cyan);
-        const float ty = ry + (rh - lh) / 2;
+        const float removeW = std::round(lh + ui.px(10)), removeX = rowX + rowW - removeW, goW = std::round(ui.textWidth("Go") + ui.px(24)),
+                    goX = removeX - ui.px(4) - goW;
+        const bool rowHot = hovered(rowX, ry, goX + goW - rowX, rowH), removeHot = hovered(removeX, ry, removeW, rowH);
+        ui.button({rowX, ry, goX - ui.px(4) - rowX, rowH}, "", "", chosen || rowHot);
+        const float ty = ry + std::round((rowH - lh) / 2);
         const std::string where = isHere ? "here" : bookmarkWhere(b);
-        const float whereX = goX - 10 - float(t.textWidth(where));
-        t.text(x + 16, ty, fit(b.name, whereX - 10 - (x + 16)), isHere ? amber : (chosen || rowHot ? white : dim));
-        t.text(whereX, ty, where, isHere ? amber : label);
-        t.rect(goX, ry + 2, goW, rh - 4, rowHot || chosen ? Rgba{0.15f, 0.42f, 0.55f, 0.95f} : Rgba{0.08f, 0.18f, 0.25f, 0.9f});
-        t.text(goX + (goW - float(t.textWidth("Go"))) / 2, ty, "Go", rowHot || chosen ? white : cyan);
-        t.rect(removeX, ry + 2, removeW, rh - 4, removeHot ? Rgba{0.45f, 0.20f, 0.10f, 0.95f} : Rgba{0.08f, 0.18f, 0.25f, 0.9f});
-        t.text(removeX + (removeW - float(t.textWidth("x"))) / 2, ty, "x", removeHot ? white : label);
-        bookmarkButtons_.push_back({x + 6, ry, goX + goW - (x + 6), rh, HudHit::Go, i});
-        bookmarkButtons_.push_back({removeX, ry, removeW, rh, HudHit::Remove, i});
+        const float whereX = goX - ui.px(14) - ui.textWidth(where, Type::Small);
+        const Rgba nameColour = isHere ? amber : ui.tone(Tone::Text, chosen || rowHot ? 1.0f : 0.80f);
+        ui.text(rowX + ui.px(14), ty, ui.fit(b.name, whereX - ui.px(12) - (rowX + ui.px(14)), Type::Body), Type::Body, nameColour);
+        ui.text(whereX, ry + std::round((rowH - lhSmall) / 2), where, Type::Small, isHere ? amber : ui.tone(Tone::Dim));
+        ui.button({goX, ry, goW, rowH}, "", "", rowHot || chosen);
+        ui.text(goX + goW / 2, ty, "Go", Type::Body, ui.tone(rowHot || chosen ? Tone::Text : Tone::Accent), Align::Centre);
+        ui.button({removeX, ry, removeW, rowH}, "", "", removeHot);
+        ui.text(removeX + removeW / 2, ty, "x", Type::Body, ui.tone(removeHot ? Tone::Danger : Tone::Dim), Align::Centre);
+        bookmarkButtons_.push_back({rowX, ry, goX + goW - rowX, rowH, HudHit::Go, i});
+        bookmarkButtons_.push_back({removeX, ry, removeW, rowH, HudHit::Remove, i});
     }
     // A thin bar on the right when the list scrolls.
     if (count > visible) {
-        const float barH = float(listed) * rowH - 3, top = rowsTop + barH * float(bookmarkScroll_) / float(count);
-        t.rect(x + width - 4, rowsTop, 2, barH, faint);
-        t.rect(x + width - 4, top, 2, barH * float(visible) / float(count), cyan);
+        const float barX = x + width - inner - ui.px(3), barH = float(listed) * step - rowGap, barTop = rowsTop + barH * float(bookmarkScroll_) / float(count);
+        t.rect(barX, rowsTop, ui.px(2), barH, ui.tone(Tone::Accent, 0.25f));
+        t.rect(barX, barTop, ui.px(2), barH * float(visible) / float(count), ui.tone(Tone::Accent, 0.95f));
     }
 
     // The last row adds this place.
     {
-        const bool chosen = bookmarkItem_ == count, hot = hovered(x + 6, addY, width - 12, rowH - 3);
+        const bool chosen = bookmarkItem_ == count, hot = hovered(rowX, addY, width - 2 * inner, rowH);
         const bool known = here && std::any_of(shown.begin(), shown.end(), [&](size_t i) { return samePlace(bookmarks_[i], *here); });
+        const bool canAdd = here && !known;
         const std::string value = !here ? "no system here" : (known ? "bookmarked" : keyName(settings_.key[int(Action::Bookmark)]));
-        t.rect(x + 6, addY, width - 12, rowH - 3, chosen ? chosenBack : (hot ? hotBack : Rgba{0.05f, 0.11f, 0.16f, 0.80f}));
-        if (chosen) t.rect(x + 6, addY, 3, rowH - 3, cyan);
-        const float ty = addY + (rowH - 3 - lh) / 2;
-        t.text(x + 16, ty, "+  Add this place", here && !known ? (chosen || hot ? white : cyan) : dim);
-        t.text(x + width - 14 - float(t.textWidth(value)), ty, value, label);
-        bookmarkButtons_.push_back({x + 6, addY, width - 12, rowH - 3, HudHit::Add, -1});
+        ui.button({rowX, addY, width - 2 * inner, rowH}, "", canAdd ? value : "", chosen || hot, Tone::Accent, true);
+        ui.text(rowX + ui.px(14), addY + std::round((rowH - lh) / 2), "+  Add this place", Type::Body, ui.tone(canAdd ? Tone::Accent : Tone::Dim));
+        if (!canAdd) ui.text(rowX + width - 2 * inner - ui.px(16), addY + std::round((rowH - lhSmall) / 2), value, Type::Small, ui.tone(Tone::Dim), Align::Right);
+        bookmarkButtons_.push_back({rowX, addY, width - 2 * inner, rowH, HudHit::Add, -1});
     }
-    const std::string hint = "Enter: go   Del: remove   Esc: close";
-    if (showHint) t.text(x + (width - float(t.textWidth(hint))) / 2, hintY, hint, dim);
+    if (showHint) ui.hints(x + width / 2, hintY + ui.px(4), "Enter: go   Del: remove   Esc: close", Align::Centre);
 }
 
 // ---- The menu (Esc) ----------------------------------------------------------------------------
@@ -5094,12 +5104,22 @@ void Game::drawHud() {
             const float keyW = key.empty() ? 0.0f : ui.keycapWidth(key) + ui.px(7);
             Box box{x, y, keyW + ui.tagWidth(name, detail), lh};
             if (centred) box.x = std::round(x - box.w / 2);
+            // Whole, and clear of the bands of the headline at the top and of the panels at the bottom.
+            if (box.x < ui.px(6) || box.x + box.w > float(fbW_) - ui.px(6) || box.y < ui.px(76) || box.y + box.h > float(fbH_) - ui.px(84)) return;
             for (const Box& o : placed)
                 if (box.x < o.x + o.w + ui.px(8) && o.x < box.x + box.w + ui.px(8) && box.y < o.y + o.h && o.y < box.y + box.h) return;
             placed.push_back(box);
             if (!key.empty()) ui.keycap(box.x, box.y + std::round((lh - lhSmall) / 2), key, 0.85f);
             ui.tag(box.x + keyW, box.y, name, detail, tone);
         };
+        // The two arcs of the flight instruments, with their marks, keep their room (see below).
+        if (!onFoot_ && (chaseView_ || gateTransit_ > 0)) {
+            const float W = float(fbW_), H = float(fbH_), radius = std::round(std::min(H * 0.37f, W * 0.30f));
+            const float inner = radius * std::cos(0.5f) - ui.px(12), outer = radius + ui.px(110);
+            const float top = H / 2 - radius * std::sin(0.5f) - ui.px(52), bottom = H / 2 + radius * std::sin(0.5f) + ui.px(64);
+            placed.push_back({W / 2 - outer, top, outer - inner, bottom - top});
+            placed.push_back({W / 2 + inner, top, outer - inner, bottom - top});
+        }
         std::vector<const Planet*> order;
         for (const Planet& p : system_.planets) order.push_back(&p);
         std::sort(order.begin(), order.end(), [&](const Planet* a, const Planet* b) {
@@ -5133,7 +5153,7 @@ void Game::drawHud() {
         if (p.gate && encodeGateAddress(system_.id.cell, own)) second += "   gate address " + gateAddressText(own);
         second += "   local time " + hourText(nearPlanet_, sysKm_);
         const ui::Rect head = ui.headline(cx, ui.px(14), Icon::Walker, where, second);
-        drawBookmarkHud(head.x + head.w, head.y + head.h, H * 0.40f - 8);
+        drawBookmarkHud(head.x + head.w, head.y + head.h, H * 0.40f - ui.px(8));
         // What is aimed at: a dot in a faint ring.
         t.circle(cx, cy, ui.px(5), std::max(1.0f, 1.25f * ui.scale()), {0.0f, 0.012f, 0.03f, 0.35f});
         t.disc(cx, cy, std::max(1.5f, 2.0f * ui.scale()), ui.tone(Tone::Accent));
@@ -5155,6 +5175,7 @@ void Game::drawHud() {
         }
         drawMultiplayerOverlay();
         if (dialUi_) drawDialUi();
+        else if (showHelp_) drawControls();
         t.flush(fbW_, fbH_);
         return;
     }
@@ -5266,7 +5287,7 @@ void Game::drawHud() {
         const std::string galaxyLine = frame_.name + " (" + frame_.classLabel + ")   " + fmt("%.2f  %.2f  %.2f ly", gal_.x, gal_.y, gal_.z);
         const ui::Rect head = ui.headline(cx, ui.px(14), icon, where, galaxyLine);
         // The bookmarks, in the top right corner, above the range gauge.
-        drawBookmarkHud(head.x + head.w, head.y + head.h, H * 0.30f - lh - 22);
+        drawBookmarkHud(head.x + head.w, head.y + head.h, cockpit ? H * 0.62f : H * 0.30f - lh - ui.px(22));
     }
 
     // Bottom: the hyperdrive and the target.
@@ -5356,38 +5377,9 @@ void Game::drawHud() {
         ui.infoPanel(status.x, status.y + status.h + ui.px(10), details);
     }
 
-    if (showHelp_) {
-        // The keys as they are bound now, two to a line, then what the mouse does.
-        const std::vector<std::string> mouse = {
-            "Right drag or arrows: steer    Left drag: look round the ship    Ctrl + wheel: camera distance",
-            "Mouse wheel: throttle    Hover a star, planet, nebula or galaxy for details, click to target",
-            "In a system: 0 targets its star, 1-9 its planets; the jump key then goes there"};
-        const float pad = ui.px(26), colGap = ui.px(40), step = lhSmall + ui.px(11);
-        float colW = ui.px(360), wide = 0;
-        for (int i = 0; i < kActionCount; ++i)
-            colW = std::max(colW, ui.textWidth(actionInfo(Action(i)).label) + ui.px(24) + ui.keycapWidth(keyName(settings_.key[i])));
-        for (const std::string& line : mouse) wide = std::max(wide, ui.hintsWidth(line));
-        const int tableRows = (kActionCount + 1) / 2;
-        const float w = std::round(std::max(2 * colW + colGap, wide) + 2 * pad);
-        const float h = ui.windowHeader() + ui.px(16) + float(tableRows) * step + ui.px(12) + float(mouse.size()) * (lhSmall + ui.px(5)) + ui.px(18);
-        const ui::Rect inside = ui.window({std::round(cx - w / 2), std::round(std::max(ui.px(90), (H - h) / 2)), w, std::round(h)}, "Controls",
-                                          keyName(settings_.key[int(Action::Help)]) + " hides this  -  Esc opens the menu to change the keys");
-        const float tableW = 2 * colW + colGap, tableX = std::round(inside.x + (inside.w - tableW) / 2);
-        for (int i = 0; i < kActionCount; ++i) {
-            const float x = tableX + float(i % 2) * (colW + colGap), y = inside.y + float(i / 2) * step;
-            if (i % 2 == 0 && (i / 2) % 2 == 1) t.rect(tableX - ui.px(8), y - ui.px(5), tableW + 2 * ui.px(8), step, ui.tone(Tone::Accent, 0.035f));
-            const std::string name = keyName(settings_.key[i]);
-            ui.text(x, y + std::round((lhSmall - lh) / 2), actionInfo(Action(i)).label, Type::Body, ui.tone(Tone::Text, 0.88f));
-            ui.keycap(x + colW - ui.keycapWidth(name), y, name);
-        }
-        float y = inside.y + float(tableRows) * step + ui.px(6);
-        t.rect(inside.x, y - ui.px(4), inside.w, 1, ui.tone(Tone::Accent, 0.20f));
-        y += ui.px(8);
-        for (const std::string& line : mouse) {
-            ui.hints(inside.x, y, line);
-            y += lhSmall + ui.px(5);
-        }
-    }
+    // The chat and the beacons list, then the controls over them: F1 is asked for, it goes in front.
+    drawMultiplayerOverlay();
+    if (showHelp_) drawControls();
 
     // Centre messages: a notice fades in and out with its age, a state of the flight stays while it lasts.
     {
@@ -5430,8 +5422,46 @@ void Game::drawHud() {
     } else if (hoverGalaxy_) {
         ui.infoPanel(bubbleX, bubbleY, galaxyLines(*hoverGalaxy_));
     }
-    drawMultiplayerOverlay();
     t.flush(fbW_, fbH_);
+}
+
+// The controls (F1): the keys as they are bound now, two to a line, then what the mouse does. In
+// flight and on foot, in front of the other panels.
+void Game::drawControls() {
+    TextRenderer& t = *text_;
+    ui::Canvas& ui = *ui_;
+    using ui::Tone;
+    using ui::Type;
+    const float lh = ui.lineHeight(), lhSmall = ui.lineHeight(Type::Small), H = float(fbH_), cx = std::round(float(fbW_) / 2);
+    const std::vector<std::string> mouse = {
+        "Right drag or arrows: steer    Left drag: look round the ship    Ctrl + wheel: camera distance",
+        "Mouse wheel: throttle    Hover a star, planet, nebula or galaxy for details, click to target",
+        "In a system: 0 targets its star, 1-9 its planets; the jump key then goes there"};
+    const float pad = ui.px(26), colGap = ui.px(40), step = lhSmall + ui.px(11);
+    float colW = ui.px(360), wide = 0;
+    for (int i = 0; i < kActionCount; ++i)
+        colW = std::max(colW, ui.textWidth(actionInfo(Action(i)).label) + ui.px(24) + ui.keycapWidth(keyName(settings_.key[i])));
+    for (const std::string& line : mouse) wide = std::max(wide, ui.hintsWidth(line));
+    const int tableRows = (kActionCount + 1) / 2;
+    const float w = std::round(std::max(2 * colW + colGap, wide) + 2 * pad);
+    const float h = ui.windowHeader() + ui.px(16) + float(tableRows) * step + ui.px(12) + float(mouse.size()) * (lhSmall + ui.px(5)) + ui.px(18);
+    const ui::Rect inside = ui.window({std::round(cx - w / 2), std::round(std::max(ui.px(90), (H - h) / 2)), w, std::round(h)}, "Controls",
+                                      keyName(settings_.key[int(Action::Help)]) + " hides this  -  Esc opens the menu to change the keys");
+    const float tableW = 2 * colW + colGap, tableX = std::round(inside.x + (inside.w - tableW) / 2);
+    for (int i = 0; i < kActionCount; ++i) {
+        const float x = tableX + float(i % 2) * (colW + colGap), y = inside.y + float(i / 2) * step;
+        if (i % 2 == 0 && (i / 2) % 2 == 1) t.rect(tableX - ui.px(8), y - ui.px(5), tableW + 2 * ui.px(8), step, ui.tone(Tone::Accent, 0.035f));
+        const std::string name = keyName(settings_.key[i]);
+        ui.text(x, y + std::round((lhSmall - lh) / 2), actionInfo(Action(i)).label, Type::Body, ui.tone(Tone::Text, 0.88f));
+        ui.keycap(x + colW - ui.keycapWidth(name), y, name);
+    }
+    float y = inside.y + float(tableRows) * step + ui.px(6);
+    t.rect(inside.x, y - ui.px(4), inside.w, 1, ui.tone(Tone::Accent, 0.20f));
+    y += ui.px(8);
+    for (const std::string& line : mouse) {
+        ui.hints(inside.x, y, line);
+        y += lhSmall + ui.px(5);
+    }
 }
 
 // Where positions are saved: the file given with --save-file, or the user's data directory.
@@ -6810,7 +6840,7 @@ void Game::drawMultiplayerOverlay() {
 
     if (showDirectory_) {
         std::vector<std::string> lines;
-        lines.push_back("Galactic Directory  (L to close)");
+        lines.push_back("Galactic Directory  (" + keyName(settings_.key[int(Action::Directory)]) + " to close)");
         if (netClient_ && netClient_->state() == net::ConnectionState::Connected) {
             if (directoryEntries_.empty()) {
                 lines.push_back("No public beacons registered yet");
@@ -6830,7 +6860,7 @@ void Game::drawMultiplayerOverlay() {
                 lines.push_back("Current world: " + formatDisplayAddress(planetDisplayName(system_.planets[size_t(nearPlanet_)]), pcode));
             }
         }
-        ui.infoPanel(W - ui.px(600), ui.px(90), lines);
+        ui.infoPanel(W - ui.px(12), ui.px(90), lines, ui::Align::Right);   // under the bookmarks tab, on the right
     }
 }
 

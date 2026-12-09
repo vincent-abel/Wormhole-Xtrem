@@ -323,7 +323,7 @@ void Canvas::hints(float x, float y, std::string_view line, Align align, bool ha
     }
 }
 
-Rect Canvas::infoPanel(float x, float y, const std::vector<std::string>& lines) {
+Rect Canvas::infoPanel(float x, float y, const std::vector<std::string>& lines, Align align) {
     if (lines.empty()) return {x, y, 0, 0};
     // Where the values start: the first column at which every row has a word after a space, one row at
     // least being padded there (rows that start with spaces are sub-tables and are left alone).
@@ -358,6 +358,8 @@ Rect Canvas::infoPanel(float x, float y, const std::vector<std::string>& lines) 
     if (split > 0) wide = std::max(wide, labelW + gap + valueW);
     const float headH = lh + px(13);
     Rect r{x, y, wide + 2 * pad, pad * 0.75f + headH + float(lines.size() - 1) * lh + pad * 0.85f};
+    if (align == Align::Right) r.x -= r.w;
+    else if (align == Align::Centre) r.x -= r.w * 0.5f;
     r.x = std::round(std::clamp(r.x, px(6), std::max(px(6), w_ - r.w - px(6))));
     r.y = std::round(std::clamp(r.y, px(6), std::max(px(6), h_ - r.h - px(6))));
     r.w = std::round(r.w);

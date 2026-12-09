@@ -84,6 +84,11 @@ uniform ivec4 uLayers;       // texture layer of each of the planet's four mater
 uniform vec3 uTile0, uTile1, uTile2, uSeed;
 uniform float uTime, uClouds;
 uniform int uGiant;
+uniform vec3 uAxis;          // the planet's north pole
+// The planet's rings, whose shadow falls on it: inner and outer radius in km (0: no rings), and their
+// profile, colour and optical depth from the inner edge to the outer one.
+uniform float uRingInner, uRingOuter;
+uniform sampler1D uRingProfile;
 out vec4 oCol;
 const vec3 kTileKm = vec3(0.016, 0.45, 14.0);
 float noise(vec3 p) { return texture(uNoise, p).r - 0.5; }
@@ -99,6 +104,17 @@ vec3 groundBump(vec3 p, vec3 w, float layer) {
 }
 )";
 const char* kTerrainFsBody = R"(
+// Share of the sunlight that reaches a point (km from the planet centre) through the rings.
+float ringShadow(vec3 p) {
+    if (uRingOuter <= 0.0) return 1.0;
+    float sn = dot(uSunDir, uAxis), pn = dot(p, uAxis);
+    float r = length(p - uSunDir * (pn / sn));            // where the ray towards the sun crosses the ring plane
+    float u = (r - uRingInner) / (uRingOuter - uRingInner);
+    // Sampled before any branch, so that the mipmap follows how fast the shadow changes on screen.
+    float tau = texture(uRingProfile, clamp(u, 0.0, 1.0), 1.0).a;
+    if (pn * sn >= 0.0 || abs(sn) < 1e-4 || u <= 0.0 || u >= 1.0) return 1.0;
+    return exp(-tau / abs(sn));
+}
 void main() {
     vec3 n = normalize(vNormal);
     float dist = length(vRel);
@@ -112,7 +128,8 @@ void main() {
     if (uGiant == 1) {
         // Gas: turbulent bands along the latitude.
         float turbulence = noise(dir * 1.3 + uSeed) + 0.5 * noise(dir * 3.7 + uSeed.zxy) + 0.25 * noise(dir * 9.1 + uSeed.yzx);
-        float bands = sin(dir.y * 70.0 + turbulence * 9.0) * 0.5 + sin(dir.y * 23.0 + turbulence * 5.0) * 0.5;
+        float north = dot(dir, uAxis);
+        float bands = sin(north * 70.0 + turbulence * 9.0) * 0.5 + sin(north * 23.0 + turbulence * 5.0) * 0.5;
         albedo *= 0.86 + 0.16 * bands + 0.35 * turbulence;
     } else if (!liquid) {
         // Ground. The two materials with the largest share here are textured at two sizes (8 m and
@@ -161,7 +178,7 @@ void main() {
     // Near the camera, the shadows of what stands on the ground (buildings, trees, the ship).
     float sunFade;
     float sunShare = sunShadowAt(vRel + vNormal * 0.0002, sunFade);
-    vec3 sunColor = uSunColor * (sunShare < 0.0 ? 1.0 : mix(sunShare, 1.0, sunFade));
+    vec3 sunColor = uSunColor * (sunShare < 0.0 ? 1.0 : mix(sunShare, 1.0, sunFade)) * ringShadow(point);
     vec3 col = liquid || uGiant == 1 ? albedo * max(dot(n, uSunDir), 0.0) * sunColor
                                      : pbrLight(albedo, 0.0, rough, n, -view, uSunDir, sunColor);
     col += albedo * ambient;
@@ -358,6 +375,76 @@ void main() {
     oCol = vec4(uColor * (1.0 - r2), 1.0);
 })";
 
+// Rings: a flat annulus in the planet's equatorial plane. Each vertex is the cosine and sine of its
+// angle, and 0 on the inner edge or 1 on the outer one; the outer edge is pushed out so that its
+// straight segments still enclose the circle, which the fragment shader then cuts exactly.
+constexpr int kRingSegments = 512;
+constexpr int kRingProfileSamples = 2048;
+const char* kRingVs = R"(#version 450 core
+layout(location=0) in vec3 aRing;
+uniform mat4 uViewProj;
+uniform vec3 uCenter, uU, uV;     // planet centre relative to the camera (km), and two axes of the ring plane
+uniform float uRadius, uInner, uOuter, uEdge;
+out vec2 vLocal; out vec3 vRel;
+void main() {
+    vLocal = aRing.xy * (aRing.z < 0.5 ? uInner : uOuter * uEdge);    // in planet radii
+    vRel = uCenter + (uU * vLocal.x + uV * vLocal.y) * uRadius;
+    gl_Position = uViewProj * vec4(vRel, 1.0);
+})";
+const char* kRingFs = R"(#version 450 core
+in vec2 vLocal; in vec3 vRel;
+uniform sampler1D uProfile;       // colour, and optical depth in alpha, from the inner edge to the outer one
+uniform vec3 uU, uV, uNormal, uSunDir, uSunColor;
+uniform float uRadius, uInner, uOuter, uForward;
+uniform uint uSeed;
+out vec4 oCol;
+float hash1(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return float(x) * (1.0 / 4294967295.0);
+}
+float vnoise(float x) {
+    float i = floor(x), f = x - i;
+    uint k = uint(int(i)) + uSeed;
+    return mix(hash1(k), hash1(k + 1u), f * f * (3.0 - 2.0 * f)) * 2.0 - 1.0;
+}
+// Henyey-Greenstein phase function, 1 on average over the sphere.
+float hg(float c, float g) {
+    float d = 1.0 + g * g - 2.0 * g * c;
+    return (1.0 - g * g) / (d * sqrt(d));
+}
+void main() {
+    float r = length(vLocal);
+    float u = (r - uInner) / (uOuter - uInner);
+    if (u < 0.0 || u > 1.0) discard;
+    vec4 prof = texture(uProfile, u);
+    // Ringlets finer than the profile: noise at three sizes, each fading out before it gets smaller than a pixel.
+    float km = r * uRadius, px = fwidth(km);
+    float detail = vnoise(km / 260.0) * 0.45 * (1.0 - smoothstep(0.25, 0.8, px / 260.0))
+                 + vnoise(km / 37.0) * 0.35 * (1.0 - smoothstep(0.25, 0.8, px / 37.0))
+                 + vnoise(km / 5.0) * 0.25 * (1.0 - smoothstep(0.25, 0.8, px / 5.0));
+    float tau = prof.a * max(1.0 + detail, 0.0);
+
+    // Single scattering in a thin slab of particles: lit from one face, seen from either.
+    vec3 toCam = normalize(-vRel);
+    float cn = dot(toCam, uNormal), sn = dot(uSunDir, uNormal);
+    float mu = max(abs(cn), 0.002), mu0 = max(abs(sn), 1e-4);
+    float alpha = 1.0 - exp(-tau / mu);
+    float scattered;
+    if (cn * sn > 0.0) scattered = mu0 / (mu0 + mu) * (1.0 - exp(-tau / mu0 - tau / mu));
+    else if (abs(mu - mu0) < 1e-3) scattered = tau / mu * exp(-tau / mu);
+    else scattered = mu0 / (mu - mu0) * (exp(-tau / mu) - exp(-tau / mu0));
+    // Large icy particles light back towards the sun; fine dust lights forwards, so a dusty ring
+    // shines brightest looking towards the sun through it.
+    float cosAngle = dot(-uSunDir, toCam);
+    float phase = mix(0.85 * hg(cosAngle, -0.35) + 0.15 * hg(cosAngle, 0.5), 0.25 * hg(cosAngle, -0.2) + 0.75 * hg(cosAngle, 0.75), uForward);
+    // The planet's shadow across the rings.
+    vec3 p = uU * vLocal.x + uV * vLocal.y;
+    float along = dot(p, uSunDir);
+    float lit = along < 0.0 ? smoothstep(0.99, 1.01, sqrt(max(dot(p, p) - along * along, 0.0))) : 1.0;
+    vec3 col = prof.rgb * (uSunColor * (0.55 * phase * scattered * lit) + vec3(0.004) * alpha);
+    oCol = vec4(col, alpha);     // premultiplied: the light scattered, and how much of the background is hidden
+})";
+
 struct Atmosphere {
     float color[3];
     float strength;
@@ -394,6 +481,7 @@ PlanetRenderer::PlanetRenderer(JobSystem& jobs) : jobs_(jobs) {
     skyProgram_ = makeProgram("sky", kSkyVs, skyFs.c_str());
     starProgram_ = makeProgram("star", kSkyVs, kStarFs);
     dotProgram_ = makeProgram("dot", kDotVs, kDotFs);
+    ringProgram_ = makeProgram("ring", kRingVs, kRingFs);
     noise_ = makeNoiseTexture3D();
     ground_ = makeGroundTextures();
 
@@ -404,6 +492,22 @@ PlanetRenderer::PlanetRenderer(JobSystem& jobs) : jobs_(jobs) {
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(idx.size() * sizeof(uint32_t)), idx.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     glGenVertexArrays(1, &emptyVao_);
+
+    {
+        std::vector<float> ring;
+        for (int s = 0; s <= kRingSegments; ++s) {
+            const double a = 2.0 * kPi * s / kRingSegments;
+            for (float edge : {0.0f, 1.0f}) ring.insert(ring.end(), {float(std::cos(a)), float(std::sin(a)), edge});
+        }
+        glGenVertexArrays(1, &ringVao_);
+        glGenBuffers(1, &ringVbo_);
+        glBindVertexArray(ringVao_);
+        glBindBuffer(GL_ARRAY_BUFFER, ringVbo_);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(ring.size() * sizeof(float)), ring.data(), GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+    }
+    glBindVertexArray(0);
 }
 
 PlanetRenderer::~PlanetRenderer() {
@@ -417,6 +521,16 @@ PlanetRenderer::~PlanetRenderer() {
     glDeleteProgram(skyProgram_);
     glDeleteProgram(starProgram_);
     glDeleteProgram(dotProgram_);
+    glDeleteProgram(ringProgram_);
+    glDeleteBuffers(1, &ringVbo_);
+    glDeleteVertexArrays(1, &ringVao_);
+    clearRingTextures();
+}
+
+void PlanetRenderer::clearRingTextures() {
+    for (GLuint t : ringTex_)
+        if (t) glDeleteTextures(1, &t);
+    ringTex_.clear();
 }
 
 void PlanetRenderer::clearChunks() {
@@ -432,10 +546,27 @@ void PlanetRenderer::setSystem(const StarSystem* system) {
     clearChunks();
     ++generation_;   // results of jobs still running for the old system are ignored
     terrains_.clear();
+    clearRingTextures();
     hasSystem_ = system != nullptr;
     if (!system) return;
     system_ = *system;
-    for (const Planet& p : system_.planets) terrains_.push_back(std::make_shared<Terrain>(p));
+    for (const Planet& p : system_.planets) {
+        terrains_.push_back(std::make_shared<Terrain>(p));
+        GLuint tex = 0;
+        if (p.rings.present()) {
+            // The radial profile of the rings, with its mipmaps for when they are seen from far.
+            const std::vector<float> profile = ringProfile(p.rings, kRingProfileSamples);
+            glGenTextures(1, &tex);
+            glBindTexture(GL_TEXTURE_1D, tex);
+            glTexImage1D(GL_TEXTURE_1D, 0, GL_RGBA16F, kRingProfileSamples, 0, GL_RGBA, GL_FLOAT, profile.data());
+            glGenerateMipmap(GL_TEXTURE_1D);
+            glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glBindTexture(GL_TEXTURE_1D, 0);
+        }
+        ringTex_.push_back(tex);
+    }
 }
 
 const Terrain* PlanetRenderer::terrain(int planet) const {
@@ -643,6 +774,12 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& view) {
     const double horizon = std::acos(clampd(low / std::max(camR, low), -1.0, 1.0)) + std::acos(low / (radius + kTerrainRelief));
     std::vector<const Chunk*> visible;
     for (int face = 0; face < 6; ++face) select({index, face, 0, 0, 0}, terrain, camRel, view, horizon, visible);
+    // Near to far, so that the depth test rejects the hidden ground before it is shaded: near the
+    // surface the hills and the skirts of the chunks would otherwise shade most pixels several times.
+    std::sort(visible.begin(), visible.end(), [&](const Chunk* a, const Chunk* b) {
+        const dvec3 ra = center + a->center, rb = center + b->center;
+        return dot(ra, ra) < dot(rb, rb);
+    });
 
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_GREATER);
@@ -679,6 +816,13 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& view) {
         glUniform4iv(glGetUniformLocation(terrainProgram_, "uLayers"), 1, layers);
     }
     setInt(terrainProgram_, "uGiant", terrain.solid() ? 0 : 1);
+    setVec3(terrainProgram_, "uAxis", planetAxis(planet));
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_1D, ringTex_[size_t(index)]);
+    setInt(terrainProgram_, "uRingProfile", 3);
+    glActiveTexture(GL_TEXTURE0);
+    setFloat(terrainProgram_, "uRingInner", planet.rings.present() ? planet.rings.innerRadii * radius : 0.0);
+    setFloat(terrainProgram_, "uRingOuter", planet.rings.present() ? planet.rings.outerRadii * radius : 0.0);
     setFloat(terrainProgram_, "uTime", view.time);
     setFloat(terrainProgram_, "uClouds", clouds);
     glUniform3f(glGetUniformLocation(terrainProgram_, "uSeed"), seed[0], seed[1], seed[2]);
@@ -697,6 +841,48 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& view) {
         glDrawElements(GL_TRIANGLES, chunkIndexCount_, GL_UNSIGNED_INT, nullptr);
     }
     glBindVertexArray(0);
+}
+
+// The rings of a planet, after every opaque body is drawn: they hide what lies behind them in
+// proportion to their optical depth, and add the sunlight their particles scatter.
+void PlanetRenderer::drawRings(int index, const FrameView& view) {
+    const Planet& planet = system_.planets[size_t(index)];
+    if (!planet.rings.present() || !ringTex_[size_t(index)]) return;
+    const dvec3 center = planet.posKm - view.camKm;
+    if (planet.radiusKm / length(center) * view.pixelsPerRadian < 1.5) return;
+    const dvec3 axis = planetAxis(planet);
+    const dvec3 u = normalize(cross(axis, std::fabs(axis.x) < 0.9 ? dvec3(1, 0, 0) : dvec3(0, 0, 1)));
+    const dvec3 v = cross(axis, u);
+    float sunRgb[3];
+    temperatureToRgb(system_.star.temp, sunRgb);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_GREATER);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDisable(GL_CULL_FACE);
+    glUseProgram(ringProgram_);
+    setMat4(ringProgram_, "uViewProj", view.viewProj);
+    setVec3(ringProgram_, "uCenter", center);
+    setVec3(ringProgram_, "uU", u);
+    setVec3(ringProgram_, "uV", v);
+    setVec3(ringProgram_, "uNormal", axis);
+    setVec3(ringProgram_, "uSunDir", normalize(-planet.posKm));
+    glUniform3f(glGetUniformLocation(ringProgram_, "uSunColor"), 0.6f + 0.4f * sunRgb[0], 0.6f + 0.4f * sunRgb[1], 0.6f + 0.4f * sunRgb[2]);
+    setFloat(ringProgram_, "uRadius", planet.radiusKm);
+    setFloat(ringProgram_, "uInner", planet.rings.innerRadii);
+    setFloat(ringProgram_, "uOuter", planet.rings.outerRadii);
+    setFloat(ringProgram_, "uEdge", 1.0 / std::cos(kPi / kRingSegments));
+    setFloat(ringProgram_, "uForward", planet.rings.forward);
+    glUniform1ui(glGetUniformLocation(ringProgram_, "uSeed"), GLuint(planet.rings.seed ^ planet.seed));
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_1D, ringTex_[size_t(index)]);
+    setInt(ringProgram_, "uProfile", 0);
+    glBindVertexArray(ringVao_);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 2 * (kRingSegments + 1));
+    glBindVertexArray(0);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
 }
 
 void PlanetRenderer::drawStar(const FrameView& view) {
@@ -772,6 +958,7 @@ void PlanetRenderer::draw(const FrameView& view) {
     });
     for (int index : order) drawPlanet(index, view);
     drawStar(view);
+    for (int index : order) drawRings(index, view);
     evict();
     glDisable(GL_DEPTH_TEST);
 }

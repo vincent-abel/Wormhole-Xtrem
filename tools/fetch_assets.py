@@ -14,6 +14,10 @@ and `materials.txt`, one line per material: name, metres covered by one repetiti
 the source. The game runs without these files: it then uses the materials it generates from code.
 Needs Python 3 with numpy and Pillow.
 
+At the end, if the game is built (build/wormhole, or wormhole.exe beside the tools directory), it is run
+once with --precompile: it compresses the materials for the graphics card and keeps them in the user's
+cache directory, so the first start of the game does not have to.
+
     python3 tools/fetch_assets.py                 # downloads into assets/materials-src, writes assets/materials
     python3 tools/fetch_assets.py --downloads DIR --out DIR --jobs 6
 """
@@ -21,6 +25,7 @@ import argparse
 import hashlib
 import multiprocessing
 import os
+import subprocess
 import sys
 import urllib.request
 
@@ -189,6 +194,20 @@ def convert(job):
     return name
 
 
+def precompile(root):
+    """Runs the game once with --precompile, if it is built; a failure (no display...) only costs the
+    first start of the game the time it would have taken here."""
+    for program in (os.path.join(root, "build", "wormhole"), os.path.join(root, "wormhole.exe"), os.path.join(root, "build", "wormhole.exe")):
+        if os.path.isfile(program):
+            print("preparing the textures for the graphics card:", program, "--precompile", flush=True)
+            try:
+                subprocess.run([program, "--precompile"], check=True)
+            except (OSError, subprocess.CalledProcessError) as e:
+                print("could not (", e, "): the game will do it at its first start", flush=True)
+            return
+    print("the game is not built yet: it will prepare the textures at its first start", flush=True)
+
+
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -196,6 +215,7 @@ def main():
     parser.add_argument("--out", default=os.path.join(root, "assets", "materials"), help="where the converted materials go")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="conversions run at the same time")
     parser.add_argument("--print-hashes", action="store_true", help="print the SHA-256 of the files instead of checking them")
+    parser.add_argument("--no-precompile", action="store_true", help="do not run the game to prepare the textures for the graphics card")
     args = parser.parse_args()
     os.makedirs(args.downloads, exist_ok=True)
     os.makedirs(args.out, exist_ok=True)
@@ -215,6 +235,8 @@ def main():
             f.write(f"{name} {metres:.3f} {PAGE.format(id=asset)}\n")
     total = sum(os.path.getsize(os.path.join(args.out, n)) for n in os.listdir(args.out))
     print(f"{len(MATERIALS)} materials in {args.out}, {total / 1e6:.0f} MB")
+    if not args.no_precompile and os.path.abspath(args.out) == os.path.join(root, "assets", "materials"):
+        precompile(root)
 
 
 if __name__ == "__main__":

@@ -50,8 +50,8 @@ int main() {
     CHECK(solid.floorUnder(40.0, -50.0, 0.0) == 0.0);
     // The steps of the platform carry him higher and higher.
     CHECK(solid.floorUnder(8.0, 0.0, 0.0) == 0.4 && solid.floorUnder(7.0, 0.0, 0.4) == 0.8 && solid.floorUnder(0.0, -3.0, 0.8) == kGatePlatformM);
-    // So does the ramp, half-way up at its middle.
-    CHECK(std::fabs(solid.floorUnder(0.0, -9.25, 0.0) - 0.5 * kGatePlatformM) < 1e-9);
+    // They go all the way round: south of the gate, on the way from the console, they are the same.
+    CHECK(solid.floorUnder(0.0, -8.0, 0.0) == 0.4 && solid.floorUnder(0.0, -7.0, 0.4) == 0.8 && solid.floorUnder(0.0, -5.9, 0.8) == kGatePlatformM);
 
     // Walking into a wall in small steps: he slides along it and never gets in.
     const Building& first = site.buildings.front();

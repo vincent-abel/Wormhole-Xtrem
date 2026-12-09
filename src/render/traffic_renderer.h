@@ -35,7 +35,6 @@ public:
         double period = 1, offset = 0;
         float paint[3] = {0.5f, 0.5f, 0.5f};
     };
-    const std::vector<Route>& routes() const { return routes_; }
     static Sample at(const Route& route, double time);
 
 private:

@@ -29,9 +29,6 @@ public:
     // Expects the depth test set up by the caller (see SiteRenderer::draw).
     void draw(const SiteView& view);
 
-    // Counts of the last frame, for measurements.
-    int peopleDrawn() const { return peopleDrawn_; }
-
 private:
     struct FigureBuffers {
         GLuint vao = 0, vbo = 0, ibo = 0;
@@ -47,6 +44,7 @@ private:
 
     Site site_;
     GLuint peopleProgram_ = 0, screenProgram_ = 0, noise_ = 0, boneTexture_ = 0, emptyVao_ = 0;
+    GLint row0Loc_ = -1, variantLoc_ = -1, lodLoc_ = -1;   // uniforms of peopleProgram_ set for each group
     // One entry per kind of figure: the cast read from files, or the four variants built from code.
     std::vector<std::array<FigureBuffers, kFigureLods>> figures_;
     std::vector<std::array<Group, kFigureLods>> groups_;

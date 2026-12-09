@@ -244,13 +244,15 @@ Frame flank(double side, double z, double y) {
 // The engines: {x, y, z of the mouth, radius of the mouth}. Two main ones aft, one behind each hangar pod.
 constexpr double kEngines[4][4] = {{-2.35, 0.80, 19.4, 1.55}, {2.35, 0.80, 19.4, 1.55}, {-7.1, 0.50, 9.6, 1.05}, {7.1, 0.50, 9.6, 1.05}};
 
-// Builds the opaque ship, then the engine plumes; `plumeStart` receives the index of the first plume vertex.
+// Builds the opaque ship, the pilot's cockpit last, then the engine plumes; `cockpitStart` and `plumeStart`
+// receive the index of the first vertex of each.
 //
 // A patrol cruiser of our own design, in the manner of a warship more than of an aircraft: a long
 // slab-sided hull with a chisel bow and a flat deck, a deckhouse forward, a hangar pod with an open,
-// lit bay on each flank, a bridge tower aft with a turning radar, an engine block with two large
-// bells, gun turrets, and six landing legs. About 43 m long, 19 m across and 8 m high.
-std::vector<ShipVertex> buildShip(size_t& plumeStart) {
+// lit bay on each flank, a bridge tower aft with a turning radar and the pilot's glazed cockpit at
+// its front, an engine block with two large bells, gun turrets, and six landing legs. About 43 m
+// long, 19 m across and 8 m high.
+std::vector<ShipVertex> buildShip(size_t& cockpitStart, size_t& plumeStart) {
     MeshBuilder m;
     Rng rng(0x53484950ull);
     const Frame ship;
@@ -453,6 +455,42 @@ std::vector<ShipVertex> buildShip(size_t& plumeStart) {
     m.box({-1.1, kRampY - 0.04, kRampZ}, {1.1, kRampY + 0.03, kRampZ + 3.6}, 0.02, kSteel, kRampPart);
     for (double x : {-1.06, 1.06}) m.box({x - 0.04, kRampY + 0.03, kRampZ + 0.1}, {x + 0.04, kRampY + 0.10, kRampZ + 3.5}, 0.015, kDarkSteel, kRampPart);
 
+    // The pilot's cockpit: a glazed nose on the bridge, over the foot of the tower, with the same panes
+    // and bars as its inside (render/cockpit_renderer.cpp). It comes last, to be left out when the ship
+    // is seen from the pilot's seat.
+    cockpitStart = m.verts.size();
+    {
+        const double ey = kCockpitEyeY, ez = kCockpitEyeZ;
+        const Paint paint(kPaintLight, kPaint, kBelly);
+        m.loft({trapeze(ez - 1.80, ey - 0.80, 0.97, 0.80, 0.38, 0.08), trapeze(ez - 0.55, ey - 0.80, 1.34, 1.15, 0.38, 0.10), trapeze(ez + 1.20, ey - 0.80, 1.34, 1.15, 0.38, 0.10)},
+               paint, ship, kHullPart, true, false);
+        m.loft({trapeze(ez - 1.77, ey - 0.40, 0.93, 0.95, 0.02, 0.0), trapeze(ez - 1.25, ey + 0.12, 0.42, 1.09, 0.54, 0.03), trapeze(ez - 0.40, ey + 0.12, 0.66, 1.29, 0.54, 0.03),
+                trapeze(ez + 0.55, ey + 0.12, 0.66, 1.29, 0.54, 0.03)},
+               kGlass, ship, kGlassPart, false, false);
+        m.loft({trapeze(ez + 0.55, ey + 0.12, 0.67, 1.30, 0.54, 0.03), trapeze(ez + 1.20, ey + 0.06, 0.67, 1.30, 0.48, 0.03)}, paint, ship, kHullPart, false, false);
+        m.box({-0.72, ey + 0.63, ez - 0.44}, {0.72, ey + 0.70, ez + 0.62}, 0.02, kPaintLight, kHullPart);
+        // A foot under its overhang, in the deck's trench.
+        m.loft({trapeze(ez - 1.55, 2.95, 0.40, 0.55, 0.80, 0.08), trapeze(ez - 0.70, 2.95, 0.50, 0.70, 0.80, 0.08)}, Paint(kPaintDark), ship, kHullPart, true, true);
+        auto bar = [&](const dvec3& a, const dvec3& b) {
+            Frame f;
+            f.o = (a + b) * 0.5 + dvec3(0, ey, ez);
+            f.az = normalize(b - a);
+            f.ax = normalize(cross(std::fabs(f.az.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(0, 0, 1), f.az));
+            f.ay = cross(f.az, f.ax);
+            m.box(f, {0.05, 0.05, 0.5 * length(b - a) + 0.03}, 0.015, kPaintLight, kHullPart);
+        };
+        for (double s : {-1.0, 1.0}) {
+            const dvec3 footA(s * 0.95, -0.42, -1.75), headA(s * 0.42, 0.64, -1.25), footB(s * 1.30, -0.42, -0.55), headB(s * 0.668, 0.64, -0.40), footC(s * 1.30, -0.42, 0.55),
+                headC(s * 0.668, 0.64, 0.55);
+            bar(footA, headA); bar(footB, headB); bar(footC, headC);
+            bar(footA, footB); bar(footB, footC); bar(headA, headB); bar(headB, headC);
+        }
+        bar({-0.95, -0.42, -1.75}, {0.95, -0.42, -1.75});
+        bar({-0.42, 0.64, -1.25}, {0.42, 0.64, -1.25});
+        bar({-0.668, 0.64, -0.40}, {0.668, 0.64, -0.40});
+        bar({0, 0.64, -1.25}, {0, 0.64, -0.40});
+    }
+
     m.smooth();
 
     // Engine plumes: thin cones that the shader stretches with the thrust.
@@ -512,7 +550,7 @@ const char* kFsHead = R"(#version 450 core
 in vec3 vNormal; in vec3 vRel; in vec3 vCol; in vec3 vModel; in vec3 vModelN; in float vPart; in float vAlong;
 uniform mat3 uShip;
 uniform vec3 uSunDir, uSunColor, uEngine, uVelDir, uSkyUp, uSkyAbove, uSkyBelow;
-uniform float uGear, uTime, uHeat, uThrust;
+uniform float uGear, uTime, uHeat;
 uniform sampler2DArray uAlbedo, uNormalMap;
 uniform vec3 uSiteOrigin;      // km, relative to the camera
 uniform mat3 uSiteAxes;        // columns: east, up, north
@@ -653,9 +691,10 @@ void main() {
 ShipRenderer::ShipRenderer() {
     const std::string fs = std::string(kFsHead) + kSunShadowGlsl + kCityShadowGlsl + kPbrGlsl + kFsBody;
     program_ = makeProgram("ship", kVs, fs.c_str());
-    size_t plumeStart = 0;
-    std::vector<ShipVertex> verts = buildShip(plumeStart);
+    size_t cockpitStart = 0, plumeStart = 0;
+    std::vector<ShipVertex> verts = buildShip(cockpitStart, plumeStart);
     vertexCount_ = GLsizei(verts.size());
+    cockpitStart_ = GLsizei(cockpitStart);
     plumeStart_ = GLsizei(plumeStart);
     glGenVertexArrays(1, &vao_);
     glGenBuffers(1, &vbo_);
@@ -704,7 +743,6 @@ void ShipRenderer::draw(const ShipView& view) {
     setFloat(program_, "uTime", std::fmod(view.time, 3600.0));
     setFloat(program_, "uSpin", std::fmod(view.time * 0.9, 2.0 * kPi));
     setFloat(program_, "uHeat", view.heat);
-    setFloat(program_, "uThrust", view.hyperspace ? 1.0 : view.thrust);
     setVec3(program_, "uVelDir", view.velDir);
     setVec3(program_, "uSkyUp", view.skyUp);
     glUniform3f(glGetUniformLocation(program_, "uSkyAbove"), view.skyAbove[0], view.skyAbove[1], view.skyAbove[2]);
@@ -730,7 +768,7 @@ void ShipRenderer::draw(const ShipView& view) {
     glBindTexture(GL_TEXTURE_2D_ARRAY, built.albedo);
     setInt(program_, "uAlbedo", 0);
     glBindVertexArray(vao_);
-    glDrawArrays(GL_TRIANGLES, 0, plumeStart_);
+    glDrawArrays(GL_TRIANGLES, 0, view.cockpitOpen ? cockpitStart_ : plumeStart_);
     // The plumes are light, not matter: added on top, without hiding anything.
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE);

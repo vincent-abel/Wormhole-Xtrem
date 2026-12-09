@@ -77,6 +77,8 @@ private:
                 double horizonAngle, std::vector<const Chunk*>& out);
     void drawPlanet(int index, const FrameView& view);
     void drawStar(const FrameView& view);
+    void drawRings(int index, const FrameView& view);
+    void clearRingTextures();
 
     JobSystem& jobs_;
     std::shared_ptr<Shared> shared_ = std::make_shared<Shared>();
@@ -86,7 +88,9 @@ private:
     std::unordered_map<ChunkKey, Chunk, ChunkKeyHash> chunks_;
     std::unordered_set<ChunkKey, ChunkKeyHash> pending_;
     uint64_t generation_ = 0, frame_ = 0;
-    GLuint terrainProgram_ = 0, skyProgram_ = 0, starProgram_ = 0, dotProgram_ = 0;
+    GLuint terrainProgram_ = 0, skyProgram_ = 0, starProgram_ = 0, dotProgram_ = 0, ringProgram_ = 0;
+    GLuint ringVao_ = 0, ringVbo_ = 0;
+    std::vector<GLuint> ringTex_;   // profile of each planet's rings, 0 for a planet without
     GLuint noise_ = 0;
     GroundTextures ground_;
     GLuint chunkIbo_ = 0, emptyVao_ = 0;

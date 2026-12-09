@@ -167,8 +167,8 @@ bool SiteCollision::pushBallOut(dvec3& c, double radius, dvec3* normal) const {
         else if (toX < toZ) push({rel.x < 0 ? -1.0 : 1.0, 0, 0}, toX + radius);
         else push({0, 0, rel.z < 0 ? -1.0 : 1.0}, toZ + radius);
     });
-    // The platform: a ball over it, or over its ramp, is lifted onto it; one that comes at a step from
-    // the side is lifted or kept off, whichever is the shorter way.
+    // The platform: a ball over it is lifted onto it; one that comes at a step from the side is lifted
+    // or kept off, whichever is the shorter way.
     const double under = gatePlatformHeightM(c.x, c.z);
     if (under > 0 && c.y - radius < under) push({0, 1, 0}, under + radius - c.y);
     const double r = std::hypot(c.x, c.z);

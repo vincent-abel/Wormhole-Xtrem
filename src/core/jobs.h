@@ -36,7 +36,6 @@ public:
     }
     // Jobs queued or running.
     int pending() const { return pending_.load(); }
-    unsigned threadCount() const { return unsigned(workers_.size()); }
 
 private:
     void run() {

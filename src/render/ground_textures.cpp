@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "core/disk_cache.h"
 #include "core/hash.h"
 #include "core/math.h"
 #include "render/figure_assets.h"
@@ -421,14 +422,24 @@ std::vector<MaterialSpec> allSpecs() {
         {grass, 3.0f, 0.35f}, {rock, 9.0f, 0.5f}, {sand, 3.5f, 0.2f}, {snow, 1.5f, 0.1f}, {regolith, 6.0f, 0.45f}, {basalt, 7.0f, 0.5f},
         {hullPlate, 2.2f, 0.25f}, {concrete, 3.0f, 0.3f}, {brick, 5.0f, 0.35f}, {stone, 1.2f, 0.15f}, {asphalt, 4.0f, 0.4f},
         {paver, 4.0f, 0.35f}, {cladding, 2.0f, 0.2f}, {roofGravel, 6.0f, 0.5f}, {grass, 3.0f, 0.35f}};
+    static const char* const names[] = {"grass", "rock", "sand", "snow", "regolith", "basalt", "hull_plate", "concrete", "brick",
+                                        "stone", "asphalt", "paver", "cladding", "roof_gravel", "lawn"};
+    for (size_t i = 0; i < specs.size(); ++i) specs[i].cacheName = names[i];
     for (const Photo& p : kPhotos) {
-        if (p.layer < 9) specs[size_t(kGroundLayers + p.layer)].load = photoLoader(p.name);
-        else specs.push_back({nullptr, 0.0f, 0.0f, photoLoader(p.name)});
+        MaterialSpec* spec = nullptr;
+        if (p.layer < 9) spec = &specs[size_t(kGroundLayers + p.layer)];
+        else spec = &specs.emplace_back(MaterialSpec{nullptr, 0.0f, 0.0f, {}, p.name});
+        spec->load = photoLoader(p.name);
+        if (spec->load) {
+            const std::string base = photoCatalogue().directory + "/" + p.name;
+            spec->sources = {base + "_albedo.qoi", base + "_normal.qoi"};
+        }
     }
     return specs;
 }
 MaterialSynthesis& synthesis() {
-    static MaterialSynthesis all(allSpecs(), kSize);
+    // Textures made ahead of time and shipped with the game, if any, are read after the user's cache.
+    static MaterialSynthesis all((addCacheReadDirectory(shippedCacheDirectory(findAssetsDirectory(""))), allSpecs()), kSize);
     return all;
 }
 // Starts the generation before main() runs.

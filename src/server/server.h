@@ -31,7 +31,6 @@ public:
 
     uint16_t localPort() const { return listener_.localPort(); }
     const PlanetKey& hubPlanet() const { return hubPlanet_; }
-    size_t peerCount() const { return peers_.size(); }
     WorldStore& store() { return store_; }
 
 private:

@@ -11,7 +11,9 @@ struct Options {
     bool fullscreen = false;
     bool mute = false;            // no sound
     bool cockpit = false;         // start in the cockpit view instead of the chase view
+    double lookYaw = 0, lookPitch = 0;   // for scripted checks: the view turned this far from the bow, degrees to the left and up
     bool hidden = false;          // no visible window (for screenshots)
+    bool precompile = false;      // make the textures and shaders of the cache on disk, then quit
     std::string scene;            // optional starting point: far, disk, system, star, orbit, surface, tour, city, gate, gatetour, nebula, blackhole, capture, intergalactic
     bool hasGateView = false;     // stand at a chosen point of a gate site: metres east and north of the gate, then the
     double gateViewEast = 0, gateViewNorth = -27, gateViewYaw = 0, gateViewPitch = 0;   // direction looked at, in degrees
@@ -21,6 +23,7 @@ struct Options {
     double saveAt = -1;           // for scripted checks: save the position after this many seconds
     double walkMS = 0;            // for scripted checks: on foot, walk straight ahead at this speed, in metres per second
     std::string menu;             // open this menu at the start: main, audio, keys or galaxy (for scripted checks)
+    std::string panels;           // for scripted checks: panels shown at the start, a list of help, details, directory, chat and console
     std::string settingsFile;     // file the sound levels and the keys are kept in; empty: the user's configuration directory
     std::string bookmarksFile;    // file the bookmarked places are kept in; empty: beside the saved position
     int portraitWho = -1;         // the `portrait` scene: which of the four figures to stand in front of (-1: all of them)
@@ -32,6 +35,8 @@ struct Options {
     double flyMS = 0;             // for scripted checks: fly straight ahead at this speed, in metres per second
     double starRadii = 10.0;      // the `star` scene: distance to the centre of the star, in radii of that star
     std::string planetType;       // planet wanted by the system, orbit, surface and tour scenes (e.g. "lava")
+    bool hasOrbitView = false;    // the orbit scene: look at the planet from this direction (degrees from the
+    double orbitViewAzimuth = 0, orbitViewElevation = 20, orbitViewDistance = 4;   // sun round its axis, above its equator) and distance (radii)
     std::string record;           // save every frame of the run into this directory (30 per simulated second)
     double recordSeconds = 40;    // length of a recording
     bool hasPosition = false;     // start at these galactic coordinates (light-years)

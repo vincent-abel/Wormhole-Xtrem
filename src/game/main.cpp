@@ -21,13 +21,17 @@ void usage() {
         "  --no-bloom          no glow round bright lights\n"
         "  --aa N              antialiasing samples per pixel: 1 (off), 2, 4 or 8 (default: the settings, 4)\n"
         "  --cockpit           start in the cockpit view instead of the chase view\n"
+        "  --look YAW,PITCH    for scripted checks: turn the view YAW degrees to the left and PITCH degrees up\n"
         "  --scene NAME        start at: far, disk, system, star, orbit, surface, tour, city, gate, gatetour,\n"
         "                      ship, portrait, outpost, outpost-night, nebula, blackhole, capture or intergalactic\n"
         "                      (portrait: on foot, facing four passers-by from close)\n"
         "                      (tour: a demonstration from interstellar space down to a city, then\n"
         "                      on foot through its gate)\n"
         "  --planet TYPE       planet used by the system, orbit, surface and tour scenes:\n"
-        "                      lava, barren, desert, terran, ocean, ice, gas, icegiant, city, nightcity or gate\n"
+        "                      lava, barren, desert, terran, ocean, ice, gas, icegiant, ringed, city, nightcity or gate;\n"
+        "                      in the Milky Way also jupiter, saturn, uranus or neptune\n"
+        "  --orbit-view AZ,EL,D  in the orbit scene, look at the planet from AZ degrees round its axis from\n"
+        "                      the sun, EL degrees above its equator and D radii from its centre\n"
         "  --star-radii N      in the star scene, the distance to the star's centre, in radii of the star (default 10)\n"
         "  --ship-view E,N     where the ship scene stands, in metres east and north of the ship\n"
         "  --load              start from the saved position, in the universe of its seed\n"
@@ -43,7 +47,10 @@ void usage() {
         "  --state STATE         and this state: wild, ruins, outpost or metropolis\n"
         "  --portrait-first N    in the portrait scene, the figure of the cast that stands first in the row\n"
         "                      (default: wormhole-xtrem/settings.txt in your configuration directory)\n"
-        "  --menu NAME         for scripted checks: start with a menu open (title, main, audio, keys, galaxy, multiplayer, tutorial or tutorial:N)\n"
+        "  --menu NAME         for scripted checks: start with a menu open (title, main, audio, keys, galaxy, multiplayer, bookmarks, tutorial or tutorial:N;\n"
+        "                      hud-bookmarks: the bookmarks list of the HUD)\n"
+        "  --panels LIST       for scripted checks: start with these panels shown, separated by commas:\n"
+        "                      help, details, directory, chat (a sample conversation), console (on foot)\n"
         "  --portrait-view WHO,D  in the portrait scene, stand D metres in front of figure WHO (0 to 3)\n"
         "  --fly SPEED         for scripted checks: the ship flies straight ahead at SPEED metres per second\n"
         "  --gate-view E,N,YAW,PITCH  in the scenes on foot, stand E metres east and N metres north of the\n"
@@ -58,6 +65,7 @@ void usage() {
         "  --screenshot-at S   with --screenshot: take it after S seconds instead of when loaded\n"
         "  --screenshot FILE   save a PPM image once loaded, then quit\n"
         "  --hidden            do not show the window (with --screenshot)\n"
+        "  --precompile        make the textures and shaders kept in the cache directory, then quit\n"
         "  --mouse X,Y         pretend the cursor is at this pixel (with --screenshot)\n"
         "  --server HOST[:PORT]  connect to a persistent multiplayer server (default port 7777)\n"
         "  --name PSEUDO         player display name for multiplayer (default Pilot)\n"
@@ -83,8 +91,10 @@ int main(int argc, char** argv) {
         else if (a == "--size") { if (std::sscanf(value().c_str(), "%dx%d", &opt.width, &opt.height) != 2) { usage(); return 2; } }
         else if (a == "--fullscreen") opt.fullscreen = true;
         else if (a == "--cockpit") opt.cockpit = true;
+        else if (a == "--look") { if (std::sscanf(value().c_str(), "%lf,%lf", &opt.lookYaw, &opt.lookPitch) != 2) { usage(); return 2; } }
         else if (a == "--mute") opt.mute = true;
         else if (a == "--hidden") opt.hidden = true;
+        else if (a == "--precompile") { opt.precompile = opt.hidden = opt.mute = true; if (opt.scene.empty()) opt.scene = "city"; }
         else if (a == "--no-shadows") opt.noShadows = true;
         else if (a == "--no-ssao") opt.noAmbientOcclusion = true;
         else if (a == "--no-bloom") opt.noBloom = true;
@@ -96,12 +106,14 @@ int main(int argc, char** argv) {
         else if (a == "--jump-galaxy") { if (std::sscanf(value().c_str(), "%lld,%lld,%lld", &opt.jumpGalaxyX, &opt.jumpGalaxyY, &opt.jumpGalaxyZ) != 3) { usage(); return 2; } opt.hasJumpGalaxy = true; }
         else if (a == "--list-galaxies") listGalaxies = true;
         else if (a == "--planet") opt.planetType = value();
+        else if (a == "--orbit-view") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf", &opt.orbitViewAzimuth, &opt.orbitViewElevation, &opt.orbitViewDistance) != 3) { usage(); return 2; } opt.hasOrbitView = true; }
         else if (a == "--star-radii") opt.starRadii = std::atof(value().c_str());
         else if (a == "--load") opt.load = true;
         else if (a == "--save-file") opt.saveFile = value();
         else if (a == "--save-at") opt.saveAt = std::atof(value().c_str());
         else if (a == "--walk") opt.walkMS = std::atof(value().c_str());
         else if (a == "--menu") opt.menu = value();
+        else if (a == "--panels") opt.panels = value();
         else if (a == "--settings-file") opt.settingsFile = value();
         else if (a == "--bookmarks-file") opt.bookmarksFile = value();
         else if (a == "--assets") opt.assetsDir = value();

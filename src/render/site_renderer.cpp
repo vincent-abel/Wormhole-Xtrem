@@ -1,9 +1,11 @@
 #include "render/site_renderer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <string>
+#include <thread>
 
 #include "core/hash.h"
 #include "planet/city_parts.h"
@@ -902,7 +904,33 @@ void SiteRenderer::setSite(const Site& site) {
     std::vector<LoftVertex> loftVerts;
     std::vector<uint32_t> loftIndices;
     lofts_.clear();
-    for (const ArchPart& p : cityParts(site_)) {
+    const std::vector<ArchPart> parts = cityParts(site_);
+    // The meshes of the sculpted parts, each at both levels of detail, are made on all cores, then
+    // joined in the order of the parts.
+    struct LoftMesh {
+        std::vector<LoftVertex> verts[2];
+        std::vector<uint32_t> indices[2];
+    };
+    std::vector<size_t> loftParts;
+    for (size_t i = 0; i < parts.size(); ++i)
+        if (parts[i].loft.kind != LoftKind::None) loftParts.push_back(i);
+    std::vector<LoftMesh> loftMeshes(loftParts.size());
+    {
+        std::atomic<size_t> next{0};
+        auto work = [&] {
+            for (size_t k = next++; k < loftParts.size(); k = next++) {
+                const ArchPart& p = parts[loftParts[k]];
+                for (int lod = 0; lod < 2; ++lod) buildLoftMesh(p.loft, p.halfW, p.halfD, p.bottom, p.top, lod, loftMeshes[k].verts[lod], loftMeshes[k].indices[lod]);
+            }
+        };
+        std::vector<std::thread> workers;
+        const size_t threads = std::min<size_t>(std::max(1u, std::thread::hardware_concurrency()), loftParts.size());
+        for (size_t t = 1; t < threads; ++t) workers.emplace_back(work);
+        work();
+        for (std::thread& w : workers) w.join();
+    }
+    size_t loftMesh = 0;
+    for (const ArchPart& p : parts) {
         const float c = std::cos(p.yaw), s = std::sin(p.yaw);
         const bool loft = p.loft.kind != LoftKind::None;
         if (loft) {
@@ -912,15 +940,15 @@ void SiteRenderer::setSite(const Site& site) {
             d.radius = std::max(p.halfW, p.halfD) + p.loft.out;
             d.bottom = p.bottom;
             d.top = p.top;
+            LoftMesh& mesh = loftMeshes[loftMesh++];
             for (int lod = 0; lod < 2; ++lod) {
                 d.firstIndex[lod] = GLuint(loftIndices.size());
                 d.baseVertex[lod] = GLint(loftVerts.size());
-                const size_t before = loftIndices.size();
-                std::vector<LoftVertex> verts;
-                buildLoftMesh(p.loft, p.halfW, p.halfD, p.bottom, p.top, lod, verts, loftIndices);
-                loftVerts.insert(loftVerts.end(), verts.begin(), verts.end());
-                d.count[lod] = GLuint(loftIndices.size() - before);
+                loftIndices.insert(loftIndices.end(), mesh.indices[lod].begin(), mesh.indices[lod].end());
+                loftVerts.insert(loftVerts.end(), mesh.verts[lod].begin(), mesh.verts[lod].end());
+                d.count[lod] = GLuint(mesh.indices[lod].size());
             }
+            mesh = {};
             lofts_.push_back(d);
         }
         std::vector<float>& into = loft ? loftInstances : buckets[size_t(p.shape)];

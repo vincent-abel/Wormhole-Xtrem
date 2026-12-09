@@ -131,6 +131,9 @@ uniform float uBurst;      // 0..1, the blue-white glare when the ship crosses t
 uniform float uFlash;      // 0..1, the white flash of a wormhole
 uniform float uGate;      // 1 in the tunnel between two gates
 uniform float uRush;      // how far that tunnel has been run through
+uniform sampler2D uHeld;   // the last picture before stepping into a gate's surface
+uniform float uHold;       // 0..1, how much of it is still seen
+uniform float uHeldZoom;   // how far it has been run into
 uniform float uTime, uAspect;
 uniform sampler2D uBloom;  // the glow of bright lights
 uniform float uBloomGain;
@@ -249,6 +252,12 @@ void main() {
                                        : exp(-max(radius - r, 0.0) / (0.55 * radius + 0.01)) * inside;
         c = mix(c, tunnel, inTunnel);
         c += vec3(0.55, 0.80, 1.0) * (rim * (1.3 + 0.8 * ragged) + spill * 0.35) * step(uPortal, 2.9);
+    }
+    if (uHold > 0.0) {
+        // Stepping into the surface: the picture of it that filled the view rushes past and melts
+        // into the glare, which then thins on the tunnel.
+        vec3 held = texture(uHeld, 0.5 + (vUv - 0.5) / uHeldZoom).rgb;
+        c = mix(c, pow(held, vec3(2.2)), uHold);   // back from the gamma of the kept picture
     }
     c = mix(c, vec3(0.80, 0.92, 1.0), uBurst);
     c = mix(c, vec3(1.0), uFlash);
@@ -501,6 +510,10 @@ private:
     GLuint msColor_ = 0, msDepth_ = 0, msLdrColor_ = 0, resolveFbo_ = 0, outFbo_ = 0;
     int samples_ = 1;
     bool hdrResolved_ = false, depthResolved_ = false;
+    // The last finished picture before the traveller steps into an open gate: the surface that fills
+    // the view, which the first instants of the tunnel start from (made when first needed).
+    GLuint heldFbo_ = 0, heldColor_ = 0;
+    void keepGateView();
     void resolveHdr(bool depth);
     int wantedSamples() const;
     // Behind an open menu the world stands still: once nothing has been loading for a few frames, the
@@ -670,6 +683,7 @@ private:
     double gateAge_ = 1e9;              // seconds since the surface formed
     bool gateClosing_ = false;          // the surface is tearing up
     double gateTransit_ = 0;            // seconds left in the tunnel between two gates
+    double gateExitTime_ = -1e9;        // when the traveller last stepped out of a gate
     double gateTransitSeconds_ = kTransitMinSeconds;   // how long that tunnel takes, by the distance crossed
     double rippleAge_ = 1e9;            // seconds since something crossed the surface
     float rippleAt_[2] = {0, 0};
@@ -683,7 +697,6 @@ private:
     bool gateIncoming_ = false;         // the open gate is the one just arrived through: it cannot be entered
     std::string gateMessage_;
     double gateMessageTime_ = -100;
-    double gateExitTime_ = -1e9;        // when the traveller last stepped out of a gate
     struct KnownGate {
         GateAddress address;
         std::string name;
@@ -1109,6 +1122,11 @@ void Game::createTargets(int w, int h) {
             if (t) glDeleteTextures(1, &t);
         resolveFbo_ = outFbo_ = msColor_ = msDepth_ = msLdrColor_ = 0;
     }
+    if (heldFbo_) {
+        glDeleteFramebuffers(1, &heldFbo_);
+        glDeleteTextures(1, &heldColor_);
+        heldFbo_ = heldColor_ = 0;
+    }
     samples_ = wantedSamples();
     auto makeTexture = [&](GLenum internal) {
         GLuint t;
@@ -1215,6 +1233,27 @@ void Game::releaseBackdrop() {
     }
     backdropFbo_ = backdropColor_ = 0;
     backdropKept_ = false;
+}
+
+// Copies the picture just tonemapped, before anything is drawn over it.
+void Game::keepGateView() {
+    if (!heldFbo_) {
+        glGenTextures(1, &heldColor_);
+        glBindTexture(GL_TEXTURE_2D, heldColor_);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fbW_, fbH_);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenFramebuffers(1, &heldFbo_);
+        glBindFramebuffer(GL_FRAMEBUFFER, heldFbo_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, heldColor_, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("gate view framebuffer is incomplete");
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, ldrFbo_);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, heldFbo_);
+    glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, ldrFbo_);
 }
 
 // The kept picture of the world, the menu over it, shown.
@@ -2845,6 +2884,7 @@ void Game::updateGate(double dt) {
         gateTransit_ = std::max(0.0, gateTransit_ - dt);
         if (before > gateTransitSeconds_ * 0.5 && gateTransit_ <= gateTransitSeconds_ * 0.5) arriveThroughGate();
         if (gateTransit_ <= 0) {
+            gateExitTime_ = time_;
             rippleAge_ = 0;
             rippleAt_[0] = 0;
             rippleAt_[1] = float(kGatePlatformM + 1.0 - kGateCentreHeightM);
@@ -2884,7 +2924,6 @@ void Game::updateGate(double dt) {
                 GateAddress address;
                 for (int i = 0; i < kGateLength; ++i) address.symbol[size_t(i)] = dialled_[size_t(i)];
                 CellKey cell;
-            gateExitTime_ = time_;
                 gateValid_ = decodeGateAddress(address, cell) && gateWorldOfCell(*galaxy_, cell, gateDest_) && !(gateDest_.star == system_.id);
                 if (gateValid_) {
                     gate_ = GateState::Open;
@@ -6308,17 +6347,29 @@ void Game::render() {
     // Between two gates the same tunnel is crossed in a rush: the traveller steps into the light of the
     // surface, which fades on the tunnel all round, and a window opens on the far world at the end.
     // Nothing of the world left behind shows: past the surface it is the plaza behind the ring.
+    // The surface that filled the view on stepping in is kept on screen at first, rushes past and
+    // melts into its light, which thins out on the tunnel; the glare of the way out fades on the far
+    // world after the last step, rather than stop with the tunnel.
     const double inside = gateTransit_ > 0 ? gateTransitSeconds_ - gateTransit_ : 0.0;   // seconds in the tunnel
+    double hold = 0.0;
     if (gateTransit_ > 0) {
         portalMode = 1;
         portal = 3.0;
-        if (inside < kTransitEnterSeconds) burst = std::max(burst, 0.85 * (1.0 - smoothstep(0.0, kTransitEnterSeconds, inside)));
-        else if (gateTransit_ < kTransitExitSeconds) {
+        if (inside < kTransitEnterSeconds) {
+            hold = heldFbo_ ? 1.0 - smoothstep(0.08, 0.42, inside) : 0.0;
+            burst = std::max(burst, 0.85 * smoothstep(0.0, 0.20, inside) * (1.0 - smoothstep(0.20, kTransitEnterSeconds, inside)));
+        } else if (gateTransit_ < kTransitExitSeconds) {
             portalMode = 2;
             portal = 0.012 * std::pow(3.0 / 0.012, 1.0 - gateTransit_ / kTransitExitSeconds);
         }
-        burst = std::max(burst, 0.5 * std::exp(-std::pow((gateTransit_ - 0.225) / 0.45, 2.0)));
     }
+    const double outFor = gateTransit_ > 0 ? -gateTransit_ : time_ - gateExitTime_;   // seconds since the last step out
+    if (outFor < 1.5) burst = std::max(burst, 0.5 * std::exp(-std::pow((outFor + 0.225) / 0.45, 2.0)));
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D, heldColor_);
+    setInt(tonemapProgram_, "uHeld", 5);
+    setFloat(tonemapProgram_, "uHold", hold);
+    setFloat(tonemapProgram_, "uHeldZoom", 1.0 + 1.6 * inside * inside);
     setFloat(tonemapProgram_, "uGate", gateTransit_ > 0 ? 1.0 : 0.0);
     setFloat(tonemapProgram_, "uRush", inside * 8.0);
     setInt(tonemapProgram_, "uPortalMode", portalMode);
@@ -6333,6 +6384,8 @@ void Game::render() {
     glActiveTexture(GL_TEXTURE0);
     glBindVertexArray(emptyVao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+    // Before the walker steps into the open gate, the picture is kept for the first instants of the tunnel.
+    if (onFoot_ && gate_ == GateState::Open && !gateIncoming_ && gateTransit_ <= 0 && nearPlanet_ == sitePlanet_) keepGateView();
     if (shipsOver) drawShips(true);
     // What the ship's motion throws up: exhaust, shimmer, dust, plasma. Also for a ship flying in by itself.
     const bool shipFlyingIn = parkedInSight && shipArriving_ > 0;

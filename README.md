@@ -10,6 +10,9 @@ black holes.
 
 ## What you can do
 
+- Fly your ship, seen from a chase camera or from the cockpit, with flight instruments: speed and
+  altitude gauges, an artificial horizon near planets, the hyperdrive panel and a target indicator.
+
 - See the whole galaxy from outside, then fly into it.
 - Travel to other galaxies, without limit: spirals, barred spirals, ellipticals, lenticulars, irregulars,
   ring galaxies and dwarfs. They are visible from afar with their real shape; hover one for its name,
@@ -74,6 +77,7 @@ ctest --test-dir build --output-on-failure
 | `--record DIR` | Save every frame into `DIR` as PPM images, 30 per simulated second, each one taken once everything in view has loaded. `--record-seconds S` sets the length (default 40). |
 | `--size WxH` | Window size (default 1600x900). |
 | `--fullscreen` | Use the whole primary monitor. |
+| `--cockpit` | Start in the cockpit view instead of the chase view. |
 | `--screenshot FILE` | Save a PPM image once everything is loaded, then quit. Add `--hidden` to do it without showing a window, and `--mouse X,Y` to place the cursor. |
 
 ### Controls
@@ -94,7 +98,9 @@ ctest --test-dir build --output-on-failure
 | `X` | Abort the jump (the ship drops out where it is), or clear the target |
 | `H` | Level the ship with the horizon of the nearest planet |
 | `[` / `]` | Darker / brighter stars |
+| `V` | Switch between the chase view and the cockpit view |
 | `F1` | Show or hide the controls |
+| `F2` | Show or hide the flight details panel |
 | `Esc` | Quit |
 
 To make a film of the demonstration flight (the folder must exist):
@@ -137,7 +143,11 @@ on worker threads), then continues.
 - **Systems.** The star's properties and its planets derive from the star's own seed, so the info bubble
   and the system you enter always agree.
 - **Planets.** A planet is a cube projected onto a sphere, cut into a quadtree of terrain chunks that
-  refine around the ship. Heights come from layered noise evaluated in double precision.
+  refine around the ship. Heights come from layered noise evaluated in double precision. On top of the
+  mesh, the shader adds grain and relief at three sizes on the ground, planet-wide markings, waves on
+  liquids, clouds seen from above and turbulent bands on gas giants.
+- **Ship.** The ship's mesh is built from code (lofted fuselage, wings, fins, engines) and drawn over
+  the finished picture with the scene's depth.
 - **Nebulae.** Each is a sphere of noise-shaped gas, ray-marched per pixel.
 - **Black holes.** The finished picture is bent by integrating the path of light for every pixel, which
   gives the shadow, the photon ring and an accretion disk that wraps over the hole.

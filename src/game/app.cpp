@@ -26,6 +26,7 @@
 #include "render/gl_util.h"
 #include "render/nebula_renderer.h"
 #include "render/planet_renderer.h"
+#include "render/ship_renderer.h"
 #include "render/starfield.h"
 #include "render/text.h"
 
@@ -48,6 +49,8 @@ constexpr double kPullRadius = 15.0;
 constexpr double kCaptureRadius = 3.0;
 constexpr double kFallSeconds = 5.0;
 constexpr double kRecordFps = 30.0;
+// Chase camera: behind and above the ship, in km.
+constexpr double kChaseBackKm = 0.036, kChaseUpKm = 0.008;
 constexpr double kDescentSeconds = 24.0;
 
 const char* kBlitVs = R"(#version 450 core
@@ -171,6 +174,7 @@ private:
     std::unique_ptr<FarGalaxies> far_;
     std::unique_ptr<NebulaRenderer> nebulaRenderer_;
     std::unique_ptr<BlackHoleRenderer> blackHole_;
+    std::unique_ptr<ShipRenderer> ship_;
     std::unique_ptr<TextRenderer> text_;
 
     // A galaxy being generated on worker threads, usually the destination of the jump in progress.
@@ -220,7 +224,9 @@ private:
     double fallTime_ = 0, fallStartRs_ = 0, flash_ = 0, time_ = 0;
 
     // Input
-    bool looking_ = false, showHelp_ = true;
+    bool looking_ = false, showHelp_ = false, showDetails_ = false;
+    bool chaseView_ = true;             // false: cockpit view
+    double thrust_ = 0;                 // 0..1, smoothed, for the engine glow
     double lastX_ = 0, lastY_ = 0, cursorX_ = 0, cursorY_ = 0;
     bool clickPending_ = false;
     std::optional<StarHit> hoverStar_;
@@ -279,6 +285,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     far_ = std::make_unique<FarGalaxies>(universe_, *jobs_);
     nebulaRenderer_ = std::make_unique<NebulaRenderer>();
     blackHole_ = std::make_unique<BlackHoleRenderer>();
+    ship_ = std::make_unique<ShipRenderer>();
 
     gal_ = startPosition();
     rot_ = quatLookAt(dvec3(-1, 0, 0), dvec3(0, 1, 0));
@@ -297,12 +304,13 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     if (opt_.hasJump) startJumpBy(dvec3(opt_.jumpX, opt_.jumpY, opt_.jumpZ) - gal_, fmt("%.0f  %.0f  %.0f", opt_.jumpX, opt_.jumpY, opt_.jumpZ));
     if (opt_.mouseX >= 0) { cursorX_ = opt_.mouseX; cursorY_ = opt_.mouseY; }
     else if (!opt_.screenshot.empty() || !opt_.record.empty()) { opt_.mouseX = opt_.mouseY = 1e9; cursorX_ = cursorY_ = 1e9; }   // no info bubble
-    if (!opt_.record.empty()) showHelp_ = false;
+    chaseView_ = !opt_.cockpit;
 }
 
 Game::~Game() {
     loading_.reset();      // waits for the worker threads of a galaxy still being generated
     abandoned_.clear();
+    ship_.reset();
     blackHole_.reset();
     nebulaRenderer_.reset();
     far_.reset();
@@ -351,6 +359,8 @@ void Game::createTargets(int w, int h) {
     glGenFramebuffers(1, &ldrFbo_);
     glBindFramebuffer(GL_FRAMEBUFFER, ldrFbo_);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ldrColor_, 0);
+    // The ship is drawn over the finished picture and still needs the scene's depth.
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, hdrDepth_, 0);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("output framebuffer is incomplete");
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
@@ -803,6 +813,8 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
     switch (key) {
         case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(w, GLFW_TRUE); break;
         case GLFW_KEY_F1: g->showHelp_ = !g->showHelp_; break;
+        case GLFW_KEY_F2: g->showDetails_ = !g->showDetails_; break;
+        case GLFW_KEY_V: g->chaseView_ = !g->chaseView_; break;
         case GLFW_KEY_J: g->startJump(); break;
         case GLFW_KEY_X:
             if (g->drive_ != Drive::Normal) {
@@ -857,7 +869,6 @@ void Game::handleInput(double dt) {
 
 void Game::updateShip(double dt) {
     time_ += dt;
-    updateTour(dt);
     if (!falling_) flash_ = std::max(0.0, flash_ - dt / 1.5);
     std::erase_if(abandoned_, [](auto& f) { return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
 
@@ -882,6 +893,7 @@ void Game::updateShip(double dt) {
 
     const dvec3 before = inSystem_ ? sysKm_ : gal_ * kLyKm;
     const bool wasInSystem = inSystem_;
+    updateTour(dt);   // after `before`, so the speed gauge follows the demonstration flight too
     const double ref = referenceDistanceLy(nullptr, nullptr);
     const Basis b = basisFromQuat(rot_);
     auto down = [&](int key) { return glfwGetKey(window_, key) == GLFW_PRESS; };
@@ -892,6 +904,9 @@ void Game::updateShip(double dt) {
     if (down(GLFW_KEY_A)) dir -= b.right;
     if (down(GLFW_KEY_R) || down(GLFW_KEY_SPACE)) dir += b.up;
     if (down(GLFW_KEY_F) || down(GLFW_KEY_LEFT_CONTROL)) dir -= b.up;
+
+    const double wanted = drive_ == Drive::Hyper ? 1.0 : (length(dir) > 0 && !falling_ ? 0.8 : 0.0);
+    thrust_ += (wanted - thrust_) * std::min(1.0, 6.0 * dt);
 
     if (drive_ == Drive::Hyper) {
         double next = driveTime_ + dt;
@@ -1175,79 +1190,202 @@ void Game::drawHud() {
         if (project(-sysKm_, x, y)) place(x + 14, y + 10, system_.name, dim);
     }
 
-    // Target marker.
+    const Rgba cyan{0.45f, 0.92f, 1.0f, 0.95f}, faint{0.45f, 0.92f, 1.0f, 0.40f}, label{0.62f, 0.90f, 1.0f, 0.80f}, glass{0.02f, 0.06f, 0.10f, 0.55f};
+    const float W = float(fbW_), H = float(fbH_), cx = W / 2, cy = H / 2;
+    const double pixelsPerRadian = fbH_ / (2.0 * std::tan(kFovY * 0.5));
+    const Basis basis = basisFromQuat(rot_);
+
+    // Cockpit view: the canopy frame and the top of the dashboard.
+    if (!chaseView_) {
+        const Rgba frame{0.05f, 0.06f, 0.08f, 0.96f}, edge{0.25f, 0.55f, 0.70f, 0.6f};
+        t.shape(0, H, 0, H * 0.86f, W * 0.30f, H * 0.90f, W * 0.30f, H, frame);
+        t.shape(W, H, W, H * 0.86f, W * 0.70f, H * 0.90f, W * 0.70f, H, frame);
+        t.shape(W * 0.30f, H, W * 0.30f, H * 0.90f, W * 0.70f, H * 0.90f, W * 0.70f, H, frame);
+        t.line(0, H * 0.86f, W * 0.30f, H * 0.90f, 2, edge);
+        t.line(W * 0.30f, H * 0.90f, W * 0.70f, H * 0.90f, 2, edge);
+        t.line(W * 0.70f, H * 0.90f, W, H * 0.86f, 2, edge);
+        t.line(W * 0.12f, H * 0.875f, W * 0.34f, 0, 14, frame);
+        t.line(W * 0.88f, H * 0.875f, W * 0.66f, 0, 14, frame);
+    }
+
+    // Target marker; an arrow on the edge of the view when the target is not in sight.
     if (target_) {
         dvec3 rel = targetOffsetLy(*target_) * kLyKm;
         float x, y;
-        if (project(rel, x, y)) {
-            const Rgba c{1.0f, 0.75f, 0.3f, 0.9f};
+        const Rgba c{1.0f, 0.75f, 0.3f, 0.9f};
+        const bool visible = project(rel, x, y) && x > 0 && x < W && y > 0 && y < H;
+        if (visible) {
             t.rect(x - 14, y - 14, 8, 1, c); t.rect(x - 14, y - 14, 1, 8, c);
             t.rect(x + 6, y - 14, 8, 1, c);  t.rect(x + 13, y - 14, 1, 8, c);
             t.rect(x - 14, y + 13, 8, 1, c); t.rect(x - 14, y + 6, 1, 8, c);
             t.rect(x + 6, y + 13, 8, 1, c);  t.rect(x + 13, y + 6, 1, 8, c);
             t.text(x + 18, y - lh / 2, target_->name + "  " + formatDistanceKm(length(rel)), amber);
+        } else {
+            float dx = float(dot(rel, basis.right)), dy = float(-dot(rel, basis.up));
+            float len = std::sqrt(dx * dx + dy * dy);
+            if (len < 1e-9f) { dx = 0; dy = 1; len = 1; }
+            dx /= len; dy /= len;
+            const float r = std::min(W, H) * 0.40f, px = cx + dx * r, py = cy + dy * r;
+            t.shape(px + dx * 16, py + dy * 16, px - dy * 9, py + dx * 9, px - dx * 4, py - dy * 4, px + dy * 9, py - dx * 9, c);
+            std::string label = target_->name + "  " + formatDistanceKm(length(rel));
+            t.text(px - dx * 26 - float(t.textWidth(label)) / 2, py - dy * 26 - lh / 2, label, amber);
         }
     }
 
-    // Status panel.
-    std::vector<std::string> status;
-    status.push_back(fmt("WORMHOLE XTREM   seed %llu", static_cast<unsigned long long>(universe_.seed())));
-    const double starCount = galaxy_->totalStars();
-    status.push_back("Galaxy     " + frame_.name + " (" + frame_.classLabel + "), " +
-                     (starCount >= 1e9 ? fmt("%.1f billion stars", starCount / 1e9) : fmt("%.0f million stars", starCount / 1e6)));
-    status.push_back(fmt("Position   %.3f  %.3f  %.3f ly", gal_.x, gal_.y, gal_.z));
-    if (landed_) status.push_back("Location   LANDED on " + system_.planets[size_t(nearPlanet_)].name);
-    else if (inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 4.0)
-        status.push_back("Location   " + system_.planets[size_t(nearPlanet_)].name + ", altitude " + formatDistanceKm(altitudeKm_));
-    else if (inSystem_) status.push_back("Location   " + system_.name + " system, " + formatDistanceKm(length(sysKm_)) + " from the star");
-    else if (galaxy_->distanceOutside(gal_) > 0) status.push_back(fmt("Location   intergalactic space, %.0f ly from the galaxy's centre", length(gal_)));
-    else status.push_back("Location   interstellar space");
-    status.push_back("Speed      " + formatSpeedKmS(speedKmS_) + fmt("   (throttle x%.2f)", throttle_));
-    if (nearestStar_ && !inSystem_)
-        status.push_back("Nearest    " + starName(galaxy_->seed(), nearestStar_->id) + "  " + formatDistanceKm(nearestStar_->distance * kLyKm));
-    if (drive_ == Drive::Normal) {
-        status.push_back(target_ ? "Hyperdrive ready - J jumps to " + target_->name
-                                 : "Hyperdrive ready - J jumps " + formatDistanceKm(freeJumpLy_ * kLyKm) + " ahead (PgUp/PgDn)");
-    } else {
-        status.push_back(std::string("Hyperdrive ") + (drive_ == Drive::Charging ? "charging" : "IN HYPERSPACE") + " - " + hyperLabel_ +
-                         (hyperForced_ ? "" : "  (X aborts)"));
-        if (hyperGalaxy_ && !loadReady()) status.push_back("           generating the destination galaxy...");
+    // Reticle.
+    t.circle(cx, cy, 13, 1.5f, faint);
+    t.line(cx - 26, cy, cx - 15, cy, 1.5f, cyan);
+    t.line(cx + 15, cy, cx + 26, cy, 1.5f, cyan);
+    t.line(cx, cy - 26, cx, cy - 15, 1.5f, cyan);
+    t.rect(cx - 1, cy - 1, 2, 2, cyan);
+
+    // Artificial horizon and pitch ladder, close to a planet.
+    if (inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 0.5 && !falling_) {
+        const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
+        const double pitch = std::asin(clampd(dot(basis.fwd, up), -1.0, 1.0));
+        const double ux = dot(up, basis.right), uy = dot(up, basis.up);
+        if (std::hypot(ux, uy) > 0.05) {
+            const double roll = std::atan2(ux, uy);
+            const float upX = float(std::sin(roll)), upY = float(-std::cos(roll));     // "up" on screen
+            const float alongX = -upY, alongY = upX;
+            for (int mark = -60; mark <= 60; mark += 10) {
+                const float offset = float((mark * kPi / 180.0 - pitch) * pixelsPerRadian);
+                if (std::fabs(offset) > H * 0.30f) continue;
+                const float mx = cx + upX * offset, my = cy + upY * offset;
+                const float half = mark == 0 ? 190.0f : 60.0f, gap = mark == 0 ? 44.0f : 22.0f;
+                const Rgba color = mark == 0 ? cyan : faint;
+                t.line(mx - alongX * half, my - alongY * half, mx - alongX * gap, my - alongY * gap, mark == 0 ? 2.0f : 1.5f, color);
+                t.line(mx + alongX * gap, my + alongY * gap, mx + alongX * half, my + alongY * half, mark == 0 ? 2.0f : 1.5f, color);
+                if (mark != 0) t.text(mx + alongX * (half + 8), my + alongY * (half + 8) - lh / 2, fmt("%+d", mark), faint);
+            }
+        }
     }
-    status.push_back(fmt("Loaded     %zu stars around the ship", stars_->loadedStars()));
-    t.panel(12, 12, status, white, fbW_, fbH_);
+
+    // Vertical gauges on a logarithmic scale: speed on the left, range or altitude on the right.
+    auto gauge = [&](float x, bool leftSide, const std::string& title, double value, double lo, double hi, const std::string& readout,
+                     const std::vector<std::pair<double, const char*>>& ticks, bool alert) {
+        const float top = H * 0.30f, bottom = H * 0.70f, height = bottom - top;
+        const float dir = leftSide ? 1.0f : -1.0f;
+        auto place = [&](double v) { return bottom - height * float(saturate(std::log10(std::max(v, lo) / lo) / std::log10(hi / lo))); };
+        // A dark backing keeps the scale readable over a bright sky.
+        t.rect(leftSide ? x - 78 : x - 150, top - lh - 16, 228, height + lh + 30, {0.02f, 0.06f, 0.10f, 0.30f});
+        t.rect(x - 3, top - 4, 6, height + 8, glass);
+        t.line(x, top, x, bottom, 1.5f, faint);
+        for (const auto& [v, tickText] : ticks) {
+            const float y = place(v);
+            t.line(x, y, x + dir * 8, y, 1.5f, faint);
+            const std::string text = tickText;
+            t.text(leftSide ? x - 10 - float(t.textWidth(text)) : x + 10, y - lh / 2, text, label);
+        }
+        const float y = place(value);
+        const Rgba color = alert ? amber : cyan;
+        t.rect(x - 2, y, 4, bottom - y, {color.r, color.g, color.b, 0.55f});
+        t.shape(x + dir * 6, y, x + dir * 18, y - 7, x + dir * 18, y + 7, x + dir * 6, y, color);
+        t.text(leftSide ? x + 24 : x - 24 - float(t.textWidth(readout)), y - lh / 2, readout, color);
+        t.text(x - float(t.textWidth(title)) / 2, top - lh - 10, title, cyan);
+    };
+    gauge(W * 0.085f, true, "SPEED", speedKmS_, 1e-3, kLightSpeedKmS, formatSpeedKmS(speedKmS_),
+          {{1e-3, "1 m/s"}, {1.0, "1 km/s"}, {1e3, "1000"}, {kLightSpeedKmS, "c"}}, speedKmS_ > kLightSpeedKmS * 1.001);
+    t.text(W * 0.085f - float(t.textWidth(fmt("THR x%.2f", throttle_))) / 2, H * 0.70f + 12, fmt("THR x%.2f", throttle_), label);
+    {
+        const bool nearGround = inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 4.0;
+        double rangeKm = nearGround ? altitudeKm_ : inSystem_ ? length(sysKm_) : nearestStar_ ? nearestStar_->distance * kLyKm : kLyKm * 1e6;
+        gauge(W * 0.915f, false, nearGround ? "ALT" : "RANGE", rangeKm, 1e-3, kLyKm, formatDistanceKm(rangeKm),
+              {{1e-3, "1 m"}, {1.0, "1 km"}, {1e3, "1000 km"}, {kAuKm, "1 AU"}, {kLyKm, "1 ly"}}, nearGround && altitudeKm_ < 0.05 && !landed_);
+    }
+
+    // Top: where the ship is.
+    {
+        std::string where;
+        if (landed_) where = "LANDED ON " + system_.planets[size_t(nearPlanet_)].name;
+        else if (inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 4.0)
+            where = system_.planets[size_t(nearPlanet_)].name + "  -  " + planetTypeName(system_.planets[size_t(nearPlanet_)].type);
+        else if (inSystem_) where = system_.name + " system  -  " + system_.star.spectral + " " + system_.star.description;
+        else if (galaxy_->distanceOutside(gal_) > 0) where = "Intergalactic space";
+        else where = "Interstellar space";
+        const std::string galaxyLine = frame_.name + " (" + frame_.classLabel + ")   " + fmt("%.2f  %.2f  %.2f ly", gal_.x, gal_.y, gal_.z);
+        const float w = float(std::max(t.textWidth(where), t.textWidth(galaxyLine))) + 28;
+        t.rect(cx - w / 2, 10, w, 2 * lh + 12, glass);
+        t.rect(cx - w / 2, 10, w, 1, faint);
+        t.text(cx - float(t.textWidth(where)) / 2, 16, where, cyan);
+        t.text(cx - float(t.textWidth(galaxyLine)) / 2, 16 + lh, galaxyLine, label);
+    }
+
+    // Bottom: the hyperdrive and the target.
+    {
+        const float w = 520, h = 2 * lh + 26, x = cx - w / 2, y = H - h - 14;
+        t.rect(x, y, w, h, glass);
+        t.rect(x, y, w, 1, faint);
+        std::string driveLine;
+        double progress = -1;
+        Rgba color = cyan;
+        if (falling_) { driveLine = "DRIVES OFFLINE"; color = amber; }
+        else if (drive_ == Drive::Charging) { driveLine = "HYPERDRIVE CHARGING  -  " + hyperLabel_; progress = driveTime_ / kChargeSeconds; color = amber; }
+        else if (drive_ == Drive::Hyper) {
+            driveLine = std::string(hyperForced_ ? "WORMHOLE" : "HYPERSPACE") + "  -  " + hyperLabel_;
+            if (hyperGalaxy_ && !loadReady()) driveLine += "  (generating galaxy)";
+            progress = driveTime_ / hyperDuration_;
+            color = amber;
+        } else {
+            driveLine = target_ ? "HYPERDRIVE READY  -  J: jump to target" : "HYPERDRIVE READY  -  J: jump " + formatDistanceKm(freeJumpLy_ * kLyKm) + " ahead";
+        }
+        t.text(x + 14, y + 8, driveLine, color);
+        const float barY = y + 8 + lh + 3;
+        t.rect(x + 14, barY, w - 28, 4, {0.3f, 0.5f, 0.6f, 0.35f});
+        if (progress >= 0) t.rect(x + 14, barY, (w - 28) * float(saturate(progress)), 4, amber);
+        const std::string targetLine = target_ ? "TARGET  " + target_->name + "   " + formatDistanceKm(length(targetOffsetLy(*target_)) * kLyKm)
+                                               : "NO TARGET  -  click a star, planet, nebula or galaxy";
+        t.text(x + 14, barY + 9, targetLine, target_ ? amber : label);
+    }
+
+    // Top left: the game and the view.
+    {
+        const std::string title = fmt("WORMHOLE XTREM   seed %llu", static_cast<unsigned long long>(universe_.seed()));
+        const std::string keys = std::string(chaseView_ ? "Chase view" : "Cockpit view") + " (V)   F1 controls   F2 details";
+        t.rect(8, 10, float(std::max(t.textWidth(title), t.textWidth(keys))) + 14, 2 * lh + 6, {0.02f, 0.06f, 0.10f, 0.30f});
+        t.text(14, 12, title, label);
+        t.text(14, 12 + lh, keys, label);
+    }
+
+    // Details panel (F2).
+    if (showDetails_) {
+        std::vector<std::string> status;
+        const double starCount = galaxy_->totalStars();
+        status.push_back("Flight details");
+        status.push_back("Galaxy     " + frame_.name + " (" + frame_.classLabel + "), " +
+                         (starCount >= 1e9 ? fmt("%.1f billion stars", starCount / 1e9) : fmt("%.0f million stars", starCount / 1e6)));
+        status.push_back(fmt("Position   %.3f  %.3f  %.3f ly", gal_.x, gal_.y, gal_.z));
+        if (inSystem_) status.push_back("System     " + system_.name + ", " + formatDistanceKm(length(sysKm_)) + " from the star");
+        if (nearestStar_ && !inSystem_)
+            status.push_back("Nearest    " + starName(galaxy_->seed(), nearestStar_->id) + "  " + formatDistanceKm(nearestStar_->distance * kLyKm));
+        status.push_back("Speed      " + formatSpeedKmS(speedKmS_) + fmt("   (throttle x%.2f)", throttle_));
+        status.push_back(fmt("Loaded     %zu stars around the ship", stars_->loadedStars()));
+        t.panel(12, 12 + 2 * lh + 10, status, white, fbW_, fbH_);
+    }
 
     if (showHelp_) {
-        t.panel(12, float(fbH_), {"Controls  (F1 hides this)",
+        t.panel(cx - 330, H * 0.56f, {"Controls  (F1 hides this)",
                                   "W/S forward, back    A/D left, right    R/F up, down",
                                   "Right mouse or arrows: look    Q/E roll    H level horizon",
-                                  "Mouse wheel: throttle    Shift: x10",
+                                  "Mouse wheel: throttle    Shift: x10    V: chase or cockpit view",
                                   "Hover a star, planet, nebula or galaxy for details, click to target",
                                   "J hyperspace jump to the target, or straight ahead (PgUp/PgDn distance)",
-                                  "X abort the jump or clear the target    [ ] exposure",
-                                  "Esc quit"},
+                                  "X abort the jump or clear the target    [ ] exposure    Esc quit"},
                 dim, fbW_, fbH_);
     }
 
     // Centre messages.
     std::string message;
     if (falling_) message = "CAPTURED BY THE BLACK HOLE";
-    else if (drive_ == Drive::Charging) message = "HYPERDRIVE CHARGING";
-    else if (drive_ == Drive::Hyper) message = hyperForced_ ? "WORMHOLE" : "HYPERSPACE";
+    else if (drive_ == Drive::Hyper && hyperForced_) message = "WORMHOLE";
     else if (danger_) message = "DANGER - BLACK HOLE GRAVITY - FULL THRUST AWAY OR JUMP";
     else if (landed_) message = "LANDED";
     else if (giantFloor_) message = "GAS GIANT - NO SOLID SURFACE TO LAND ON";
     if (!message.empty()) {
         float w = float(t.textWidth(message));
-        t.rect((float(fbW_) - w) / 2 - 12, float(fbH_) * 0.82f - 6, w + 24, lh + 12, {0.02f, 0.05f, 0.1f, 0.75f});
-        t.text((float(fbW_) - w) / 2, float(fbH_) * 0.82f, message, amber);
+        t.rect((W - w) / 2 - 12, H * 0.16f - 6, w + 24, lh + 12, {0.02f, 0.05f, 0.1f, 0.75f});
+        t.text((W - w) / 2, H * 0.16f, message, amber);
     }
-
-    // Crosshair.
-    const Rgba cross{0.7f, 0.85f, 1.0f, 0.45f};
-    t.rect(fbW_ / 2.0f - 8, fbH_ / 2.0f, 6, 1, cross);
-    t.rect(fbW_ / 2.0f + 3, fbH_ / 2.0f, 6, 1, cross);
-    t.rect(fbW_ / 2.0f, fbH_ / 2.0f - 8, 1, 6, cross);
-    t.rect(fbW_ / 2.0f, fbH_ / 2.0f + 3, 1, 6, cross);
 
     // Info bubble under the cursor.
     if (hoverPlanet_ >= 0 && inSystem_) {
@@ -1283,9 +1421,20 @@ void Game::render() {
     stars_->draw(gal_, viewProj, exposure, pixelsPerRadian, inSystem_ ? &system_.id : nullptr);
     nebulaRenderer_->draw(stars_->nebulae(), gal_, basis, tanHalf, aspect, pixelsPerRadian, fbW_, fbH_);
 
+    // Chase view: the camera sits behind and above the ship, and never below the ground.
+    dvec3 cameraOffsetKm;
+    if (chaseView_) {
+        cameraOffsetKm = basis.up * kChaseUpKm - basis.fwd * kChaseBackKm;
+        if (inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < 1.0) {
+            const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
+            const double clearance = planets_->altitude(nearPlanet_, sysKm_ + cameraOffsetKm);
+            if (clearance < 0.003) cameraOffsetKm += up * (0.003 - clearance);
+        }
+    }
+
     GLuint scene = hdrColor_;
     if (inSystem_) {
-        FrameView view{sysKm_, basis, viewProj, tanHalf, aspect, pixelsPerRadian};
+        FrameView view{sysKm_ + cameraOffsetKm, basis, viewProj, tanHalf, aspect, pixelsPerRadian, time_};
         planets_->draw(view);
         // A black hole large enough on screen is drawn by bending the picture; otherwise, like any
         // star seen from far, as a point of light.
@@ -1313,6 +1462,21 @@ void Game::render() {
     setFloat(tonemapProgram_, "uHyper", hyper);
     glBindVertexArray(emptyVao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (chaseView_ && !falling_) {
+        ShipView ship;
+        ship.positionKm = -cameraOffsetKm;
+        ship.ship = basis;
+        ship.viewProj = viewProj;
+        // Lit by the star of the system; between the stars, by the glow of the galaxy's centre.
+        float rgb[3] = {1.0f, 0.93f, 0.85f};
+        if (inSystem_) temperatureToRgb(system_.star.temp, rgb);
+        const double light = inSystem_ ? 1.0 : 0.45;
+        for (int i = 0; i < 3; ++i) ship.sunColor[i] = float(light * (0.5 + 0.5 * rgb[i]));
+        ship.sunDir = inSystem_ ? normalize(-sysKm_) : normalize(length(gal_) > 1.0 ? -gal_ : dvec3(0.3, 1.0, 0.2));
+        ship.thrust = thrust_;
+        ship.hyperspace = drive_ == Drive::Hyper;
+        ship_->draw(ship);
+    }
     drawHud();
 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, ldrFbo_);

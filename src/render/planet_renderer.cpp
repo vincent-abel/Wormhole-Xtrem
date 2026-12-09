@@ -58,37 +58,86 @@ const char* kTerrainVs = R"(#version 450 core
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(location=2) in vec4 aCol;
 uniform mat4 uViewProj;
 uniform vec3 uOffset;
-out vec3 vRel; out vec3 vNormal; out vec4 vCol;
+out vec3 vRel; out vec3 vLocal; out vec3 vNormal; out vec4 vCol;
 void main() {
     vRel = aPos + uOffset;
+    vLocal = aPos;
     vNormal = aNormal;
     vCol = aCol;
     gl_Position = uViewProj * vec4(vRel, 1.0);
 })";
 const char* kTerrainFsHead = R"(#version 450 core
-in vec3 vRel; in vec3 vNormal; in vec4 vCol;
+in vec3 vRel; in vec3 vLocal; in vec3 vNormal; in vec4 vCol;
 uniform vec3 uSunColor;
 uniform float uEmissive;
+uniform sampler3D uNoise;
+// Detail textures: the noise texture is repeated at three sizes over the ground. uTile* is the position
+// of the chunk's centre inside one repetition, so the pattern continues exactly from chunk to chunk.
+uniform vec3 uTile0, uTile1, uTile2, uSeed;
+uniform float uTime, uClouds;
+uniform int uGiant;
 out vec4 oCol;
+const vec3 kTileKm = vec3(0.016, 0.45, 14.0);
+float noise(vec3 p) { return texture(uNoise, p).r - 0.5; }
 )";
 const char* kTerrainFsBody = R"(
 void main() {
     vec3 n = normalize(vNormal);
     float dist = length(vRel);
     vec3 view = vRel / dist;
+    vec3 albedo = vCol.rgb;
+    vec3 point = uPlanetUp * uCamR + vRel;          // relative to the planet centre
+    vec3 dir = normalize(point);
+    bool liquid = vCol.a > 0.5;
+
+    if (uGiant == 1) {
+        // Gas: turbulent bands along the latitude.
+        float turbulence = noise(dir * 1.3 + uSeed) + 0.5 * noise(dir * 3.7 + uSeed.zxy) + 0.25 * noise(dir * 9.1 + uSeed.yzx);
+        float bands = sin(dir.y * 70.0 + turbulence * 9.0) * 0.5 + sin(dir.y * 23.0 + turbulence * 5.0) * 0.5;
+        albedo *= 0.86 + 0.16 * bands + 0.35 * turbulence;
+    } else if (!liquid) {
+        // Ground: three scales of grain, and the relief they imply bends the light.
+        vec3 p0 = vLocal / kTileKm.x + uTile0, p1 = vLocal / kTileKm.y + uTile1, p2 = vLocal / kTileKm.z + uTile2;
+        float fine = noise(p0) + noise(p0.yzx * 2.0 + 0.31);
+        float mid = noise(p1) + noise(p1.zxy * 3.0 + 0.57);
+        float coarse = noise(p2) + noise(p2.yzx * 2.0 + 0.13);
+        // A fourth, planet-wide scale gives the surface its markings when seen from orbit.
+        float macro = noise(dir * 6.0 + uSeed) + 0.6 * noise(dir * 19.0 + uSeed.yzx) + 0.4 * noise(dir * 61.0 + uSeed.zxy);
+        albedo *= clamp(1.0 + 0.50 * fine + 0.55 * mid + 0.45 * coarse + 0.55 * macro, 0.4, 1.7);
+        const float e = 1.0 / 64.0;
+        vec3 slope = vec3(noise(p0 + vec3(e, 0, 0)), noise(p0 + vec3(0, e, 0)), noise(p0 + vec3(0, 0, e))) - noise(p0);
+        slope += (vec3(noise(p1 + vec3(e, 0, 0)), noise(p1 + vec3(0, e, 0)), noise(p1 + vec3(0, 0, e))) - noise(p1)) * 1.4;
+        slope *= 9.0;
+        n = normalize(n - (slope - n * dot(slope, n)));
+    } else {
+        // Liquid: small moving waves.
+        vec3 p0 = vLocal / kTileKm.x + uTile0, p1 = vLocal / kTileKm.y + uTile1;
+        vec3 drift = vec3(uTime * 0.06, uTime * 0.02, uTime * 0.045);
+        vec3 wave = vec3(noise(p0 + drift), noise(p0.yzx * 2.0 - drift), noise(p0.zxy * 3.0 + drift.yzx));
+        wave += vec3(noise(p1 * 4.0 + drift * 0.3), noise(p1.yzx * 5.0 - drift * 0.3), noise(p1.zxy * 6.0 + drift * 0.2));
+        n = normalize(n + (wave - n * dot(wave, n)) * 0.22);
+    }
+
     float diffuse = max(dot(n, uSunDir), 0.0);
-    vec3 col = vCol.rgb * (diffuse * uSunColor + 0.015);
-    if (vCol.a > 0.5) {
+    vec3 col = albedo * (diffuse * uSunColor + 0.015);
+    if (liquid) {
         vec3 h = normalize(uSunDir - view);
-        col += uSunColor * pow(max(dot(n, h), 0.0), 80.0) * 0.5 * (1.0 - uEmissive);
-        col += vCol.rgb * uEmissive * 1.5;
+        col += uSunColor * pow(max(dot(n, h), 0.0), 120.0) * 1.2 * (1.0 - uEmissive);
+        // Lava glows on its own, brighter where it churns.
+        col += vCol.rgb * uEmissive * (1.3 + 1.2 * noise(vLocal / kTileKm.y + uTile1 + vec3(uTime * 0.01)));
+    }
+    if (uClouds > 0.0) {
+        // Clouds, seen from above them; they thin out as the ship goes down through their layer.
+        vec3 q = dir * 2.3 + uSeed + vec3(uTime * 0.0006, 0.0, 0.0);
+        float c = noise(q) * 0.6 + noise(q * 2.7 + 0.4) * 0.3 + noise(q * 7.9 + 0.8) * 0.15 + noise(q * 23.0) * 0.07;
+        float cover = smoothstep(0.02, 0.13, c) * uClouds * smoothstep(5.0, 30.0, uAlt);
+        col = mix(col, vec3(0.95) * (max(dot(dir, uSunDir), 0.0) * uSunColor + 0.02), cover * 0.93);
     }
     if (uAtmStrength > 0.0) {
         vec2 range = shellRange(dot(view, uPlanetUp));
         float path = max(min(range.y, dist) - range.x, 0.0);
         float weight = max(exp(-uAlt * 3.0 / uShell), 0.1);
         float fog = 1.0 - exp(-path * weight * uAtmStrength * 0.22 / uShell);
-        vec3 point = uPlanetUp * uCamR + vRel;
         col = mix(col, skyColor(point), fog);
     }
     oCol = vec4(col, 1.0);
@@ -198,6 +247,7 @@ PlanetRenderer::PlanetRenderer(JobSystem& jobs) : jobs_(jobs) {
     skyProgram_ = makeProgram("sky", kSkyVs, skyFs.c_str());
     sphereProgram_ = makeProgram("sphere", kSphereVs, kSphereFs);
     dotProgram_ = makeProgram("dot", kDotVs, kDotFs);
+    noise_ = makeNoiseTexture3D();
 
     std::vector<uint32_t> idx = chunkIndices();
     chunkIndexCount_ = GLsizei(idx.size());
@@ -240,6 +290,7 @@ PlanetRenderer::PlanetRenderer(JobSystem& jobs) : jobs_(jobs) {
 PlanetRenderer::~PlanetRenderer() {
     clearChunks();
     glDeleteBuffers(1, &chunkIbo_);
+    glDeleteTextures(1, &noise_);
     glDeleteBuffers(1, &sphereVbo_);
     glDeleteBuffers(1, &sphereIbo_);
     glDeleteVertexArrays(1, &sphereVao_);
@@ -473,10 +524,25 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& view) {
     setAtmosphere(terrainProgram_);
     glUniform3f(glGetUniformLocation(terrainProgram_, "uSunColor"), 0.6f + 0.4f * sunRgb[0], 0.6f + 0.4f * sunRgb[1], 0.6f + 0.4f * sunRgb[2]);
     setFloat(terrainProgram_, "uEmissive", planet.type == PlanetType::Lava ? 1.0 : 0.0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_3D, noise_);
+    setInt(terrainProgram_, "uNoise", 0);
+    setInt(terrainProgram_, "uGiant", terrain.solid() ? 0 : 1);
+    setFloat(terrainProgram_, "uTime", view.time);
+    setFloat(terrainProgram_, "uClouds", planet.type == PlanetType::Terran || planet.type == PlanetType::Ocean ? 1.0 : 0.0);
+    Rng seedRng(planet.seed);
+    glUniform3f(glGetUniformLocation(terrainProgram_, "uSeed"), float(seedRng.uniform()), float(seedRng.uniform()), float(seedRng.uniform()));
     const GLint offsetLoc = glGetUniformLocation(terrainProgram_, "uOffset");
+    const GLint tileLoc[3] = {glGetUniformLocation(terrainProgram_, "uTile0"), glGetUniformLocation(terrainProgram_, "uTile1"),
+                              glGetUniformLocation(terrainProgram_, "uTile2")};
+    const double tileKm[3] = {0.016, 0.45, 14.0};
     for (const Chunk* c : visible) {
         dvec3 off = center + c->center;
         glUniform3f(offsetLoc, float(off.x), float(off.y), float(off.z));
+        for (int t = 0; t < 3; ++t) {
+            auto frac = [&](double v) { return float(v / tileKm[t] - std::floor(v / tileKm[t])); };
+            glUniform3f(tileLoc[t], frac(c->center.x), frac(c->center.y), frac(c->center.z));
+        }
         glBindVertexArray(c->vao);
         glDrawElements(GL_TRIANGLES, chunkIndexCount_, GL_UNSIGNED_INT, nullptr);
     }

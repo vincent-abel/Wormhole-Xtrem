@@ -1,6 +1,7 @@
 #include "render/text.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 
 #include "render/font_data.h"
@@ -70,6 +71,29 @@ void TextRenderer::quad(float x, float y, float w, float h, int glyph, Rgba c) {
 }
 
 void TextRenderer::rect(float x, float y, float w, float h, Rgba color) { quad(x, y, w, h, 95, color); }
+
+void TextRenderer::shape(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, Rgba c) {
+    // The solid block of the atlas, sampled at its centre.
+    const float u = (float(95 % font::kCols) + 0.5f) / font::kCols, v = (float(95 / font::kCols) + 0.5f) / font::kRows;
+    Vertex a{x0, y0, u, v, c}, b{x1, y1, u, v, c}, d{x2, y2, u, v, c}, e{x3, y3, u, v, c};
+    verts_.insert(verts_.end(), {a, b, d, a, d, e});
+}
+
+void TextRenderer::line(float x0, float y0, float x1, float y1, float width, Rgba color) {
+    float dx = x1 - x0, dy = y1 - y0;
+    float len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1e-3f) return;
+    float nx = -dy / len * width * 0.5f, ny = dx / len * width * 0.5f;
+    shape(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, color);
+}
+
+void TextRenderer::circle(float cx, float cy, float radius, float width, Rgba color) {
+    const int segments = 40;
+    for (int i = 0; i < segments; ++i) {
+        float a0 = 6.2831853f * float(i) / segments, a1 = 6.2831853f * float(i + 1) / segments;
+        line(cx + std::cos(a0) * radius, cy + std::sin(a0) * radius, cx + std::cos(a1) * radius, cy + std::sin(a1) * radius, width, color);
+    }
+}
 
 void TextRenderer::text(float x, float y, const std::string& s, Rgba color) {
     x = float(int(x));

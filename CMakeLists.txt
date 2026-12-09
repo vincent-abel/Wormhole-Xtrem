@@ -33,6 +33,7 @@ if(WX_BUILD_GAME)
     src/render/far_galaxies.cpp
     src/render/nebula_renderer.cpp
     src/render/black_hole.cpp
+    src/render/ship_renderer.cpp
     src/game/app.cpp
     src/game/main.cpp)
   target_link_libraries(wormhole PRIVATE wx_core PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads)

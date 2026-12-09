@@ -22,6 +22,7 @@ struct FrameView {
     double tanHalfFovY;
     double aspect;
     double pixelsPerRadian;
+    double time;            // seconds, animates water and clouds
 };
 
 class PlanetRenderer {
@@ -85,6 +86,7 @@ private:
     std::unordered_set<ChunkKey, ChunkKeyHash> pending_;
     uint64_t generation_ = 0, frame_ = 0;
     GLuint terrainProgram_ = 0, skyProgram_ = 0, sphereProgram_ = 0, dotProgram_ = 0;
+    GLuint noise_ = 0;
     GLuint chunkIbo_ = 0, emptyVao_ = 0, sphereVao_ = 0, sphereVbo_ = 0, sphereIbo_ = 0;
     GLsizei chunkIndexCount_ = 0, sphereIndexCount_ = 0;
 };

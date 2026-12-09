@@ -2,6 +2,7 @@
 // can check them.
 #include "world/arch_mesh.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "core/math.h"
@@ -462,6 +463,154 @@ std::vector<ArchVertex> generateArchMesh(ArchShape shape) {
     case ArchShape::Count:     break;
     }
     return verts;
+}
+
+}  // namespace wx
+
+namespace wx {
+
+namespace {
+
+struct LoftFrame {
+    float scale = 1.0f, turn = 0.0f, dScale = 0.0f;   // dScale: change of the scale per metre up
+};
+
+LoftFrame loftFrameAt(const LoftSpec& s, float y) {
+    const float span = std::max(0.01f, s.loftTop - s.loftBottom);
+    const float t = std::clamp((y - s.loftBottom) / span, 0.0f, 1.0f);
+    const float pi = float(kPi);
+    LoftFrame f;
+    f.scale = (1.0f + (s.taper - 1.0f) * t) * (1.0f + s.bulge * std::sin(pi * t));
+    f.turn = s.twist * t;
+    const bool inside = y > s.loftBottom && y < s.loftTop;
+    f.dScale = inside ? ((s.taper - 1.0f) * (1.0f + s.bulge * std::sin(pi * t)) +
+                         (1.0f + (s.taper - 1.0f) * t) * s.bulge * pi * std::cos(pi * t)) / span
+                      : 0.0f;
+    return f;
+}
+
+// A point of the superellipse of half sizes (a, b) at angle `theta`, and its outward normal.
+void superPoint(float a, float b, float e, float theta, float& x, float& z, float& nx, float& nz) {
+    const float c = std::cos(theta), s = std::sin(theta);
+    const float p = 2.0f / e;
+    const float ac = std::pow(std::fabs(c), p), as = std::pow(std::fabs(s), p);
+    x = a * std::copysign(ac, c);
+    z = b * std::copysign(as, s);
+    // Gradient of |x/a|^e + |z/b|^e.
+    const float gx = std::copysign(std::pow(std::fabs(x / a), e - 1.0f), x) / a;
+    const float gz = std::copysign(std::pow(std::fabs(z / b), e - 1.0f), z) / b;
+    const float l = std::sqrt(gx * gx + gz * gz);
+    if (l > 1e-8f) {
+        nx = gx / l;
+        nz = gz / l;
+    } else {
+        nx = c;
+        nz = s;
+    }
+}
+
+struct OutlinePoint {
+    float x, z, nx, nz, u;
+};
+
+// The outline sampled clockwise seen from above (so `u` runs along cross(up, normal)), its first
+// point repeated at the end so that `u` can wrap.
+std::vector<OutlinePoint> loftOutline(float a, float b, float e, int n, float& length) {
+    std::vector<OutlinePoint> pts(size_t(n) + 1);
+    length = 0.0f;
+    for (int i = 0; i <= n; ++i) {
+        const float theta = -2.0f * float(kPi) * float(i % n) / float(n);
+        OutlinePoint& o = pts[size_t(i)];
+        superPoint(a, b, e, theta, o.x, o.z, o.nx, o.nz);
+        if (i > 0) length += std::hypot(o.x - pts[size_t(i) - 1].x, o.z - pts[size_t(i) - 1].z);
+        o.u = length;
+    }
+    return pts;
+}
+
+}  // namespace
+
+void buildLoftMesh(const LoftSpec& spec, float halfW, float halfD, float bottom, float top, int lod,
+                   std::vector<LoftVertex>& vertices, std::vector<uint32_t>& indices) {
+    if (spec.kind == LoftKind::None || top <= bottom) return;
+    const bool sculpted = spec.twist != 0.0f || spec.bulge != 0.0f || spec.taper != 1.0f;
+    const int around = lod == 0 ? (spec.exponent > 3.0f ? 64 : 48) : (spec.exponent > 3.0f ? 24 : 16);
+    float length = 1.0f;
+    // A band stands out from the outline, but stays inside the box grown by `out`.
+    const float grow = spec.kind == LoftKind::Band ? spec.out : 0.0f;
+    const std::vector<OutlinePoint> ref = loftOutline(halfW, halfD, spec.exponent, around, length);
+    const uint32_t base0 = uint32_t(vertices.size());
+
+    auto place = [&](const OutlinePoint& o, float y, float outBy, float ny, bool flatUp) {
+        const LoftFrame f = loftFrameAt(spec, y);
+        const float c = std::cos(f.turn), s = std::sin(f.turn);
+        const float px = o.x * f.scale + o.nx * outBy, pz = o.z * f.scale + o.nz * outBy;
+        LoftVertex v;
+        v.px = px * c - pz * s;
+        v.pz = px * s + pz * c;
+        v.py = y;
+        float nx = o.nx * c - o.nz * s, nz = o.nx * s + o.nz * c, nyy = ny;
+        if (!flatUp && ny == 0.0f) nyy = -f.dScale * (o.x * o.nx + o.z * o.nz);
+        if (flatUp) nx = nz = 0.0f;
+        const float l = std::sqrt(nx * nx + nyy * nyy + nz * nz);
+        v.nx = nx / l;
+        v.ny = nyy / l;
+        v.nz = nz / l;
+        v.u = o.u;
+        v.len = length;
+        vertices.push_back(v);
+    };
+    // A strip of quads between two rings of the outline already placed at `r0` and `r1`.
+    auto strip = [&](uint32_t r0, uint32_t r1) {
+        for (int i = 0; i < around; ++i) {
+            const uint32_t a = r0 + uint32_t(i), b = r0 + uint32_t(i) + 1, c = r1 + uint32_t(i) + 1, d = r1 + uint32_t(i);
+            indices.insert(indices.end(), {a, b, c, a, c, d});
+        }
+    };
+    auto ring = [&](float y, float outBy, float ny, bool flatUp) {
+        const uint32_t start = uint32_t(vertices.size());
+        for (const OutlinePoint& o : ref) place(o, y, outBy, ny, flatUp);
+        return start;
+    };
+
+    if (spec.kind == LoftKind::Body) {
+        int levels = 1;
+        if (sculpted) levels = std::max(1, int(std::ceil((top - bottom) / (lod == 0 ? 7.0f : 28.0f))));
+        uint32_t prev = ring(bottom, 0.0f, 0.0f, false);
+        for (int k = 1; k <= levels; ++k) {
+            const uint32_t next = ring(bottom + (top - bottom) * float(k) / float(levels), 0.0f, 0.0f, false);
+            strip(prev, next);
+            prev = next;
+        }
+        // The roof: a fan from the middle, over a ring of its own facing up.
+        const uint32_t edge = ring(top, 0.0f, 1.0f, true);
+        const uint32_t centre = uint32_t(vertices.size());
+        LoftVertex m;
+        m.py = top;
+        m.len = length;
+        vertices.push_back(m);
+        for (int i = 0; i < around; ++i) indices.insert(indices.end(), {centre, edge + uint32_t(i) + 1, edge + uint32_t(i)});
+    } else {
+        // Bottom face, outer face, top face; the inner edges tuck 0.1 m into the wall.
+        const float in = -0.1f;
+        const uint32_t b0 = ring(bottom, in, -1.0f, true), b1 = ring(bottom, grow, -1.0f, true);
+        const uint32_t s0 = ring(bottom, grow, 0.0f, false), s1 = ring(top, grow, 0.0f, false);
+        const uint32_t t0 = ring(top, grow, 1.0f, true), t1 = ring(top, in, 1.0f, true);
+        // Flat faces: fix up the normals that `place` zeroed sideways.
+        for (uint32_t i = b0; i < s0; ++i) vertices[i].ny = -1.0f;
+        strip(b1, b0);
+        strip(s0, s1);
+        strip(t0, t1);
+    }
+
+    // Wind every triangle counter-clockwise seen from outside, whatever way the rings ran.
+    for (size_t t = 0; t < indices.size(); t += 3) {
+        if (indices[t] < base0) continue;
+        const LoftVertex &a = vertices[indices[t]], &b = vertices[indices[t + 1]], &c = vertices[indices[t + 2]];
+        const Vec3 n = cross3(Vec3{b.px - a.px, b.py - a.py, b.pz - a.pz}, Vec3{c.px - a.px, c.py - a.py, c.pz - a.pz});
+        const float dot = n.x * (a.nx + b.nx + c.nx) + n.y * (a.ny + b.ny + c.ny) + n.z * (a.nz + b.nz + c.nz);
+        if (dot < 0.0f) std::swap(indices[t + 1], indices[t + 2]);
+    }
 }
 
 }  // namespace wx

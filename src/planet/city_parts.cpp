@@ -61,6 +61,16 @@ public:
         out_.push_back(p);
         return out_.back();
     }
+    // A sculpted part: the loft `spec` (its kind says body or band) inside the box (hw, hd).
+    ArchPart& loft(LoftKind kind, PartKind part, float x, float z, float hw, float hd, float bottom, float top, Rgb c, float style,
+                   LoftSpec spec, float out = 0.0f) {
+        spec.kind = kind;
+        spec.out = out;
+        ArchPart& p = add(ArchShape::BevelBox, part, x, z, hw, hd, bottom, top, 0.0f, c, style);
+        p.loft = spec;
+        p.round = true;
+        return p;
+    }
     // The same, placed at (u, v) in the frame of a block centred at (cx, cz) turned by `yaw`.
     ArchPart& addIn(float cx, float cz, float frameYaw, float u, float v, ArchShape shape, PartKind kind, float hw, float hd, float bottom,
                     float top, float yaw, Rgb c, float style = 0.0f) {
@@ -109,21 +119,48 @@ void sciFiBuilding(Maker& m, const Building& b, bool ruins, bool near) {
     const float wallStyle = style == 1 ? 1.0f : (style == 2 ? 2.0f : (style == 3 ? 3.0f : 0.0f));
     const float x = b.x, z = b.z;
 
-    // Two wide steps of granite round the foot of the building.
-    m.add(ArchShape::BevelBox, PartKind::Stone, x, z, b.halfW + 0.35f, b.halfD + 0.35f, -4.0f, 0.28f, 0.0f, granite);
-    m.add(ArchShape::BevelBox, PartKind::Stone, x, z, b.halfW + 0.12f, b.halfD + 0.12f, 0.28f, 0.56f, 0.0f, granite);
+    // Each tower gets a sculpt of its own: how round its plan is, how it narrows, swells and turns
+    // as it rises. Every outline stays inside the tier's box, so the collisions still hold.
+    LoftSpec sculpt;
+    sculpt.loftBottom = podium ? float(tiers[0].top) : 0.5f;
+    sculpt.loftTop = float(tiers.back().top);
+    const float tall = sculpt.loftTop - sculpt.loftBottom;
+    if (style == 1) {
+        sculpt.exponent = 2.0f;
+        const double pick = rng.uniform();
+        if (pick < 0.35) sculpt.bulge = -float(rng.range(0.05, 0.12));     // waisted
+        else if (pick < 0.6) sculpt.taper = float(rng.range(0.78, 0.92));  // narrowing
+    } else if (style == 2) {
+        sculpt.exponent = 4.0f;
+    } else if (style == 3) {
+        sculpt.exponent = 14.0f;
+    } else {
+        const double pick = rng.uniform();
+        sculpt.exponent = pick < 0.3 ? 4.5f : (pick < 0.7 ? 7.0f : 11.0f);
+        if (tall > 50.0f && rng.uniform() < 0.45) sculpt.twist = float(rng.range(0.25, 0.7)) * (rng.uniform() < 0.5 ? -1.0f : 1.0f);
+        if (rng.uniform() < 0.5) sculpt.taper = float(rng.range(0.78, 0.94));
+    }
+    const bool sculpted = sculpt.twist != 0.0f || sculpt.taper != 1.0f || sculpt.bulge != 0.0f;
 
-    // The podium: ribbon windows between white floor bands, a cornice, a glass balustrade, and a
-    // garden on its roof round the foot of the tower.
+    // Two wide steps of granite round the foot of the building, softly rounded.
+    LoftSpec plinth;
+    plinth.exponent = 9.0f;
+    m.loft(LoftKind::Body, PartKind::Stone, x, z, b.halfW + 0.35f, b.halfD + 0.35f, -4.0f, 0.28f, granite, 0.0f, plinth);
+    m.loft(LoftKind::Body, PartKind::Stone, x, z, b.halfW + 0.12f, b.halfD + 0.12f, 0.28f, 0.56f, granite, 0.0f, plinth);
+
+    // The podium: a rounded front, ribbon windows between white floor slabs, a cornice, a glass
+    // balustrade, and a garden on its roof round the foot of the tower.
     if (podium) {
         const float hw = float(tiers[0].halfW), hd = float(tiers[0].halfD), top = float(tiers[0].top);
-        m.add(ArchShape::BevelBox, PartKind::Facade, x, z, hw * 0.985f, hd * 0.985f, 0.5f, top, 0.0f, {0.94f, 0.96f, 1.0f}, 4.0f).shades = true;
+        LoftSpec base;
+        base.exponent = 5.0f;
+        m.loft(LoftKind::Body, PartKind::Facade, x, z, hw * 0.985f, hd * 0.985f, 0.5f, top, {0.94f, 0.96f, 1.0f}, 4.0f, base).shades = true;
         for (float y = 4.2f; y < top - 1.5f; y += 4.2f)
-            m.add(ArchShape::BevelBox, PartKind::Stone, x, z, hw + 0.22f, hd + 0.22f, y - 0.22f, y + 0.22f, 0.0f, white);
-        m.add(ArchShape::BevelBox, PartKind::Stone, x, z, hw + 0.30f, hd + 0.30f, top - 0.25f, top + 0.45f, 0.0f, white);
+            m.loft(LoftKind::Band, PartKind::Stone, x, z, hw * 0.985f, hd * 0.985f, y - 0.22f, y + 0.22f, white, 0.0f, base, 0.25f);
+        m.loft(LoftKind::Band, PartKind::Stone, x, z, hw * 0.985f, hd * 0.985f, top - 0.25f, top + 0.45f, white, 0.0f, base, 0.3f);
         if (!ruins) {
             for (int f = 0; f < 4; ++f) {
-                const float half = faceHalf(f, hw, hd);
+                const float half = faceHalf(f, hw, hd) * 0.62f;
                 m.onFace(f, x, z, hw, hd, 0.0f, 0.12f, ArchShape::BevelBox, PartKind::Glass, half, 0.05f, top + 0.45f, top + 1.5f,
                          {0.8f, 0.95f, 1.0f});
             }
@@ -148,76 +185,69 @@ void sciFiBuilding(Maker& m, const Building& b, bool ruins, bool near) {
         m.onFace(0, x, z, hw, hd, 0.0f, 1.3f, ArchShape::BevelBox, PartKind::Metal, std::min(7.0f, hw * 0.4f), 1.3f, 4.4f, 4.75f, steel);
     }
 
-    // The tower.
+    // The tower: its tiers share one sculpt, so a twist or a taper runs through the setbacks.
     for (int t = podium ? 1 : 0; t < count; ++t) {
-        const float hw = float(tiers[size_t(t)].halfW), hd = float(tiers[size_t(t)].halfD), top = float(tiers[size_t(t)].top);
+        const float hw = float(tiers[size_t(t)].halfW) * (style == 1 ? 0.94f : 1.0f);
+        const float hd = float(tiers[size_t(t)].halfD) * (style == 1 ? 0.94f : 1.0f);
+        const float top = float(tiers[size_t(t)].top);
         const float bottom = t == 0 ? 0.5f : float(tiers[size_t(t) - 1].top) - 0.3f;
         const bool last = t == count - 1;
-        if (style == 1) {
-            const float r = std::min(hw, hd) * 0.94f;
-            ArchPart& body = m.add(ArchShape::Cylinder, PartKind::Facade, x, z, r, r, bottom, top, 0.0f, wall, wallStyle);
-            body.shades = true;
-            body.roof = last;
-            for (float y = bottom + 14.4f; y < top - 3.0f; y += 14.4f)
-                m.add(ArchShape::Cylinder, PartKind::Stone, x, z, r * 1.035f, r * 1.035f, y - 0.3f, y + 0.3f, 0.0f, white);
-            m.add(ArchShape::Cylinder, PartKind::Stone, x, z, r * 1.06f, r * 1.06f, top - 0.6f, top + 0.6f, 0.0f, white);
-            // Ribs of white metal up the glass, eight round.
+        LoftSpec tier = sculpt;
+        if (style == 2) {
+            // Terraced: each step narrows a little on its own.
+            tier.loftBottom = bottom;
+            tier.loftTop = top;
+            tier.taper = 0.9f;
+        }
+        ArchPart& body = m.loft(LoftKind::Body, PartKind::Facade, x, z, hw, hd, bottom, top, wall, wallStyle, tier);
+        body.shades = true;
+        body.roof = last;
+        // White slabs every few floors and a cornice: real ledges that catch the light.
+        const float every = style == 1 ? 14.4f : (style == 2 ? 7.2f : 10.8f);
+        for (float y = bottom + every; y < top - 2.0f; y += every)
+            m.loft(LoftKind::Band, PartKind::Stone, x, z, hw, hd, y - 0.22f, y + 0.22f, white, 0.0f, tier, style == 1 ? 0.35f : 0.28f);
+        m.loft(LoftKind::Band, PartKind::Stone, x, z, hw, hd, top - 0.5f, top + 0.6f, white, 0.0f, tier, 0.4f);
+        if (style == 1 && !sculpted) {
+            // Ribs of white metal up the glass, eight round the ellipse.
             for (int k = 0; k < 8; ++k) {
                 const float a = float(2.0 * kPi * k / 8.0) + 0.2f;
-                m.add(ArchShape::BevelBox, PartKind::Metal, x + (r + 0.15f) * std::cos(a), z + (r + 0.15f) * std::sin(a), 0.42f, 0.22f, bottom,
-                      top + 0.4f, a + kHalfPi, white);
+                const float ex = hw * std::cos(a), ez = hd * std::sin(a);
+                const float nx = std::cos(a) / hw, nz = std::sin(a) / hd, nl = std::hypot(nx, nz);
+                m.add(ArchShape::BevelBox, PartKind::Metal, x + ex + 0.15f * nx / nl, z + ez + 0.15f * nz / nl, 0.42f, 0.22f, bottom,
+                      top + 0.4f, std::atan2(nz, nx) + kHalfPi, white);
             }
-        } else {
-            const ArchShape body = style == 2 ? ArchShape::TaperBox : ArchShape::BevelBox;
-            ArchPart& p = m.add(body, PartKind::Facade, x, z, hw, hd, bottom, top, 0.0f, wall, wallStyle);
-            p.shades = true;
-            p.roof = last;
-            if (style != 2) {
-                // White piers at the corners, standing proud of the glass.
-                for (float sx : {-1.0f, 1.0f})
-                    for (float sz : {-1.0f, 1.0f})
-                        m.add(ArchShape::BevelBox, PartKind::Stone, x + sx * (hw - 0.35f), z + sz * (hd - 0.35f), 0.8f, 0.8f, bottom, top + 0.7f,
-                              0.0f, white);
-                // Floor bands every three floors.
-                for (float y = bottom + 10.8f; y < top - 2.0f; y += 10.8f)
-                    m.add(ArchShape::BevelBox, PartKind::Stone, x, z, hw + 0.2f, hd + 0.2f, y - 0.2f, y + 0.2f, 0.0f, white);
-                m.add(ArchShape::BevelBox, PartKind::Stone, x, z, hw + 0.3f, hd + 0.3f, top - 0.4f, top + 0.6f, 0.0f, white);
-            } else {
-                m.add(ArchShape::BevelBox, PartKind::Stone, x, z, hw * 0.72f, hd * 0.72f, top - 0.5f, top + 0.5f, 0.0f, white);
+        } else if (style == 0 && !sculpted && sculpt.exponent > 6.0f) {
+            // Vertical fins on the flat middle of the two faces that catch the sun most.
+            for (int f : {0, 2}) {
+                const float half = faceHalf(f, hw, hd) * 0.55f;
+                m.onFace(f, x, z, hw, hd, 0.0f, 0.32f, ArchShape::FinRow, PartKind::Metal, half, 0.32f, bottom + 0.4f, top - 0.4f, steel);
             }
-            if (style == 0) {
-                // Vertical fins on the two faces of the tower that catch the sun most.
-                for (int f : {0, 2}) {
-                    const float half = faceHalf(f, hw, hd) - 1.3f;
-                    m.onFace(f, x, z, hw, hd, 0.0f, 0.32f, ArchShape::FinRow, PartKind::Metal, half, 0.32f, bottom + 0.4f, top - 0.4f, steel);
-                }
-            } else if (style == 3) {
-                // An exoskeleton of braced white frames, a few floors to a bay.
-                const float bay = std::max(18.0f, std::min(hw, hd) * 1.6f);
-                for (int f = 0; f < 4; ++f) {
-                    const float half = faceHalf(f, hw, hd) + 0.1f;
-                    for (float y = bottom; y + bay * 0.5f < top; y += bay)
-                        m.onFace(f, x, z, hw, hd, 0.0f, 0.42f, ArchShape::Brace, PartKind::Stone, half, 0.32f, y, std::min(top, y + bay), white);
-                }
-            } else if (style == 2 && !ruins) {
-                // Terraced: a hedge round the top of each step, and trees near the gate.
-                m.add(ArchShape::BevelBox, PartKind::Foliage, x, z, hw * 0.70f, hd * 0.70f, top + 0.3f, top + 1.0f, 0.0f, {0.9f, 1.0f, 0.9f});
-                if (near && top < 140.0f)
-                    m.add(ArchShape::Foliage, PartKind::Foliage, x + hw * 0.36f, z - hd * 0.36f, 2.3f, 2.3f, top + 0.6f, top + 5.0f, 0.0f,
-                          {0.95f, 1.0f, 0.95f});
+        } else if (style == 3) {
+            // An exoskeleton of braced white frames, a few floors to a bay.
+            const float bay = std::max(18.0f, std::min(hw, hd) * 1.6f);
+            for (int f = 0; f < 4; ++f) {
+                const float half = faceHalf(f, hw, hd) * 0.9f;
+                for (float y = bottom; y + bay * 0.5f < top; y += bay)
+                    m.onFace(f, x, z, hw, hd, 0.0f, 0.42f, ArchShape::Brace, PartKind::Stone, half, 0.32f, y, std::min(top, y + bay), white);
             }
-            // Slanted buttresses that rise from the podium's roof onto the tower.
-            if (podium && t == 1 && (style == 0 || style == 3) && top - bottom > 24.0f) {
-                const float rise = std::min(0.32f * (top - bottom), 26.0f);
-                for (int f = 0; f < 4; ++f) {
-                    const float gap = kFaces[f].alongX ? float(tiers[0].halfD) - hd : float(tiers[0].halfW) - hw;
-                    const float reach = std::min(gap - 0.3f, 4.5f) * 0.5f;
-                    if (reach < 0.6f) continue;
-                    const float half = faceHalf(f, hw, hd);
-                    for (float u : {-0.62f, 0.62f})
-                        m.onFace(f, x, z, hw, hd, u * half, reach, ArchShape::SlantRoof, PartKind::Stone, 0.55f, reach, bottom + 0.2f,
-                                 bottom + rise, white);
-                }
+        } else if (style == 2 && !ruins) {
+            // Terraced: a hedge round the top of each step, and trees near the gate.
+            m.add(ArchShape::BevelBox, PartKind::Foliage, x, z, hw * 0.62f, hd * 0.62f, top + 0.3f, top + 1.0f, 0.0f, {0.9f, 1.0f, 0.9f});
+            if (near && top < 140.0f)
+                m.add(ArchShape::Foliage, PartKind::Foliage, x + hw * 0.3f, z - hd * 0.3f, 2.3f, 2.3f, top + 0.6f, top + 5.0f, 0.0f,
+                      {0.95f, 1.0f, 0.95f});
+        }
+        // Slanted buttresses that rise from the podium's roof onto the tower.
+        if (podium && t == 1 && style == 3 && top - bottom > 24.0f) {
+            const float rise = std::min(0.32f * (top - bottom), 26.0f);
+            for (int f = 0; f < 4; ++f) {
+                const float gap = kFaces[f].alongX ? float(tiers[0].halfD) - hd : float(tiers[0].halfW) - hw;
+                const float reach = std::min(gap - 0.3f, 4.5f) * 0.5f;
+                if (reach < 0.6f) continue;
+                const float half = faceHalf(f, hw, hd);
+                for (float u : {-0.62f, 0.62f})
+                    m.onFace(f, x, z, hw, hd, u * half, reach, ArchShape::SlantRoof, PartKind::Stone, 0.55f, reach, bottom + 0.2f,
+                             bottom + rise, white);
             }
         }
     }
@@ -237,8 +267,18 @@ void sciFiBuilding(Maker& m, const Building& b, bool ruins, bool near) {
     if (style == 0) {
         if (b.height >= 45.0f) {
             const float crownTop = roof + std::clamp(rCrown * 0.9f, 5.0f, 16.0f);
-            m.add(ArchShape::TaperBox, PartKind::Glass, x, z, hw * 0.9f, hd * 0.9f, roof + 0.5f, crownTop, 0.0f, {0.75f, 0.92f, 1.0f});
-            m.add(ArchShape::BevelBox, PartKind::Stone, x, z, hw * 0.64f, hd * 0.64f, crownTop - 0.2f, crownTop + 0.5f, 0.0f, white);
+            // A glass crown that carries on the tower's sculpt and closes it to a point of light.
+            LoftSpec crown;
+            crown.exponent = sculpt.exponent;
+            crown.loftBottom = roof + 0.5f;
+            crown.loftTop = crownTop;
+            crown.taper = 0.45f;
+            crown.twist = tall > 0.0f ? sculpt.twist * (crownTop - roof) / tall * 2.0f : 0.0f;
+            const float shrink = 0.9f * sculpt.taper;
+            m.loft(LoftKind::Body, PartKind::Glass, x, z, hw * shrink, hd * shrink, roof + 0.5f, crownTop, {0.75f, 0.92f, 1.0f}, 0.0f, crown).yaw =
+                sculpt.twist;
+            m.loft(LoftKind::Band, PartKind::Stone, x, z, hw * shrink, hd * shrink, crownTop - 0.6f, crownTop, white, 0.0f, crown, 0.25f).yaw =
+                sculpt.twist;
             if (b.height >= 80.0f && !mast)
                 m.add(ArchShape::Spire, PartKind::Metal, x, z, rCrown * 0.22f, rCrown * 0.22f, crownTop + 0.4f, crownTop + std::min(0.22f * b.height, 34.0f),
                       0.0f, steel);
@@ -251,7 +291,7 @@ void sciFiBuilding(Maker& m, const Building& b, bool ruins, bool near) {
             aerials(roof + 3.3f, rCrown * 0.2f, 1);
         }
     } else if (style == 1) {
-        const float r = rCrown * 0.94f;
+        const float r = rCrown * 0.94f * sculpt.taper;
         const float domeTop = roof + std::max(3.5f, r * 0.55f);
         m.add(ArchShape::Dome, PartKind::Glass, x, z, r * 0.82f, r * 0.82f, roof + 0.5f, domeTop, 0.0f, {0.75f, 0.92f, 1.0f});
         if (!mast && b.height >= 60.0f)

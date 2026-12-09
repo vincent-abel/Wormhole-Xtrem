@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "planet/site.h"
+#include "world/arch_mesh.h"
 #include "world/arch_shape.h"
 
 namespace wx {
@@ -36,6 +37,8 @@ struct ArchPart {
     float r = 1, g = 1, b = 1;
     int building = -1;    // the building it belongs to, or -1 (plaza, skybridges)
     bool shades = false;  // goes into the map of roof heights that the shadows read
+    // A sculpted part with a mesh of its own; `shape` then only names the box it fits in (BevelBox).
+    LoftSpec loft;
 };
 
 // Every part of a site's buildings, its skybridges and its plaza furniture.

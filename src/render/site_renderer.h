@@ -4,6 +4,7 @@
 #pragma once
 #include <array>
 #include <epoxy/gl.h>
+#include <vector>
 
 #include "render/arch_meshes.h"
 #include "render/crowd_renderer.h"
@@ -40,6 +41,16 @@ private:
     std::array<GLsizei, kArchShapeCount> shapeCounts_{};
     GLuint buildingVbo_ = 0;
     GLsizei groundCount_ = 0, boxCount_ = 0;
+
+    // The sculpted parts: one mesh per part and per level of detail in one buffer, drawn by one
+    // indirect call whose commands pick, part by part, the mesh for the camera's distance.
+    struct LoftDraw {
+        float x, z, radius, bottom, top;
+        GLuint count[2], firstIndex[2];
+        GLint baseVertex[2];
+    };
+    std::vector<LoftDraw> lofts_;
+    GLuint loftVao_ = 0, loftVbo_ = 0, loftIbo_ = 0, loftInstances_ = 0, loftCommands_ = 0;
 };
 
 }  // namespace wx

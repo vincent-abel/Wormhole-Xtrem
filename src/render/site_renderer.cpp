@@ -333,6 +333,8 @@ layout(location=2) in vec4 aBox;   // cx, cz, halfW, halfD
 layout(location=3) in vec4 aSpan;  // bottom, top, cosYaw, sinYaw
 layout(location=4) in vec4 aInfo;  // style, seed, kind, roofFlag
 layout(location=5) in vec4 aTint;  // r, g, b, cylFlag
+layout(location=6) in vec2 aRound; // sculpted parts: metres round the outline, its length
+uniform int uLoft;                 // 1: aPos is in metres in the part's frame, not a unit primitive
 
 out vec3 vRel;
 out vec3 vLocal;
@@ -348,6 +350,24 @@ flat out vec4 vTint;
 flat out float vLen;
 
 void main() {
+    if (uLoft == 1) {
+        float c = aSpan.z, s = aSpan.w;
+        vec3 local = vec3(aBox.x + aPos.x * c - aPos.z * s, aPos.y, aBox.y + aPos.x * s + aPos.z * c);
+        vRel = placed(local);
+        vLocal = local;
+        vLocalN = aNormal;
+        vN = normalize(vec3(aNormal.x * c - aNormal.z * s, aNormal.y, aNormal.x * s + aNormal.z * c));
+        vUnitPos = vec3(0.0);
+        vFace = vec2(aRound.x - 0.5 * aRound.y, aPos.y);
+        vLen = max(aRound.y, 2.0);
+        vTop = aPos.xz;
+        vHalf = vec4(aBox.zw, c, s);
+        vInfo = aInfo;
+        vSpan = aSpan;
+        vTint = vec4(aTint.rgb, 1.0);
+        gl_Position = uViewProj * vec4(vRel, 1.0);
+        return;
+    }
     float lx = aPos.x * aBox.z;
     float lz = aPos.z * aBox.w;
     float ly = mix(aSpan.x, aSpan.y, aPos.y);
@@ -820,12 +840,29 @@ SiteRenderer::SiteRenderer(const std::string& assetsDirectory) : crowd_(assetsDi
         meshes_.attachVertexBuffer(static_cast<ArchShape>(s));
         bindInstanceAttribsAtOffset(buildingVbo_, 0);
     }
+    glGenVertexArrays(1, &loftVao_);
+    glGenBuffers(1, &loftVbo_);
+    glGenBuffers(1, &loftIbo_);
+    glGenBuffers(1, &loftInstances_);
+    glGenBuffers(1, &loftCommands_);
+    glBindVertexArray(loftVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, loftVbo_);
+    const GLsizei stride = sizeof(LoftVertex);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(0));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(3 * sizeof(float)));
+    glEnableVertexAttribArray(6);
+    glVertexAttribPointer(6, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(6 * sizeof(float)));
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, loftIbo_);
+    bindInstanceAttribsAtOffset(loftInstances_, 0);
     glBindVertexArray(0);
 }
 
 SiteRenderer::~SiteRenderer() {
-    for (GLuint b : {groundVbo_, buildingVbo_}) glDeleteBuffers(1, &b);
+    for (GLuint b : {groundVbo_, buildingVbo_, loftVbo_, loftIbo_, loftInstances_, loftCommands_}) glDeleteBuffers(1, &b);
     glDeleteVertexArrays(1, &groundVao_);
+    glDeleteVertexArrays(1, &loftVao_);
     glDeleteVertexArrays(kArchShapeCount, shapeVaos_.data());
     meshes_.destroy();
     for (GLuint p : {groundProgram_, buildingProgram_}) glDeleteProgram(p);
@@ -853,9 +890,33 @@ void SiteRenderer::setSite(const Site& site) {
                     std::max(heights[size_t(j) * kCityMapSize + size_t(i)], top);
     };
 
+    std::vector<float> loftInstances;
+    std::vector<LoftVertex> loftVerts;
+    std::vector<uint32_t> loftIndices;
+    lofts_.clear();
     for (const ArchPart& p : cityParts(site_)) {
         const float c = std::cos(p.yaw), s = std::sin(p.yaw);
-        buckets[size_t(p.shape)].insert(buckets[size_t(p.shape)].end(), {
+        const bool loft = p.loft.kind != LoftKind::None;
+        if (loft) {
+            LoftDraw d{};
+            d.x = p.x;
+            d.z = p.z;
+            d.radius = std::max(p.halfW, p.halfD) + p.loft.out;
+            d.bottom = p.bottom;
+            d.top = p.top;
+            for (int lod = 0; lod < 2; ++lod) {
+                d.firstIndex[lod] = GLuint(loftIndices.size());
+                d.baseVertex[lod] = GLint(loftVerts.size());
+                const size_t before = loftIndices.size();
+                std::vector<LoftVertex> verts;
+                buildLoftMesh(p.loft, p.halfW, p.halfD, p.bottom, p.top, lod, verts, loftIndices);
+                loftVerts.insert(loftVerts.end(), verts.begin(), verts.end());
+                d.count[lod] = GLuint(loftIndices.size() - before);
+            }
+            lofts_.push_back(d);
+        }
+        std::vector<float>& into = loft ? loftInstances : buckets[size_t(p.shape)];
+        into.insert(into.end(), {
             p.x, p.z, p.halfW, p.halfD,
             p.bottom, p.top, c, s,
             p.style, p.seed, float(p.kind), p.roof ? 1.0f : 0.0f,
@@ -881,6 +942,14 @@ void SiteRenderer::setSite(const Site& site) {
     }
     glBindBuffer(GL_ARRAY_BUFFER, buildingVbo_);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(flat.size() * sizeof(float)), flat.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, loftInstances_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(loftInstances.size() * sizeof(float)), loftInstances.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, loftVbo_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(loftVerts.size() * sizeof(LoftVertex)), loftVerts.data(), GL_STATIC_DRAW);
+    glBindVertexArray(loftVao_);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, loftIbo_);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(loftIndices.size() * sizeof(uint32_t)), loftIndices.data(), GL_STATIC_DRAW);
+    glBindVertexArray(0);
 
     if (cityHeight_) glDeleteTextures(1, &cityHeight_);
     cityHeight_ = 0;
@@ -943,6 +1012,7 @@ void SiteRenderer::draw(const SiteView& given) {
 
     if (boxCount_ > 0) {
         use(buildingProgram_, view);
+        setInt(buildingProgram_, "uLoft", 0);
         glUniform3f(glGetUniformLocation(buildingProgram_, "uLawn"), view.lawn[0], view.lawn[1], view.lawn[2]);
         for (int s = 0; s < kArchShapeCount; ++s) {
             if (shapeCounts_[size_t(s)] == 0) continue;
@@ -950,6 +1020,32 @@ void SiteRenderer::draw(const SiteView& given) {
             bindInstanceAttribsAtOffset(buildingVbo_, shapeOffsets_[size_t(s)]);
             glDrawArraysInstanced(GL_TRIANGLES, 0, meshes_.vertexCount(static_cast<ArchShape>(s)),
                                   shapeCounts_[size_t(s)]);
+        }
+        if (!lofts_.empty()) {
+            // Full detail within a few hundred metres of the camera, the coarse mesh beyond and in
+            // the map of the sun's shadows.
+            struct Command {
+                GLuint count, instances, firstIndex;
+                GLint baseVertex;
+                GLuint baseInstance;
+            };
+            std::vector<Command> commands(lofts_.size());
+            const bool shadow = sunShadowState().drawing;
+            const double cx = view.cameraM.x, cy = view.cameraM.y, cz = view.cameraM.z;
+            for (size_t i = 0; i < lofts_.size(); ++i) {
+                const LoftDraw& d = lofts_[i];
+                const double dy = cy < d.bottom ? d.bottom - cy : (cy > d.top ? cy - d.top : 0.0);
+                const double flat = std::max(0.0, std::hypot(cx - d.x, cz - d.z) - d.radius);
+                const int lod = (!shadow && flat * flat + dy * dy < 380.0 * 380.0) ? 0 : 1;
+                commands[i] = {d.count[lod], 1, d.firstIndex[lod], d.baseVertex[lod], GLuint(i)};
+            }
+            setInt(buildingProgram_, "uLoft", 1);
+            glBindVertexArray(loftVao_);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, loftCommands_);
+            glBufferData(GL_DRAW_INDIRECT_BUFFER, GLsizeiptr(commands.size() * sizeof(Command)), commands.data(), GL_STREAM_DRAW);
+            glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr, GLsizei(commands.size()), 0);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+            setInt(buildingProgram_, "uLoft", 0);
         }
     }
 

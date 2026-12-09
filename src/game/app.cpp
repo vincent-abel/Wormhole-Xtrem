@@ -206,6 +206,19 @@ private:
     dvec3 landingDirection(int planetIndex) const;
     Quat groundView(int planetIndex, const dvec3& dir) const;
     Quat landingView(int planetIndex, const dvec3& dir) const;
+
+    // In the demonstration, on foot: turns the eyes towards the middle of the ring. True once they are on it.
+    bool tourLookAtGate(double dt) {
+        const SiteFrame f = siteFrame();
+        const dvec3 here = toSiteM(sysKm_);
+        const double away = std::max(std::hypot(here.x, here.z), 1.0);
+        const dvec3 wish = normalize(f.east * -here.x + f.north * -here.z);
+        footHeading_ = normalize(footHeading_ + (wish - footHeading_) * std::min(1.0, 3.0 * dt) + wish * 1e-6);
+        // A little under the centre, so that the console stays in the picture.
+        const double pitch = std::atan2(kGateCentreHeightM - 1.2 - here.y, away);
+        footPitch_ += (pitch - footPitch_) * std::min(1.0, 2.0 * dt);
+        return dot(footHeading_, wish) > 0.998;
+    }
     void updateTour(double dt);
     void updateShipLook(double dt);
     void collideShip(const dvec3& beforeKm);
@@ -756,8 +769,8 @@ void Game::updateTour(double dt) {
                 const double pace = kWalkMS * (left > 22.0 ? 1.5 : 0.75);
                 sysKm_ += footHeading_ * (std::min(pace * dt, left) / 1000.0);
             } else if (tour_ == Tour::FootToConsole) {
-                footHeading_ = normalize(footHeading_ + (f.north - footHeading_) * std::min(1.0, 3.0 * dt));
-                if (tourTime_ > 1.0 && tourDestination(tourAddress_)) {
+                // The address is composed once the eyes are on the ring.
+                if (tourLookAtGate(dt) && tourTime_ > 1.0 && tourDestination(tourAddress_)) {
                     dialUi_ = true;
                     dialled_.clear();
                     tour_ = Tour::FootDial;
@@ -774,6 +787,7 @@ void Game::updateTour(double dt) {
             break;
         }
         case Tour::FootDial:
+            tourLookAtGate(dt);
             // One symbol every half second, as a player would.
             if (tourTime_ > 0.5 && dialUi_) {
                 dialSymbol(tourAddress_.symbol[dialled_.size()]);
@@ -782,7 +796,7 @@ void Game::updateTour(double dt) {
             if (!dialUi_) { tour_ = Tour::FootWait; tourTime_ = 0; }
             break;
         case Tour::FootWait:
-            footPitch_ += (0.16 - footPitch_) * std::min(1.0, 1.5 * dt);
+            tourLookAtGate(dt);
             // The eruption is watched from the console, then the pool for a moment once it is at rest.
             if (gate_ == GateState::Open && gateOpen_ > 0.95 && gateAge_ > 5.0) {
                 tourStar_.id = system_.id;      // remembered, to notice the arrival on another world

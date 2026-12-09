@@ -57,6 +57,7 @@ void usage() {
         "  --screenshot-at S   with --screenshot: take it after S seconds instead of when loaded\n"
         "  --screenshot FILE   save a PPM image once loaded, then quit\n"
         "  --hidden            do not show the window (with --screenshot)\n"
+        "  --precompile        make the textures and shaders kept in the cache directory, then quit\n"
         "  --mouse X,Y         pretend the cursor is at this pixel (with --screenshot)\n"
         "  --server HOST[:PORT]  connect to a persistent multiplayer server (default port 7777)\n"
         "  --name PSEUDO         player display name for multiplayer (default Pilot)\n"
@@ -84,6 +85,7 @@ int main(int argc, char** argv) {
         else if (a == "--cockpit") opt.cockpit = true;
         else if (a == "--mute") opt.mute = true;
         else if (a == "--hidden") opt.hidden = true;
+        else if (a == "--precompile") { opt.precompile = opt.hidden = opt.mute = true; if (opt.scene.empty()) opt.scene = "city"; }
         else if (a == "--no-shadows") opt.noShadows = true;
         else if (a == "--no-ssao") opt.noAmbientOcclusion = true;
         else if (a == "--no-bloom") opt.noBloom = true;

@@ -4,11 +4,14 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <thread>
 #include <vector>
 
+#include "core/disk_cache.h"
 #include "core/math.h"
 #include "planet/site.h"
+#include "render/figure_assets.h"
 
 namespace wx {
 
@@ -231,14 +234,60 @@ void finishArray(bool repeat) {
     glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY, std::min(most, 16.0f));
 }
 
+// The two materials of the gate, colour and normal of each layer, and the plates of the signs.
+struct GateMaterials {
+    std::vector<uint8_t> albedo[2], normal[2];
+    std::vector<std::vector<uint8_t>> signs;
+};
+
+// The materials take seconds to make: they are kept in the cache on disk, under a key that holds the
+// version of the code below and some values of the material functions. The signs are quick to make.
+GateMaterials readOrMakeMaterials() {
+    GateMaterials out;
+    out.signs.resize(kGateSymbols);
+    rows(kGateSymbols, [&](int symbol) { sign(symbol, out.signs[size_t(symbol)]); });
+    constexpr uint64_t kCodeVersion = 1;
+    CacheKey key("gate materials");
+    key.add(kCodeVersion).add(uint64_t(kSize)).add(26.0).add(34.0);
+    for (int i = 0; i < 61; ++i) {
+        const float u = float((i * 37) % 61) / 61.0f + 0.003f, v = float((i * 11) % 61) / 61.0f + 0.007f;
+        const Texel a = alloy(u, v), b = stone(u, v);
+        key.add(&a, sizeof a).add(&b, sizeof b);
+    }
+    std::vector<std::vector<uint8_t>> cached;
+    const size_t bytes = size_t(kSize) * kSize * 4;
+    if (readCacheEntry("gate-materials.bin", key.value(), cached) && cached.size() == 4 && cached[0].size() == bytes && cached[1].size() == bytes &&
+        cached[2].size() == bytes && cached[3].size() == bytes) {
+        out.albedo[0] = std::move(cached[0]); out.albedo[1] = std::move(cached[1]);
+        out.normal[0] = std::move(cached[2]); out.normal[1] = std::move(cached[3]);
+        return out;
+    }
+    material(alloy, 26.0f, out.albedo[kGateAlloyLayer], out.normal[kGateAlloyLayer]);
+    material(stone, 34.0f, out.albedo[kGateStoneLayer], out.normal[kGateStoneLayer]);
+    writeCacheEntry("gate-materials.bin", key.value(), {out.albedo[0], out.albedo[1], out.normal[0], out.normal[1]});
+    return out;
+}
+
+// Read or made in the background from the moment the program starts, as the ground materials are.
+std::future<GateMaterials>& pendingMaterials() {
+    static std::future<GateMaterials> pending = std::async(std::launch::async, [] {
+        addCacheReadDirectory(shippedCacheDirectory(findAssetsDirectory("")));
+        return readOrMakeMaterials();
+    });
+    return pending;
+}
+const struct Starter {
+    Starter() { pendingMaterials(); }
+} starter;
+
 }  // namespace
 
 GateTextures makeGateTextures() {
     GateTextures t;
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    std::vector<uint8_t> albedo[2], normal[2];
-    material(alloy, 26.0f, albedo[kGateAlloyLayer], normal[kGateAlloyLayer]);
-    material(stone, 34.0f, albedo[kGateStoneLayer], normal[kGateStoneLayer]);
+    const GateMaterials made = pendingMaterials().valid() ? pendingMaterials().get() : readOrMakeMaterials();
+    const std::vector<uint8_t>* albedo = made.albedo;
+    const std::vector<uint8_t>* normal = made.normal;
     for (int pass = 0; pass < 2; ++pass) {
         GLuint& tex = pass == 0 ? t.albedo : t.normal;
         glGenTextures(1, &tex);
@@ -249,8 +298,7 @@ GateTextures makeGateTextures() {
         finishArray(true);
     }
 
-    std::vector<std::vector<uint8_t>> plates(kGateSymbols);
-    rows(kGateSymbols, [&](int symbol) { sign(symbol, plates[size_t(symbol)]); });
+    const std::vector<std::vector<uint8_t>>& plates = made.signs;
     glGenTextures(1, &t.signs);
     glBindTexture(GL_TEXTURE_2D_ARRAY, t.signs);
     glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, kSignW, kSignH, kGateSymbols, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);

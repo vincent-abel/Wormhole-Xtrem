@@ -12,6 +12,7 @@ struct Options {
     bool mute = false;            // no sound
     bool cockpit = false;         // start in the cockpit view instead of the chase view
     bool hidden = false;          // no visible window (for screenshots)
+    bool precompile = false;      // make the textures and shaders of the cache on disk, then quit
     std::string scene;            // optional starting point: far, disk, system, orbit, surface, tour, city, gate, gatetour, nebula, blackhole, capture, intergalactic
     bool hasGateView = false;     // stand at a chosen point of a gate site: metres east and north of the gate, then the
     double gateViewEast = 0, gateViewNorth = -27, gateViewYaw = 0, gateViewPitch = 0;   // direction looked at, in degrees

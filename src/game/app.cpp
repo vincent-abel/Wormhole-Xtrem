@@ -23,6 +23,7 @@
 #include "build/parcel.h"
 #include "build/placement.h"
 #include "build/prefabs.h"
+#include "core/disk_cache.h"
 #include "core/hash.h"
 #include "core/jobs.h"
 #include "galaxy/galaxy.h"
@@ -352,6 +353,7 @@ private:
     };
     void openMenu(Menu menu);
     void startWorld();                      // builds the galaxy and puts the player in it (from the title menu)
+    void showLoading(const std::string& what);   // a frame with only a loading line, while startWorld() works
     void connectToServer();                 // joins the server named in the menu or on the command line
     void disconnectFromServer();
     std::string serverStatus() const;
@@ -477,6 +479,13 @@ private:
     };
     std::optional<Loading> loading_;
     std::vector<std::future<std::shared_ptr<const GalaxyData>>> abandoned_;
+    // The home galaxy, generated in the background while the title menu is shown (see startWorld()).
+    struct HomeGalaxy {
+        uint64_t seed = 0;
+        GalaxyCell cell;
+        std::future<std::shared_ptr<const GalaxyData>> future;
+    };
+    std::optional<HomeGalaxy> homeGalaxy_;
     std::optional<GalaxyDesc> hyperGalaxy_;     // destination galaxy of the jump, until the frame is switched
     std::unordered_map<GalaxyCell, double, GalaxyCellHash> starCounts_;
 
@@ -709,6 +718,19 @@ private:
 };
 
 Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
+    // A plain start opens the title menu with nothing loaded; anything asked on the command line
+    // (a scene, a position, a save, a recording...) goes straight into the world as before.
+    const bool asked = !opt_.scene.empty() || opt_.load || opt_.hasPosition || opt_.hasGalaxy || opt_.hasJump || opt_.hasJumpGalaxy ||
+                       !opt_.record.empty() || !opt_.serverHost.empty() ||
+                       (!opt_.menu.empty() && opt_.menu != "title" && opt_.menu.rfind("tutorial", 0) != 0);
+    if (!asked) {
+        // While the window opens and the player is on the title menu, the galaxy Play starts in is
+        // made on other threads.
+        const GalaxyDesc home = universe_.home();
+        homeGalaxy_ = HomeGalaxy{universe_.seed(), home.cell, std::async(std::launch::async, [params = home.params] {
+                                     return buildGalaxyData(std::make_shared<const Galaxy>(params));
+                                 })};
+    }
     if (!glfwInit()) throw std::runtime_error("could not initialise GLFW (is a display available?)");
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 5);
@@ -769,11 +791,6 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
         settings_.server = opt_.serverHost + (opt_.serverPort != 7777 ? fmt(":%u", unsigned(opt_.serverPort)) : std::string());
         if (opt_.playerName != "Pilot" || settings_.playerName.empty()) settings_.playerName = opt_.playerName;
     }
-    // A plain start opens the title menu with nothing loaded; anything asked on the command line
-    // (a scene, a position, a save, a recording...) goes straight into the world as before.
-    const bool asked = !opt_.scene.empty() || opt_.load || opt_.hasPosition || opt_.hasGalaxy || opt_.hasJump || opt_.hasJumpGalaxy ||
-                       !opt_.record.empty() || !opt_.serverHost.empty() ||
-                       (!opt_.menu.empty() && opt_.menu != "title" && opt_.menu.rfind("tutorial", 0) != 0);
     if (asked) startWorld();
     else openMenu(Menu::Main);
     if (opt_.menu == "main") openMenu(Menu::Main);
@@ -795,6 +812,22 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     chaseView_ = !opt_.cockpit;
 }
 
+// While startWorld() works, the window shows a line saying so rather than the last frame, frozen.
+void Game::showLoading(const std::string& what) {
+    glBindFramebuffer(GL_FRAMEBUFFER, outFbo_);
+    glViewport(0, 0, fbW_, fbH_);
+    glClearColor(0.004f, 0.008f, 0.02f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    const std::string line = what + "...";
+    text_->text((float(fbW_) - float(text_->textWidth(line))) / 2, float(fbH_) / 2, line, {0.45f, 0.92f, 1.0f, 1.0f});
+    text_->flush(fbW_, fbH_);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, outFbo_);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glBlitFramebuffer(0, 0, fbW_, fbH_, 0, 0, fbW_, fbH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glfwSwapBuffers(window_);
+}
+
 // The galaxy, its renderers and the starting place. Built once, when the player leaves the title
 // menu (or at once when the command line asks for a place).
 void Game::startWorld() {
@@ -806,14 +839,23 @@ void Game::startWorld() {
         if (!desc) throw std::runtime_error(fmt("universe cell %lld,%lld,%lld holds no galaxy (try --list-galaxies)", opt_.galaxyX, opt_.galaxyY, opt_.galaxyZ));
         frame_ = *desc;
     }
-    galaxy_ = std::make_shared<const Galaxy>(frame_.params);
-    stars_ = std::make_unique<Starfield>(buildGalaxyData(galaxy_), *jobs_);
+    showLoading("Loading the galaxy");
+    std::shared_ptr<const GalaxyData> data;
+    if (homeGalaxy_) {
+        if (homeGalaxy_->seed == universe_.seed() && homeGalaxy_->cell == frame_.cell) data = homeGalaxy_->future.get();
+        else abandoned_.push_back(std::move(homeGalaxy_->future));
+        homeGalaxy_.reset();
+    }
+    galaxy_ = data ? data->galaxy : std::make_shared<const Galaxy>(frame_.params);
+    stars_ = std::make_unique<Starfield>(data ? data : buildGalaxyData(galaxy_), *jobs_);
+    showLoading("Loading the planets");
     planets_ = std::make_unique<PlanetRenderer>(*jobs_);
     far_ = std::make_unique<FarGalaxies>(universe_, *jobs_);
     nebulaRenderer_ = std::make_unique<NebulaRenderer>();
     blackHole_ = std::make_unique<BlackHoleRenderer>();
     ship_ = std::make_unique<ShipRenderer>();
     effects_ = std::make_unique<EffectsRenderer>();
+    showLoading("Loading the cities");
     siteRenderer_ = std::make_unique<SiteRenderer>(findAssetsDirectory(opt_.assetsDir));
     buildRenderer_ = std::make_unique<build::BuildRenderer>();
     environment_ = std::make_unique<Environment>(findAssetsDirectory(opt_.assetsDir));
@@ -5239,6 +5281,14 @@ int Game::run() {
         render();
         glfwSwapBuffers(window_);
         ++frameCount_;
+        if (opt_.precompile) {
+            // What this start made is in the cache now; the built materials are waited for, in case
+            // nothing in view needed them yet.
+            builtTextures();
+            const std::string dir = cacheDirectory();
+            std::printf("%s\n", dir.empty() ? "the cache is off (WORMHOLE_CACHE=off): nothing was kept" : ("textures and shaders kept in " + dir).c_str());
+            return 0;
+        }
 
         if (!opt_.record.empty()) {
             // Let everything in view finish loading before the frame is saved, so the film shows the

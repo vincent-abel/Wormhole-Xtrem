@@ -5,7 +5,9 @@
 #include <cstddef>
 #include <cstdio>
 #include <functional>
+#include <future>
 #include <map>
+#include <optional>
 #include <string>
 
 #include "core/hash.h"
@@ -483,13 +485,23 @@ void PlazaLifeRenderer::loadProps(const std::string& assets) {
     const std::string vs = std::string("#version 450 core\n") + kSitePlacementGlsl + kCastGlsl + kPropVs;
     const std::string fs = std::string("#version 450 core\n") + kSiteLightingGlsl + kSunShadowGlsl + kCityShadowGlsl + kPropFs;
     propProgram_ = makeProgram("props", vs.c_str(), fs.c_str());
+    // The pictures are read and unpacked side by side, then handed to the graphics card one by one.
+    std::map<std::string, std::future<std::optional<FigureImage>>> reading;
+    for (const PropModel& model : models)
+        for (const PropPart& part : model.parts)
+            if (!reading.count(part.picture))
+                reading[part.picture] = std::async(std::launch::async, [path = directory + "/" + part.picture]() -> std::optional<FigureImage> {
+                    FigureImage image;
+                    std::vector<uint8_t> bytes;
+                    if (readWholeFile(path, bytes) && decodeQoi(bytes, image)) return image;
+                    return std::nullopt;
+                });
     std::map<std::string, GLuint> pictures;
     auto picture = [&](const std::string& file) {
         if (auto it = pictures.find(file); it != pictures.end()) return it->second;
-        FigureImage image;
-        std::vector<uint8_t> bytes;
         GLuint tex = 0;
-        if (readWholeFile(directory + "/" + file, bytes) && decodeQoi(bytes, image)) {
+        if (std::optional<FigureImage> read = reading[file].get()) {
+            const FigureImage& image = *read;
             glGenTextures(1, &tex);
             glBindTexture(GL_TEXTURE_2D, tex);
             const int levels = 1 + int(std::log2(double(std::max(image.width, image.height))));

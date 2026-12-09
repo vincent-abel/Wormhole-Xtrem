@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "core/disk_cache.h"
 #include "core/hash.h"
 #include "render/crowd_common.h"
 #include "render/figure_assets.h"
@@ -558,6 +559,34 @@ GLuint makePictureArray(const std::string& directory, const std::vector<FigureTe
     int levels = 1;
     for (int s = side; s > 4; s /= 2) ++levels;          // down to the size of one compressed block
     glTexStorage3D(GL_TEXTURE_2D_ARRAY, levels, GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT, side, side, std::max(layers, 1));
+    auto finish = [&] {
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY, 8.0f);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+        return texture;
+    };
+    // The graphics driver compresses the pictures, which takes seconds: what it made is kept in the
+    // cache on disk, every level of every layer, under a key made of the files' sizes and dates.
+    CacheKey key("figure pictures");
+    key.add(uint64_t(1)).add(uint64_t(large)).add(uint64_t(side)).add(uint64_t(levels));
+    for (const FigureTexture& t : textures)
+        if (t.large == large) key.addFile(directory + "/" + t.file);
+    const std::string entry = std::string("figures-") + (large ? "large" : "small") + ".bin";
+    std::vector<std::vector<uint8_t>> cached;
+    if (layers > 0 && readCacheEntry(entry, key.value(), cached) && int(cached.size()) == levels) {
+        bool whole = true;
+        for (int level = 0, s = side; level < levels; ++level, s /= 2)
+            whole = whole && cached[size_t(level)].size() == size_t(std::max(s / 4, 1)) * size_t(std::max(s / 4, 1)) * 16 * size_t(layers);
+        if (whole) {
+            for (int level = 0, s = side; level < levels; ++level, s /= 2)
+                glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, level, 0, 0, 0, s, s, layers, GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT,
+                                          GLsizei(cached[size_t(level)].size()), cached[size_t(level)].data());
+            return finish();
+        }
+    }
     const std::vector<uint8_t> grey(size_t(side) * side * 4, 128);
     // The files are read and unpacked side by side, then handed to the graphics card one by one.
     std::vector<std::future<FigureImage>> reading;
@@ -570,22 +599,31 @@ GLuint makePictureArray(const std::string& directory, const std::vector<FigureTe
         }));
     }
     int layer = 0;
+    bool allRead = true;      // a grey layer is not kept: the picture may be there at the next start
     for (const FigureTexture& t : textures) {
         if (t.large != large) continue;
         const FigureImage image = reading[size_t(layer)].get();
         const bool read = image.width == side && image.height == side;
-        if (!read) std::fprintf(stderr, "wormhole: cannot use the picture %s/%s\n", directory.c_str(), t.file.c_str());
+        if (!read) {
+            allRead = false;
+            std::fprintf(stderr, "wormhole: cannot use the picture %s/%s\n", directory.c_str(), t.file.c_str());
+        }
         glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer, side, side, 1, GL_RGBA, GL_UNSIGNED_BYTE, read ? image.rgba.data() : grey.data());
         ++layer;
     }
     glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY, 8.0f);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
-    return texture;
+    if (layers > 0 && allRead) {
+        cached.assign(size_t(levels), {});
+        for (int level = 0; level < levels; ++level) {
+            GLint bytes = 0;
+            glGetTexLevelParameteriv(GL_TEXTURE_2D_ARRAY, level, GL_TEXTURE_COMPRESSED_IMAGE_SIZE, &bytes);
+            cached[size_t(level)].resize(size_t(std::max(bytes, 0)));
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glGetCompressedTexImage(GL_TEXTURE_2D_ARRAY, level, cached[size_t(level)].data());
+        }
+        writeCacheEntry(entry, key.value(), cached);
+    }
+    return finish();
 }
 
 }  // namespace

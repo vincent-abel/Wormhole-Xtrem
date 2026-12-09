@@ -3,11 +3,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <functional>
+#include <map>
 #include <string>
 
 #include "core/hash.h"
 #include "render/crowd_common.h"
+#include "render/figure_assets.h"
+#include "render/prop_models.h"
 
 namespace wx {
 
@@ -205,6 +209,75 @@ void main() {
     oCol = vec4(haze(col, length(vRel)), soft * vFade);
 })";
 
+
+// The trees, shrubs and rocks read from files. Trees and shrubs bend with the wind, more towards their
+// top, and their leaves flutter; leaves are cut out of their cards by the picture's alpha.
+const char* kPropVs = R"(
+layout(location=0) in vec3 aPos; layout(location=1) in vec4 aNormal; layout(location=2) in vec2 aUv;
+layout(location=3) in vec4 aWhere;   // x, height, z, heading
+layout(location=4) in vec4 aLook;    // scale, seed, how much it sways, 0
+uniform float uTime, uHeight, uLeaf;
+uniform vec2 uWind;                  // where the wind blows, in the site's (x, z)
+out vec3 vLocal; out vec3 vRel; out vec3 vNormal; out vec2 vUv; out float vUp; out float vSeed;
+void main() {
+    float s = aLook.x, seed = aLook.y, t = uTime;
+    vec3 p = aPos * s, n = aNormal.xyz;
+    float c = cos(aWhere.w), sn = sin(aWhere.w);
+    vec3 local = vec3(aWhere.x + p.x * c + p.z * sn, aWhere.y + p.y, aWhere.z - p.x * sn + p.z * c);
+    // The wind: a steady push with gusts that pass over the plaza, and a slow swaying.
+    float gust = 0.6 + 0.4 * sin(t * 0.31 + aWhere.x * 0.02 + seed * 3.0) * sin(t * 0.17 + aWhere.z * 0.03);
+    float h = clamp(aPos.y / uHeight, 0.0, 1.0);
+    float sway = aLook.z * uHeight * s * 0.014 * h * h * gust * (0.75 + 0.25 * sin(t * 1.3 + seed * 9.0));
+    local.xz += uWind * sway + vec2(-uWind.y, uWind.x) * sway * 0.3 * sin(t * 0.9 + seed * 5.0);
+    if (uLeaf > 0.5)
+        local += vec3(sin(t * 4.3 + aPos.y * 3.0 + seed * 20.0), sin(t * 3.7 + aPos.x * 4.0), cos(t * 4.9 + aPos.z * 3.0)) * 0.018 * gust * aLook.z * h;
+    vUp = h;
+    vSeed = seed;
+    vLocal = local;
+    vRel = placed(castShadow(local));
+    vNormal = uAxes * vec3(n.x * c + n.z * sn, n.y, -n.x * sn + n.z * c);
+    vUv = aUv;
+    gl_Position = uViewProj * vec4(vRel, 1.0);
+})";
+const char* kPropFs = R"(
+in vec3 vLocal; in vec3 vRel; in vec3 vNormal; in vec2 vUv; in float vUp; in float vSeed;
+uniform float uCast, uShadowLight, uLeaf, uKind;
+uniform sampler2D uPicture;
+out vec4 oCol;
+void main() {
+    vec4 tex = texture(uPicture, vUv);
+    if (uLeaf > 0.5) {
+        // Alpha cut: the alpha of the smaller pictures is raised so that the leaves do not thin out with
+        // the distance, sharpened to a pixel, and the threshold dithered so that the edge does not crawl.
+        float a = tex.a * (1.0 + 0.28 * max(textureQueryLod(uPicture, vUv).x, 0.0));
+        a = (a - 0.5) / max(fwidth(a), 1e-4) + 0.5;
+        float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        if (a < 0.30 + 0.40 * dither) discard;
+    }
+    if (uCast > 0.5) { oCol = vec4(0.0, 0.0, 0.0, uShadowLight); return; }
+    vec3 n = normalize(vNormal);
+    if (!gl_FrontFacing) n = -n;
+    vec3 view = normalize(-vRel);
+    if (uLeaf > 0.5 && dot(n, view) < 0.0) n = -n;     // a leaf is lit on the side that is seen
+    float sun = cityShadow(vLocal);
+    vec3 albedo = tex.rgb;
+    float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
+    float upward = 0.5 + 0.5 * dot(n, uAxesUp);
+    // The inside of a crown and the foot of a trunk see less of the sky.
+    float open = uKind < 0.5 ? mix(0.45, 1.0, vUp) : (uKind < 1.5 ? mix(0.55, 1.0, vUp) : 1.0);
+    vec3 ambient = (mix(vec3(grey), uSky, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward)) * open;
+    float facing = dot(n, uSunDir);
+    vec3 direct = uSunColor * sun * (uLeaf > 0.5 ? max(facing * 0.75 + 0.25, 0.0) : max(facing, 0.0));
+    vec3 col = albedo * (direct + ambient + 0.02);
+    if (uLeaf > 0.5) {
+        // Light through the leaves, and a little gloss on their faces.
+        col += albedo * vec3(0.9, 1.0, 0.6) * uSunColor * sun * max(-facing, 0.0) * 0.55 * pow(max(dot(-view, uSunDir), 0.0), 2.0);
+        col *= 0.92 + 0.16 * fract(vSeed * 13.7);
+    }
+    col += uSunColor * sun * pow(max(dot(n, normalize(uSunDir + view)), 0.0), 40.0) * (uLeaf > 0.5 ? 0.06 : 0.03);
+    oCol = vec4(haze(col, length(vRel)), 1.0);
+})";
+
 struct LifeVertex {
     float px, py, pz, nx, ny, nz, part, a, b, c;
 };
@@ -328,6 +401,13 @@ std::vector<LifeVertex> buildTree() {
     return v;
 }
 
+// The low stone ring a tree read from a file stands in.
+std::vector<LifeVertex> buildPlanter() {
+    std::vector<LifeVertex> v;
+    lathe(v, {{1.05, 0.0}, {1.05, 0.30}, {0.98, 0.36}, {0.86, 0.36}, {0.82, 0.28}, {0.0, 0.26}}, 40, kStone);
+    return v;
+}
+
 // A bird, beak towards +z, half a metre across the wings: a body, a tail, and two wings in strips
 // that the shader beats.
 std::vector<LifeVertex> buildBird() {
@@ -375,7 +455,7 @@ void upload(const std::vector<LifeVertex>& mesh, GLuint& vao, GLuint& vbo, GLuin
 
 }  // namespace
 
-PlazaLifeRenderer::PlazaLifeRenderer() {
+PlazaLifeRenderer::PlazaLifeRenderer(const std::string& assets) {
     const std::string vs = std::string("#version 450 core\n") + kSitePlacementGlsl + kCastGlsl + kLifeVs;
     const std::string fs = std::string("#version 450 core\n") + kSiteLightingGlsl + kLifeFs;
     program_ = makeProgram("plaza life", vs.c_str(), fs.c_str());
@@ -386,15 +466,106 @@ PlazaLifeRenderer::PlazaLifeRenderer() {
     upload(buildFountain(), models_[kFountain].vao, models_[kFountain].vbo, models_[kFountain].instanceVbo, models_[kFountain].count);
     upload(buildTree(), models_[kTree].vao, models_[kTree].vbo, models_[kTree].instanceVbo, models_[kTree].count);
     upload(buildBird(), models_[kBird].vao, models_[kBird].vbo, models_[kBird].instanceVbo, models_[kBird].count);
+    upload(buildPlanter(), planter_.vao, planter_.vbo, planter_.instanceVbo, planter_.count);
     glBindVertexArray(0);
+    loadProps(assets);
+}
+
+void PlazaLifeRenderer::loadProps(const std::string& assets) {
+    if (assets.empty()) return;
+    std::vector<PropModel> models;
+    std::string error;
+    const std::string directory = assets + "/props";
+    if (!loadPropSet(directory, models, error)) {
+        std::fprintf(stderr, "props: %s; the trees are built from code (python3 tools/fetch_props.py fetches them)\n", error.c_str());
+        return;
+    }
+    const std::string vs = std::string("#version 450 core\n") + kSitePlacementGlsl + kCastGlsl + kPropVs;
+    const std::string fs = std::string("#version 450 core\n") + kSiteLightingGlsl + kSunShadowGlsl + kCityShadowGlsl + kPropFs;
+    propProgram_ = makeProgram("props", vs.c_str(), fs.c_str());
+    std::map<std::string, GLuint> pictures;
+    auto picture = [&](const std::string& file) {
+        if (auto it = pictures.find(file); it != pictures.end()) return it->second;
+        FigureImage image;
+        std::vector<uint8_t> bytes;
+        GLuint tex = 0;
+        if (readWholeFile(directory + "/" + file, bytes) && decodeQoi(bytes, image)) {
+            glGenTextures(1, &tex);
+            glBindTexture(GL_TEXTURE_2D, tex);
+            const int levels = 1 + int(std::log2(double(std::max(image.width, image.height))));
+            glTexStorage2D(GL_TEXTURE_2D, levels, GL_SRGB8_ALPHA8, image.width, image.height);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, image.width, image.height, GL_RGBA, GL_UNSIGNED_BYTE, image.rgba.data());
+            glGenerateMipmap(GL_TEXTURE_2D);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY, 8.0f);
+            propPictures_.push_back(tex);
+        }
+        pictures[file] = tex;
+        return tex;
+    };
+    size_t bytes = 0;
+    for (const PropModel& model : models) {
+        Prop prop;
+        prop.kind = int(model.kind);
+        prop.height = model.hi[1] - std::min(model.lo[1], 0.0f);
+        prop.radius = std::max({model.hi[0], -model.lo[0], model.hi[2], -model.lo[2]});
+        prop.lods = int(model.lods.size());
+        for (const PropPart& part : model.parts) {
+            prop.pictures.push_back(picture(part.picture));
+            prop.leaf.push_back(part.leaf);
+        }
+        std::vector<PropVertex> vertices;
+        std::vector<uint32_t> indices;
+        for (size_t lod = 0; lod < model.lods.size(); ++lod)
+            for (size_t part = 0; part < model.parts.size(); ++part) {
+                const PropMesh& mesh = model.lods[lod][part];
+                prop.draws.push_back({int(lod), int(part), GLsizei(mesh.indices.size()), indices.size(), GLint(vertices.size())});
+                vertices.insert(vertices.end(), mesh.vertices.begin(), mesh.vertices.end());
+                indices.insert(indices.end(), mesh.indices.begin(), mesh.indices.end());
+            }
+        bytes += vertices.size() * sizeof(PropVertex) + indices.size() * 4;
+        glGenVertexArrays(1, &prop.vao);
+        glGenBuffers(1, &prop.vbo);
+        glGenBuffers(1, &prop.ebo);
+        glGenBuffers(1, &prop.instanceVbo);
+        glBindVertexArray(prop.vao);
+        glBindBuffer(GL_ARRAY_BUFFER, prop.vbo);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(vertices.size() * sizeof(PropVertex)), vertices.data(), GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(PropVertex), nullptr);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 4, GL_BYTE, GL_TRUE, sizeof(PropVertex), reinterpret_cast<void*>(offsetof(PropVertex, n)));
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 2, GL_HALF_FLOAT, GL_FALSE, sizeof(PropVertex), reinterpret_cast<void*>(offsetof(PropVertex, u)));
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, prop.ebo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(indices.size() * 4), indices.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, prop.instanceVbo);
+        for (GLuint i = 0; i < 2; ++i) {
+            glEnableVertexAttribArray(3 + i);
+            glVertexAttribPointer(3 + i, 4, GL_FLOAT, GL_FALSE, 8 * sizeof(float), reinterpret_cast<void*>(size_t(i) * 4 * sizeof(float)));
+            glVertexAttribDivisor(3 + i, 1);
+        }
+        props_.push_back(std::move(prop));
+    }
+    glBindVertexArray(0);
+    std::fprintf(stderr, "props: %zu models from %s (%.1f MB of meshes)\n", props_.size(), directory.c_str(), double(bytes) / 1e6);
 }
 
 PlazaLifeRenderer::~PlazaLifeRenderer() {
-    for (Model& m : models_) {
-        glDeleteBuffers(1, &m.vbo);
-        glDeleteBuffers(1, &m.instanceVbo);
-        glDeleteVertexArrays(1, &m.vao);
+    for (Model* m : {&models_[0], &models_[1], &models_[2], &models_[3], &planter_}) {
+        glDeleteBuffers(1, &m->vbo);
+        glDeleteBuffers(1, &m->instanceVbo);
+        glDeleteVertexArrays(1, &m->vao);
     }
+    for (Prop& prop : props_) {
+        glDeleteBuffers(1, &prop.vbo);
+        glDeleteBuffers(1, &prop.ebo);
+        glDeleteBuffers(1, &prop.instanceVbo);
+        glDeleteVertexArrays(1, &prop.vao);
+    }
+    if (!propPictures_.empty()) glDeleteTextures(GLsizei(propPictures_.size()), propPictures_.data());
+    glDeleteProgram(propProgram_);
     glDeleteVertexArrays(1, &sprayVao_);
     glDeleteTextures(1, &noise_);
     glDeleteProgram(program_);
@@ -407,6 +578,7 @@ void PlazaLifeRenderer::setSite(const Site& site) {
     flags_.clear();
     fountains_.clear();
     trees_.clear();
+    placeProps(site);
     if (!city_) return;
     Rng rng(hashCombine(site.seed, 0x4C494645ull));
     for (const PlazaThing& thing : plazaThings()) {
@@ -418,6 +590,99 @@ void PlazaLifeRenderer::setSite(const Site& site) {
     }
 }
 
+void PlazaLifeRenderer::placeProps(const Site& site) {
+    std::vector<size_t> byKind[3];
+    for (size_t i = 0; i < props_.size(); ++i) {
+        props_[i].instances.clear();
+        byKind[props_[i].kind].push_back(i);
+    }
+    Rng rng(hashCombine(site.seed, 0x50524F50ull));
+    auto place = [&](int kind, double x, double base, double z, double height, double sway) {
+        const std::vector<size_t>& list = byKind[kind];
+        if (list.empty()) return;
+        Prop& prop = props_[list[std::min(list.size() - 1, size_t(rng.uniform() * double(list.size())))]];
+        const double scale = height / prop.height;
+        prop.instances.insert(prop.instances.end(), {float(x), float(base), float(z), float(rng.range(0, 2 * kPi)), float(scale), float(rng.uniform()), float(sway), 0.0f});
+    };
+    if (city_) {
+        for (const PlazaThing& thing : plazaThings()) {
+            if (thing.kind == PlazaThingKind::Tree) place(int(PropKind::Tree), thing.x, 0.25, thing.z, rng.range(7.5, 10.5), 1.0);
+            if (thing.kind == PlazaThingKind::Planter && thing.halfW > 0) {
+                // Shrubs along the planter, on its soil.
+                const double ax = std::cos(thing.yaw), az = std::sin(thing.yaw);
+                const double length = std::max(thing.halfW, thing.halfD), across = std::min(thing.halfW, thing.halfD);
+                const bool alongX = thing.halfW >= thing.halfD;
+                const int count = std::max(1, int(length / 1.1));
+                for (int k = 0; k < count; ++k) {
+                    const double t = (k + 0.5) / count * 2.0 - 1.0, d = t * (length - 0.6), side = rng.range(-0.25, 0.25) * across;
+                    const double lx = alongX ? d : side, lz = alongX ? side : d;
+                    place(int(PropKind::Shrub), thing.x + lx * ax - lz * az, thing.height - 0.05, thing.z + lx * az + lz * ax, rng.range(0.9, 1.4), 0.6);
+                }
+            }
+        }
+    } else {
+        // Boulders and stones scattered over the open ground round the gate.
+        for (int i = 0; i < 46; ++i) {
+            const double a = rng.range(0, 2 * kPi), r = 16.0 + 150.0 * std::pow(rng.uniform(), 0.8);
+            const double size = rng.uniform() < 0.25 ? rng.range(1.4, 2.6) : rng.range(0.35, 1.1);
+            place(int(PropKind::Rock), r * std::sin(a), -0.12 * size, r * std::cos(a), size, 0.0);
+        }
+    }
+}
+
+void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows) {
+    if (props_.empty()) return;
+    const bool green = view.lawn[1] > view.lawn[0] * 1.2f;
+    const bool coarse = shadows || sunShadowState().drawing;
+    setSiteCommon(propProgram_, view, noise_);
+    setCast(propProgram_, view, shadows);
+    setFloat(propProgram_, "uShadowLight", shadowLight(view));
+    glUniform2f(glGetUniformLocation(propProgram_, "uWind"), float(std::sin(kWindHeading)), float(std::cos(kWindHeading)));
+    setInt(propProgram_, "uPicture", 1);
+    glActiveTexture(GL_TEXTURE1);
+    std::vector<float> sorted;
+    for (Prop& prop : props_) {
+        if (prop.instances.empty() || (prop.kind != int(PropKind::Rock) && !green)) continue;
+        // Each instance at the level of detail its distance asks for, measured in its own size.
+        int first[9] = {}, count[8] = {};
+        std::vector<int> lodOf(prop.instances.size() / 8);
+        for (size_t i = 0; i < lodOf.size(); ++i) {
+            const float* q = &prop.instances[i * 8];
+            const double size = std::max(prop.height, prop.radius) * q[4];
+            const double d = std::hypot(q[0] - view.cameraM.x, q[2] - view.cameraM.z, q[1] - view.cameraM.y) / size;
+            int lod = d < 5.0 ? 0 : (d < 14.0 ? 1 : 2);
+            if (coarse) ++lod;
+            lodOf[i] = d * size > 3000.0 ? -1 : std::min(lod, prop.lods - 1);
+            if (lodOf[i] >= 0) ++count[lodOf[i]];
+        }
+        for (int l = 0; l < 8; ++l) first[l + 1] = first[l] + count[l];
+        sorted.assign(size_t(first[8]) * 8, 0.0f);
+        int at[8];
+        std::copy(first, first + 8, at);
+        for (size_t i = 0; i < lodOf.size(); ++i) {
+            if (lodOf[i] < 0) continue;
+            float* to = &sorted[size_t(at[lodOf[i]]++) * 8];
+            std::copy_n(&prop.instances[i * 8], 8, to);
+            to[1] += float(-(double(to[0]) * to[0] + double(to[2]) * to[2]) / (2.0 * view.planetRadiusM));
+        }
+        if (sorted.empty()) continue;
+        glBindBuffer(GL_ARRAY_BUFFER, prop.instanceVbo);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(sorted.size() * sizeof(float)), sorted.data(), GL_STREAM_DRAW);
+        glBindVertexArray(prop.vao);
+        setFloat(propProgram_, "uHeight", prop.height);
+        setFloat(propProgram_, "uKind", float(prop.kind));
+        for (const PropDraw& d : prop.draws) {
+            if (count[d.lod] == 0 || d.count == 0) continue;
+            setFloat(propProgram_, "uLeaf", prop.leaf[size_t(d.part)] ? 1.0 : 0.0);
+            glBindTexture(GL_TEXTURE_2D, prop.pictures[size_t(d.part)]);
+            glDrawElementsInstancedBaseVertexBaseInstance(GL_TRIANGLES, d.count, GL_UNSIGNED_INT, reinterpret_cast<void*>(d.firstIndex * 4), count[d.lod], d.baseVertex,
+                                                          GLuint(first[d.lod]));
+        }
+    }
+    glActiveTexture(GL_TEXTURE0);
+    glBindVertexArray(0);
+}
+
 void PlazaLifeRenderer::drawModel(const Model& model, const std::vector<float>& instances) {
     if (instances.empty()) return;
     glBindBuffer(GL_ARRAY_BUFFER, model.instanceVbo);
@@ -427,6 +692,7 @@ void PlazaLifeRenderer::drawModel(const Model& model, const std::vector<float>& 
 }
 
 void PlazaLifeRenderer::draw(const SiteView& view, bool shadows) {
+    drawProps(view, shadows);
     if (!city_) return;
     // The ground curves away from the gate: everything stands on it, not on the flat of the site's axes.
     auto grounded = [&](std::vector<float> list) {
@@ -439,7 +705,10 @@ void PlazaLifeRenderer::draw(const SiteView& view, bool shadows) {
     drawModel(models_[kFlag], grounded(flags_));
     drawModel(models_[kFountain], grounded(fountains_));
     // Trees only where the lots are green.
-    if (view.lawn[1] > view.lawn[0] * 1.2f) drawModel(models_[kTree], grounded(trees_));
+    // Trees only where the lots are green: read from files when they are there, else built from code.
+    bool treesRead = false;
+    for (const Prop& prop : props_) treesRead = treesRead || (prop.kind == int(PropKind::Tree) && !prop.instances.empty());
+    if (view.lawn[1] > view.lawn[0] * 1.2f) drawModel(treesRead ? planter_ : models_[kTree], grounded(trees_));
 
     // Birds: a flight that wheels over the plaza, each bird keeping its own place in it, beating its
     // wings or gliding by turns.

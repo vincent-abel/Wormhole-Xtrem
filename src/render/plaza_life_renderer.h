@@ -3,6 +3,7 @@
 #pragma once
 #include <epoxy/gl.h>
 
+#include <string>
 #include <vector>
 
 #include "render/site_common.h"
@@ -11,7 +12,9 @@ namespace wx {
 
 class PlazaLifeRenderer {
 public:
-    PlazaLifeRenderer();
+    // `assets` is the game's directory of files (findAssetsDirectory); the trees, shrubs and rocks are
+    // read from its `props` directory when they are there, else the trees are built from code.
+    explicit PlazaLifeRenderer(const std::string& assets = "");
     ~PlazaLifeRenderer();
     PlazaLifeRenderer(const PlazaLifeRenderer&) = delete;
     PlazaLifeRenderer& operator=(const PlazaLifeRenderer&) = delete;
@@ -29,6 +32,31 @@ private:
     };
     enum { kFlag, kFountain, kTree, kBird, kModels };
     void drawModel(const Model& model, const std::vector<float>& instances);
+
+    // The models read from files, each drawn instanced at the level of detail its distance asks for.
+    struct PropDraw {
+        int lod = 0, part = 0;
+        GLsizei count = 0;
+        size_t firstIndex = 0;
+        GLint baseVertex = 0;
+    };
+    struct Prop {
+        int kind = 0;                    // PropKind
+        float height = 1, radius = 1;    // of the model as stored, metres
+        GLuint vao = 0, vbo = 0, ebo = 0, instanceVbo = 0;
+        std::vector<PropDraw> draws;
+        std::vector<GLuint> pictures;    // per part
+        std::vector<bool> leaf;          // per part
+        int lods = 1;
+        std::vector<float> instances;    // 8 floats each: x, y, z, heading, scale, seed, sway, 0
+    };
+    void loadProps(const std::string& assets);
+    void placeProps(const Site& site);
+    void drawProps(const SiteView& view, bool shadows);
+    std::vector<Prop> props_;
+    std::vector<GLuint> propPictures_;
+    GLuint propProgram_ = 0;
+    Model planter_;
 
     Site site_;
     bool city_ = false;

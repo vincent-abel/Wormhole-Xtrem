@@ -328,3 +328,28 @@ program); without it, it uses its generated materials. On the graphics card the 
 block-compressed texture arrays with mipmaps and anisotropic filtering, tiled at their real size; the
 grounds without a pattern blend in a second, turned sample to hide the repetition, and slabs and
 streets vary from one to the next.
+
+### The trees, shrubs and rocks
+
+The trees of the plazas and avenues, the shrubs in the planters and the boulders round the gates of
+the wilder sites can be modelled ones instead of the ones the game builds from code. They are Poly
+Haven models, all released into the public domain (CC0 1.0), and are not part of this repository:
+
+- trees: [island_tree_02](https://polyhaven.com/a/island_tree_02), [searsia_lucida](https://polyhaven.com/a/searsia_lucida),
+  [searsia_burchellii](https://polyhaven.com/a/searsia_burchellii), [quiver_tree_02](https://polyhaven.com/a/quiver_tree_02);
+- shrubs: [shrub_02](https://polyhaven.com/a/shrub_02), [shrub_04](https://polyhaven.com/a/shrub_04);
+- rocks: [rock_07](https://polyhaven.com/a/rock_07), [namaqualand_boulder_04](https://polyhaven.com/a/namaqualand_boulder_04).
+
+`tools/fetch_props.py` downloads them from Poly Haven's API (glTF with 1K pictures, about 110 MB,
+checked against the MD5 the API gives), runs Blender headless (`tools/props_blender.py`, only the
+bundled glTF importer) to decimate each into three levels of detail, thins out the leaf cards of the
+coarser levels, and writes `assets/props` (about 35 MB): `.wxm` meshes, QOI pictures and `props.txt`,
+which lists each model and its source page. It needs Python 3 with numpy and Pillow, and Blender.
+
+```bash
+python3 tools/fetch_props.py                  # or --blender /path/to/blender
+```
+
+The game draws them instanced, each at the level of detail its distance asks for; leaves are cut out
+by their alpha, lit from both sides and stir in the wind, and everything casts its shadow into the
+sun's shadow maps. Without `assets/props` the game draws the trees it builds from code.

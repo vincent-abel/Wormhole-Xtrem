@@ -636,7 +636,7 @@ CrowdRenderer::CrowdRenderer(const std::string& assetsDirectory) {
     glBindTexture(GL_TEXTURE_2D, 0);
 
     traffic_ = std::make_unique<TrafficRenderer>();
-    life_ = std::make_unique<PlazaLifeRenderer>();
+    life_ = std::make_unique<PlazaLifeRenderer>(assetsDirectory);
 }
 
 CrowdRenderer::~CrowdRenderer() {

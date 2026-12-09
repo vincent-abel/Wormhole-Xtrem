@@ -39,6 +39,10 @@ int main() {
         labels.insert(info.label);
     }
     CHECK(int(ids.size()) == kActionCount && int(labels.size()) == kActionCount);
+    // The bookmarks list has a default key of its own, used by no other action.
+    CHECK(std::string(actionInfo(Action::BookmarksList).id) == "bookmarks_list" && d.key[int(Action::BookmarksList)] == 'O');
+    for (int i = 0; i < kActionCount; ++i)
+        if (i != int(Action::BookmarksList)) CHECK(d.key[i] != d.key[int(Action::BookmarksList)]);
     CHECK(keyName('W') == "W" && keyName(290) == "F1" && keyName(340) == "Left Shift" && keyName(999) == "Key 999");
 
     // Round trip.
@@ -59,11 +63,11 @@ int main() {
     CHECK(r.server == "example.com:7778" && r.playerName == "Nova");
 
     // A file that says little, and some nonsense: the rest keeps its defaults, levels stay in range.
-    std::ofstream(path, std::ios::trunc) << "wormhole-xtrem settings 1\nvolume_music 7\nkey_jump 75\nkey_nothing 80\nkey_back 5\ngarbage\nkey_left x\n";
+    std::ofstream(path, std::ios::trunc) << "wormhole-xtrem settings 1\nvolume_music 7\nkey_jump 75\nkey_bookmarks_list 77\nkey_nothing 80\nkey_back 5\ngarbage\nkey_left x\n";
     Settings p;
     CHECK(readSettings(path, p, error));
     CHECK(p.music == 1.0f && p.master == 1.0f);
-    CHECK(p.key[int(Action::Jump)] == 75 && p.key[int(Action::Back)] == 'S' && p.key[int(Action::Left)] == 'A');
+    CHECK(p.key[int(Action::Jump)] == 75 && p.key[int(Action::BookmarksList)] == 77 && p.key[int(Action::Back)] == 'S' && p.key[int(Action::Left)] == 'A');
 
     // No file: refused, and the settings are left alone.
     Settings untouched;

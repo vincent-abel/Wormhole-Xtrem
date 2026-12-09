@@ -178,6 +178,21 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--cockpit` | Start in the cockpit view instead of the chase view. |
 | `--mute` | No music and no sound effects. |
 | `--screenshot FILE` | Save a PPM image once everything is loaded, then quit. Add `--hidden` to do it without showing a window, and `--mouse X,Y` to place the cursor. |
+| `--precompile` | Prepare the textures and shaders of the cache (see below) without showing a window, then quit. |
+
+### The cache of textures and shaders
+
+The materials, the gate's surfaces and the pictures of the people take seconds to decode, generate
+and compress, and the shaders to compile. The game does it once, in the background from the moment
+it starts (the title menu shows meanwhile), and keeps the result, ready for the graphics card, in a
+cache directory: `~/.cache/wormhole-xtrem` (or `$XDG_CACHE_HOME/wormhole-xtrem`) on Linux,
+`%LOCALAPPDATA%\wormhole-xtrem\cache` on Windows. Later starts read it, and Play takes about a
+second. It holds about 500 MB. Each entry is checked against the files and the version of the code it
+was made from, and made again when they changed; a shader is compiled again after a driver update.
+Deleting the directory is always safe: it is filled again at the next start. `WORMHOLE_CACHE=DIR`
+uses another directory, `WORMHOLE_CACHE=off` none. `tools/fetch_assets.py` runs the game once with
+`--precompile` when it is built, so even the first start is quick; entries found in `assets/cache`
+are read too, for a copy of the game that ships them.
 
 ### Controls
 
@@ -362,6 +377,9 @@ numpy and Pillow.
 ```bash
 python3 tools/fetch_assets.py
 ```
+
+When the game is built, the script then runs it with `--precompile` to compress the materials for the
+graphics card into the cache directory (`--no-precompile` skips this).
 
 `assets/materials/materials.txt` lists each material, the metres one repetition covers and its source
 page. The game finds the directory like the figures (`$WORMHOLE_ASSETS`, or `assets` near the

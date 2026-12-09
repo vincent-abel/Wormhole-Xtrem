@@ -656,8 +656,12 @@ void main() {
             }
 
             bool solid = q.y < 0.0 || (cell.y + 1.0) * floorH > topY - 0.5 || cell.y * floorH < botY - 0.01;
-            float h1 = hash(cell + seed * 13.7 + T.x * 3.0);
-            float h2 = hash(cell * 1.7 + seed * 5.1 + T.z * 2.0);
+            // Each room draws its lights from its own cell and the side of the building it is on. On a
+            // lofted wall the tangent turns from pixel to pixel, so it is left out there: fed to the hash
+            // it scattered the lights of one window into salt and pepper.
+            vec2 wallKey = vTint.w > 0.5 ? vec2(0.0) : vec2(T.x, T.z);
+            float h1 = hash(cell + seed * 13.7 + wallKey.x * 3.0);
+            float h2 = hash(cell * 1.7 + seed * 5.1 + wallKey.y * 2.0);
             float vt = dot(V, T), vb = V.y, vn = max(-dot(V, N), 1e-3);
             bool opening = !solid && f.x > lo.x && f.x < hi.x && f.y > lo.y && f.y < hi.y;
 
@@ -713,7 +717,7 @@ void main() {
                     float chance = hash(cell + seed * 13.7 + floor(uTime / 14.0 + h1 * 11.0) * 0.61);
                     float on = step(1.0 - 0.10 - (uEra == 2 ? 0.35 : 0.48) * nightLit, chance);
                     // Every room its own light: warm or cool, bright or dim, blinds half drawn in some.
-                    float h3 = hash(cell * 2.3 + seed * 3.1 + T.x * 1.7);
+                    float h3 = hash(cell * 2.3 + seed * 3.1 + wallKey.x * 1.7);
                     vec3 lamp = uEra == 4
                         ? (h2 > 0.72 ? vec3(0.45, 0.85, 1.0) : (h2 > 0.30 ? vec3(1.0, 0.90, 0.74) : vec3(1.0, 0.74, 0.46)))
                         : (h2 > 0.65 ? vec3(1.0, 0.72, 0.36) : vec3(1.0, 0.58, 0.24));

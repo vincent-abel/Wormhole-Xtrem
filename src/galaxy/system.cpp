@@ -5,6 +5,7 @@
 
 #include "core/hash.h"
 #include "galaxy/real_stars.h"
+#include "galaxy/spin.h"
 
 namespace wx {
 
@@ -137,6 +138,7 @@ StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& st
         double inclination = rng.range(-0.05, 0.05);
         double a = orbit * kAuKm;
         p.posKm = {a * std::cos(phase), a * std::sin(inclination) * std::sin(phase), a * std::sin(phase)};
+        assignSpin(p);
         sys.planets.push_back(p);
     }
     // The gate network: one gate per 64-light-year cell, on a world of the cell's first star. Its
@@ -154,6 +156,8 @@ StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& st
         if (best) {
             best->gate = true;
             best->city = best->atmosphere && best->type != PlanetType::Lava && best->type != PlanetType::Barren;
+            // The builders also wanted days and nights at their gate: no world that lies on its side.
+            best->axialTiltRad = std::min(best->axialTiltRad, kGateWorldMaxTiltRad);
         }
     }
     return sys;

@@ -26,6 +26,10 @@ struct Planet {
     bool gate = false;         // a gate of the network stands on this world
     bool city = false;         // ...with a city around it
     dvec3 posKm;               // position relative to the star
+    // The planet turns about an axis that leans by axialTiltRad from the vertical of the system
+    // (more than a right angle: it turns backwards), towards axisAzimuthRad round that vertical;
+    // spinPhaseRad is how far it has turned when the world's clock reads zero. See galaxy/spin.h.
+    double axialTiltRad = 0, axisAzimuthRad = 0, spinPhaseRad = 0;
 };
 
 struct StarSystem {

@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <mutex>
 #include <unordered_map>
 
 #include "core/hash.h"
 #include "galaxy/bright_catalog.h"
+#include "galaxy/spin.h"
 
 namespace wx {
 
@@ -210,6 +212,7 @@ Planet makeHandPlanet(uint64_t starSeed, int index, const std::string& name, Pla
     const double inc = rng.range(-0.03, 0.03);
     const double a = orbitAu * kAuKm;
     p.posKm = {a * std::cos(phase), a * std::sin(inc) * std::sin(phase), a * std::sin(phase)};
+    assignSpin(p);
     return p;
 }
 
@@ -232,6 +235,7 @@ void applyGateSelectionRule(const StarId& id, std::vector<Planet>& planets) {
     if (best) {
         best->gate = true;
         best->city = best->atmosphere && best->type != PlanetType::Lava && best->type != PlanetType::Barren;
+        best->axialTiltRad = std::min(best->axialTiltRad, kGateWorldMaxTiltRad);
     }
 }
 
@@ -349,6 +353,12 @@ bool buildRealSystem(const Galaxy& galaxy, const StarId& id, const Star& star, S
             return false;
     }
 
+    if (cs.systemKind == RealSystemKind::Sol) {
+        // The planets of the Sun lean as the real ones do, in degrees: Venus turns backwards, Uranus
+        // lies on its side.
+        static const double kTiltDeg[] = {0.03, 177.36, 23.44, 25.19, 3.13, 26.73, 97.77, 28.32};
+        for (size_t i = 0; i < outSys.planets.size() && i < std::size(kTiltDeg); ++i) outSys.planets[i].axialTiltRad = kTiltDeg[i] * kPi / 180.0;
+    }
     applyGateSelectionRule(id, outSys.planets);
     return true;
 }

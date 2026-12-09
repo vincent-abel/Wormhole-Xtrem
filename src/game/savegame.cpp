@@ -14,7 +14,9 @@ namespace wx {
 
 namespace {
 
-constexpr const char* kHeader = "wormhole-xtrem position 1";
+// Format 2 added the world's clock and the parked ship's place on its turning planet.
+constexpr const char* kHeader = "wormhole-xtrem position 2";
+constexpr const char* kHeaderBeforeClock = "wormhole-xtrem position 1";
 
 // Numbers are written with 17 significant digits: enough to read back the very same double.
 std::string numbers(std::initializer_list<double> values) {
@@ -99,6 +101,9 @@ bool writeSave(const std::string& path, const SaveGame& s, std::string& error) {
     out << "ship_from_star_km" << numbers({s.parkedKm.x, s.parkedKm.y, s.parkedKm.z}) << "\n";
     out << "ship_attitude" << numbers({s.parkedRot.w, s.parkedRot.x, s.parkedRot.y, s.parkedRot.z}) << "\n";
     out << "settings" << numbers({s.throttle, s.exposure, s.chaseView ? 1.0 : 0.0}) << "\n";
+    out << "clock" << numbers({s.clock}) << "\n";
+    out << "ship_on_planet_km" << numbers({s.parkedBodyKm.x, s.parkedBodyKm.y, s.parkedBodyKm.z}) << "\n";
+    out << "ship_on_planet_attitude" << numbers({s.parkedBodyRot.w, s.parkedBodyRot.x, s.parkedBodyRot.y, s.parkedBodyRot.z}) << "\n";
     out.flush();
     if (!out) {
         error = "cannot write " + path;
@@ -114,7 +119,10 @@ bool readSave(const std::string& path, SaveGame& save, std::string& error) {
         return false;
     }
     std::string line;
-    if (!std::getline(in, line) || line.substr(0, line.find('\r')) != kHeader) {
+    if (!std::getline(in, line)) line.clear();
+    line = line.substr(0, line.find('\r'));
+    const bool beforeClock = line == kHeaderBeforeClock;
+    if (line != kHeader && !beforeClock) {
         error = path + " is not a saved position of this version";
         return false;
     }
@@ -174,8 +182,17 @@ bool readSave(const std::string& path, SaveGame& save, std::string& error) {
     s.throttle = d[0];
     s.exposure = d[1];
     s.chaseView = d[2] != 0.0;
+    s.hasClock = !beforeClock;
+    if (s.hasClock) {
+        if (!real("clock", 1) || d[0] < 0) return fail("clock");
+        s.clock = d[0];
+        if (!real("ship_on_planet_km", 3)) return fail("ship_on_planet_km");
+        s.parkedBodyKm = {d[0], d[1], d[2]};
+        if (!real("ship_on_planet_attitude", 4)) return fail("ship_on_planet_attitude");
+        s.parkedBodyRot = Quat{d[0], d[1], d[2], d[3]};
+    }
     // An attitude must be a rotation.
-    for (const Quat* q : {&s.rot, &s.parkedRot}) {
+    for (const Quat* q : {&s.rot, &s.parkedRot, &s.parkedBodyRot}) {
         const double norm = q->w * q->w + q->x * q->x + q->y * q->y + q->z * q->z;
         if (std::fabs(norm - 1.0) > 1e-3) return fail("attitude");
     }

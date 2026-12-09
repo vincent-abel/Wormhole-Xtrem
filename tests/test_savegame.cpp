@@ -46,6 +46,9 @@ int main() {
     s.throttle = 1.69;
     s.exposure = 2.25;
     s.chaseView = false;
+    s.clock = 987654321.12345678;                     // the world's clock, on which the hour depends
+    s.parkedBodyKm = {4504.9876543210123, -2301.25, 3870.0000001};
+    s.parkedBodyRot = Quat::axisAngle(normalize(dvec3(0.9, 0.1, -0.4)), 2.5);
 
     std::string error;
     CHECK(writeSave(path, s, error));                 // creates the missing directories
@@ -57,6 +60,7 @@ int main() {
     CHECK(r.parked && r.parkedGalaxy == s.parkedGalaxy && r.parkedStar == s.parkedStar && r.parkedPlanet == 2);
     CHECK(same(r.parkedKm, s.parkedKm) && same(r.parkedRot, s.parkedRot));
     CHECK(r.throttle == s.throttle && r.exposure == s.exposure && !r.chaseView);
+    CHECK(r.hasClock && r.clock == s.clock && same(r.parkedBodyKm, s.parkedBodyKm) && same(r.parkedBodyRot, s.parkedBodyRot));
 
     // Writing again replaces the file.
     s.seed = 42;
@@ -90,6 +94,41 @@ int main() {
     rewrite("in_system 1", "in_system 1 2");
     CHECK(!readSave(bad, untouched, error));
     CHECK(untouched.seed == 7);
+
+    // A save of the format before planets turned is still read: it has no clock, which the reader
+    // says, so that its positions are taken as those of planets that stand still.
+    {
+        std::ifstream in(path);
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        auto dropLine = [&](const std::string& key) {
+            const size_t at = text.find("\n" + key + " ");
+            CHECK(at != std::string::npos);
+            if (at != std::string::npos) text.erase(at + 1, text.find('\n', at + 1) - at);
+        };
+        const std::string header = "wormhole-xtrem position 2";
+        CHECK(text.compare(0, header.size(), header) == 0);
+        text.replace(0, header.size(), "wormhole-xtrem position 1");
+        dropLine("clock");
+        dropLine("ship_on_planet_km");
+        dropLine("ship_on_planet_attitude");
+        const std::string old = (dir / "old.txt").string();
+        std::ofstream(old, std::ios::trunc) << text;
+        SaveGame before;
+        CHECK(readSave(old, before, error));
+        CHECK(!before.hasClock && before.clock == 0.0);
+        CHECK(before.seed == 42 && same(before.sysKm, s.sysKm) && before.parked && same(before.parkedKm, s.parkedKm) && same(before.parkedRot, s.parkedRot));
+        // The new format needs its clock: without the line the file is refused, as with a clock before time.
+        rewrite("clock ", "clocks ");
+        CHECK(!readSave(bad, untouched, error) && error.find("clock") != std::string::npos);
+        rewrite("clock ", "clock -");
+        CHECK(!readSave(bad, untouched, error));
+        rewrite("ship_on_planet_attitude ", "ship_on_planet_attitude 3 ");
+        CHECK(!readSave(bad, untouched, error));
+        CHECK(untouched.seed == 7);
+        // A save made now says it has a clock, even one that reads zero.
+        SaveGame fresh;
+        CHECK(fresh.hasClock && fresh.clock == 0.0);
+    }
 
     // The default place is under the user's data directory.
 #ifdef _WIN32

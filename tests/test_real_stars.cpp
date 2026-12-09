@@ -104,7 +104,10 @@ void testSolarSystem() {
     CHECK(uranus.rings.innerRadii > 1.5 && uranus.rings.outerRadii < 2.1 && uranus.rings.color[0] < 0.4f);
     CHECK(sys.planets[4].rings.present() && sys.planets[4].rings.opacity < 0.05);
     CHECK(sys.planets[7].rings.present() && sys.planets[7].rings.opacity < 0.05);
-    for (size_t i = 0; i < 4; ++i) CHECK(!sys.planets[i].rings.present() && sys.planets[i].axis.y == 1.0);
+    // The rocky planets have no rings, and lean by their real tilts.
+    const double rockyTiltDeg[] = {0.03, 177.36, 23.44, 25.19};
+    for (size_t i = 0; i < 4; ++i)
+        CHECK(!sys.planets[i].rings.present() && std::fabs(planetObliquity(sys.planets[i]) * 180.0 / kPi - rockyTiltDeg[i]) < 0.01);
 }
 
 void testNearbyAndHeroStars() {

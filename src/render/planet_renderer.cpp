@@ -9,6 +9,7 @@
 #include <string>
 
 #include "core/hash.h"
+#include "galaxy/spin.h"
 #include "render/gl_util.h"
 #include "render/shadow_map.h"
 #include "render/starfield.h"
@@ -84,6 +85,7 @@ uniform ivec4 uLayers;       // texture layer of each of the planet's four mater
 uniform vec3 uTile0, uTile1, uTile2, uSeed;
 uniform float uTime, uClouds;
 uniform int uGiant;
+uniform mat3 uSpin;          // from the planet's own frame, in which all of this is worked out, to the system's
 uniform vec3 uAxis;          // the planet's north pole
 // The planet's rings, whose shadow falls on it: inner and outer radius in km (0: no rings), and their
 // profile, colour and optical depth from the inner edge to the outer one.
@@ -177,7 +179,7 @@ void main() {
     if (uAtmStrength > 0.0 && uGiant == 0) ambient += skyColor(point) * uAtmStrength * 0.20 * (0.65 + 0.35 * max(dot(n, dir), 0.0));
     // Near the camera, the shadows of what stands on the ground (buildings, trees, the ship).
     float sunFade;
-    float sunShare = sunShadowAt(vRel + vNormal * 0.0002, sunFade);
+    float sunShare = sunShadowAt(uSpin * (vRel + vNormal * 0.0002), sunFade);
     vec3 sunColor = uSunColor * (sunShare < 0.0 ? 1.0 : mix(sunShare, 1.0, sunFade)) * ringShadow(point);
     vec3 col = liquid || uGiant == 1 ? albedo * max(dot(n, uSunDir), 0.0) * sunColor
                                      : pbrLight(albedo, 0.0, rough, n, -view, uSunDir, sunColor);
@@ -567,11 +569,25 @@ void PlanetRenderer::setSystem(const StarSystem* system) {
         }
         ringTex_.push_back(tex);
     }
+    setClock(clock_);
+}
+
+void PlanetRenderer::setClock(double clock) {
+    clock_ = clock;
+    spins_.clear();
+    if (!hasSystem_) return;
+    for (const Planet& p : system_.planets) spins_.push_back(planetSpin(p, clock_));
 }
 
 const Terrain* PlanetRenderer::terrain(int planet) const {
     return hasSystem_ && planet >= 0 && size_t(planet) < terrains_.size() ? terrains_[size_t(planet)].get() : nullptr;
 }
+
+Quat PlanetRenderer::spin(int planet) const {
+    return hasSystem_ && planet >= 0 && size_t(planet) < spins_.size() ? spins_[size_t(planet)] : Quat();
+}
+
+SpunTerrain PlanetRenderer::ground(int planet) const { return {terrain(planet), spin(planet)}; }
 
 double PlanetRenderer::altitude(int planet, const dvec3& posKm) const {
     const Terrain* t = terrain(planet);
@@ -579,7 +595,7 @@ double PlanetRenderer::altitude(int planet, const dvec3& posKm) const {
     dvec3 rel = posKm - system_.planets[size_t(planet)].posKm;
     double r = length(rel);
     if (r > t->radiusKm() + 200.0) return r - t->radiusKm();
-    return r - (t->radiusKm() + t->surfaceHeight(rel / r));
+    return r - (t->radiusKm() + t->surfaceHeight(spins_[size_t(planet)].conjugate().rotate(rel / r)));
 }
 
 bool PlanetRenderer::idle() const {
@@ -699,14 +715,13 @@ bool PlanetRenderer::select(const ChunkKey& key, const Terrain& terrain, const d
     return true;
 }
 
-void PlanetRenderer::drawPlanet(int index, const FrameView& view) {
+void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
     const Planet& planet = system_.planets[size_t(index)];
     const Terrain& terrain = *terrains_[size_t(index)];
-    const dvec3 center = planet.posKm - view.camKm;      // planet centre relative to the camera
-    const dvec3 camRel = -center;                        // camera relative to the planet centre
-    const double camR = length(camRel);
+    const dvec3 systemCenter = planet.posKm - systemView.camKm;   // planet centre relative to the camera
+    const double camR = length(systemCenter);
     const double radius = planet.radiusKm;
-    const double pixels = radius / camR * view.pixelsPerRadian;
+    const double pixels = radius / camR * systemView.pixelsPerRadian;
 
     if (pixels < 1.5) {
         float rgb[3];
@@ -715,8 +730,8 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& view) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_ONE, GL_ONE);
         glUseProgram(dotProgram_);
-        setMat4(dotProgram_, "uViewProj", view.viewProj);
-        setVec3(dotProgram_, "uPos", center);
+        setMat4(dotProgram_, "uViewProj", systemView.viewProj);
+        setVec3(dotProgram_, "uPos", systemCenter);
         setFloat(dotProgram_, "uSize", 3.5);
         glUniform3f(glGetUniformLocation(dotProgram_, "uColor"), rgb[0] * 0.7f, rgb[1] * 0.7f, rgb[2] * 0.7f);
         glBindVertexArray(emptyVao_);
@@ -724,12 +739,26 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& view) {
         return;
     }
 
+    // The planet turns: from here on everything is worked out in its own frame, in which its ground
+    // stands still. The camera and the sun are taken into that frame; a point of it reaches the
+    // screen through the planet's spin, then the view.
+    const Quat spin = spins_[size_t(index)], unspin = spin.conjugate();
+    FrameView view = systemView;
+    view.basis = {unspin.rotate(systemView.basis.right), unspin.rotate(systemView.basis.up), unspin.rotate(systemView.basis.fwd)};
+    const dvec3 spinAxes[3] = {spin.rotate({1, 0, 0}), spin.rotate({0, 1, 0}), spin.rotate({0, 0, 1})};
+    for (int c = 0; c < 3; ++c)
+        for (int r = 0; r < 4; ++r)
+            view.viewProj.m[c * 4 + r] = float(double(systemView.viewProj.m[r]) * spinAxes[c].x + double(systemView.viewProj.m[4 + r]) * spinAxes[c].y +
+                                               double(systemView.viewProj.m[8 + r]) * spinAxes[c].z);
+    const dvec3 center = unspin.rotate(systemCenter);
+    const dvec3 camRel = -center;                        // camera relative to the planet centre
+
     const Atmosphere atm = atmosphereOf(planet);
     const double shell = radius * 0.014;
     const double ground = terrain.solid() ? radius - 8.0 : radius;
     const double atmR = radius + shell;
     const dvec3 up = camRel / camR;
-    const dvec3 sunDir = normalize(-planet.posKm);
+    const dvec3 sunDir = unspin.rotate(normalize(-planet.posKm));
     float sunRgb[3];
     temperatureToRgb(system_.star.temp, sunRgb);
     auto setAtmosphere = [&](GLuint prog) {
@@ -789,6 +818,12 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& view) {
     glUseProgram(terrainProgram_);
     setMat4(terrainProgram_, "uViewProj", view.viewProj);
     bindSunShadows(terrainProgram_, dvec3(0, 0, 0), dvec3(1, 0, 0), dvec3(0, 1, 0), dvec3(0, 0, 1));
+    {
+        // The shadow maps are read with points of the system frame.
+        const float m[9] = {float(spinAxes[0].x), float(spinAxes[0].y), float(spinAxes[0].z), float(spinAxes[1].x), float(spinAxes[1].y),
+                            float(spinAxes[1].z), float(spinAxes[2].x), float(spinAxes[2].y), float(spinAxes[2].z)};
+        glUniformMatrix3fv(glGetUniformLocation(terrainProgram_, "uSpin"), 1, GL_FALSE, m);
+    }
     setAtmosphere(terrainProgram_);
     glUniform3f(glGetUniformLocation(terrainProgram_, "uSunColor"), 0.6f + 0.4f * sunRgb[0], 0.6f + 0.4f * sunRgb[1], 0.6f + 0.4f * sunRgb[2]);
     setFloat(terrainProgram_, "uEmissive", planet.type == PlanetType::Lava ? 1.0 : 0.0);
@@ -816,7 +851,7 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& view) {
         glUniform4iv(glGetUniformLocation(terrainProgram_, "uLayers"), 1, layers);
     }
     setInt(terrainProgram_, "uGiant", terrain.solid() ? 0 : 1);
-    setVec3(terrainProgram_, "uAxis", planetAxis(planet));
+    setVec3(terrainProgram_, "uAxis", dvec3(0, 1, 0));   // the pole, in the planet's own frame
     glActiveTexture(GL_TEXTURE3);
     glBindTexture(GL_TEXTURE_1D, ringTex_[size_t(index)]);
     setInt(terrainProgram_, "uRingProfile", 3);

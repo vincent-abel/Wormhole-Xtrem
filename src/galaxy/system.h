@@ -42,9 +42,13 @@ struct Planet {
     bool gate = false;         // a gate of the network stands on this world
     bool city = false;         // ...with a city around it
     dvec3 posKm;               // position relative to the star
-    // North pole (unit vector, in the frame of the system): the normal of the equator and of the rings.
-    // Only giants are tilted so far: the ground of rocky worlds is generated round the vertical axis.
+    // North pole (unit vector, in the frame of the system): the axis the planet turns about, and the
+    // normal of its equator and of its rings. It points below the plane of the system for a planet
+    // that turns backwards. spinPhaseRad is how far the planet has turned when the world's clock
+    // reads zero. The ground is generated in the planet's own frame, whose y axis is this pole: see
+    // galaxy/spin.h.
     dvec3 axis{0, 1, 0};
+    double spinPhaseRad = 0;
     PlanetRings rings;
 };
 

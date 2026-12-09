@@ -1,5 +1,6 @@
 // Non-blocking multiplayer client driving connection, handshake, presence interpolation, and world events.
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -26,6 +27,9 @@ public:
     PlayerId localPlayerId() const { return localPlayerId_; }
     uint64_t universeSeed() const { return universeSeed_; }
     const PlanetKey& hubPlanet() const { return hubPlanet_; }
+    // The world's clock of the server, in game seconds (galaxy/spin.h): what it read in its welcome,
+    // plus the time gone by since. The same for every player, so that they see the same hour.
+    double worldClock() const;
 
     std::vector<RemotePlayerState> remotePlayers() const { return interpolator_.sampleAll(localClockSec_); }
 
@@ -62,6 +66,8 @@ private:
     PlanetKey hubPlanet_;
     uint32_t nextRequestId_ = 1;
     double localClockSec_ = 0.0;
+    double welcomeClock_ = 0.0;
+    std::chrono::steady_clock::time_point welcomeAt_{};
 
     PlayerInterpolator interpolator_;
     std::vector<ChatMessage> chat_;

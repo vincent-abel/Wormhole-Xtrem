@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include "galaxy/spin.h"
 #include "net/socket_os.h"
 #include <utility>
 
@@ -56,6 +57,10 @@ void NetClient::disconnect() {
     deltas_.clear();
     actionResults_.clear();
     directory_.clear();
+}
+
+double NetClient::worldClock() const {
+    return welcomeClock_ + std::chrono::duration<double>(std::chrono::steady_clock::now() - welcomeAt_).count() * kGameSecondsPerSecond;
 }
 
 bool NetClient::sendHello() {
@@ -149,6 +154,8 @@ void NetClient::handleFrame(const Frame& f) {
                 localPlayerId_ = m.playerId;
                 universeSeed_ = m.seed;
                 hubPlanet_ = m.hubPlanet;
+                welcomeClock_ = m.worldClock;
+                welcomeAt_ = std::chrono::steady_clock::now();
                 state_ = ConnectionState::Connected;
             }
             break;

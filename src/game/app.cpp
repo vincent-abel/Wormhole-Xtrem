@@ -28,6 +28,7 @@
 #include "core/jobs.h"
 #include "galaxy/galaxy.h"
 #include "galaxy/real_stars.h"
+#include "galaxy/spin.h"
 #include "galaxy/system.h"
 #include "galaxy/universe.h"
 #include "render/black_hole.h"
@@ -591,6 +592,7 @@ private:
     int sitePlanet_ = -1;
     Site site_;
     SiteFrame siteFrame() const;
+    SiteFrame siteFrame(const Quat& spin) const;      // as the site stands when its planet has turned that far
     dvec3 toSiteM(const dvec3& posKm) const;
     dvec3 fromSiteM(const dvec3& metres) const;
     double groundRadiusKm(int planet, const dvec3& posKm) const;
@@ -606,6 +608,31 @@ private:
     };
     bool onFoot_ = false;
     Parked parked_;
+
+    // The turning of the worlds (galaxy/spin.h). clock_ is the world's clock, in game seconds: it
+    // says how far every planet has turned. Positions are kept in the frame of the system, which
+    // does not turn, so whatever a planet carries (the pilot on its ground, the ship parked on it,
+    // a ship in its low air) is turned with it each time the clock moves: see carryWithPlanets().
+    double clock_ = 0;
+    double clockRate_ = kGameSecondsPerSecond;   // game seconds per second when the clock is the game's own
+    double carried_ = -1;                // share of the nearest planet's turn the ship takes (0..1); negative: not known yet
+    // The parked ship from the centre of its planet, in the planet's own frame, and parked_ as it was
+    // last set from it: a parked_ that differs has been given a new place by the game.
+    dvec3 parkedBodyKm_, parkedSeenKm_;
+    Quat parkedBodyRot_, parkedSeenRot_;
+    bool sharedClock() const { return netClient_ && netClient_->state() == net::ConnectionState::Connected; }
+    Quat spin(int planet) const { return planets_->spin(planet); }
+    std::vector<Quat> spins() const;                 // of every planet of the current system
+    void setClock(double clock);                     // moves the clock, and with it what the planets carry
+    void advanceClock(double dt);
+    void carryWithPlanets(const std::vector<Quat>& before);
+    void settleParked(const std::vector<Quat>* before);
+    void turnParcelFrames();
+    void setSceneHour();                             // --time-of-day, and the hour some scenes ask for
+    void tracePlace();                               // --trace-place
+    double traceTime_ = -1e9;
+    // The hour by the sun at a place of a planet of the current system, as "14:05".
+    std::string hourText(int planet, const dvec3& posKm) const;
     dvec3 footHeading_{1, 0, 0};       // which way the walker faces, along the ground
     double footPitch_ = 0, stepDistance_ = 0;
     bool shipIsHere() const;
@@ -648,7 +675,9 @@ private:
     struct KnownGate {
         GateAddress address;
         std::string name;
-        bool city, daylight;
+        bool city;
+        Planet world;              // its planet and where the gate stands on it (in the planet's own
+        dvec3 siteDir;             // frame), to tell whether it is day there at this moment
     };
     GateAddress tourAddress_;           // address the demonstration dials
     std::vector<KnownGate> addressBook_;
@@ -751,7 +780,8 @@ private:
     std::unique_ptr<build::BuildRenderer> buildRenderer_;
     struct ActiveParcel {
         ParcelRecord record;
-        build::ParcelFrame frame;
+        build::ParcelFrame bodyFrame;    // in the planet's own frame, which turns
+        build::ParcelFrame frame;        // the same as it stands now, with the axes of the system
         std::vector<StructureRecord> structures;
         build::ParcelCollision collision;
     };
@@ -951,12 +981,22 @@ void Game::startWorld() {
     buildRenderer_ = std::make_unique<build::BuildRenderer>();
     environment_ = std::make_unique<Environment>(findAssetsDirectory(opt_.assetsDir));
 
+    // The world's clock: where asked, and at the pace asked. A picture taken "once everything is
+    // loaded" waits an unknown time for it, so the clock stands still for it unless told otherwise:
+    // the same command always gives the same light.
+    clock_ = std::max(opt_.clock, 0.0);
+    clockRate_ = opt_.timeScale >= 0 ? opt_.timeScale : (!opt_.screenshot.empty() && opt_.screenshotAt <= 0 && opt_.record.empty() ? 0.0 : kGameSecondsPerSecond);
+    planets_->setClock(clock_);
+
     gal_ = startPosition();
     rot_ = quatLookAt(dvec3(-1, 0, 0), dvec3(0, 1, 0));
     const bool explicitDest = opt_.hasPosition || !opt_.scene.empty() || opt_.load || opt_.hasGalaxy || opt_.hasJump || opt_.hasJumpGalaxy;
     if (!explicitDest && galaxy_->params().isMilkyWay) startInSolarSystem();
     if (opt_.hasPosition) gal_ = {opt_.posX, opt_.posY, opt_.posZ};
-    if (!opt_.scene.empty()) placeScene(opt_.scene);
+    if (!opt_.scene.empty()) {
+        placeScene(opt_.scene);
+        setSceneHour();
+    }
     if (opt_.load) loadGame();
     if (opt_.hasJumpGalaxy) {
         auto desc = universe_.galaxyAt({opt_.jumpGalaxyX, opt_.jumpGalaxyY, opt_.jumpGalaxyZ});
@@ -1188,11 +1228,13 @@ void Game::showPicture() {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-// How good a gate world looks to a visitor, from 1 to 3: is it day at the gate, and is the sky blue?
+// How good a gate world looks to a visitor, from 1 to 3: does the sun climb well above the gate in
+// the course of its day, and is the sky blue?
 int Game::gateWorldAppeal(const Planet& p) {
     const Terrain there(p);
-    const double sun = dot(there.siteDir(), normalize(-p.posKm));
-    if (sun < 0.25) return 1;
+    double lowest, highest;
+    sunHeightRange(p, there.siteDir(), lowest, highest);
+    if (highest < 0.5) return 1;
     return p.type == PlanetType::Terran || p.type == PlanetType::Ocean ? 3 : 2;
 }
 
@@ -1234,8 +1276,12 @@ bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
                     if (wanted >= 0) rank = int(p.type) == wanted ? 3 : 0;
                     // Any city will do, but one in daylight is the better sight, and best under a blue sky.
                     if (wantCity) rank = p.city ? gateWorldAppeal(p) : 0;
-                    // A city in the dark: one whose gate does not see its sun.
-                    if (wantNight) rank = p.city && rank == 1 ? 3 : 0;
+                    // A city in the dark: one where night falls. The scene then starts at night.
+                    if (wantNight) {
+                        double lowest = 1.0, highest = 1.0;
+                        if (p.city) sunHeightRange(p, Terrain(p).siteDir(), lowest, highest);
+                        rank = p.city && lowest < -0.3 ? 3 : 0;
+                    }
                     if (wantGate) rank = p.gate && !p.city ? 3 : 0;
                     // Broad bright rings are the finest sight, then any rings.
                     if (wantRings) rank = p.rings.style == RingStyle::Icy ? 3 : p.rings.present() ? 2 : 0;
@@ -1254,7 +1300,7 @@ bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
 // A point of a planet of the current system in daylight, the sun about 40 degrees up, on dry land.
 dvec3 Game::landingDirection(int planetIndex) const {
     const Planet& p = system_.planets[size_t(planetIndex)];
-    const Terrain* terrain = planets_->terrain(planetIndex);
+    const SpunTerrain terrain = planets_->ground(planetIndex);
     const dvec3 sunDir = normalize(-p.posKm);
     const dvec3 side = normalize(cross(sunDir, dvec3(0, 1, 0)));
     // On a gate world, the landing ground is the plaza, a little south-east of the gate.
@@ -1276,7 +1322,7 @@ Quat Game::groundView(int planetIndex, const dvec3& dir) const {
 // Attitude of the ship when the demonstration lands it. On a gate world it stands with the gate on
 // its right, the side the pilot steps out on, so that the way to the console is clear.
 Quat Game::landingView(int planetIndex, const dvec3& dir) const {
-    const Terrain* terrain = planets_->terrain(planetIndex);
+    const SpunTerrain terrain = planets_->ground(planetIndex);
     if (!terrain->hasSite()) return groundView(planetIndex, dir);
     const dvec3 toGate = terrain->siteDir() - dir * dot(terrain->siteDir(), dir);
     if (length(toGate) < 1e-9) return groundView(planetIndex, dir);
@@ -1397,7 +1443,7 @@ void Game::updateTour(double dt) {
             const Basis landing = basisFromQuat(landingView(tourPlanet_, tourEndDir_));
             const double glideKm = 3.0 * std::min(alt, 6.0) * slide;
             const dvec3 dir = normalize(tourStartDir_ * (1.0 - slide) + tourEndDir_ * slide - landing.fwd * (glideKm / p.radiusKm));
-            const double ground = planets_->terrain(tourPlanet_)->surfaceHeight(dir);
+            const double ground = planets_->ground(tourPlanet_)->surfaceHeight(dir);
             // Over a city the glide stays above every roof between the ship and its landing ground: it
             // comes down in steps, each tower once passed.
             double clearKm = 0.0;
@@ -1539,7 +1585,7 @@ void Game::placeScene(const std::string& scene) {
         enterSystem(hit);
         if (planetIndex < 0 || planetIndex >= int(system_.planets.size())) planetIndex = 0;
         const Planet& p = system_.planets[size_t(planetIndex)];
-        const Terrain* terrain = planets_->terrain(planetIndex);
+        const SpunTerrain terrain = planets_->ground(planetIndex);
         const dvec3 sunDir = normalize(-p.posKm);
         const dvec3 wantSun = nightScene ? -sunDir : sunDir;
         const dvec3 ref = std::abs(wantSun.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0);
@@ -1577,7 +1623,8 @@ void Game::placeScene(const std::string& scene) {
                 fallbackDir = dir;
             }
         }
-        const dvec3 anchorDir = bestSlope < 1e8 ? bestDir : fallbackDir;
+        // The parcel is anchored to the ground, in the planet's own frame.
+        const dvec3 anchorDir = terrain.toBody(bestSlope < 1e8 ? bestDir : fallbackDir);
 
         nearPlanet_ = planetIndex;
         syncCurrentPlanetState();
@@ -1589,7 +1636,7 @@ void Game::placeScene(const std::string& scene) {
         parcel.ownerName = opt_.playerName;
         parcel.title = "New Geneva Outpost";
         parcel.anchorDir = anchorDir;
-        parcel.anchorHeightKm = terrain->surfaceHeight(anchorDir);
+        parcel.anchorHeightKm = terrain.body().surfaceHeight(anchorDir);
         parcel.radiusM = 128.0f;
         parcel.flags = kParcelPublicVisit | kParcelCommunityBuild;
         planetParcels_.push_back(parcel);
@@ -1684,7 +1731,7 @@ void Game::placeScene(const std::string& scene) {
         if (sitePlanet_ < 0) throw std::runtime_error("the planet found has no gate");
         // The ship is parked on the plaza; the pilot stands in front of the gate.
         nearPlanet_ = sitePlanet_;
-        if (opt_.planetType == "city") {
+        if (opt_.planetType == "city" && opt_.timeOfDay < 0) {
             // The demo is shown in the late afternoon: the world is turned on its orbit so that the sun
             // stands 30 degrees up, off to the left of the view and a little ahead, and every tower,
             // tree and passer-by throws a long shadow across the plaza towards the camera.
@@ -1759,7 +1806,7 @@ void Game::placeScene(const std::string& scene) {
     } else {
         if (!isLandable(p.type)) throw std::runtime_error("a " + std::string(planetTypeName(p.type)) + " has no surface to stand on; use --scene orbit");
         const dvec3 dir = landingDirection(planetIndex);
-        sysKm_ = p.posKm + dir * (p.radiusKm + planets_->terrain(planetIndex)->surfaceHeight(dir) + kEyeHeightKm);
+        sysKm_ = p.posKm + dir * (p.radiusKm + planets_->ground(planetIndex)->surfaceHeight(dir) + kEyeHeightKm);
         rot_ = groundView(planetIndex, dir);
     }
     gal_ = system_.starPos + sysKm_ / kLyKm;
@@ -1789,6 +1836,8 @@ void Game::enterSystem(const StarHit& hit) {
         siteRenderer_->setSite(site_);
         buildAddressBook();
     }
+    carried_ = -1;
+    settleParked(nullptr);      // a ship left here earlier stands where its planet has taken it since
     if (pendingBookmark_ && pendingBookmark_->star == system_.id) {
         const Bookmark b = *pendingBookmark_;
         pendingBookmark_.reset();
@@ -1804,8 +1853,10 @@ void Game::enterSystem(const StarHit& hit) {
 }
 
 void Game::leaveSystem() {
+    settleParked(nullptr);      // where the ship stands on its planet is fixed before the system is left
     gal_ = system_.starPos + sysKm_ / kLyKm;
     inSystem_ = false;
+    carried_ = -1;
     nearPlanet_ = -1;
     planets_->setSystem(nullptr);
     sitePlanet_ = -1;
@@ -1917,15 +1968,30 @@ void Game::rebuildParcelCache() {
     for (const ParcelRecord& pr : planetParcels_) {
         ActiveParcel ap;
         ap.record = pr;
-        ap.frame = build::makeParcelFrame(*terrain, pr.anchorDir, pr.anchorHeightKm);
+        ap.bodyFrame = build::makeParcelFrame(*terrain, pr.anchorDir, pr.anchorHeightKm);
+        ap.frame = ap.bodyFrame;
         for (const StructureRecord& sr : planetStructures_) {
             if (sr.parcelId == pr.id) ap.structures.push_back(sr);
         }
         ap.collision.setStructures(ap.structures);
         activeParcels_.push_back(std::move(ap));
     }
+    turnParcelFrames();
     renderedParcelId_ = 0;
     ++parcelVersion_;
+}
+
+// The parcels are anchored to the ground, which turns: their frames as they stand now.
+void Game::turnParcelFrames() {
+    if (activeParcels_.empty() || !inSystem_ || nearPlanet_ < 0) return;
+    const Quat turned = spin(nearPlanet_);
+    for (ActiveParcel& ap : activeParcels_) {
+        ap.frame = ap.bodyFrame;
+        ap.frame.originKm = turned.rotate(ap.bodyFrame.originKm);
+        ap.frame.east = turned.rotate(ap.bodyFrame.east);
+        ap.frame.up = turned.rotate(ap.bodyFrame.up);
+        ap.frame.north = turned.rotate(ap.bodyFrame.north);
+    }
 }
 
 void Game::claimParcelHere(const std::string& title) {
@@ -1939,7 +2005,8 @@ void Game::claimParcelHere(const std::string& title) {
         return;
     }
     const Planet& p = system_.planets[size_t(nearPlanet_)];
-    const dvec3 anchorDir = normalize(sysKm_ - p.posKm);
+    // Anchored to the ground under the feet, in the planet's own frame.
+    const dvec3 anchorDir = spin(nearPlanet_).conjugate().rotate(normalize(sysKm_ - p.posKm));
     const double anchorHeightKm = terrain->surfaceHeight(anchorDir);
     ParcelRecord cand;
     cand.planet = currentPlanetKey();
@@ -2049,10 +2116,12 @@ void Game::removeAimedStructure() {
     }
 }
 
-Game::SiteFrame Game::siteFrame() const {
+// The site stands on a planet that turns: its place and its axes in the frame of the system, now.
+Game::SiteFrame Game::siteFrame() const { return siteFrame(spin(sitePlanet_)); }
+Game::SiteFrame Game::siteFrame(const Quat& turned) const {
     const Planet& p = system_.planets[size_t(sitePlanet_)];
-    const Terrain* t = planets_->terrain(sitePlanet_);
-    return {p.posKm + t->siteDir() * (p.radiusKm + t->siteHeightKm()), t->siteEast(), t->siteDir(), t->siteNorth()};
+    const SpunTerrain t(planets_->terrain(sitePlanet_), turned);
+    return {p.posKm + t.siteDir() * (p.radiusKm + t.siteHeightKm()), t.siteEast(), t.siteDir(), t.siteNorth()};
 }
 
 // A position of the current system in the site's metres (x east, y up, z north), and back.
@@ -2071,7 +2140,7 @@ dvec3 Game::fromSiteM(const dvec3& m) const {
 double Game::groundRadiusKm(int planet, const dvec3& posKm) const {
     const Planet& p = system_.planets[size_t(planet)];
     const dvec3 dir = normalize(posKm - p.posKm);
-    double radius = p.radiusKm + planets_->terrain(planet)->surfaceHeight(dir);
+    double radius = p.radiusKm + planets_->ground(planet)->surfaceHeight(dir);
     if (planet == sitePlanet_) {
         const dvec3 m = toSiteM(posKm);
         const double r = std::hypot(m.x, m.z);
@@ -2166,6 +2235,175 @@ void Game::collideShip(const dvec3& beforeKm) {
 
 bool Game::shipIsHere() const {
     return parked_.valid && inSystem_ && parked_.galaxy == frame_.cell && parked_.system == system_.id;
+}
+
+std::vector<Quat> Game::spins() const {
+    std::vector<Quat> all;
+    if (!inSystem_ || !planets_) return all;
+    for (const Planet& p : system_.planets) all.push_back(spin(p.index));
+    return all;
+}
+
+// The clock moves on by itself: at the pace of the server for everyone who plays on it, at the
+// game's own pace otherwise. How much of its planet's turn the ship takes is settled first: all of it
+// on the ground and in the low air, none in a jump, and a share that changes smoothly in between.
+void Game::advanceClock(double dt) {
+    if (inSystem_ && nearPlanet_ >= 0) {
+        const bool held = onFoot_ || landed_;
+        const double wanted = held ? 1.0 : (drive_ == Drive::Hyper || falling_ ? 0.0 : carriedShare(system_.planets[size_t(nearPlanet_)], altitudeKm_));
+        carried_ = carried_ < 0 || held ? wanted : carried_ + clampd(wanted - carried_, -2.0 * dt, 2.0 * dt);
+    } else {
+        carried_ = -1;
+    }
+    setClock(sharedClock() ? netClient_->worldClock() : clock_ + dt * clockRate_);
+}
+
+void Game::setClock(double clock) {
+    const std::vector<Quat> before = spins();
+    clock_ = clock;
+    if (planets_) planets_->setClock(clock_);
+    carryWithPlanets(before);
+}
+
+// Turns what the planets carry from where their spin had it (`before`, one rotation per planet of
+// the system) to where it has it now: the parked ship, what is built, the place the demonstration
+// lands on, and, near a planet, the player, with the share of the turn that reaches that height.
+// On the ground that share is the whole turn, so that someone who stands still stays on the same
+// stone while the sun goes round; high in orbit it is none, and the planet is seen turning.
+void Game::carryWithPlanets(const std::vector<Quat>& before) {
+    if (!inSystem_ || before.size() != system_.planets.size()) return;
+    settleParked(&before);
+    turnParcelFrames();
+    auto turnOf = [&](int planet) { return (spin(planet) * before[size_t(planet)].conjugate()).normalized(); };
+    if (tour_ == Tour::Descent && tourPlanet_ >= 0 && tourPlanet_ < int(system_.planets.size())) tourEndDir_ = turnOf(tourPlanet_).rotate(tourEndDir_);
+    if (nearPlanet_ < 0) return;
+    const Planet& p = system_.planets[size_t(nearPlanet_)];
+    const double share = carried_ >= 0 ? carried_ : (onFoot_ || landed_ ? 1.0 : carriedShare(p, altitudeKm_));
+    if (share <= 0) return;
+    Quat turn = turnOf(nearPlanet_);
+    if (share < 1) {
+        // A part of the turn: about the same axis, by that share of the angle.
+        const dvec3 axis(turn.x, turn.y, turn.z);
+        const double sine = length(axis);
+        if (sine < 1e-15) return;
+        const double angle = 2.0 * std::atan2(sine, std::fabs(turn.w));
+        turn = Quat::axisAngle(axis / (turn.w < 0 ? -sine : sine), angle * share);
+    }
+    auto carry = [&](dvec3& atKm) { atKm = p.posKm + turn.rotate(atKm - p.posKm); };
+    carry(sysKm_);
+    rot_ = (turn * rot_).normalized();
+    lastRot_ = (turn * lastRot_).normalized();
+    footHeading_ = turn.rotate(footHeading_);
+    shipVelDir_ = turn.rotate(shipVelDir_);
+    if (leavingShip_ > 0) {
+        carry(leaveFromKm_);
+        carry(leaveToKm_);
+        leaveHeadFrom_ = turn.rotate(leaveHeadFrom_);
+        leaveHeadTo_ = turn.rotate(leaveHeadTo_);
+    }
+    if (shipArriving_ > 0) {
+        carry(arriveFromKm_);
+        carry(arriveToKm_);
+        arriveRot_ = (turn * arriveRot_).normalized();
+    }
+    gal_ = system_.starPos + sysKm_ / kLyKm;
+}
+
+// The parked ship stands on its planet. parked_ holds it in the frame of the system, which is right
+// for one reading of the clock only; so its place on the planet is kept too, in the planet's own
+// frame, and parked_ is set from it each time the clock moves: it does not drift, however long it
+// waits. A parked_ that is no longer what was written here has been given a new place by the game
+// (the pilot left the ship, or called it): that place is the one that counts, and it is the place
+// of the moment before the clock moved (`before`; null when the clock has not moved).
+void Game::settleParked(const std::vector<Quat>* before) {
+    if (!shipIsHere() || parked_.planet < 0 || parked_.planet >= int(system_.planets.size())) return;
+    const Planet& p = system_.planets[size_t(parked_.planet)];
+    const Quat now = spin(parked_.planet);
+    auto same = [](const Quat& a, const Quat& b) { return a.w == b.w && a.x == b.x && a.y == b.y && a.z == b.z; };
+    const bool moved = parked_.posKm.x != parkedSeenKm_.x || parked_.posKm.y != parkedSeenKm_.y || parked_.posKm.z != parkedSeenKm_.z ||
+                       !same(parked_.rot, parkedSeenRot_);
+    if (moved) {
+        const Quat was = (before && before->size() == system_.planets.size() ? (*before)[size_t(parked_.planet)] : now).conjugate();
+        parkedBodyKm_ = was.rotate(parked_.posKm - p.posKm);
+        parkedBodyRot_ = (was * parked_.rot).normalized();
+    }
+    parked_.posKm = parkedSeenKm_ = p.posKm + now.rotate(parkedBodyKm_);
+    parked_.rot = parkedSeenRot_ = (now * parkedBodyRot_).normalized();
+}
+
+// For scripted checks: prints once a second where the pilot and the parked ship stand on the ground
+// of the nearest planet, in that planet's own frame (metres from where each stood at the first
+// line) and, on a gate world, in the metres of the site. Someone who stands still must stay at zero
+// while the hour goes by.
+void Game::tracePlace() {
+    if (!inSystem_ || nearPlanet_ < 0 || time_ - traceTime_ < 1.0) return;
+    static bool first = true;
+    static dvec3 pilotFrom, shipFrom;
+    const Planet& p = system_.planets[size_t(nearPlanet_)];
+    const Quat toBody = spin(nearPlanet_).conjugate();
+    const dvec3 pilot = toBody.rotate(sysKm_ - p.posKm);
+    const bool ship = shipIsHere() && parked_.planet == nearPlanet_;
+    const dvec3 shipAt = ship ? toBody.rotate(parked_.posKm - p.posKm) : dvec3();
+    if (first) {
+        pilotFrom = pilot;
+        shipFrom = shipAt;
+        first = false;
+    }
+    traceTime_ = time_;
+    const dvec3 moved = (pilot - pilotFrom) * 1000.0, shipMoved = (shipAt - shipFrom) * 1000.0;
+    std::printf("place t=%6.1f s  clock=%9.1f  hour=%s  alt=%.4f km  carried=%.2f  pilot moved %.4f m (%.4f %.4f %.4f)", time_, clock_,
+                hourText(nearPlanet_, sysKm_).c_str(), altitudeKm_, carried_, length(moved), moved.x, moved.y, moved.z);
+    if (nearPlanet_ == sitePlanet_) {
+        const dvec3 m = toSiteM(sysKm_);
+        std::printf("  site %.3f %.3f %.3f", m.x, m.y, m.z);
+    }
+    if (ship) std::printf("  ship moved %.4f m", length(shipMoved));
+    std::printf("  sun %.3f\n", dot(normalize(sysKm_ - p.posKm), normalize(-p.posKm)));
+    std::fflush(stdout);
+}
+
+std::string Game::hourText(int planet, const dvec3& posKm) const {
+    const Planet& p = system_.planets[size_t(planet)];
+    const double hour = solarHour(p, clock_, spin(planet).conjugate().rotate(normalize(posKm - p.posKm)));
+    const int minutes = int(std::lround(hour * 60.0)) % (24 * 60);
+    return fmt("%02d:%02d", minutes / 60, minutes % 60);
+}
+
+// The hour a scene starts at: the one asked with --time-of-day, or the one the scene needs (a city
+// by day in the morning, a city by night after midnight). The clock is moved to the next time it is
+// that hour at the place: the gate of the scene's world if it has one, the ground under the ship
+// otherwise. What stands on the ground turns with it, and so stays where the scene put it.
+void Game::setSceneHour() {
+    double hour = opt_.timeOfDay;
+    if (hour < 0 && opt_.planetType == "nightcity") hour = 0.5;
+    const bool footScene = opt_.scene == "city" || opt_.scene == "gate" || opt_.scene == "gatetour" || opt_.scene == "ship" || opt_.scene == "portrait";
+    // The scenes on foot in a city have their own light (see placeScene); the others see it in the morning.
+    if (hour < 0 && opt_.planetType == "city" && !footScene) hour = 10.0;
+    if (hour < 0) return;
+    hour = std::fmod(std::fmod(hour, 24.0) + 24.0, 24.0);
+    if (tour_ == Tour::Start) {
+        // The demonstration has not reached its world yet: the hour is that of its gate. Unless one
+        // was asked, it starts early in the morning (or in the evening), so that the minute of
+        // flight and the walk to the gate, which are hours on a world that turns fast, all pass by
+        // day (or by night).
+        const StarSystem sys = generateSystem(*galaxy_, tourStar_.id, tourStar_.star);
+        if (tourPlanet_ < 0 || tourPlanet_ >= int(sys.planets.size())) return;
+        const Planet& p = sys.planets[size_t(tourPlanet_)];
+        const Terrain there(p);
+        if (!there.hasSite()) return;
+        const double start = opt_.timeOfDay >= 0 ? hour : (opt_.planetType == "nightcity" ? 19.5 : 7.5);
+        clock_ = clockAtSolarHour(p, there.siteDir(), start, clock_);
+        planets_->setClock(clock_);
+        return;
+    }
+    if (!inSystem_) return;
+    const int planet = nearPlanet_ >= 0 ? nearPlanet_ : sitePlanet_;
+    if (planet < 0) return;
+    const Planet& p = system_.planets[size_t(planet)];
+    const Terrain* there = planets_->terrain(planet);
+    const dvec3 place = there->hasSite() ? there->siteDir() : spin(planet).conjugate().rotate(normalize(sysKm_ - p.posKm));
+    carried_ = -1;
+    setClock(clockAtSolarHour(p, place, hour, clock_));
 }
 
 void Game::leaveShip() {
@@ -2453,10 +2691,8 @@ void Game::buildAddressBook() {
                 if (!gateWorldOfCell(*galaxy_, cell, w) || !encodeGateAddress(cell, a)) continue;
                 const StarSystem sys = generateSystem(*galaxy_, w.star, w.starData);
                 const Planet& planet = sys.planets[size_t(w.planet)];
-                // Is it day at that gate? The site looks at its sun or away from it.
-                const Terrain there(planet);
-                const bool daylight = dot(there.siteDir(), normalize(-planet.posKm)) > 0.15;
-                addressBook_.push_back({a, planet.name + (planet.city ? "  city" : "") + (daylight ? "  day" : "  night"), planet.city, daylight});
+                // Whether it is day at that gate is told when the list is shown: its world turns.
+                addressBook_.push_back({a, planet.name + (planet.city ? "  city" : ""), planet.city, planet, Terrain(planet).siteDir()});
             }
 }
 
@@ -2810,12 +3046,17 @@ void Game::startJump() {
     if (target_->kind == Target::Kind::Planet && target_->planetIndex == sitePlanet_) {
         if (const std::optional<dvec3> city = citySiteKm()) {
             const Planet& p = system_.planets[size_t(sitePlanet_)];
-            const SiteFrame f = siteFrame();
-            const dvec3 arrive = p.posKm + normalize(f.up * 1.35 - f.north * 0.45) * (p.radiusKm * 1.5);
-            const dvec3 vectorKm = arrive - sysKm_;
+            auto above = [&](const SiteFrame& f) { return p.posKm + normalize(f.up * 1.35 - f.north * 0.45) * (p.radiusKm * 1.5); };
+            const dvec3 vectorKm = above(siteFrame()) - sysKm_;
             if (length(vectorKm) > p.radiusKm * 0.2) {
                 startJumpBy(vectorKm / kLyKm, target_->name);
-                if (drive_ == Drive::Charging) arriveFacingCity_ = sitePlanet_;
+                if (drive_ == Drive::Charging) {
+                    arriveFacingCity_ = sitePlanet_;
+                    // The planet turns during the jump: the way out is above where the city will be then.
+                    const double rate = sharedClock() ? kGameSecondsPerSecond : clockRate_;
+                    const Quat then = planetSpin(p, clock_ + (kChargeSeconds + hyperDuration_) * rate);
+                    hyperVector_ = (above(siteFrame(then)) - sysKm_) / kLyKm;
+                }
             }
             return;
         }
@@ -4036,6 +4277,7 @@ void Game::newUniverse(uint64_t seed) {
     s.throttle = throttle_;
     s.exposure = 1.0;
     s.chaseView = chaseView_;
+    s.clock = clock_;       // the hour goes on
     std::string error;
     if (applySave(s, error)) notify(fmt("New galaxy  -  seed %llu", static_cast<unsigned long long>(seed)));
     else notify("No galaxy: " + error);
@@ -4137,6 +4379,7 @@ void Game::handleInput(double dt) {
 
 void Game::updateShip(double dt) {
     time_ += dt;
+    advanceClock(dt);       // before anything looks at the ground: the planets turn, and carry what stands on them
     if (!falling_) flash_ = std::max(0.0, flash_ - dt / 1.5);
     std::erase_if(abandoned_, [](auto& f) { return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
 
@@ -4582,6 +4825,8 @@ std::vector<std::string> Game::planetLines(const Planet& p, double distKm) const
         fmt("Orbit        %.3f AU    Year %.1f days", p.orbitAu, p.periodDays),
         fmt("Radius       %.0f km    Mass %.3g Earth", p.radiusKm, p.massEarth),
         fmt("Gravity      %.2f g     Day %.1f h", p.gravity, p.dayHours),
+        std::isfinite(solarDaySeconds(p)) ? fmt("Axis         tilted %.0f deg    Hour below %s", planetObliquity(p) * 180.0 / kPi, hourText(p.index, sysKm_).c_str())
+                                          : fmt("Axis         tilted %.0f deg    Always the same face to its sun", planetObliquity(p) * 180.0 / kPi),
         fmt("Temperature  %.0f K", p.tempK),
         fmt("Atmosphere   %s        Moons %d", p.atmosphere ? "yes" : "no ", p.moons),
     };
@@ -4715,7 +4960,10 @@ void Game::drawDialUi() {
         const bool hot = row.contains(cursorX_, cursorY_);
         ui.button(row, "", "", hot);
         const float top = row.y + std::round((row.h - lh - lhSmall) / 2);
-        ui.text(row.x + ui.px(14), top, addressBook_[i].name, Type::Body, ui.tone(Tone::Text, hot ? 1.0f : 0.88f));
+        // Whether it is day at that gate is told now: its world turns.
+        const KnownGate& known = addressBook_[i];
+        const std::string name = known.name + (sunHeight(known.world, clock_, known.siteDir) > 0.15 ? "  day" : "  night");
+        ui.text(row.x + ui.px(14), top, name, Type::Body, ui.tone(Tone::Text, hot ? 1.0f : 0.88f));
         const float ay = top + lh;
         const std::string code = gateAddressText(addressBook_[i].address);
         ui.text(row.x + ui.px(14), ay, code, Type::Small, ui.tone(Tone::Accent));
@@ -4807,6 +5055,7 @@ void Game::drawHud() {
         std::string second = frame_.name + " (" + frame_.classLabel + ")";
         GateAddress own;
         if (p.gate && encodeGateAddress(system_.id.cell, own)) second += "   gate address " + gateAddressText(own);
+        second += "   local time " + hourText(nearPlanet_, sysKm_);
         const ui::Rect head = ui.headline(cx, ui.px(14), Icon::Walker, where, second);
         drawBookmarkHud(head.x + head.w, head.y + head.h, H * 0.40f - 8);
         // What is aimed at: a dot in a faint ring.
@@ -5115,7 +5364,11 @@ void Game::saveGame() {
         notify("Cannot save while falling into a black hole");
         return;
     }
+    settleParked(nullptr);
     SaveGame s;
+    s.clock = clock_;
+    s.parkedBodyKm = parkedBodyKm_;
+    s.parkedBodyRot = parkedBodyRot_;
     s.seed = universe_.seed();
     s.galaxy = frame_.cell;
     s.gal = gal_;
@@ -5207,6 +5460,36 @@ bool Game::applySave(const SaveGame& s, std::string& error) {
     exposureGain_ = clampd(s.exposure, 0.01, 1000.0);
     chaseView_ = s.chaseView;
     parked_ = {s.parked, s.parkedGalaxy, s.parkedStar, s.parkedPlanet, s.parkedKm, s.parkedRot.normalized()};
+    // Where the ship stands on its planet, in the planet's own frame: the save says it, or, for a save
+    // made before planets turned, it is where the ship was from the centre of a planet that stood still.
+    parkedSeenKm_ = parked_.posKm;
+    parkedSeenRot_ = parked_.rot;
+    parkedBodyKm_ = s.parkedBodyKm;
+    parkedBodyRot_ = s.parkedBodyRot.normalized();
+    if (s.parked && !s.hasClock) {
+        std::optional<dvec3> centre;
+        std::shared_ptr<const Galaxy> there = s.parkedGalaxy == s.galaxy ? galaxy : nullptr;
+        if (!there)
+            if (const std::optional<GalaxyDesc> other = universe.galaxyAt(s.parkedGalaxy)) there = std::make_shared<const Galaxy>(other->params);
+        if (there) {
+            const std::vector<Star> stars = there->generateCell(s.parkedStar.cell);
+            if (s.parkedStar.index < stars.size()) {
+                const StarSystem sys = generateSystem(*there, s.parkedStar, stars[s.parkedStar.index]);
+                if (s.parkedPlanet >= 0 && s.parkedPlanet < int(sys.planets.size())) centre = sys.planets[size_t(s.parkedPlanet)].posKm;
+            }
+        }
+        parked_.valid = centre.has_value();
+        if (centre) {
+            parkedBodyKm_ = s.parkedKm - *centre;
+            parkedBodyRot_ = parked_.rot;
+        }
+    }
+    // The clock goes back to what the save read, unless it is the clock of a server.
+    const bool ownClock = s.hasClock && !sharedClock();
+    if (ownClock) {
+        clock_ = s.clock;
+        planets_->setClock(clock_);
+    }
     if (s.inSystem) {
         const Star& star = cell[s.star.index];
         const dvec3 starPos = Galaxy::starPosition(s.star.cell, star);
@@ -5219,6 +5502,22 @@ bool Game::applySave(const SaveGame& s, std::string& error) {
             onFoot_ = true;
             footHeading_ = normalize(s.footHeading);
             footPitch_ = clampd(s.footPitch, -1.4, 1.4);
+        }
+        if (!ownClock) {
+            // The save's positions are those of another reading of the clock (or of planets that
+            // stood still): the planets have turned since, and take along what was on them.
+            std::vector<Quat> saved;
+            for (const Planet& p : system_.planets) saved.push_back(s.hasClock ? planetSpin(p, s.clock) : Quat());
+            if (nearPlanet_ >= 0) {
+                // How high the pilot was, over the ground as the save had it.
+                const Planet& p = system_.planets[size_t(nearPlanet_)];
+                const dvec3 rel = sysKm_ - p.posKm;
+                altitudeKm_ = length(rel) - p.radiusKm - planets_->terrain(nearPlanet_)->surfaceHeight(saved[size_t(nearPlanet_)].conjugate().rotate(normalize(rel)));
+            }
+            carried_ = -1;
+            carryWithPlanets(saved);
+            lastRot_ = rot_;
+            referenceDistanceLy(&nearPlanet_, &altitudeKm_);
         }
         syncCurrentPlanetState();
     }
@@ -5819,14 +6118,18 @@ void Game::render() {
         for (const RemotePlayerState& rp : netClient_->remotePlayers()) {
             if (rp.zone.galaxy != frame_.cell || !rp.zone.inSystem || !(rp.zone.star == system_.id)) continue;
             dvec3 rpSysKm = rp.posKm;
+            Quat rpRot = rp.rot;
             if (rp.zone.planet >= 0 && rp.zone.planet < int(system_.planets.size())) {
-                rpSysKm = system_.planets[size_t(rp.zone.planet)].posKm + rp.posKm;
+                // Near a planet a player is placed in that planet's own frame: out of it, as it stands now.
+                const Quat turned = spin(rp.zone.planet);
+                rpSysKm = system_.planets[size_t(rp.zone.planet)].posKm + turned.rotate(rp.posKm);
+                rpRot = (turned * rp.rot).normalized();
             }
             const dvec3 relKm = rpSysKm - (sysKm_ + cameraOffsetKm);
             if (length(relKm) >= 50000.0) continue;
             ShipView rship;
             rship.positionKm = relKm;
-            rship.ship = basisFromQuat(rp.rot);
+            rship.ship = basisFromQuat(rpRot);
             rship.viewProj = viewProj;
             float rgb[3] = {1.0f, 0.93f, 0.85f};
             temperatureToRgb(system_.star.temp, rgb);
@@ -6036,6 +6339,7 @@ int Game::run() {
         } else {
             handleInput(dt);
             updateShip(dt);
+            if (opt_.tracePlace) tracePlace();
         }
         if (netClient_) updateNetwork(dt);
         stars_->update(gal_);
@@ -6204,11 +6508,20 @@ void Game::updateNetwork(double dt) {
         RemotePlayerState ps;
         std::snprintf(ps.name, sizeof(ps.name), "%s", opt_.playerName.c_str());
         ps.zone = {frame_.cell, inSystem_, inSystem_ ? system_.id : StarId{}, inSystem_ ? nearPlanet_ : -1};
-        if (inSystem_ && nearPlanet_ >= 0) ps.posKm = sysKm_ - system_.planets[size_t(nearPlanet_)].posKm;
-        else if (inSystem_) ps.posKm = sysKm_;
-        else ps.posKm = dvec3();
         ps.rot = rot_;
         ps.velKmS = shipVelDir_ * speedKmS_;
+        if (inSystem_ && nearPlanet_ >= 0) {
+            // Near a planet: in that planet's own frame, which turns with it, so that the others see
+            // this player on the same ground whatever their clock reads.
+            const Quat toBody = spin(nearPlanet_).conjugate();
+            ps.posKm = toBody.rotate(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
+            ps.rot = (toBody * rot_).normalized();
+            ps.velKmS = toBody.rotate(ps.velKmS);
+        } else if (inSystem_) {
+            ps.posKm = sysKm_;
+        } else {
+            ps.posKm = dvec3();
+        }
         ps.onFoot = onFoot_;
         ps.thrust = float(thrust_);
         ps.gear = float(onFoot_ ? 1.0 : (inSystem_ && nearPlanet_ >= 0 ? 1.0 - smoothstep(0.02, 0.08, altitudeKm_) : 0.0));
@@ -6285,7 +6598,7 @@ void Game::drawMultiplayerOverlay() {
             if (rp.zone.galaxy != frame_.cell || !rp.zone.inSystem || !(rp.zone.star == system_.id)) continue;
             dvec3 rpSysKm = rp.posKm;
             if (rp.zone.planet >= 0 && rp.zone.planet < int(system_.planets.size())) {
-                rpSysKm = system_.planets[size_t(rp.zone.planet)].posKm + rp.posKm;
+                rpSysKm = system_.planets[size_t(rp.zone.planet)].posKm + spin(rp.zone.planet).rotate(rp.posKm);
             }
             const dvec3 relKm = rpSysKm - sysKm_;
             const double distKm = length(relKm);

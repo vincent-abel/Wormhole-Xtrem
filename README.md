@@ -26,7 +26,9 @@ black holes.
 
 - Save your position with `F5` and come back to it with `F9`, or at the next start with `--load`. The
   save holds the seed of the universe, so it brings you back to the same place whatever seed the
-  game was started with.
+  game was started with. It also holds the world's clock, so you come back at the same hour of the
+  day (on a server, at the server's hour, on the same ground). Positions saved before planets
+  turned are still read.
 - The game opens on its title menu, with nothing loaded yet: Play, Multiplayer, load the saved
   position, a new galaxy from a seed, the tutorial, sound levels, key bindings, Quit. The galaxy is built only
   once you choose. Any place asked on the command line (`--scene`, `--load`, `--pos`,
@@ -100,6 +102,17 @@ black holes.
   luminosity and the list of its planets.
 - Fly close to a star (half a light-year) to enter its system. Its planets appear with their labels,
   and hovering one shows its type, size, gravity, temperature, moons and whether you can land.
+- Watch the days pass: every planet turns on its axis, which leans by its own tilt (the planets of
+  the Sun by their real ones; Venus turns backwards, Uranus lies on its side). From orbit the planet
+  is seen turning; on the ground the sun rises in the east, crosses the sky and sets, shadows turn,
+  the sky reddens at dusk, the city lights its lamps and the stars come out. The turn of the planets is
+  played 60 times faster than on a real clock: a day of 24 hours lasts 24 minutes, a world with a
+  6-hour day turns once in 6 minutes, one with a 60-hour day in an hour. Only day and night are
+  sped up: nothing else in the game runs faster. A world whose day is as long as its year always shows its sun the same face.
+  On the ground and in the low air you turn with the planet, so walking, landing and what is built
+  stay where they are; high in orbit you do not, and the ground slides by under the ship. The local
+  time is shown on foot and in a planet's info bubble. On a server everyone shares the server's
+  clock, and so the same hour.
 - Go down to a planet and land on it. Rocky, desert, ice, lava, ocean and terran worlds have a solid
   surface with terrain down to about two metres of detail. Gas giants and ice giants have none: the
   ship is held above their cloud tops.
@@ -173,9 +186,13 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--galaxy X,Y,Z` | Start in the galaxy of this universe cell instead of the home galaxy. |
 | `--list-galaxies` | Print the galaxies around the home galaxy, with their cell, type and distance, and quit. |
 | `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `star` (in front of a star, the Sun in the home galaxy), `orbit`, `surface`, `tour` (a demonstration: hyperspace to a star, then to a planet, down to the plaza of a city, then on foot to the gate, which is dialled and walked through), `city` (on foot in a city), `gate` (in front of a gate being dialled), `gatetour` (the part of the demonstration that is on foot), `ship` (on foot, looking at the parked ship), `portrait` (on foot, in front of four passers-by), `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
-| `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas`, `icegiant`, `city` (a gate world with a city; the `tour` scene's choice when none is given), `nightcity` (a city on the night side), `gate` (a gate world without one), `ringed` (a giant with rings), or in the Milky Way `jupiter`, `saturn`, `uranus` or `neptune`. |
+| `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas`, `icegiant`, `city` (a gate world with a city, seen by day; the `tour` scene's choice when none is given), `nightcity` (a city, at an hour of its night), `gate` (a gate world without one), `ringed` (a giant with rings), or in the Milky Way `jupiter`, `saturn`, `uranus` or `neptune`. |
 | `--star-radii N` | In the `star` scene, the distance to the centre of the star, in radii of that star (default `10`; at `3` its disc takes two thirds of the height of the view). |
 | `--orbit-view AZ,EL,D` | In the `orbit` scene, look at the planet from AZ degrees round its axis from the direction of its sun, EL degrees above its equator (and rings), and D planet radii from its centre (for instance `--planet saturn --orbit-view 180,-15,5`: the night side of the rings, towards the Sun). |
+| `--time-of-day H` | Start a scene at hour H by the sun (0 to 24; 6 is about sunrise, 12 noon) at its place: the gate of the scene's world, or the ground under the ship. The `tour` scene takes it as the hour at which it sets off. |
+| `--time-scale X` | Game seconds per real second, when not on a server: planets turn X times faster than real ones. Default 60 (a 24-hour day in 24 minutes); 0 stops the clock. Only the turn of the planets follows it. A `--screenshot` taken once everything is loaded (without `--screenshot-at`) stops it by default, so that the same command always gives the same light. |
+| `--clock S` | The world's clock at the start, in game seconds (default 0). The same clock always gives the same turn of every planet. |
+| `--trace-place` | For scripted checks: print every second where the pilot and the parked ship stand on the turning ground of the nearest planet. |
 | `--portrait-view WHO,D` | In the `portrait` scene, stand D metres in front of figure WHO (0 to 3). |
 | `--portrait-first N` | In the `portrait` scene, the figure of the cast that stands first in the row (0 to 9). |
 | `--assets DIR` | Where the game's files are. Default: `$WORMHOLE_ASSETS`, or the `assets` directory next to the program, one level above it, or in the current directory. |

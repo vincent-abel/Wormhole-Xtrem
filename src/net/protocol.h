@@ -11,7 +11,9 @@
 namespace wx::net {
 
 constexpr uint16_t kFrameMagic = 0x5758;  // "WX"
-constexpr uint16_t kProtoVersion = 1;
+// Version 2: the Welcome carries the world's clock, and a player near a planet is placed in that
+// planet's own turning frame.
+constexpr uint16_t kProtoVersion = 2;
 constexpr uint32_t kMaxFrameBytes = 1024u * 1024u;
 constexpr size_t kFrameHeaderBytes = 8;
 
@@ -49,6 +51,7 @@ struct WelcomeMsg {
     uint64_t seed = kOfficialSeed;
     PlanetKey hubPlanet;
     uint64_t serverTimeMs = 0;
+    double worldClock = 0;     // the world's clock at that moment, in game seconds: it turns the planets (galaxy/spin.h)
 };
 
 struct PlayerLeftMsg {

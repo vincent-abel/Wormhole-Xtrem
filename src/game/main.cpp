@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -62,6 +63,13 @@ void usage() {
         "  --list-galaxies     print the galaxies around the home galaxy and quit\n"
         "  --pos X,Y,Z         start at these galactic coordinates, in light-years\n"
         "  --jump X,Y,Z        start with a hyperspace jump to these galactic coordinates\n"
+        "  --time-of-day H     start a scene at this hour by the sun at its place (0 to 24; 12 is noon)\n"
+        "  --time-scale X      game seconds per second: planets turn X times faster than real ones\n"
+        "                      (default 60: a 24-hour day lasts 24 minutes; 0 stops the clock, which is\n"
+        "                      also the default for a --screenshot taken once loaded)\n"
+        "  --clock S           the world's clock at the start, in game seconds (default 0)\n"
+        "  --trace-place       for scripted checks: print every second where the pilot and the parked ship\n"
+        "                      stand on the ground of the nearest planet, which turns\n"
         "  --screenshot-at S   with --screenshot: take it after S seconds instead of when loaded\n"
         "  --screenshot FILE   save a PPM image once loaded, then quit\n"
         "  --hidden            do not show the window (with --screenshot)\n"
@@ -135,6 +143,10 @@ int main(int argc, char** argv) {
         else if (a == "--ship-view") { if (std::sscanf(value().c_str(), "%lf,%lf", &opt.shipViewEast, &opt.shipViewNorth) != 2) { usage(); return 2; } }
         else if (a == "--record") opt.record = value();
         else if (a == "--record-seconds") opt.recordSeconds = std::atof(value().c_str());
+        else if (a == "--time-of-day") opt.timeOfDay = std::atof(value().c_str());
+        else if (a == "--time-scale") opt.timeScale = std::max(std::atof(value().c_str()), 0.0);
+        else if (a == "--trace-place") opt.tracePlace = true;
+        else if (a == "--clock") opt.clock = std::max(std::atof(value().c_str()), 0.0);
         else if (a == "--screenshot-at") opt.screenshotAt = std::atof(value().c_str());
         else if (a == "--screenshot") opt.screenshot = value();
         else if (a == "--mouse") { if (std::sscanf(value().c_str(), "%lf,%lf", &opt.mouseX, &opt.mouseY) != 2) { usage(); return 2; } }

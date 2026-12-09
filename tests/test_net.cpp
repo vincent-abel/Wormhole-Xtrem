@@ -1,13 +1,16 @@
 // Tests for protocol serialization, snapshot interpolation, SQLite WorldStore anti-grief rules,
 // and live loopback client-server synchronization.
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "galaxy/galaxy.h"
+#include "galaxy/spin.h"
 #include "galaxy/system.h"
 #include "galaxy/universe.h"
 #include "net/client.h"
@@ -50,10 +53,13 @@ void testProtocolRoundTrip() {
         CHECK(!decodeHello(bytes.data(), bytes.size(), out));  // trailing garbage rejected
     }
     {
-        WelcomeMsg in{42, kOfficialSeed, samplePlanet(2), 987654321ULL}, out;
+        WelcomeMsg in{42, kOfficialSeed, samplePlanet(2), 987654321ULL, 3155760000.25}, out;
         auto bytes = encodeWelcome(in);
         CHECK(decodeWelcome(bytes.data(), bytes.size(), out));
         CHECK(out.playerId == 42 && out.seed == kOfficialSeed && out.hubPlanet == in.hubPlanet && out.serverTimeMs == 987654321ULL);
+        CHECK(out.worldClock == 3155760000.25);      // the world's clock, which turns the planets, to the last bit
+        bytes.pop_back();
+        CHECK(!decodeWelcome(bytes.data(), bytes.size(), out));  // a welcome of the protocol before the clock is refused
     }
     {
         RemotePlayerState in;
@@ -374,6 +380,17 @@ void testLoopbackServerAndClients() {
     CHECK(alice.localPlayerId() != bob.localPlayerId() && alice.localPlayerId() != 0);
     CHECK(alice.universeSeed() == kOfficialSeed && bob.universeSeed() == kOfficialSeed);
     CHECK(alice.hubPlanet() == server.hubPlanet());
+    {
+        // The server's clock, which turns the planets, reached both: they read the same hour, the one
+        // the time of day gives, and it goes on at the pace of the game's clock.
+        using namespace std::chrono;
+        const double now = worldClockAtUnixMs(uint64_t(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count()));
+        CHECK(alice.worldClock() > 0.0 && std::fabs(alice.worldClock() - bob.worldClock()) < 2.0 * kGameSecondsPerSecond);
+        CHECK(std::fabs(alice.worldClock() - now) < 5.0 * kGameSecondsPerSecond);
+        const double read = alice.worldClock();
+        std::this_thread::sleep_for(milliseconds(60));
+        CHECK(alice.worldClock() > read + 0.05 * kGameSecondsPerSecond && alice.worldClock() < read + 10.0 * kGameSecondsPerSecond);
+    }
 
     const PlanetKey hub = server.hubPlanet();
     const ZoneKey sysA{hub.galaxy, true, hub.star, hub.planet};

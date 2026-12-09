@@ -41,7 +41,8 @@ black holes.
   address in their info bubble.
 - Visit the cities that surround the gates on worlds with air: a paved plaza with fountains, flags and
   trees, streets with their markings, hundreds of buildings that throw their shadows on each other.
-  People are smooth jointed figures in four builds; they walk the pavements without sliding, stand and
+  People are modelled and textured figures, ten men and women of different ages, each in their own
+  colours; they walk the pavements without sliding, stand and
   talk, stop to look at the gate, and step aside from you and your ship. Aircars circle the blocks and
   taxis hop between roofs, braking for corners and leaning into them.
 - See the whole galaxy from outside, then fly into it.
@@ -109,9 +110,11 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--jump-galaxy X,Y,Z` | Start with a hyperspace jump to the galaxy of this universe cell. |
 | `--galaxy X,Y,Z` | Start in the galaxy of this universe cell instead of the home galaxy. |
 | `--list-galaxies` | Print the galaxies around the home galaxy, with their cell, type and distance, and quit. |
-| `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit`, `surface`, `tour` (a demonstration: hyperspace to a star, then to a planet, down to the plaza of a city, then on foot to the gate, which is dialled and walked through), `city` (on foot in a city), `gate` (in front of a gate being dialled), `gatetour` (the part of the demonstration that is on foot), `ship` (on foot, looking at the parked ship), `portrait` (on foot, in front of the four kinds of passer-by), `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
+| `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit`, `surface`, `tour` (a demonstration: hyperspace to a star, then to a planet, down to the plaza of a city, then on foot to the gate, which is dialled and walked through), `city` (on foot in a city), `gate` (in front of a gate being dialled), `gatetour` (the part of the demonstration that is on foot), `ship` (on foot, looking at the parked ship), `portrait` (on foot, in front of four passers-by), `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
 | `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas`, `icegiant`, `city` (a gate world with a city; the `tour` scene's choice when none is given), `nightcity` (a city on the night side) or `gate` (a gate world without one). |
 | `--portrait-view WHO,D` | In the `portrait` scene, stand D metres in front of figure WHO (0 to 3). |
+| `--portrait-first N` | In the `portrait` scene, the figure of the cast that stands first in the row (0 to 9). |
+| `--assets DIR` | Where the game's files are. Default: `$WORMHOLE_ASSETS`, or the `assets` directory next to the program, one level above it, or in the current directory. |
 | `--ship-view E,N` | Where the `ship` scene stands, in metres east and north of the ship (default `26,24`). |
 | `--load` | Start from the saved position, in the universe of its seed. |
 | `--save-file PATH` | File where `F5` saves the position and `F9` or `--load` reads it. Default: `wormhole-xtrem/position.txt` in your data directory (`$XDG_DATA_HOME`, or `~/.local/share`). |
@@ -263,9 +266,11 @@ on worker threads), then continues.
   wall, or a side of the cut, and behind the glass draws a room with its far wall, ceiling lights and
   blinds. Cornices, parapets, ledges, plinths and roof machinery are real boxes. A map of roof heights
   lets the buildings cast soft shadows on the streets, on each other and on the gate.
-- **People and traffic.** A walker is a smooth figure of about twenty thousand triangles at its finest
-  level of detail, whose points follow thirteen bones; the bones are placed from the distance walked,
-  so the feet stay planted. Everything that moves throws a shadow. Aircars follow circuits round the
+- **People and traffic.** A walker is a figure of about thirty thousand triangles at its finest
+  level of detail, read from `assets/figures`, whose points follow thirteen bones; the bones are placed
+  from the distance walked, so the feet stay planted. Skin, clothes, hair and eyes are pictures; hair
+  and some clothes take a colour of the person's own. Without the `assets` directory the game still
+  runs, with simpler figures built from code. Everything that moves throws a shadow. Aircars follow circuits round the
   blocks; flags, fountains, trees and birds animate the plaza.
 - **Nebulae.** Each is a sphere of noise-shaped gas, ray-marched per pixel.
 - **Black holes.** The finished picture is bent by integrating the path of light for every pixel, which
@@ -275,3 +280,21 @@ on worker threads), then continues.
 
 The generation code (`src/galaxy`, `src/planet`) has no graphics dependency. `tools/gen_font.py`
 rebuilds the embedded HUD font from the system's monospace font.
+
+### The figures of the crowd
+
+The people in `assets/figures` are built from [MakeHuman](http://www.makehumancommunity.org/)'s base
+mesh, targets, skins, clothes and hair, which the MakeHuman team released into the public domain
+(CC0 1.0). `tools/make_figures.py` rebuilds them; it needs Python 3 with numpy and Pillow, and two
+downloads that are not part of this repository:
+
+- the `makehuman/data` directory of <https://github.com/makehumancommunity/makehuman>;
+- the unpacked `makehuman_system_assets_cc0` asset pack from the MakeHuman community's file server.
+
+```bash
+python3 tools/make_figures.py --makehuman /opt/makehuman/makehuman/data --assets /opt/makehuman-assets --out assets/figures
+```
+
+The script shapes the base mesh for each person of its cast, fits the clothes, hair and eyes, hides the
+skin that the clothes cover, and brings everything to the standing pose and the bones of the game's
+skeleton. The pictures are stored as QOI files, read by the game's own decoder.

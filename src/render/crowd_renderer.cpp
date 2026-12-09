@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
+#include <future>
 #include <string>
 #include <utility>
 
 #include "core/hash.h"
 #include "render/crowd_common.h"
+#include "render/figure_assets.h"
 #include "render/figure_pose.h"
 #include "render/plaza_life_renderer.h"
 #include "render/traffic_renderer.h"
@@ -72,6 +75,8 @@ in vec3 vRel; in vec3 vNormal; in vec3 vBody; in vec3 vExtra;
 flat in int vMaterial; flat in vec4 vTop; flat in vec4 vLegs; flat in vec4 vHair; flat in vec4 vLook; flat in vec4 vFace;
 uniform float uCast, uShadowLight;
 uniform int uVariant, uLod;
+uniform sampler2DArray uSkins, uCloths;    // the pictures of the figures read from files
+uniform vec4 uDye[48];                     // per small picture: the colour that is replaced, and how (0 no, 1 cloth, 2 hair)
 out vec4 oCol;
 const vec3 kHeadCentre = vec3(0.0, 1.640, 0.012);
 // Turns a normal by the slope of a height field given in metres (folds, weave, locks of hair).
@@ -161,6 +166,36 @@ void main() {
     bool shortSleeves = vLook.w > 0.5 && !coat;
     if (material == 6) material = shortSleeves && vExtra.y > 0.21 ? 0 : 1;
     if (material == 7) material = shortSleeves ? 0 : 1;
+    // A figure read from a file: its colour comes from a picture, skin from the large ones.
+    bool pictured = material >= 16, picturedSkin = material >= 64;
+    if (pictured) {
+        vec4 t = picturedSkin ? texture(uSkins, vec3(vExtra.yz, float(material - 64))) : texture(uCloths, vec3(vExtra.yz, float(material - 16)));
+        // Edges of hair are soft: the cut is scattered from pixel to pixel instead of one hard line.
+        float scatter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+        if (t.a < mix(0.42, 0.14 + 0.62 * scatter, close)) discard;
+        albedo = t.rgb;
+        wrap = picturedSkin ? 0.35 : 0.10;
+        gloss = picturedSkin ? 0.10 : 0.05;
+        if (picturedSkin) {
+            height = (rich(vBody * 420.0) - 0.5) * 0.00008 * close;
+            albedo *= 0.90 + 0.16 * fract(vTop.w * 5.0);            // no two people are quite as tanned
+        } else {
+            vec4 dye = uDye[min(material - 16, 47)];
+            float light = dot(t.rgb, vec3(0.3, 0.5, 0.2)) / max(dot(dye.rgb, vec3(0.3, 0.5, 0.2)), 0.004);
+            if (dye.a > 1.5) {
+                // Hair and brows in the person's own colour, greying strand by strand with age.
+                float greying = smoothstep(0.62, 0.98, vFace.x);
+                vec3 own = mix(pow(vHair.rgb, vec3(1.7)), vec3(0.40, 0.40, 0.38), clamp(greying * (0.6 + 0.8 * rich(vBody * 90.0)), 0.0, 1.0));
+                albedo = own * min(light, 2.2);
+                gloss = 0.10; shine = 30.0;
+            } else if (dye.a > 0.5) {
+                // Dyed cloth: what has the hue of the cloth takes the person's colour, as light or dark as it was.
+                vec3 hue = t.rgb / (t.r + t.g + t.b + 1e-4), cloth = dye.rgb / (dye.r + dye.g + dye.b + 1e-4);
+                float same = 1.0 - smoothstep(0.06, 0.13, length(hue - cloth));
+                albedo = mix(albedo, pow(vTop.rgb, vec3(1.7)) * min(light, 2.5), same);
+            }
+        }
+    }
     if (material == 0 || material == 5) {
         wrap = 0.35;
         gloss = 0.10;
@@ -395,7 +430,7 @@ void main() {
         gloss = 0.5; shine = 60.0;
     }
     // The palette is written as colours look on a screen; light works on what they reflect.
-    albedo = pow(albedo, vec3(1.7));
+    if (!pictured) albedo = pow(albedo, vec3(1.7));
     if (near > 0.01 && height != 0.0) n = bumped(n, height * near);
     // Light: the sun, softened on skin as if a little of it went through; the sky; and the places the
     // light does not reach well (under the arms, between the legs, under the chin).
@@ -420,13 +455,13 @@ void main() {
         col += ambient * fresnel * 0.20 * open;
     } else {
         col = albedo * (direct * uSunColor * (0.55 + 0.45 * open) + ambient * open + 0.02);
-        if (wrap > 0.0) {
+        if (wrap > 0.2) {
             // The red of thin skin, where the light turns into shadow and where it comes through.
             col += albedo * vec3(0.36, 0.10, 0.05) * uSunColor * max(0.0, 0.5 - abs(sun)) * 0.7 * open;
             col += albedo * vec3(0.10, 0.02, 0.01) * uSunColor * smoothstep(0.0, -0.6, sun) * max(dot(-view, uSunDir), 0.0) * 0.6;
         }
         col += uSunColor * pow(max(dot(n, h), 0.0), shine) * gloss * step(0.0, sun) * open;
-        if (material == 0 || material == 5) col += uSunColor * pow(max(dot(n, h), 0.0), 9.0) * gloss * 0.25 * step(0.0, sun) * open;     // the wide sheen of skin
+        if (material == 0 || material == 5 || picturedSkin) col += uSunColor * pow(max(dot(n, h), 0.0), 9.0) * gloss * 0.25 * step(0.0, sun) * open;     // the wide sheen of skin
         col += ambient * fresnel * 0.25 * open;
         if (eye) {
             // An eye always holds a light: the sky, mirrored as a small window above the pupil.
@@ -477,7 +512,81 @@ void stepAside(double& x, double& z, double ox, double oz, double radius) {
 
 }  // namespace
 
-CrowdRenderer::CrowdRenderer() {
+// Uploads one kind of figure, at every level of detail.
+void CrowdRenderer::addFigure(const FigureMesh lods[kFigureLods], bool woman) {
+    figures_.emplace_back();
+    groups_.emplace_back();
+    women_.push_back(woman);
+    for (int lod = 0; lod < kFigureLods; ++lod) {
+        const FigureMesh& mesh = lods[lod];
+        FigureBuffers& f = figures_.back()[size_t(lod)];
+        f.count = GLsizei(mesh.indices.size());
+        glGenVertexArrays(1, &f.vao);
+        glGenBuffers(1, &f.vbo);
+        glGenBuffers(1, &f.ibo);
+        glBindVertexArray(f.vao);
+        glBindBuffer(GL_ARRAY_BUFFER, f.vbo);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(mesh.vertices.size() * sizeof(FigureVertex)), mesh.vertices.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, f.ibo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(mesh.indices.size() * sizeof(uint32_t)), mesh.indices.data(), GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(FigureVertex), reinterpret_cast<void*>(offsetof(FigureVertex, px)));
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(FigureVertex), reinterpret_cast<void*>(offsetof(FigureVertex, nx)));
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(FigureVertex), reinterpret_cast<void*>(offsetof(FigureVertex, boneA)));
+        glEnableVertexAttribArray(3);
+        glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(FigureVertex), reinterpret_cast<void*>(offsetof(FigureVertex, shade)));
+    }
+    glBindVertexArray(0);
+}
+
+namespace {
+
+// The pictures of one size as an array of layers, kept compressed on the graphics card. A picture
+// that is missing or of another size leaves its layer grey.
+GLuint makePictureArray(const std::string& directory, const std::vector<FigureTexture>& textures, bool large, int side) {
+    int layers = 0;
+    for (const FigureTexture& t : textures) layers += t.large == large ? 1 : 0;
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, texture);
+    int levels = 1;
+    for (int s = side; s > 4; s /= 2) ++levels;          // down to the size of one compressed block
+    glTexStorage3D(GL_TEXTURE_2D_ARRAY, levels, GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT, side, side, std::max(layers, 1));
+    const std::vector<uint8_t> grey(size_t(side) * side * 4, 128);
+    // The files are read and unpacked side by side, then handed to the graphics card one by one.
+    std::vector<std::future<FigureImage>> reading;
+    for (const FigureTexture& t : textures) {
+        if (t.large != large) continue;
+        reading.push_back(std::async(std::launch::async, [path = directory + "/" + t.file] {
+            FigureImage image;
+            if (!loadFigurePicture(path, image)) image = FigureImage{};
+            return image;
+        }));
+    }
+    int layer = 0;
+    for (const FigureTexture& t : textures) {
+        if (t.large != large) continue;
+        const FigureImage image = reading[size_t(layer)].get();
+        const bool read = image.width == side && image.height == side;
+        if (!read) std::fprintf(stderr, "wormhole: cannot use the picture %s/%s\n", directory.c_str(), t.file.c_str());
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer, side, side, 1, GL_RGBA, GL_UNSIGNED_BYTE, read ? image.rgba.data() : grey.data());
+        ++layer;
+    }
+    glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY, 8.0f);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    return texture;
+}
+
+}  // namespace
+
+CrowdRenderer::CrowdRenderer(const std::string& assetsDirectory) {
     const std::string vs = std::string("#version 450 core\n") + kSitePlacementGlsl + kCastGlsl + kPeopleVs;
     const std::string fs = std::string("#version 450 core\n") + kSiteLightingGlsl + kPeopleFs;
     peopleProgram_ = makeProgram("people", vs.c_str(), fs.c_str());
@@ -485,29 +594,35 @@ CrowdRenderer::CrowdRenderer() {
     noise_ = makeNoiseTexture3D();
     glGenVertexArrays(1, &emptyVao_);
 
-    for (int variant = 0; variant < kFigureVariants; ++variant)
-        for (int lod = 0; lod < kFigureLods; ++lod) {
-            const FigureMesh mesh = buildFigure(variant, lod);
-            FigureBuffers& f = figures_[variant][lod];
-            f.count = GLsizei(mesh.indices.size());
-            glGenVertexArrays(1, &f.vao);
-            glGenBuffers(1, &f.vbo);
-            glGenBuffers(1, &f.ibo);
-            glBindVertexArray(f.vao);
-            glBindBuffer(GL_ARRAY_BUFFER, f.vbo);
-            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(mesh.vertices.size() * sizeof(FigureVertex)), mesh.vertices.data(), GL_STATIC_DRAW);
-            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, f.ibo);
-            glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(mesh.indices.size() * sizeof(uint32_t)), mesh.indices.data(), GL_STATIC_DRAW);
-            glEnableVertexAttribArray(0);
-            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(FigureVertex), reinterpret_cast<void*>(offsetof(FigureVertex, px)));
-            glEnableVertexAttribArray(1);
-            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(FigureVertex), reinterpret_cast<void*>(offsetof(FigureVertex, nx)));
-            glEnableVertexAttribArray(2);
-            glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(FigureVertex), reinterpret_cast<void*>(offsetof(FigureVertex, boneA)));
-            glEnableVertexAttribArray(3);
-            glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(FigureVertex), reinterpret_cast<void*>(offsetof(FigureVertex, shade)));
+    // The cast read from files; without it, the figures built from code.
+    FigureCast cast;
+    std::string error;
+    const std::string directory = assetsDirectory + "/figures";
+    if (!assetsDirectory.empty() && loadFigureCast(directory, cast, error)) {
+        cast_ = true;
+        for (const FigureModel& model : cast.models) addFigure(model.lods, model.woman);
+        // What each small picture does with the wearer's colours; its key colour as light reflects it.
+        size_t small = 0;
+        for (const FigureTexture& t : cast.textures) {
+            if (t.large || small >= dyes_.size() / 4) continue;
+            for (int c = 0; c < 3; ++c) dyes_[small * 4 + size_t(c)] = std::pow(t.key[c], 2.2f);
+            dyes_[small * 4 + 3] = t.dye == FigureDye::Cloth ? 1.0f : (t.dye == FigureDye::Hair ? 2.0f : 0.0f);
+            ++small;
         }
-    glBindVertexArray(0);
+        for (const FigureModel& model : cast.models) {
+            ages_.push_back(model.age);
+            darkHair_.push_back(model.darkHair);
+        }
+        skins_ = makePictureArray(directory, cast.textures, true, 2048);
+        cloths_ = makePictureArray(directory, cast.textures, false, 1024);
+    } else {
+        std::fprintf(stderr, "wormhole: no modelled figures (%s): the crowd is drawn from code\n", assetsDirectory.empty() ? "no assets directory" : error.c_str());
+        for (int variant = 0; variant < kFigureVariants; ++variant) {
+            FigureMesh lods[kFigureLods];
+            for (int lod = 0; lod < kFigureLods; ++lod) lods[lod] = buildFigure(variant, lod);
+            addFigure(lods, variant >= 2);
+        }
+    }
 
     glGenTextures(1, &boneTexture_);
     glBindTexture(GL_TEXTURE_2D, boneTexture_);
@@ -521,8 +636,8 @@ CrowdRenderer::CrowdRenderer() {
 }
 
 CrowdRenderer::~CrowdRenderer() {
-    for (auto& variant : figures_)
-        for (FigureBuffers& f : variant) {
+    for (auto& kind : figures_)
+        for (FigureBuffers& f : kind) {
             glDeleteBuffers(1, &f.vbo);
             glDeleteBuffers(1, &f.ibo);
             glDeleteVertexArrays(1, &f.vao);
@@ -530,6 +645,8 @@ CrowdRenderer::~CrowdRenderer() {
     glDeleteVertexArrays(1, &emptyVao_);
     glDeleteTextures(1, &boneTexture_);
     glDeleteTextures(1, &noise_);
+    glDeleteTextures(1, &skins_);
+    glDeleteTextures(1, &cloths_);
     glDeleteProgram(peopleProgram_);
     glDeleteProgram(screenProgram_);
 }
@@ -545,11 +662,15 @@ namespace {
 // The looks of a person, after the bones in their row of the texture: where they stand, their build,
 // the colours they wear and are, and what tells one face from another. Everything is drawn from the
 // person's own generator, in a fixed order.
-void writeLooks(float* out, Rng& rng, int variant, double x, double groundY, double z, double heading, double scale, double girth) {
+// `modelAge`: for a figure read from a file, how old the model is (0 young .. 1 old); negative when the
+// age is the person's to draw.
+void writeLooks(float* out, Rng& rng, int variant, double x, double groundY, double z, double heading, double scale, double girth, double modelAge, bool darkHair) {
     const Rgb top = variant == 1 ? pick(kCoats, rng) : pick(kTops, rng), legs = pick(kLegs, rng);
-    const double age = rng.uniform();
+    const double drawn = rng.uniform();
+    const double age = modelAge < 0 ? drawn : std::clamp(0.12 + 0.80 * modelAge + 0.25 * (drawn - 0.5), 0.0, 1.0);
     Rgb hair = pick(kHairs, rng);
     if (age < 0.6 && hair.r > 0.4 && hair.b > 0.4) hair = kHairs[1];        // grey hair is for the old
+    if (darkHair && hair.r > 0.2) hair = kHairs[size_t(hair.g * 97.0f) % 3];
     const float skin = float(rng.uniform()), shortSleeves = rng.uniform() < 0.35 ? 1.0f : 0.0f, pattern = float(rng.uniform());
     const float shoes = float(rng.uniform()), eyes = float(rng.uniform());
     // The face: how old, which cut of hair, how much beard or make-up, how many freckles.
@@ -574,6 +695,7 @@ void CrowdRenderer::updatePeople(const SiteView& view) {
     };
     static thread_local std::vector<Entry> entries;
     entries.clear();
+    const int kinds = int(figures_.size());
     const bool pilotOnFoot = view.cameraM.y < 3.2;
     const bool shipDown = length(view.shipM) > 0.01 && view.shipM.y < 9.0;
     const double shipAngle = std::atan2(view.shipDir.x, view.shipDir.z);
@@ -605,9 +727,9 @@ void CrowdRenderer::updatePeople(const SiteView& view) {
         if (dist > kLodM[kFigureLods - 1]) continue;
         Rng rng(hashCombine(uint64_t(w.seed), 0x4C4F4F4Bull));
         Entry e;
-        e.variant = rng.rangeInt(0, kFigureVariants - 1);
+        e.variant = rng.rangeInt(0, kinds - 1);
         e.lod = dist < kLodM[0] ? 0 : (dist < kLodM[1] ? 1 : (dist < kLodM[2] ? 2 : 3));
-        const bool woman = e.variant >= 2;
+        const bool woman = women_[size_t(e.variant)];
         const double scale = (woman ? rng.range(1.54, 1.76) : rng.range(1.66, 1.92)) / 1.75;
         const double girth = rng.range(0.90, 1.22);
         // Heading: along the path as it is walked now, which turns away with the path when it bends.
@@ -648,21 +770,21 @@ void CrowdRenderer::updatePeople(const SiteView& view) {
                                  float(b.x.z), float(b.y.z), float(b.z.z), float(b.t.z)};
             out = std::copy(m, m + 12, out);
         }
-        writeLooks(out, rng, e.variant, x, -(x * x + z * z) / (2.0 * view.planetRadiusM), z, heading, scale, girth);
+        writeLooks(out, rng, cast_ ? 0 : e.variant, x, -(x * x + z * z) / (2.0 * view.planetRadiusM), z, heading, scale, girth, cast_ ? ages_[size_t(e.variant)] : -1.0, cast_ && darkHair_[size_t(e.variant)]);
         entries.push_back(e);
     }
     // The portrait scene: one figure of each kind in a row, turning their heads slowly; who they are
     // changes every few seconds.
     if (view.portrait.on) {
         const double h = view.portrait.heading, c = std::cos(h), sn = std::sin(h);
-        for (int i = 0; i < kFigureVariants && int(entries.size()) < kMaxPeople; ++i) {
+        for (int i = 0; i < 4 && int(entries.size()) < kMaxPeople; ++i) {
             Rng rng(hashCombine(uint64_t(i), uint64_t(std::floor(view.time / 5.0)), 0x504F5254ull));
             Entry e;
-            e.variant = i;
+            e.variant = (view.portrait.first + i) % kinds;
             e.lod = 0;
             const double across = (i - 1.5) * 0.62;
             const double x = view.portrait.x + c * across, z = view.portrait.z - sn * across;
-            const double scale = (i >= 2 ? rng.range(1.62, 1.72) : rng.range(1.74, 1.84)) / 1.75;
+            const double scale = (women_[size_t(e.variant)] ? rng.range(1.62, 1.72) : rng.range(1.74, 1.84)) / 1.75;
             const double girth = rng.range(0.92, 1.12);
             FigureMotion motion;
             motion.act = FigureAct::Watches;
@@ -679,16 +801,16 @@ void CrowdRenderer::updatePeople(const SiteView& view) {
                                      float(b.x.z), float(b.y.z), float(b.z.z), float(b.t.z)};
                 out = std::copy(m, m + 12, out);
             }
-            writeLooks(out, rng, i, x, -(x * x + z * z) / (2.0 * view.planetRadiusM), z, h, scale, girth);
+            writeLooks(out, rng, cast_ ? 0 : e.variant, x, -(x * x + z * z) / (2.0 * view.planetRadiusM), z, h, scale, girth, cast_ ? ages_[size_t(e.variant)] : -1.0, cast_ && darkHair_[size_t(e.variant)]);
             entries.push_back(e);
         }
     }
     // Rows in the order they are drawn: one run per kind and level.
     rows_.resize(entries.size() * size_t(kRowTexels) * 4);
     int row = 0;
-    for (int variant = 0; variant < kFigureVariants; ++variant)
+    for (int variant = 0; variant < kinds; ++variant)
         for (int lod = 0; lod < kFigureLods; ++lod) {
-            Group& g = groups_[variant][lod];
+            Group& g = groups_[size_t(variant)][size_t(lod)];
             g.row0 = row;
             for (const Entry& e : entries) {
                 if (e.variant != variant || e.lod != lod) continue;
@@ -721,14 +843,22 @@ void CrowdRenderer::drawPeople(const SiteView& view, bool shadows) {
         joints[i * 3 + 2] = float(kFigureJoints[i].z);
     }
     glUniform3fv(glGetUniformLocation(peopleProgram_, "uJoints"), kFigureBones, joints);
-    for (int variant = 0; variant < kFigureVariants; ++variant)
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, skins_);
+    setInt(peopleProgram_, "uSkins", 2);
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, cloths_);
+    setInt(peopleProgram_, "uCloths", 3);
+    glUniform4fv(glGetUniformLocation(peopleProgram_, "uDye"), 48, dyes_.data());
+    glActiveTexture(GL_TEXTURE0);
+    for (int variant = 0; variant < int(figures_.size()); ++variant)
         for (int lod = 0; lod < kFigureLods; ++lod) {
-            const Group& g = groups_[variant][lod];
+            const Group& g = groups_[size_t(variant)][size_t(lod)];
             if (g.count == 0) continue;
             // A shadow does not need the finest mesh.
-            const FigureBuffers& f = figures_[variant][shadows ? std::max(lod, 2) : lod];
+            const FigureBuffers& f = figures_[size_t(variant)][size_t(shadows ? std::max(lod, 2) : lod)];
             setInt(peopleProgram_, "uRow0", g.row0);
-            setInt(peopleProgram_, "uVariant", variant);
+            setInt(peopleProgram_, "uVariant", cast_ ? (women_[size_t(variant)] ? 2 : 0) : variant);
             setInt(peopleProgram_, "uLod", lod);
             glBindVertexArray(f.vao);
             glDrawElementsInstanced(GL_TRIANGLES, f.count, GL_UNSIGNED_INT, nullptr, g.count);

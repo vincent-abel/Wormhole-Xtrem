@@ -46,6 +46,7 @@ if(WX_BUILD_GAME)
     src/render/gate_textures.cpp
     src/render/crowd_renderer.cpp
     src/render/figure_mesh.cpp
+    src/render/figure_assets.cpp
     src/render/figure_pose.cpp
     src/render/traffic_renderer.cpp
     src/render/plaza_life_renderer.cpp
@@ -72,7 +73,8 @@ add_test(NAME savegame COMMAND test_savegame)
 add_executable(test_settings tests/test_settings.cpp)
 target_link_libraries(test_settings PRIVATE wx_core)
 add_test(NAME settings COMMAND test_settings)
-add_executable(test_figure tests/test_figure.cpp src/render/figure_mesh.cpp src/render/figure_pose.cpp)
+add_executable(test_figure tests/test_figure.cpp src/render/figure_mesh.cpp src/render/figure_pose.cpp src/render/figure_assets.cpp)
 target_include_directories(test_figure PRIVATE src)
+target_compile_definitions(test_figure PRIVATE WX_ASSETS_DIR="${CMAKE_SOURCE_DIR}/assets")
 target_link_libraries(test_figure PRIVATE wx_core)
 add_test(NAME figure COMMAND test_figure)

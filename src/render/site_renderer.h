@@ -12,7 +12,8 @@ namespace wx {
 
 class SiteRenderer {
 public:
-    SiteRenderer();
+    // `assetsDirectory`: where the game's files are (the figures of the crowd); may be empty.
+    explicit SiteRenderer(const std::string& assetsDirectory);
     ~SiteRenderer();
     SiteRenderer(const SiteRenderer&) = delete;
     SiteRenderer& operator=(const SiteRenderer&) = delete;

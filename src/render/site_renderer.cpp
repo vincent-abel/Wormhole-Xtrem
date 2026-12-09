@@ -452,7 +452,7 @@ void main() {
 
 }  // namespace
 
-SiteRenderer::SiteRenderer() {
+SiteRenderer::SiteRenderer(const std::string& assetsDirectory) : crowd_(assetsDirectory) {
     const std::string groundFs = std::string(kPbrGlsl) + kSiteMaterialGlsl + kGroundFs;
     const std::string buildingFs = std::string(kPbrGlsl) + kSiteMaterialGlsl + kBuildingFs;
     groundProgram_ = siteProgram("site ground", kGroundVs, groundFs.c_str());

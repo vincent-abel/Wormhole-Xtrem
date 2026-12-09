@@ -26,6 +26,7 @@
 #include "galaxy/universe.h"
 #include "render/black_hole.h"
 #include "render/far_galaxies.h"
+#include "render/figure_assets.h"
 #include "render/gl_util.h"
 #include "render/nebula_renderer.h"
 #include "render/planet_renderer.h"
@@ -548,7 +549,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     blackHole_ = std::make_unique<BlackHoleRenderer>();
     ship_ = std::make_unique<ShipRenderer>();
     effects_ = std::make_unique<EffectsRenderer>();
-    siteRenderer_ = std::make_unique<SiteRenderer>();
+    siteRenderer_ = std::make_unique<SiteRenderer>(findAssetsDirectory(opt_.assetsDir));
     synth_ = std::make_unique<Synth>(opt_.seed);
     if (!opt_.hidden && !opt_.mute) audio_ = std::make_unique<AudioOutput>(*synth_);
 
@@ -980,7 +981,7 @@ void Game::placeScene(const std::string& scene) {
             // faces them from a little over a metre.
             const dvec3 sun = normalize(-system_.planets[size_t(sitePlanet_)].posKm);
             const double toSun = std::atan2(dot(sun, f.east), dot(sun, f.north));
-            portrait_ = {true, -30.0, -52.0, toSun + 0.6};
+            portrait_ = {true, -30.0, -52.0, toSun + 0.6, opt_.portraitFirst};
             const dvec3 facing = f.east * std::sin(portrait_.heading) + f.north * std::cos(portrait_.heading);
             const dvec3 along = f.east * std::cos(portrait_.heading) - f.north * std::sin(portrait_.heading);
             // In front of the whole row, or of one of the four, whose head is a little above or below the eyes.

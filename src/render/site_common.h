@@ -14,11 +14,12 @@
 
 namespace wx {
 
-// The `portrait` scene: the four kinds of figure stand in a row at a place of the site, facing the
+// The `portrait` scene: four figures stand in a row at a place of the site, facing the
 // way given (radians from north towards east), for a close look at them.
 struct SitePortrait {
     bool on = false;
     double x = 0, z = 0, heading = 0;
+    int first = 0;            // which kind of figure is the first of the row
 };
 
 struct SiteView {

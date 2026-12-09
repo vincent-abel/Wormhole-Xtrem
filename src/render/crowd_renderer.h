@@ -3,7 +3,9 @@
 #pragma once
 #include <epoxy/gl.h>
 
+#include <array>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "render/figure_mesh.h"
@@ -16,7 +18,9 @@ class PlazaLifeRenderer;
 
 class CrowdRenderer {
 public:
-    CrowdRenderer();
+    // People are the figures read from `assetsDirectory`/figures when they are there, else the figures
+    // built from code.
+    explicit CrowdRenderer(const std::string& assetsDirectory);
     ~CrowdRenderer();
     CrowdRenderer(const CrowdRenderer&) = delete;
     CrowdRenderer& operator=(const CrowdRenderer&) = delete;
@@ -36,13 +40,21 @@ private:
     struct Group {
         int row0 = 0, count = 0;
     };
+    void addFigure(const FigureMesh lods[kFigureLods], bool woman);
     void updatePeople(const SiteView& view);
     void drawPeople(const SiteView& view, bool shadows);
 
     Site site_;
     GLuint peopleProgram_ = 0, screenProgram_ = 0, noise_ = 0, boneTexture_ = 0, emptyVao_ = 0;
-    FigureBuffers figures_[kFigureVariants][kFigureLods];
-    Group groups_[kFigureVariants][kFigureLods];
+    // One entry per kind of figure: the cast read from files, or the four variants built from code.
+    std::vector<std::array<FigureBuffers, kFigureLods>> figures_;
+    std::vector<std::array<Group, kFigureLods>> groups_;
+    std::vector<bool> women_;
+    std::vector<bool> darkHair_;        // of the figures read from files: the hair is never fair
+    std::vector<double> ages_;          // of the figures read from files: 0 young .. 1 old
+    std::array<float, 48 * 4> dyes_{};  // what each small picture does with the wearer's colours
+    bool cast_ = false;                 // the figures come from files and carry pictures
+    GLuint skins_ = 0, cloths_ = 0;     // the pictures: an array of large ones and an array of small ones
     std::vector<float> rows_;
     int peopleDrawn_ = 0;
     std::unique_ptr<TrafficRenderer> traffic_;

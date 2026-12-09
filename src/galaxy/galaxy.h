@@ -15,12 +15,12 @@
 #include <vector>
 
 #include "core/math.h"
+#include "galaxy/black_hole.h"
 
 namespace wx {
 
 constexpr int kLevels = 4;
 constexpr double kCellSize[kLevels] = {16.0, 64.0, 256.0, 1024.0};   // light-years
-constexpr double kSchwarzschildKmPerSolarMass = 2.953;
 constexpr double kSolarRadiusKm = 695700.0;
 
 enum class StarClass : uint8_t { M, K, G, F, A, B, O, KGiant, MGiant, RedSupergiant, BlueSupergiant, WhiteDwarf, BlackHole };

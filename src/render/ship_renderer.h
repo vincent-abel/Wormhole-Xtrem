@@ -1,4 +1,4 @@
-// The player's ship: a small delta-winged craft built from code, drawn in front of the chase camera.
+// The player's ship: a swept-wing courier built from code, drawn in front of the chase camera.
 #pragma once
 #include <epoxy/gl.h>
 
@@ -14,6 +14,7 @@ struct ShipView {
     float sunColor[3];
     double thrust;        // 0..1, brightness of the engines
     bool hyperspace;      // engines burn blue-white
+    double gear;          // 0 = landing gear folded, 1 = down
 };
 
 class ShipRenderer {
@@ -29,7 +30,7 @@ public:
 
 private:
     GLuint program_ = 0, vao_ = 0, vbo_ = 0;
-    GLsizei vertexCount_ = 0;
+    GLsizei vertexCount_ = 0, plumeStart_ = 0;
 };
 
 }  // namespace wx

@@ -1,0 +1,222 @@
+#include "audio/synth.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "core/math.h"
+
+namespace wx {
+
+namespace {
+
+constexpr double kTau = 2.0 * kPi;
+constexpr double kChordSeconds = 22.0, kChordFade = 9.0;
+// Four slow chords, as MIDI notes: Dm9, Bbmaj9, Fmaj9, C6/9.
+constexpr int kChords[4][5] = {{38, 45, 53, 60, 64}, {34, 41, 50, 57, 60}, {41, 48, 57, 64, 67}, {36, 43, 52, 57, 62}};
+// D minor pentatonic for the bells.
+constexpr int kBellNotes[8] = {62, 65, 67, 69, 72, 74, 77, 81};
+
+double midiHz(int note) { return 440.0 * std::pow(2.0, (note - 69) / 12.0); }
+float softClip(float x) { return std::tanh(x); }
+// One-pole low-pass: `memory` follows `in`, faster for a higher cutoff.
+float lowpass(float& memory, float in, double cutoffHz, double dt) {
+    memory += float(1.0 - std::exp(-kTau * cutoffHz * dt)) * (in - memory);
+    return memory;
+}
+
+}  // namespace
+
+Synth::Synth(uint64_t seed, int sampleRate) : rate_(sampleRate), dt_(1.0 / sampleRate), rng_(hashCombine(seed, 0x534F554Eull)) {
+    delayL_.assign(size_t(sampleRate * 0.47), 0.0f);
+    delayR_.assign(size_t(sampleRate * 0.61), 0.0f);
+}
+
+void Synth::setState(const AudioState& state) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    target_ = state;
+}
+
+void Synth::trigger(Sound sound) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (voices_.size() < 32) voices_.push_back({sound, 0.0, float(rng_.range(-0.3, 0.3)), float(rng_.range(0.92, 1.08))});
+}
+
+float Synth::noise() {
+    noiseState_ = noiseState_ * 1664525u + 1013904223u;
+    return float(noiseState_ >> 8) * (2.0f / 16777216.0f) - 1.0f;
+}
+
+// One sample of a short effect; clears `alive` when it has finished.
+float Synth::oneShot(Voice& v, bool& alive) {
+    const double t = v.time;
+    v.time += dt_;
+    auto sine = [&](double hz) { return float(std::sin(kTau * hz * v.pitch * t)); };
+    auto decay = [&](double seconds) { return float(std::exp(-t / seconds)); };
+    alive = true;
+    switch (v.sound) {
+        case Sound::Click:
+            alive = t < 0.08;
+            return sine(1250) * decay(0.012) * 0.25f;
+        case Sound::Target:
+            alive = t < 0.22;
+            return (t < 0.07 ? sine(880) : sine(1320)) * decay(0.07) * 0.22f;
+        case Sound::JumpStart: {
+            alive = t < 1.4;
+            float sweep = float(std::sin(kTau * (90.0 * t + 420.0 * t * t)));    // rising whine
+            return (sweep * 0.20f + noise() * 0.10f * float(saturate(t / 1.2))) * float(saturate(t * 6.0)) * float(saturate((1.4 - t) * 4.0));
+        }
+        case Sound::JumpEnd:
+            alive = t < 1.6;
+            return float(std::sin(kTau * (70.0 * t - 14.0 * t * t))) * decay(0.45) * 0.55f + noise() * decay(0.12) * 0.18f;
+        case Sound::Land:
+            alive = t < 0.6;
+            return float(std::sin(kTau * 62.0 * t)) * decay(0.12) * 0.5f + noise() * decay(0.03) * 0.2f;
+        case Sound::Step:
+            alive = t < 0.12;
+            return noise() * decay(0.018) * 0.16f * v.pitch + sine(95) * decay(0.03) * 0.12f;
+        case Sound::Board:
+            alive = t < 0.7;
+            return sine(140) * decay(0.08) * 0.3f + noise() * decay(0.25) * 0.08f;
+        case Sound::GateLock:
+            alive = t < 1.0;
+            return noise() * decay(0.012) * 0.35f + (sine(196) + 0.7f * sine(293.7) + 0.5f * sine(466.2)) * decay(0.30) * 0.12f;
+        case Sound::GateOpen: {
+            alive = t < 2.6;
+            float rush = noise() * float(std::exp(-std::pow((t - 0.35) / 0.30, 2.0))) * 0.45f;
+            float swell = float(std::sin(kTau * (55.0 + 40.0 * t) * t)) * float(std::exp(-std::pow((t - 0.5) / 0.6, 2.0))) * 0.35f;
+            return rush + swell + sine(110) * decay(0.9) * 0.08f;
+        }
+        case Sound::GateFail:
+            alive = t < 0.7;
+            return (t < 0.3 ? sine(220) : sine(155)) * (0.5f + 0.5f * float(std::sin(kTau * 38.0 * t))) * float(saturate((0.7 - t) * 5.0)) * 0.22f;
+        case Sound::GateTravel:
+            alive = t < 1.8;
+            return noise() * float(std::exp(-std::pow((t - 0.6) / 0.45, 2.0))) * 0.35f +
+                   float(std::sin(kTau * (160.0 * t + 300.0 * t * t))) * float(std::exp(-std::pow((t - 0.7) / 0.5, 2.0))) * 0.20f;
+        case Sound::Capture:
+            alive = t < 5.5;
+            return float(std::sin(kTau * (48.0 * t - 2.5 * t * t))) * float(saturate(t * 2.0)) * float(saturate((5.5 - t) * 0.6)) * 0.4f *
+                   (0.7f + 0.3f * float(std::sin(kTau * 6.0 * t)));
+        case Sound::Warning:
+            alive = t < 0.5;
+            return sine(660) * ((t < 0.14 || (t > 0.24 && t < 0.38)) ? 0.20f : 0.0f);
+    }
+    alive = false;
+    return 0.0f;
+}
+
+// One stereo sample of the music: two chords cross-fading, and bells falling into an echo.
+void Synth::music(float& left, float& right) {
+    const double position = time_ / kChordSeconds;
+    const int index = int(position);
+    const double within = (position - index) * kChordSeconds;
+    const double fade = saturate((within - (kChordSeconds - kChordFade)) / kChordFade);    // towards the next chord
+    float padL = 0, padR = 0;
+    for (int layer = 0; layer < 2; ++layer) {
+        const int* chord = kChords[(index + layer) % 4];
+        const double level = layer == 0 ? std::cos(fade * kPi / 2) : std::sin(fade * kPi / 2);
+        if (level < 1e-4) continue;
+        for (int n = 0; n < 5; ++n) {
+            const double hz = midiHz(chord[n]);
+            // Two slightly detuned sines per note, breathing slowly and placed across the stereo field.
+            const double breathe = 0.6 + 0.4 * std::sin(kTau * (0.031 + 0.011 * n) * time_ + n * 1.7);
+            const double a = std::sin(kTau * hz * time_), b = std::sin(kTau * hz * 1.0035 * time_ + 0.9);
+            const double tone = (a + b) * 0.5 * breathe * level / (1.0 + n * 0.35);
+            const double pan = 0.5 + 0.35 * std::sin(n * 2.4);
+            padL += float(tone * (1.0 - pan));
+            padR += float(tone * pan);
+        }
+    }
+
+    if (time_ >= nextBell_) {
+        bells_.push_back({midiHz(kBellNotes[rng_.rangeInt(0, 7)]), 0.0, rng_.range(0.2, 0.8)});
+        nextBell_ = time_ + rng_.range(2.5, 7.5);
+    }
+    float bellL = 0, bellR = 0;
+    for (Bell& bell : bells_) {
+        const double env = std::exp(-bell.time / 1.6) * saturate(bell.time * 200.0);
+        const double tone = (std::sin(kTau * bell.freq * bell.time) + 0.3 * std::sin(kTau * bell.freq * 2.76 * bell.time) * std::exp(-bell.time / 0.4)) * env;
+        bellL += float(tone * (1.0 - bell.pan));
+        bellR += float(tone * bell.pan);
+        bell.time += dt_;
+    }
+    std::erase_if(bells_, [](const Bell& b) { return b.time > 9.0; });
+
+    // Echo: each side feeds the other, so the bells drift across.
+    const float echoL = delayL_[delayPos_ % delayL_.size()], echoR = delayR_[delayPos_ % delayR_.size()];
+    const float dryL = padL * 0.10f + bellL * 0.07f, dryR = padR * 0.10f + bellR * 0.07f;
+    delayL_[delayPos_ % delayL_.size()] = dryL * 0.6f + echoR * 0.52f;
+    delayR_[delayPos_ % delayR_.size()] = dryR * 0.6f + echoL * 0.52f;
+    ++delayPos_;
+    left = lowpass(filter_[8], dryL + echoL * 0.8f, 2400.0, dt_);
+    right = lowpass(filter_[9], dryR + echoR * 0.8f, 2400.0, dt_);
+}
+
+void Synth::render(float* out, int frames) {
+    std::vector<Voice> voices;
+    AudioState target;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        voices.swap(voices_);
+        target = target_;
+    }
+    const float ease = float(1.0 - std::exp(-dt_ / 0.08));     // continuous sounds follow the game smoothly
+    for (int i = 0; i < frames; ++i) {
+        state_.thrust += (target.thrust - state_.thrust) * ease;
+        state_.charge += (target.charge - state_.charge) * ease;
+        state_.tunnel += (target.tunnel - state_.tunnel) * ease;
+        state_.wind += (target.wind - state_.wind) * ease;
+        state_.danger += (target.danger - state_.danger) * ease;
+        state_.gate += (target.gate - state_.gate) * ease;
+        state_.music += (target.music - state_.music) * ease;
+
+        float left = 0, right = 0;
+        music(left, right);
+        left *= state_.music;
+        right *= state_.music;
+
+        const float white = noise();
+        // Engines: a low drone that rises with the thrust, and the hiss of the exhaust.
+        phase_[0] += dt_ * (46.0 + 30.0 * state_.thrust);
+        const float drone = float(2.0 * (phase_[0] - std::floor(phase_[0])) - 1.0);
+        float engine = lowpass(filter_[0], drone, 180.0 + 500.0 * state_.thrust, dt_) * 0.30f + lowpass(filter_[1], white, 900.0, dt_) * 0.18f;
+        engine *= state_.thrust * state_.thrust;
+
+        // Hyperdrive: a rising tone while it charges, then the wash of the tunnel.
+        phase_[1] += dt_ * (70.0 + 520.0 * state_.charge * state_.charge);
+        float hyper = float(std::sin(kTau * phase_[1])) * state_.charge * 0.16f;
+        const float wash = lowpass(filter_[2], white, 500.0 + 350.0 * std::sin(kTau * 0.21 * time_), dt_);
+        phase_[2] += dt_ * 311.0; phase_[3] += dt_ * 466.5; phase_[4] += dt_ * 622.0;
+        const float shimmer = float(std::sin(kTau * phase_[2]) + std::sin(kTau * phase_[3] + 1.0) + std::sin(kTau * phase_[4] + 2.0)) *
+                              float(0.5 + 0.5 * std::sin(kTau * 0.4 * time_));
+        hyper += (wash * 0.9f + shimmer * 0.035f) * state_.tunnel * 0.5f;
+
+        // Air, black hole and gate.
+        const float wind = lowpass(filter_[3], white, 700.0 + 900.0 * state_.wind, dt_) * state_.wind * 0.45f;
+        phase_[5] += dt_ * 33.0;
+        const float rumble = float(std::sin(kTau * phase_[5])) * float(0.7 + 0.3 * std::sin(kTau * 3.1 * time_)) * state_.danger * 0.35f;
+        phase_[6] += dt_ * 98.0; phase_[7] += dt_ * 147.0;
+        const float gate = (float(std::sin(kTau * phase_[6]) + 0.6 * std::sin(kTau * phase_[7])) * float(0.75 + 0.25 * std::sin(kTau * 1.3 * time_)) * 0.10f +
+                            lowpass(filter_[4], white, 420.0, dt_) * 0.25f) * state_.gate;
+
+        const float centre = engine + hyper + wind + rumble + gate;
+        left += centre;
+        right += centre;
+
+        for (size_t v = 0; v < voices.size();) {
+            bool alive = false;
+            const float s = oneShot(voices[v], alive);
+            left += s * (0.5f - 0.5f * voices[v].pan) * 2.0f;
+            right += s * (0.5f + 0.5f * voices[v].pan) * 2.0f;
+            if (alive) ++v;
+            else voices.erase(voices.begin() + long(v));
+        }
+        out[i * 2] = softClip(left * 0.9f);
+        out[i * 2 + 1] = softClip(right * 0.9f);
+        time_ += dt_;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    voices_.insert(voices_.end(), voices.begin(), voices.end());
+}
+
+}  // namespace wx

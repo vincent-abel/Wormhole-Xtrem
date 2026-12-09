@@ -16,6 +16,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "audio/output.h"
+#include "audio/synth.h"
 #include "core/hash.h"
 #include "core/jobs.h"
 #include "galaxy/galaxy.h"
@@ -50,7 +52,7 @@ constexpr double kCaptureRadius = 3.0;
 constexpr double kFallSeconds = 5.0;
 constexpr double kRecordFps = 30.0;
 // Chase camera: behind and above the ship, in km.
-constexpr double kChaseBackKm = 0.036, kChaseUpKm = 0.008;
+constexpr double kChaseBackKm = 0.046, kChaseUpKm = 0.011;
 constexpr double kDescentSeconds = 24.0;
 
 const char* kBlitVs = R"(#version 450 core
@@ -63,20 +65,38 @@ void main() {
 const char* kTonemapFs = R"(#version 450 core
 in vec2 vUv;
 uniform sampler2D uHdr;
+uniform sampler3D uNoise;
 uniform float uHyper;     // 0 in normal space, up to 1 in the middle of a hyperspace jump
 uniform float uFlash;     // 0..1, the white flash of a wormhole
+uniform float uTime, uAspect;
 out vec4 oCol;
 void main() {
     vec3 c = texture(uHdr, vUv).rgb;
-    if (uHyper > 0.0) {
-        // Hyperspace: every light is stretched away from the centre of the screen, with a blue rim.
-        vec2 d = vUv - 0.5;
-        vec3 streak = vec3(0.0);
-        for (int i = 0; i < 24; ++i) streak += texture(uHdr, 0.5 + d * (1.0 - uHyper * 0.45 * float(i) / 24.0)).rgb;
-        c = mix(c, streak / 24.0 * (1.0 + 2.5 * uHyper), min(uHyper * 1.5, 1.0));
-        c += vec3(0.15, 0.35, 1.0) * uHyper * pow(length(d) * 1.7, 3.0) * 0.35;
-    }
     c = 1.0 - exp(-c * 1.15);
+    if (uHyper > 0.0) {
+        // Hyperspace is a tunnel of slow blue cloud that the ship falls through: the walls drift past,
+        // twisting, towards a bright mouth far ahead.
+        vec2 d = (vUv - 0.5) * vec2(uAspect, 1.0);
+        float r = length(d) + 1e-4;
+        float angle = atan(d.y, d.x);
+        float depth = 0.30 / r;
+        float twist = angle + depth * 0.22 + uTime * 0.12;
+        vec3 p1 = vec3(cos(twist) * 0.9, sin(twist) * 0.9, depth * 0.55 - uTime * 1.3);
+        vec3 p2 = vec3(cos(twist * 2.0) * 0.7 + 3.1, sin(twist * 2.0) * 0.7, depth * 1.6 - uTime * 2.4);
+        vec3 p3 = vec3(cos(angle * 3.0) * 1.6, sin(angle * 3.0) * 1.6, depth * 0.12 - uTime * 0.7);
+        float clouds = texture(uNoise, p1).r * 0.62 + texture(uNoise, p2).r * 0.38;
+        float billow = smoothstep(0.36, 0.72, clouds);
+        float filaments = pow(smoothstep(0.52, 0.80, texture(uNoise, p3).r), 2.0);
+        vec3 tunnel = mix(vec3(0.01, 0.03, 0.16), vec3(0.10, 0.36, 0.95), billow);
+        tunnel += vec3(0.45, 0.75, 1.0) * billow * billow * 0.35;
+        tunnel += vec3(0.65, 0.88, 1.0) * filaments * 0.14;
+        tunnel *= 0.30 + 0.95 * smoothstep(0.0, 0.55, r);           // the walls nearest the ship are brightest
+        tunnel += vec3(0.75, 0.90, 1.0) * exp(-r * r * 55.0) * 1.3;  // the mouth of the tunnel
+        float inside = smoothstep(0.22, 0.50, uHyper);
+        // Entering and leaving, space flashes white-blue.
+        float flash = exp(-pow((uHyper - 0.30) / 0.09, 2.0));
+        c = mix(c * (1.0 + 2.0 * uHyper), tunnel, inside) + vec3(0.7, 0.85, 1.0) * flash * 0.9;
+    }
     c = mix(c, vec3(1.0), uFlash);
     oCol = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
 })";
@@ -163,7 +183,7 @@ private:
     GLFWwindow* window_ = nullptr;
     int fbW_ = 0, fbH_ = 0;
     GLuint hdrFbo_ = 0, hdrColor_ = 0, hdrDepth_ = 0, lensFbo_ = 0, lensColor_ = 0, ldrFbo_ = 0, ldrColor_ = 0;
-    GLuint tonemapProgram_ = 0, emptyVao_ = 0;
+    GLuint tonemapProgram_ = 0, emptyVao_ = 0, noise_ = 0;
 
     Universe universe_;
     GalaxyDesc frame_;                          // the galaxy the ship is in; gal_ is in its frame
@@ -175,6 +195,13 @@ private:
     std::unique_ptr<NebulaRenderer> nebulaRenderer_;
     std::unique_ptr<BlackHoleRenderer> blackHole_;
     std::unique_ptr<ShipRenderer> ship_;
+    std::unique_ptr<Synth> synth_;
+    std::unique_ptr<AudioOutput> audio_;        // absent when muted, hidden or without a sound library
+    void updateAudio();
+    void saveRecordedSound() const;
+    std::vector<int16_t> recordedSound_;        // soundtrack of a recording
+    bool wasLanded_ = false;
+    double warningTime_ = 0;
     std::unique_ptr<TextRenderer> text_;
 
     // A galaxy being generated on worker threads, usually the destination of the jump in progress.
@@ -267,6 +294,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     glDepthFunc(GL_GREATER);
 
     tonemapProgram_ = makeProgram("tonemap", kBlitVs, kTonemapFs);
+    noise_ = makeNoiseTexture3D();
     glGenVertexArrays(1, &emptyVao_);
     glfwGetFramebufferSize(window_, &fbW_, &fbH_);
     createTargets(fbW_, fbH_);
@@ -286,6 +314,8 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     nebulaRenderer_ = std::make_unique<NebulaRenderer>();
     blackHole_ = std::make_unique<BlackHoleRenderer>();
     ship_ = std::make_unique<ShipRenderer>();
+    synth_ = std::make_unique<Synth>(opt_.seed);
+    if (!opt_.hidden && !opt_.mute) audio_ = std::make_unique<AudioOutput>(*synth_);
 
     gal_ = startPosition();
     rot_ = quatLookAt(dvec3(-1, 0, 0), dvec3(0, 1, 0));
@@ -310,6 +340,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
 Game::~Game() {
     loading_.reset();      // waits for the worker threads of a galaxy still being generated
     abandoned_.clear();
+    audio_.reset();
     ship_.reset();
     blackHole_.reset();
     nebulaRenderer_.reset();
@@ -622,6 +653,7 @@ void Game::startJumpBy(const dvec3& vectorLy, const std::string& label, bool for
     // up to 14 s to another galaxy.
     hyperDuration_ = clampd(2.0 + 1.4 * std::log10(1.0 + length(vectorLy)), 2.5, 14.0);
     drive_ = forced ? Drive::Hyper : Drive::Charging;
+    if (forced) synth_->trigger(Sound::GateTravel);
 }
 
 // Starts generating a galaxy on worker threads.
@@ -734,6 +766,7 @@ void Game::updateBlackHole(double dt) {
         fallTime_ = 0;
         fallStartRs_ = d;
         drive_ = Drive::Normal;
+        synth_->trigger(Sound::Capture);
     } else if (d < kPullRadius) {
         danger_ = true;
         double pullKmS = std::min(0.35 * (kPullRadius - d) / (kPullRadius - kCaptureRadius) * length(sysKm_), 0.5 * kLightSpeedKmS);
@@ -924,6 +957,7 @@ void Game::updateShip(double dt) {
         if (u >= 1.0) {
             drive_ = Drive::Normal;
             hyperForced_ = false;
+            synth_->trigger(Sound::JumpEnd);
         }
     } else if (falling_) {
         // Captured by a black hole: the controls are dead.
@@ -936,6 +970,7 @@ void Game::updateShip(double dt) {
         if (driveTime_ >= kChargeSeconds) {
             drive_ = Drive::Hyper;
             driveTime_ = 0;
+            synth_->trigger(Sound::JumpStart);
         }
     } else if (length(dir) > 0) {
         // Normal engines: the speed follows the distance to the nearest body and never exceeds light.
@@ -1048,6 +1083,7 @@ void Game::updateHover() {
         else if (hasGalaxy) hoverGalaxy_ = galaxy;
     }
 
+    if (clickPending_ && (hoverPlanet_ >= 0 || hoverStar_ || hoverNebula_ || hoverGalaxy_)) synth_->trigger(Sound::Target);
     if (clickPending_) {
         Target t;
         if (hoverPlanet_ >= 0) {
@@ -1073,6 +1109,29 @@ void Game::updateHover() {
         }
     }
     clickPending_ = false;
+}
+
+// Tells the synthesiser what the ship is doing.
+void Game::updateAudio() {
+    AudioState a;
+    a.thrust = float(drive_ == Drive::Hyper ? 0.35 : thrust_);
+    a.charge = drive_ == Drive::Charging ? float(driveTime_ / kChargeSeconds) : 0.0f;
+    a.tunnel = drive_ == Drive::Hyper ? 1.0f : 0.0f;
+    if (inSystem_ && nearPlanet_ >= 0 && system_.planets[size_t(nearPlanet_)].atmosphere) {
+        // Air: louder with speed, fading out with height; a breeze on the ground.
+        const double thickness = std::exp(-std::max(altitudeKm_, 0.0) / 25.0);
+        a.wind = float(saturate((0.08 + speedKmS_ / 1.5) * thickness));
+    }
+    if (inSystem_ && system_.star.cls == StarClass::BlackHole)
+        a.danger = float(saturate((kPullRadius - length(sysKm_) / blackHoleRadiusKm()) / (kPullRadius - kCaptureRadius)));
+    synth_->setState(a);
+
+    if (landed_ && !wasLanded_) synth_->trigger(Sound::Land);
+    wasLanded_ = landed_;
+    if (danger_ && time_ - warningTime_ > 2.0) {
+        synth_->trigger(Sound::Warning);
+        warningTime_ = time_;
+    }
 }
 
 std::vector<std::string> Game::starLines(const StarHit& hit) const {
@@ -1460,6 +1519,12 @@ void Game::render() {
     if (drive_ == Drive::Charging) hyper = 0.25 * driveTime_ / kChargeSeconds;
     else if (drive_ == Drive::Hyper) hyper = 0.25 + 0.75 * std::sin(kPi * std::min(driveTime_ / hyperDuration_, 1.0));
     setFloat(tonemapProgram_, "uHyper", hyper);
+    setFloat(tonemapProgram_, "uTime", time_);
+    setFloat(tonemapProgram_, "uAspect", aspect);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_3D, noise_);
+    setInt(tonemapProgram_, "uNoise", 1);
+    glActiveTexture(GL_TEXTURE0);
     glBindVertexArray(emptyVao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     if (chaseView_ && !falling_) {
@@ -1475,6 +1540,7 @@ void Game::render() {
         ship.sunDir = inSystem_ ? normalize(-sysKm_) : normalize(length(gal_) > 1.0 ? -gal_ : dvec3(0.3, 1.0, 0.2));
         ship.thrust = thrust_;
         ship.hyperspace = drive_ == Drive::Hyper;
+        ship.gear = inSystem_ && nearPlanet_ >= 0 ? 1.0 - smoothstep(0.02, 0.08, altitudeKm_) : 0.0;
         ship_->draw(ship);
     }
     drawHud();
@@ -1495,6 +1561,19 @@ void Game::saveScreenshot(const std::string& path) const {
     if (!out) throw std::runtime_error("cannot write screenshot to '" + path + "'");
     out << "P6\n" << fbW_ << " " << fbH_ << "\n255\n";
     for (int y = fbH_ - 1; y >= 0; --y) out.write(reinterpret_cast<const char*>(&pixels[size_t(y) * size_t(fbW_) * 3]), fbW_ * 3);
+}
+
+void Game::saveRecordedSound() const {
+    const std::string path = opt_.record + "/sound.wav";
+    std::ofstream out(path, std::ios::binary);
+    if (!out) throw std::runtime_error("cannot write the soundtrack to '" + path + "'");
+    const uint32_t dataBytes = uint32_t(recordedSound_.size() * sizeof(int16_t)), rate = uint32_t(synth_->sampleRate());
+    auto put32 = [&](uint32_t v) { out.write(reinterpret_cast<const char*>(&v), 4); };
+    auto put16 = [&](uint16_t v) { out.write(reinterpret_cast<const char*>(&v), 2); };
+    out.write("RIFF", 4); put32(36 + dataBytes); out.write("WAVEfmt ", 8);
+    put32(16); put16(1); put16(2); put32(rate); put32(rate * 4); put16(4); put16(16);
+    out.write("data", 4); put32(dataBytes);
+    out.write(reinterpret_cast<const char*>(recordedSound_.data()), dataBytes);
 }
 
 int Game::run() {
@@ -1521,6 +1600,7 @@ int Game::run() {
         stars_->update(gal_);
         far_->update(frame_, gal_);
         updateHover();
+        updateAudio();
         render();
         glfwSwapBuffers(window_);
         ++frameCount_;
@@ -1536,9 +1616,15 @@ int Game::run() {
                 render();
             }
             saveScreenshot(fmt("%s/frame_%05llu.ppm", opt_.record.c_str(), static_cast<unsigned long long>(frameCount_)));
+            // The sound of this frame, so the film has its soundtrack.
+            const int frames = int(synth_->sampleRate() / kRecordFps);
+            std::vector<float> mix(size_t(frames) * 2);
+            synth_->render(mix.data(), frames);
+            for (float sample : mix) recordedSound_.push_back(int16_t(sample * 32000.0f));
             const bool tourOver = tour_ == Tour::Done && tourTime_ > 3.0;
             if (tourOver || double(frameCount_) / kRecordFps >= opt_.recordSeconds) {
-                std::printf("%llu frames written to %s\n", static_cast<unsigned long long>(frameCount_), opt_.record.c_str());
+                saveRecordedSound();
+                std::printf("%llu frames and sound.wav written to %s\n", static_cast<unsigned long long>(frameCount_), opt_.record.c_str());
                 return 0;
             }
         }

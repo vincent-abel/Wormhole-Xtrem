@@ -55,22 +55,26 @@ vec3 skyColor(vec3 point) {
 )";
 
 const char* kTerrainVs = R"(#version 450 core
-layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(location=2) in vec4 aCol;
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(location=2) in vec4 aCol; layout(location=3) in vec4 aMat;
 uniform mat4 uViewProj;
 uniform vec3 uOffset;
-out vec3 vRel; out vec3 vLocal; out vec3 vNormal; out vec4 vCol;
+out vec3 vRel; out vec3 vLocal; out vec3 vNormal; out vec4 vCol; out vec4 vMat;
 void main() {
     vRel = aPos + uOffset;
     vLocal = aPos;
+    vMat = aMat;
     vNormal = aNormal;
     vCol = aCol;
     gl_Position = uViewProj * vec4(vRel, 1.0);
 })";
 const char* kTerrainFsHead = R"(#version 450 core
-in vec3 vRel; in vec3 vLocal; in vec3 vNormal; in vec4 vCol;
+in vec3 vRel; in vec3 vLocal; in vec3 vNormal; in vec4 vCol; in vec4 vMat;
 uniform vec3 uSunColor;
 uniform float uEmissive;
 uniform sampler3D uNoise;
+// Ground materials: colour (with height in alpha) and normal maps, one layer per material.
+uniform sampler2DArray uGroundAlbedo, uGroundNormal;
+uniform ivec4 uLayers;       // texture layer of each of the planet's four materials
 // Detail textures: the noise texture is repeated at three sizes over the ground. uTile* is the position
 // of the chunk's centre inside one repetition, so the pattern continues exactly from chunk to chunk.
 uniform vec3 uTile0, uTile1, uTile2, uSeed;
@@ -79,6 +83,16 @@ uniform int uGiant;
 out vec4 oCol;
 const vec3 kTileKm = vec3(0.016, 0.45, 14.0);
 float noise(vec3 p) { return texture(uNoise, p).r - 0.5; }
+// A material projected along the three axes and blended by how much the ground faces each of them.
+vec4 groundColor(vec3 p, vec3 w, float layer) {
+    return texture(uGroundAlbedo, vec3(p.yz, layer)) * w.x + texture(uGroundAlbedo, vec3(p.xz, layer)) * w.y + texture(uGroundAlbedo, vec3(p.xy, layer)) * w.z;
+}
+vec3 groundBump(vec3 p, vec3 w, float layer) {
+    vec2 tx = texture(uGroundNormal, vec3(p.yz, layer)).xy * 2.0 - 1.0;
+    vec2 ty = texture(uGroundNormal, vec3(p.xz, layer)).xy * 2.0 - 1.0;
+    vec2 tz = texture(uGroundNormal, vec3(p.xy, layer)).xy * 2.0 - 1.0;
+    return w.x * vec3(0.0, tx.x, tx.y) + w.y * vec3(ty.x, 0.0, ty.y) + w.z * vec3(tz.x, tz.y, 0.0);
+}
 )";
 const char* kTerrainFsBody = R"(
 void main() {
@@ -96,19 +110,33 @@ void main() {
         float bands = sin(dir.y * 70.0 + turbulence * 9.0) * 0.5 + sin(dir.y * 23.0 + turbulence * 5.0) * 0.5;
         albedo *= 0.86 + 0.16 * bands + 0.35 * turbulence;
     } else if (!liquid) {
-        // Ground: three scales of grain, and the relief they imply bends the light.
+        // Ground. The two materials with the largest share here are textured at two sizes (8 m and
+        // 56 m per repetition), the finer one near the camera; where they meet, the higher one wins.
         vec3 p0 = vLocal / kTileKm.x + uTile0, p1 = vLocal / kTileKm.y + uTile1, p2 = vLocal / kTileKm.z + uTile2;
-        float fine = noise(p0) + noise(p0.yzx * 2.0 + 0.31);
+        int first = 0, second = 1;
+        if (vMat[1] > vMat[0]) { first = 1; second = 0; }
+        for (int i = 2; i < 4; ++i) {
+            if (vMat[i] > vMat[first]) { second = first; first = i; }
+            else if (vMat[i] > vMat[second]) second = i;
+        }
+        float layerA = float(uLayers[first]), layerB = float(uLayers[second]);
+        vec3 w = pow(abs(n), vec3(4.0));
+        w /= w.x + w.y + w.z;
+        float far = smoothstep(0.012, 0.09, dist);
+        vec3 fineP = p0 * 2.0, midP = p1 * 8.0;
+        vec4 a = mix(groundColor(fineP, w, layerA), groundColor(midP, w, layerA), far);
+        vec4 b = mix(groundColor(fineP, w, layerB), groundColor(midP, w, layerB), far);
+        float share = vMat[second] / max(vMat[first] + vMat[second], 1e-4);
+        float blend = clamp((share - 0.5) * 3.0 + (b.a - a.a) * 1.2 + 0.5, 0.0, 1.0) * step(0.004, vMat[second]);
+        vec4 ground = mix(a, b, blend);
+        vec3 bump = mix(mix(groundBump(fineP, w, layerA), groundBump(midP, w, layerA), far),
+                        mix(groundBump(fineP, w, layerB), groundBump(midP, w, layerB), far), blend);
+        // Larger features than the textures hold: patches, and the planet-wide markings seen from orbit.
         float mid = noise(p1) + noise(p1.zxy * 3.0 + 0.57);
         float coarse = noise(p2) + noise(p2.yzx * 2.0 + 0.13);
-        // A fourth, planet-wide scale gives the surface its markings when seen from orbit.
         float macro = noise(dir * 6.0 + uSeed) + 0.6 * noise(dir * 19.0 + uSeed.yzx) + 0.4 * noise(dir * 61.0 + uSeed.zxy);
-        albedo *= clamp(1.0 + 0.50 * fine + 0.55 * mid + 0.45 * coarse + 0.55 * macro, 0.4, 1.7);
-        const float e = 1.0 / 64.0;
-        vec3 slope = vec3(noise(p0 + vec3(e, 0, 0)), noise(p0 + vec3(0, e, 0)), noise(p0 + vec3(0, 0, e))) - noise(p0);
-        slope += (vec3(noise(p1 + vec3(e, 0, 0)), noise(p1 + vec3(0, e, 0)), noise(p1 + vec3(0, 0, e))) - noise(p1)) * 1.4;
-        slope *= 9.0;
-        n = normalize(n - (slope - n * dot(slope, n)));
+        albedo *= ground.rgb * 2.0 * clamp(1.0 + 0.40 * mid + 0.45 * coarse + 0.55 * macro, 0.4, 1.7);
+        n = normalize(n + (bump - n * dot(bump, n)) * (1.0 - smoothstep(1.0, 6.0, dist)));
     } else {
         // Liquid: small moving waves.
         vec3 p0 = vLocal / kTileKm.x + uTile0, p1 = vLocal / kTileKm.y + uTile1;
@@ -248,6 +276,7 @@ PlanetRenderer::PlanetRenderer(JobSystem& jobs) : jobs_(jobs) {
     sphereProgram_ = makeProgram("sphere", kSphereVs, kSphereFs);
     dotProgram_ = makeProgram("dot", kDotVs, kDotFs);
     noise_ = makeNoiseTexture3D();
+    ground_ = makeGroundTextures();
 
     std::vector<uint32_t> idx = chunkIndices();
     chunkIndexCount_ = GLsizei(idx.size());
@@ -291,6 +320,8 @@ PlanetRenderer::~PlanetRenderer() {
     clearChunks();
     glDeleteBuffers(1, &chunkIbo_);
     glDeleteTextures(1, &noise_);
+    glDeleteTextures(1, &ground_.albedo);
+    glDeleteTextures(1, &ground_.normal);
     glDeleteBuffers(1, &sphereVbo_);
     glDeleteBuffers(1, &sphereIbo_);
     glDeleteVertexArrays(1, &sphereVao_);
@@ -387,6 +418,8 @@ void PlanetRenderer::collectResults() {
         glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, nx)));
         glEnableVertexAttribArray(2);
         glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, r)));
+        glEnableVertexAttribArray(3);
+        glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, m0)));
         glBindVertexArray(0);
         chunks_.emplace(r.key, c);
     }
@@ -527,6 +560,26 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& view) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_3D, noise_);
     setInt(terrainProgram_, "uNoise", 0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, ground_.albedo);
+    setInt(terrainProgram_, "uGroundAlbedo", 1);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, ground_.normal);
+    setInt(terrainProgram_, "uGroundNormal", 2);
+    glActiveTexture(GL_TEXTURE0);
+    {
+        // The planet's four materials: main ground, rock, secondary ground, snow.
+        int layers[4] = {kRegolith, kRock, kRegolith, kRegolith};
+        switch (planet.type) {
+            case PlanetType::Terran:
+            case PlanetType::Ocean: layers[0] = kGrass; layers[2] = kSand; layers[3] = kSnow; break;
+            case PlanetType::Desert: layers[0] = kSand; layers[2] = kRegolith; layers[3] = kSnow; break;
+            case PlanetType::Ice: layers[0] = kSnow; layers[2] = kRegolith; layers[3] = kSnow; break;
+            case PlanetType::Lava: layers[0] = kBasalt; layers[2] = kBasalt; layers[3] = kBasalt; break;
+            default: break;
+        }
+        glUniform4iv(glGetUniformLocation(terrainProgram_, "uLayers"), 1, layers);
+    }
     setInt(terrainProgram_, "uGiant", terrain.solid() ? 0 : 1);
     setFloat(terrainProgram_, "uTime", view.time);
     setFloat(terrainProgram_, "uClouds", planet.type == PlanetType::Terran || planet.type == PlanetType::Ocean ? 1.0 : 0.0);

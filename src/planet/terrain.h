@@ -32,6 +32,9 @@ public:
     double surfaceHeight(const dvec3& dir, int octaves = kMaxOctaves) const;
     // Surface colour for a point. `slope` is 0 on flat ground and 1 on a vertical wall.
     void color(const dvec3& dir, double rawH, double slope, float rgb[3]) const;
+    // Shares of the four ground materials of this planet at a point (they sum to 255):
+    // main ground, rock, secondary ground, snow. See materialLayers().
+    void materials(const dvec3& dir, double rawH, double slope, uint8_t out[4]) const;
 
 private:
     double noise(const dvec3& p) const;
@@ -54,6 +57,7 @@ struct ChunkVertex {
     float px, py, pz;
     float nx, ny, nz;
     uint8_t r, g, b, a;
+    uint8_t m0, m1, m2, m3;   // material shares
 };
 struct ChunkMesh {
     dvec3 center;      // km, relative to the planet centre

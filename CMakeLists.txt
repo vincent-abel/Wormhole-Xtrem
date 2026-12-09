@@ -17,7 +17,8 @@ add_library(wx_core STATIC
   src/galaxy/galaxy.cpp
   src/galaxy/universe.cpp
   src/galaxy/system.cpp
-  src/planet/terrain.cpp)
+  src/planet/terrain.cpp
+  src/audio/synth.cpp)
 target_include_directories(wx_core PUBLIC src)
 
 if(WX_BUILD_GAME)
@@ -34,12 +35,17 @@ if(WX_BUILD_GAME)
     src/render/nebula_renderer.cpp
     src/render/black_hole.cpp
     src/render/ship_renderer.cpp
+    src/render/ground_textures.cpp
+    src/audio/output.cpp
     src/game/app.cpp
     src/game/main.cpp)
-  target_link_libraries(wormhole PRIVATE wx_core PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads)
+  target_link_libraries(wormhole PRIVATE wx_core PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads ${CMAKE_DL_LIBS})
 endif()
 
 enable_testing()
 add_executable(test_generation tests/test_generation.cpp)
 target_link_libraries(test_generation PRIVATE wx_core)
 add_test(NAME generation COMMAND test_generation)
+add_executable(test_audio tests/test_audio.cpp)
+target_link_libraries(test_audio PRIVATE wx_core)
+add_test(NAME audio COMMAND test_audio)

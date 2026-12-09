@@ -14,6 +14,7 @@ void usage() {
         "  --seed N            galaxy seed (default 42); the same seed always gives the same galaxy\n"
         "  --size WxH          window size (default 1600x900)\n"
         "  --fullscreen        use the whole primary monitor\n"
+        "  --mute              no music and no sound effects\n"
         "  --cockpit           start in the cockpit view instead of the chase view\n"
         "  --scene NAME        start at: far, disk, system, orbit, surface, tour, nebula, blackhole, capture or intergalactic\n"
         "                      (tour: a demonstration flight from interstellar space down to the ground)\n"
@@ -51,6 +52,7 @@ int main(int argc, char** argv) {
         else if (a == "--size") { if (std::sscanf(value().c_str(), "%dx%d", &opt.width, &opt.height) != 2) { usage(); return 2; } }
         else if (a == "--fullscreen") opt.fullscreen = true;
         else if (a == "--cockpit") opt.cockpit = true;
+        else if (a == "--mute") opt.mute = true;
         else if (a == "--hidden") opt.hidden = true;
         else if (a == "--scene") opt.scene = value();
         else if (a == "--pos") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf", &opt.posX, &opt.posY, &opt.posZ) != 3) { usage(); return 2; } opt.hasPosition = true; }

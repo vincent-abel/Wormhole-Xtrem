@@ -180,6 +180,43 @@ void Terrain::color(const dvec3& dir, double rawH, double slope, float rgb[3]) c
     for (int i = 0; i < 3; ++i) rgb[i] = std::clamp(rgb[i] * (water ? 1.0f : tint_[i]) * float(0.9 + 0.2 * fine), 0.0f, 1.0f);
 }
 
+void Terrain::materials(const dvec3& dir, double rawH, double slope, uint8_t out[4]) const {
+    const double latitude = std::fabs(dir.y);
+    double rock = 0, alt = 0, snow = 0;
+    switch (type_) {
+        case PlanetType::Terran:
+        case PlanetType::Ocean: {
+            rock = std::max(smoothstep(0.25, 0.55, slope), smoothstep(2.0, 3.2, rawH));
+            alt = 1.0 - smoothstep(0.0, 0.06, rawH);                              // beach sand
+            double snowLine = 3.6 - latitude * latitude * 4.2;
+            snow = smoothstep(snowLine, snowLine + 0.4, rawH) * (1.0 - smoothstep(0.6, 0.9, slope));
+            break;
+        }
+        case PlanetType::Desert:
+            rock = smoothstep(0.30, 0.60, slope);
+            alt = smoothstep(0.55, 0.75, noise(dir * 9.0 + offset_) * 0.5 + 0.5); // stony flats among the dunes
+            snow = tempK_ < 260 && latitude > 0.9 ? 1.0 : 0.0;
+            break;
+        case PlanetType::Ice:
+            rock = smoothstep(0.45, 0.75, slope);
+            break;
+        case PlanetType::Lava:
+            rock = smoothstep(0.35, 0.65, slope) * 0.6;
+            break;
+        default:
+            rock = smoothstep(0.20, 0.50, slope);
+            break;
+    }
+    snow = saturate(snow);
+    rock = saturate(rock) * (1.0 - snow);
+    alt = saturate(alt) * (1.0 - snow) * (1.0 - rock);
+    const double ground = std::max(0.0, 1.0 - snow - rock - alt);
+    out[1] = uint8_t(rock * 255.0);
+    out[2] = uint8_t(alt * 255.0);
+    out[3] = uint8_t(snow * 255.0);
+    out[0] = uint8_t(std::min(255.0, ground * 255.0));
+}
+
 dvec3 cubeDirection(int face, double u, double v) {
     switch (face) {
         case 0: return normalize({1, v, -u});
@@ -234,7 +271,11 @@ ChunkMesh buildChunk(const Terrain& terrain, int face, int level, int ci, int cj
             dvec3 rel = pos[i] - mesh.center;
             bound = std::max(bound, length(rel));
             mesh.vertices[i] = {float(rel.x), float(rel.y), float(rel.z), float(n.x), float(n.y), float(n.z),
-                                uint8_t(rgb[0] * 255.0f), uint8_t(rgb[1] * 255.0f), uint8_t(rgb[2] * 255.0f), uint8_t(water ? 255 : 0)};
+                                uint8_t(rgb[0] * 255.0f), uint8_t(rgb[1] * 255.0f), uint8_t(rgb[2] * 255.0f), uint8_t(water ? 255 : 0), 0, 0, 0, 0};
+            ChunkVertex& made = mesh.vertices[i];
+            uint8_t shares[4];
+            terrain.materials(dirs[i], raw[i], 1.0 - saturate(dot(n, dirs[i])), shares);
+            made.m0 = shares[0]; made.m1 = shares[1]; made.m2 = shares[2]; made.m3 = shares[3];
         }
     }
     // Skirt ring: copies of the border vertices pushed towards the planet centre, hiding the cracks

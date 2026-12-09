@@ -12,6 +12,7 @@
 #include "core/jobs.h"
 #include "galaxy/system.h"
 #include "planet/terrain.h"
+#include "render/ground_textures.h"
 
 namespace wx {
 
@@ -87,6 +88,7 @@ private:
     uint64_t generation_ = 0, frame_ = 0;
     GLuint terrainProgram_ = 0, skyProgram_ = 0, sphereProgram_ = 0, dotProgram_ = 0;
     GLuint noise_ = 0;
+    GroundTextures ground_;
     GLuint chunkIbo_ = 0, emptyVao_ = 0, sphereVao_ = 0, sphereVbo_ = 0, sphereIbo_ = 0;
     GLsizei chunkIndexCount_ = 0, sphereIndexCount_ = 0;
 };

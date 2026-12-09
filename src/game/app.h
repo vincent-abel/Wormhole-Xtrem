@@ -9,6 +9,7 @@ struct Options {
     uint64_t seed = 42;
     int width = 1600, height = 900;
     bool fullscreen = false;
+    bool mute = false;            // no sound
     bool cockpit = false;         // start in the cockpit view instead of the chase view
     bool hidden = false;          // no visible window (for screenshots)
     std::string scene;            // optional starting point: far, disk, system, orbit, surface, tour, nebula, blackhole, capture, intergalactic

@@ -1,0 +1,66 @@
+// All the sound of the game, synthesised sample by sample: a slow ambient music of pads and bells,
+// the continuous sounds that follow the flight (engines, hyperspace, wind, black holes, gates) and
+// short effects. No audio files, and no dependency: render() fills a buffer, whoever owns the sound
+// card plays it.
+#pragma once
+#include <cstdint>
+#include <mutex>
+#include <vector>
+
+#include "core/hash.h"
+
+namespace wx {
+
+// What the continuous sounds follow; the game refreshes it every frame. All values in 0..1.
+struct AudioState {
+    float thrust = 0;      // engines
+    float charge = 0;      // hyperdrive charging
+    float tunnel = 0;      // inside hyperspace
+    float wind = 0;        // air rushing past
+    float danger = 0;      // closeness of a black hole
+    float gate = 0;        // an open gate nearby
+    float music = 1;       // music level
+};
+
+enum class Sound { Click, Target, JumpStart, JumpEnd, Land, Step, Board, GateLock, GateOpen, GateFail, GateTravel, Capture, Warning };
+
+class Synth {
+public:
+    explicit Synth(uint64_t seed, int sampleRate = 48000);
+
+    void setState(const AudioState& state);
+    void trigger(Sound sound);
+    // Writes `frames` stereo frames (left, right, left, ...) in -1..1. Called from the audio thread.
+    void render(float* out, int frames);
+    int sampleRate() const { return rate_; }
+
+private:
+    struct Voice {
+        Sound sound;
+        double time = 0;
+        float pan = 0;
+        float pitch = 1;
+    };
+    struct Bell {
+        double freq, time, pan;
+    };
+    float noise();
+    float oneShot(Voice& v, bool& alive);
+    void music(float& left, float& right);
+
+    const int rate_;
+    const double dt_;
+    std::mutex mutex_;
+    AudioState target_, state_;
+    std::vector<Voice> voices_;
+    std::vector<Bell> bells_;
+    Rng rng_;
+    uint32_t noiseState_ = 0x12345678u;
+    double time_ = 0, nextBell_ = 3.0;
+    double phase_[16] = {};          // oscillators of the continuous sounds
+    float filter_[16] = {};          // one-pole filter memories
+    std::vector<float> delayL_, delayR_;
+    size_t delayPos_ = 0;
+};
+
+}  // namespace wx

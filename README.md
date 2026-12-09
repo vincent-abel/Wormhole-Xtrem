@@ -60,6 +60,9 @@ ctest --test-dir build --output-on-failure
 
 ## Usage
 
+Sound (a soft generated music and effects) needs the PulseAudio client library at run time, which
+PulseAudio and PipeWire desktops provide; without it the game runs silently.
+
 ```bash
 ./build/wormhole
 ```
@@ -74,10 +77,11 @@ ctest --test-dir build --output-on-failure
 | `--list-galaxies` | Print the galaxies around the home galaxy, with their cell, type and distance, and quit. |
 | `--scene NAME` | Start at a ready-made place: `far` (outside the galaxy), `disk` (inside it), `system`, `orbit`, `surface`, `tour` (a demonstration flight: hyperspace to a star, then to a planet, then down to the ground), `nebula`, `blackhole`, `capture` (falling into the central black hole) or `intergalactic`. |
 | `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas` or `icegiant`. |
-| `--record DIR` | Save every frame into `DIR` as PPM images, 30 per simulated second, each one taken once everything in view has loaded. `--record-seconds S` sets the length (default 40). |
+| `--record DIR` | Save every frame into `DIR` as PPM images, 30 per simulated second, each one taken once everything in view has loaded, with the soundtrack in `DIR/sound.wav`. `--record-seconds S` sets the length (default 40). |
 | `--size WxH` | Window size (default 1600x900). |
 | `--fullscreen` | Use the whole primary monitor. |
 | `--cockpit` | Start in the cockpit view instead of the chase view. |
+| `--mute` | No music and no sound effects. |
 | `--screenshot FILE` | Save a PPM image once everything is loaded, then quit. Add `--hidden` to do it without showing a window, and `--mouse X,Y` to place the cursor. |
 
 ### Controls
@@ -110,7 +114,7 @@ To make a film of the demonstration flight (the folder must exist):
 ```
 
 ```bash
-ffmpeg -framerate 30 -start_number 1 -i frames/frame_%05d.ppm -c:v libx264 -crf 20 -pix_fmt yuv420p tour.mp4
+ffmpeg -framerate 30 -start_number 1 -i frames/frame_%05d.ppm -i frames/sound.wav -c:v libx264 -crf 20 -pix_fmt yuv420p -c:a aac tour.mp4
 ```
 
 The ship's speed follows the distance to the nearest star, planet or ground, up to the speed of light:
@@ -146,6 +150,10 @@ on worker threads), then continues.
   refine around the ship. Heights come from layered noise evaluated in double precision. On top of the
   mesh, the shader adds grain and relief at three sizes on the ground, planet-wide markings, waves on
   liquids, clouds seen from above and turbulent bands on gas giants.
+- **Ground materials.** Six tileable 1024-pixel textures (grass, rock, sand, snow, regolith, basalt)
+  with normal maps are generated at start-up and projected on the terrain along three axes, at two
+  sizes, blended by the share of each material at each point.
+- **Sound.** Everything is synthesised sample by sample: no audio file is shipped.
 - **Ship.** The ship's mesh is built from code (lofted fuselage, wings, fins, engines) and drawn over
   the finished picture with the scene's depth.
 - **Nebulae.** Each is a sphere of noise-shaped gas, ray-marched per pixel.

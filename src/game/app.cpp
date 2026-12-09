@@ -62,9 +62,10 @@ constexpr double kFallSeconds = 5.0;
 constexpr double kRecordFps = 30.0;
 // Chase camera: behind and above the ship, in km.
 constexpr double kChaseBackKm = 0.058, kChaseUpKm = 0.018;
-constexpr double kChaseNearKm = 0.016, kChaseFarKm = 0.150;     // how near and how far Ctrl + wheel brings the chase camera
+// How near and how far Ctrl + wheel brings the chase camera, as multiples of its usual distance.
+constexpr double kChaseNearFactor = 0.45, kChaseFarFactor = 2.6;
 constexpr double kLeaveSeconds = 4.0;                           // the walk away from the hull after leaving the ship
-constexpr double kHatchRightM = 4.4, kLeaveOutM = 12.0;         // where that walk starts and ends, to the right of the ship's axis
+constexpr double kHatchRightM = 10.0, kLeaveOutM = 15.0;        // where that walk starts (just clear of the hull) and ends, to the right of the ship's axis
 constexpr double kArriveSeconds = 8.0;                          // the flight of a ship that was called
 // Where the engines end, in the ship's frame (x right, y up, bow towards -z): the exhaust starts there.
 const dvec3 kNozzlesM[3] = {{0.0, 0.10, 12.4}, {-4.7, 0.30, 12.4}, {4.7, 0.30, 12.4}};
@@ -1619,7 +1620,7 @@ void Game::onScroll(GLFWwindow* w, double, double dy) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
     // With Ctrl held the wheel moves the chase camera nearer or further; alone it is the throttle.
     if (glfwGetKey(w, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS)
-        g->camBackKm_ = clampd(g->camBackKm_ * std::pow(1.15, -dy), kChaseNearKm, kChaseFarKm);
+        g->camBackKm_ = clampd(g->camBackKm_ * std::pow(1.15, -dy), kChaseBackKm * kChaseNearFactor, kChaseBackKm * kChaseFarFactor);
     else
         g->throttle_ = clampd(g->throttle_ * std::pow(1.3, dy), 0.02, 50.0);
 }

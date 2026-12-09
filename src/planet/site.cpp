@@ -207,6 +207,7 @@ Site generateSite(const Planet& planet) {
     const std::vector<PlazaThing> things = plazaThings();
     auto open = [&](double x, double z, double margin) {
         if (std::hypot(x, z) < 10.5 + margin || std::hypot(x, z + kConsoleDistanceM) < 1.6 + margin) return false;
+        if (std::fabs(x) < 3.6 + margin && z < 0 && z > -kConsoleDistanceM - 1.5) return false;      // the way from the console up to the gate
         for (const PlazaThing& thing : things)
             if (std::hypot(x - thing.x, z - thing.z) < thing.radius + margin) return false;
         for (int dx = -1; dx <= 1; ++dx)

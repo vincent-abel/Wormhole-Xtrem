@@ -20,6 +20,8 @@ namespace {
 // triangles up to the third, and not at all beyond.
 constexpr double kLodM[kFigureLods] = {24.0, 90.0, 430.0};
 constexpr int kMaxPeople = 1024;
+// The ground a ship on the plaza takes, with room to walk round it: half its width and half its length.
+constexpr double kShipHalfWidthM = 12.5, kShipHalfLengthM = 27.0;
 // One row of the bone texture per person: three texels per bone, then five texels of looks.
 constexpr int kLookTexel = kFigureBones * 3, kRowTexels = kLookTexel + 5;
 
@@ -343,10 +345,10 @@ void CrowdRenderer::updatePeople(const SiteView& view) {
             // The ship's footprint is longer than wide: measured along and across the hull.
             const double c = std::cos(shipAngle), s = std::sin(shipAngle);
             const double dx = x - view.shipM.x, dz = z - view.shipM.z;
-            double across = (dx * c - dz * s) / 9.5, along = (dx * s + dz * c) / 18.0;
+            double across = (dx * c - dz * s) / kShipHalfWidthM, along = (dx * s + dz * c) / kShipHalfLengthM;
             stepAside(across, along, 0.0, 0.0, 1.0);
-            across *= 9.5;
-            along *= 18.0;
+            across *= kShipHalfWidthM;
+            along *= kShipHalfLengthM;
             x = view.shipM.x + across * c + along * s;
             z = view.shipM.z - across * s + along * c;
         }

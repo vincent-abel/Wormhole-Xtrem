@@ -5,6 +5,7 @@
 
 #include "planet/collision.h"
 #include "planet/site.h"
+#include "world/arch_mesh.h"
 #include "world/arch_shape.h"
 
 using namespace wx;
@@ -132,6 +133,47 @@ int main() {
     CHECK(maxHeight(sPre) < maxHeight(sMed));
     CHECK(maxHeight(sMed) < maxHeight(sSci));
     CHECK(sInd.population > sPre.population);
+
+    // 6. Sculpted parts stay inside the box the collisions know, at every level of detail.
+    for (float e : {2.0f, 7.0f, 40.0f})
+        for (LoftKind kind : {LoftKind::Body, LoftKind::Band})
+            for (int lod = 0; lod < 2; ++lod) {
+                LoftSpec spec;
+                spec.kind = kind;
+                spec.exponent = e;
+                spec.taper = 0.8f;
+                spec.bulge = -0.1f;
+                spec.twist = 0.5f;
+                spec.loftBottom = 2.0f;
+                spec.loftTop = 60.0f;
+                spec.out = kind == LoftKind::Band ? 0.3f : 0.0f;
+                std::vector<LoftVertex> v;
+                std::vector<uint32_t> idx;
+                buildLoftMesh(spec, 12.0f, 7.0f, 2.0f, 60.0f, lod, v, idx);
+                CHECK(!v.empty() && idx.size() % 3 == 0);
+                // A turned outline stays inside the circle round its box, grown by the band.
+                const float reach = std::hypot(12.0f, 7.0f) + spec.out + 1e-3f;
+                bool inside = true, valid = true;
+                for (const LoftVertex& p : v) {
+                    inside = inside && std::hypot(p.px, p.pz) <= reach && p.py >= 2.0f - 1e-3f && p.py <= 60.0f + 1e-3f;
+                    valid = valid && std::fabs(std::sqrt(p.nx * p.nx + p.ny * p.ny + p.nz * p.nz) - 1.0f) < 1e-3f;
+                }
+                for (uint32_t i : idx) valid = valid && i < v.size();
+                CHECK(inside);
+                CHECK(valid);
+            }
+    {
+        // Without a twist the outline keeps to the box itself.
+        LoftSpec spec;
+        spec.kind = LoftKind::Body;
+        spec.exponent = 9.0f;
+        std::vector<LoftVertex> v;
+        std::vector<uint32_t> idx;
+        buildLoftMesh(spec, 10.0f, 5.0f, 0.0f, 30.0f, 0, v, idx);
+        bool boxed = true;
+        for (const LoftVertex& p : v) boxed = boxed && std::fabs(p.px) <= 10.0f + 1e-3f && std::fabs(p.pz) <= 5.0f + 1e-3f;
+        CHECK(boxed);
+    }
 
     std::printf("era_cities checks finished (%d failures)\n", failures);
     return failures == 0 ? 0 : 1;

@@ -421,7 +421,8 @@ vec3 shade(Surface s, vec3 view) {
     vec3 f0 = mix(vec3(0.04), s.albedo, s.metal);
     vec3 f = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
     vec3 diffuse = s.albedo * (1.0 - s.metal);
-    vec3 col = (diffuse + min(d * g / (4.0 * nl * nv + 1e-4), 60.0) * f * kPi) * nl * uSunColor;
+    // The towers of a city throw their shadows on the gate too.
+    vec3 col = (diffuse + min(d * g / (4.0 * nl * nv + 1e-4), 60.0) * f * kPi) * nl * uSunColor * cityShadow(vPos);
     // The rest of the world: the sky and the ground as a soft light, and as a reflection.
     float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
     float upward = 0.5 + 0.5 * n.y;

@@ -1,5 +1,7 @@
 #include "render/site_renderer.h"
 
+#include "planet/collision.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -541,15 +543,13 @@ void SiteRenderer::setSite(const Site& site) {
         Rng rng(hashCombine(uint64_t(b.seed), 0x54494552ull));
         const float seed = float(b.seed % 4096) / 4096.0f, style = float(b.style);
         const bool masonry = b.style == 0 || b.style == 1;
-        // Tiers: {scale of the footprint, top}.
+        // Tiers: {scale of the footprint, top}, the same boxes the collisions use.
+        const std::vector<SolidBox> solid = buildingTiers(b);
         float tiers[3][2] = {{1.0f, b.height}, {0, 0}, {0, 0}};
-        int count = 1;
-        if (b.height >= 125.0f) {
-            count = 3;
-            tiers[0][1] = b.height * 0.55f; tiers[1][0] = 0.74f; tiers[1][1] = b.height * 0.88f; tiers[2][0] = 0.50f; tiers[2][1] = b.height * 1.10f;
-        } else if (b.height >= 62.0f) {
-            count = 2;
-            tiers[0][1] = b.height * 0.64f; tiers[1][0] = 0.72f; tiers[1][1] = b.height;
+        const int count = int(std::min<size_t>(3, solid.size()));
+        for (int t = 0; t < count; ++t) {
+            tiers[t][0] = float(solid[size_t(t)].halfW / double(b.halfW));
+            tiers[t][1] = float(solid[size_t(t)].top);
         }
         float bottom = -4.0f;
         for (int t = 0; t < count; ++t) {

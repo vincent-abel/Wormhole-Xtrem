@@ -25,23 +25,17 @@ constexpr float kPlatePart = 0.0f, kPanelPart = 1.0f, kSteelPart = 2.0f, kScreen
                 kGlassPart = 6.0f, kLampPart = 7.0f, kFloorPart = 8.0f, kLeverPart = 9.0f, kStickPart = 10.0f, kStripePart = 11.0f;
 
 // The room, in metres from the pilot's eyes at rest: x right, y up, the bow towards -z.
-constexpr double kFloorY = -1.15, kSillY = -0.42, kTopY = 0.64, kBackZ = 1.05, kWallX = 1.30, kConsoleY = -0.45;
+constexpr double kFloorY = -1.15, kSillY = canopy::kSillY, kTopY = canopy::kTopY, kBackZ = 1.05, kWallX = canopy::kWallX, kConsoleY = -0.45;
 // Where the throttle and the stick are hinged (the vertex shader turns them about these points).
 constexpr double kLeverX = -0.95, kLeverY = -0.47, kLeverZ = 0.00, kStickX = 0.95, kStickY = -0.45, kStickZ = -0.02;
 
-// The canopy: the feet (on the sill) and the heads (under the roof) of its three pillars on either
-// side. Chosen so that each pane between them is flat.
-dvec3 footA(double s) { return {s * 0.95, kSillY, -1.75}; }
-dvec3 headA(double s) { return {s * 0.42, kTopY, -1.25}; }
-dvec3 footB(double s) { return {s * kWallX, kSillY, -0.55}; }
-dvec3 headB(double s) { return {s * 0.668, kTopY, -0.40}; }
-dvec3 footC(double s) { return {s * kWallX, kSillY, 0.55}; }
-dvec3 headC(double s) { return {s * 0.668, kTopY, 0.55}; }
+// The canopy: the feet and heads of its pillars (render/ship_renderer.h), shared with the hull's glass.
+using canopy::footA, canopy::headA, canopy::footB, canopy::headB, canopy::footC, canopy::headC;
 
 using Pane = std::array<dvec3, 4>;
 // The panes of glass: the windscreen, a quarter pane and a side window on either side, two in the roof.
 std::vector<Pane> canopyPanes() {
-    const dvec3 roofFront(0, kTopY, -1.25), roofBack(0, kTopY, -0.40);
+    const dvec3 roofFront = headA(0), roofBack = headB(0);
     return {{footA(-1), footA(1), headA(1), headA(-1)},
             {footA(1), footB(1), headB(1), headA(1)},
             {footA(-1), footB(-1), headB(-1), headA(-1)},
@@ -53,16 +47,19 @@ std::vector<Pane> canopyPanes() {
 constexpr int kPaneCount = 7;
 
 // The dashboard follows this line round the pilot (x, z of the edge of its glare shield, left to
-// right); the windscreen's sill is as far beyond each point as the second table says.
+// right); the glare shield runs down from it to the sill, at the points of the second table (x, z).
 constexpr int kLipPoints = 6;
 constexpr double kLip[kLipPoints][2] = {{-0.88, -0.30}, {-0.74, -0.72}, {-0.30, -0.92}, {0.30, -0.92}, {0.74, -0.72}, {0.88, -0.30}};
-constexpr double kLipSill[kLipPoints][2] = {{-kWallX, -0.55}, {-0.95, -1.75}, {-0.30, -1.75}, {0.30, -1.75}, {0.95, -1.75}, {kWallX, -0.55}};
-constexpr double kLipY = -0.245;
+constexpr double kLipSill[kLipPoints][2] = {{-kWallX, canopy::kPillarBZ0}, {-canopy::kScreenFootX, canopy::kScreenFootZ}, {-0.30, canopy::kScreenFootZ},
+                                            {0.30, canopy::kScreenFootZ},    {canopy::kScreenFootX, canopy::kScreenFootZ}, {kWallX, canopy::kPillarBZ0}};
+dvec3 lipSill(int i) { return {kLipSill[i][0], canopy::sillAt(kLipSill[i][1]), kLipSill[i][1]}; }
+// Low enough for the eyes to see the nose over it, as over the windscreen's sill.
+constexpr double kLipY = -0.300;
 // The dashboard's section: {metres towards the pilot from that line, height}. The face that carries
 // the instruments runs from the fourth point to the fifth.
 constexpr int kProfilePoints = 7;
-constexpr double kProfile[kProfilePoints][2] = {{0.000, kLipY}, {0.014, -0.256}, {0.014, -0.278}, {-0.030, -0.288},
-                                                {0.120, -0.660}, {0.120, -0.700}, {-0.150, kFloorY}};
+constexpr double kProfile[kProfilePoints][2] = {{0.000, kLipY}, {0.014, -0.311}, {0.014, -0.333}, {-0.030, -0.343},
+                                                {0.120, -0.715}, {0.120, -0.755}, {-0.150, kFloorY}};
 constexpr int kFaceFrom = 3, kFaceTo = 4;
 
 // The texture the screens are drawn into, and the part of it each screen shows (pixels, from the top left).
@@ -288,18 +285,18 @@ std::vector<CockpitVertex> buildCockpit(size_t& glassStart) {
     const dvec3 middle(0, 0.05, -0.35);      // of the room: what the frame's bars sink towards
 
     // ---- The shell: floor, walls under the sills, the wall behind, the ceiling aft of the roof panes.
-    m.fan({{-kWallX, kFloorY, kBackZ}, {kWallX, kFloorY, kBackZ}, {kWallX, kFloorY, -0.55}, {0.95, kFloorY, -1.75}, {-0.95, kFloorY, -1.75}, {-kWallX, kFloorY, -0.55}},
-          kDeck, kFloorPart, up);
-    m.quad({-0.95, kFloorY, -1.75}, {0.95, kFloorY, -1.75}, footA(1), footA(-1), kWallDark, kPlatePart, aft);
+    auto onFloor = [](dvec3 p) { return dvec3(p.x, kFloorY, p.z); };
+    m.fan({{-kWallX, kFloorY, kBackZ}, {kWallX, kFloorY, kBackZ}, onFloor(footB(1)), onFloor(footA(1)), onFloor(footA(-1)), onFloor(footB(-1))}, kDeck, kFloorPart, up);
+    m.quad(onFloor(footA(-1)), onFloor(footA(1)), footA(1), footA(-1), kWallDark, kPlatePart, aft);
     for (double s : {-1.0, 1.0}) {
         const dvec3 in(-s, 0, 0);
-        m.quad({s * 0.95, kFloorY, -1.75}, {s * kWallX, kFloorY, -0.55}, footB(s), footA(s), kWallDark, kPlatePart, in);
-        m.quad({s * kWallX, kFloorY, -0.55}, {s * kWallX, kFloorY, kBackZ}, {s * kWallX, kSillY, kBackZ}, footB(s), kWall, kPlatePart, in);
-        m.quad(footC(s), {s * kWallX, kSillY, kBackZ}, {s * 0.668, kTopY, kBackZ}, headC(s), kWall, kPlatePart, in);
+        m.quad(onFloor(footA(s)), onFloor(footB(s)), footB(s), footA(s), kWallDark, kPlatePart, in);
+        m.quad(onFloor(footB(s)), {s * kWallX, kFloorY, kBackZ}, {s * kWallX, kSillY, kBackZ}, footB(s), kWall, kPlatePart, in);
+        m.quad(footC(s), {s * kWallX, kSillY, kBackZ}, {s * canopy::kHeadBX, kTopY, kBackZ}, headC(s), kWall, kPlatePart, in);
     }
-    m.fan({{-kWallX, kFloorY, kBackZ}, {kWallX, kFloorY, kBackZ}, {kWallX, kSillY, kBackZ}, {0.668, kTopY, kBackZ}, {-0.668, kTopY, kBackZ}, {-kWallX, kSillY, kBackZ}},
+    m.fan({{-kWallX, kFloorY, kBackZ}, {kWallX, kFloorY, kBackZ}, {kWallX, kSillY, kBackZ}, {canopy::kHeadBX, kTopY, kBackZ}, {-canopy::kHeadBX, kTopY, kBackZ}, {-kWallX, kSillY, kBackZ}},
           kWall, kPlatePart, fore);
-    m.quad(headB(-1), headB(1), {0.668, kTopY, kBackZ}, {-0.668, kTopY, kBackZ}, kWall, kPlatePart, down);
+    m.quad(headB(-1), headB(1), {canopy::kHeadBX, kTopY, kBackZ}, {-canopy::kHeadBX, kTopY, kBackZ}, kWall, kPlatePart, down);
 
     // ---- The frame of the canopy: pillars, sills, the header over the windscreen, the roof's bars.
     for (double s : {-1.0, 1.0}) {
@@ -318,10 +315,10 @@ std::vector<CockpitVertex> buildCockpit(size_t& glassStart) {
         m.tube(tubeFrame(foot + into, head + into), {{0.0, 0.011}, {length(head - foot), 0.011}}, kDarkTrim, kSteelPart, true, true, 10);
         for (const dvec3& end : {foot, head}) m.tube(tubeFrame(end + into * 0.35, end + into), {{0.0, 0.009}, {length(into) * 0.65, 0.009}}, kDarkTrim, kSteelPart, false, false, 8);
     }
-    m.beam(footA(-1), footA(1), middle - dvec3(0, kSillY, -1.75), 0.07, 0.07, 0.02, 0.012, kFrame, kPlatePart);
+    m.beam(footA(-1), footA(1), middle - footA(0), 0.07, 0.07, 0.02, 0.012, kFrame, kPlatePart);
     m.beam(headA(-1), headA(1), dvec3(0, -1, 0.6), 0.09, 0.10, 0.03, 0.012, kFrame, kPlatePart);
     m.beam(headB(-1), headB(1), dvec3(0, -1, 0), 0.10, 0.09, 0.03, 0.012, kFrame, kPlatePart);
-    m.beam({0, kTopY, -1.25}, {0, kTopY, -0.40}, dvec3(0, -1, 0), 0.05, 0.06, 0.018, 0.010, kFrame, kPlatePart);
+    m.beam(headA(0), headB(0), dvec3(0, -1, 0), 0.05, 0.06, 0.018, 0.010, kFrame, kPlatePart);
 
     // ---- The dashboard: its section carried along its line, and the glare shield up to the windscreen.
     const DashLine dash = dashLine();
@@ -338,7 +335,7 @@ std::vector<CockpitVertex> buildCockpit(size_t& glassStart) {
             }
             m.open = 1.0f;
             const dvec3 a = dashPoint(dash, i, 0), b = dashPoint(dash, i + 1, 0);
-            m.quad(a, b, {kLipSill[i + 1][0], kSillY, kLipSill[i + 1][1]}, {kLipSill[i][0], kSillY, kLipSill[i][1]}, kVisor, kPanelPart, up);
+            m.quad(a, b, lipSill(i + 1), lipSill(i), kVisor, kPanelPart, up);
         }
         // Where it ends against the side consoles.
         for (int end : {0, kLipPoints - 1}) {
@@ -396,8 +393,10 @@ std::vector<CockpitVertex> buildCockpit(size_t& glassStart) {
         }
     }
     // On the glare shield: a low housing in the middle and the slots that blow air on the windscreen.
-    m.box({-0.07, -0.335, -1.36}, {0.07, -0.300, -1.24}, 0.010, kVisor, kPanelPart);
-    for (double x : {-0.52, 0.52}) m.box({x - 0.14, -0.385, -1.58}, {x + 0.14, -0.372, -1.54}, 0.003, kDarkTrim, kSteelPart);
+    // The shield slopes down from the lip to the windscreen's sill.
+    auto shieldY = [](double z) { return kLipY + (z - kLip[2][1]) * (canopy::kScreenFootY - kLipY) / (canopy::kScreenFootZ - kLip[2][1]); };
+    m.box({-0.07, shieldY(-1.24) - 0.035, -1.36}, {0.07, shieldY(-1.24) + 0.012, -1.24}, 0.010, kVisor, kPanelPart);
+    for (double x : {-0.40, 0.40}) m.box({x - 0.14, shieldY(-1.70) - 0.02, -1.72}, {x + 0.14, shieldY(-1.70) + 0.005, -1.68}, 0.003, kDarkTrim, kSteelPart);
 
     // ---- The side consoles, level with the sills, from the dashboard to behind the seat.
     for (double s : {-1.0, 1.0}) {

@@ -5187,8 +5187,12 @@ void Game::drawHud() {
 
     ui.reticle(cx, cy);
 
+    // In the cockpit view the dashboard's screens show the speed, the throttle, the range, the horizon,
+    // the drive and the target (cockpitInstruments): the HUD does not draw them a second time.
+    const bool cockpit = !chaseView_ && gateTransit_ <= 0;
+
     // Artificial horizon and pitch ladder, close to a planet.
-    if (inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 0.5 && !falling_) {
+    if (!cockpit && inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 0.5 && !falling_) {
         const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
         const double pitch = std::asin(clampd(dot(basis.fwd, up), -1.0, 1.0));
         const double ux = dot(up, basis.right), uy = dot(up, basis.up);
@@ -5217,7 +5221,7 @@ void Game::drawHud() {
     }
 
     // Two arcs round the centre, on a logarithmic scale: speed on the left, range or altitude on the right.
-    {
+    if (!cockpit) {
         auto along = [](double v, double lo, double hi) { return float(saturate(std::log10(std::max(v, lo) / lo) / std::log10(hi / lo))); };
         const float radius = std::round(std::min(H * 0.37f, W * 0.30f));
         ui::ArcGauge speed;
@@ -5266,7 +5270,7 @@ void Game::drawHud() {
     }
 
     // Bottom: the hyperdrive and the target.
-    {
+    if (!cockpit) {
         std::string state, detail, hint;
         double progress = -1;
         Tone tone = Tone::Accent;
@@ -5734,6 +5738,11 @@ CockpitInstruments Game::cockpitInstruments() const {
     else if (drive_ == Drive::Charging) { c.driveText = "CHARGING  " + hyperLabel_; c.driveProgress = driveTime_ / kChargeSeconds; }
     else if (drive_ == Drive::Hyper) { c.driveText = std::string(hyperForced_ ? "WORMHOLE  " : "HYPERSPACE  ") + hyperLabel_; c.driveProgress = driveTime_ / hyperDuration_; }
     else c.driveText = "HYPERDRIVE READY";
+    // What the bottom panel of the HUD says beside the drive, which the cockpit view does not show.
+    const std::string jump = keyName(settings_.key[int(Action::Jump)]);
+    if (drive_ == Drive::Hyper && hyperGalaxy_ && !loadReady()) c.driveHint = "GENERATING GALAXY";
+    else if (drive_ == Drive::Normal && !falling_)
+        c.driveHint = jump + "  " + (target_ ? std::string("JUMP TO TARGET") : "JUMP " + formatDistanceKm(freeJumpLy_ * kLyKm) + " AHEAD");
     c.driveBusy = falling_ || drive_ != Drive::Normal;
     c.hasTarget = target_.has_value();
     c.targetText = target_ ? "TGT " + target_->name + "  " + formatDistanceKm(length(targetOffsetLy(*target_)) * kLyKm) : "NO TARGET";

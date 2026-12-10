@@ -27,6 +27,8 @@ jobs:
             mingw-w64-ucrt-x86_64-glfw
             mingw-w64-ucrt-x86_64-libepoxy
             mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-libpng
+            mingw-w64-ucrt-x86_64-libjpeg-turbo
             zip
 
       - name: Build
@@ -52,7 +54,7 @@ jobs:
       - name: Package
         run: |
           mkdir -p package
-          cp build/wormhole.exe build/wormhole-server.exe package/
+          cp build/wormhole.exe build/wormhole-server.exe build/wx_model_check.exe package/
           # The libraries the programs load from the MSYS2 tree (GLFW, epoxy, SQLite...).
           for exe in package/*.exe; do
             ldd "$exe" | awk '/\/ucrt64\// {print $3}' | xargs -r -I{} cp -n {} package/
@@ -60,7 +62,7 @@ jobs:
           cp -r assets package/
           cp README.md package/
           mkdir -p package/tools
-          cp tools/fetch_assets.py tools/fetch_sky.py tools/fetch_props.py tools/props_blender.py tools/make_figures.py package/tools/
+          cp tools/fetch_assets.py tools/fetch_sky.py tools/fetch_props.py tools/props_blender.py tools/make_figures.py tools/make_sample_models.py package/tools/
           ls -la package
 
       - uses: actions/upload-artifact@v4

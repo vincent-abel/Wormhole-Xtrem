@@ -9,6 +9,10 @@
 #include "world/arch_mesh.h"
 #include "world/arch_shape.h"
 
+namespace wx::model {
+struct SiteDressing;
+}
+
 namespace wx {
 
 // What a part is made of, as the shader of the buildings paints it.
@@ -41,7 +45,9 @@ struct ArchPart {
     LoftSpec loft;
 };
 
-// Every part of a site's buildings, its skybridges and its plaza furniture.
-std::vector<ArchPart> cityParts(const Site& site);
+// Every part of a site's buildings, its skybridges and its plaza furniture. The buildings a dressing
+// draws from models are left out, and so are the skybridges that would reach them; a null or empty
+// dressing gives every building.
+std::vector<ArchPart> cityParts(const Site& site, const model::SiteDressing* dressing = nullptr);
 
 }  // namespace wx

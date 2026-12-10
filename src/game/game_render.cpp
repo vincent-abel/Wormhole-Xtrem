@@ -95,7 +95,7 @@ void Game::resolveHdr(bool depth) {
 
 // Nothing is being loaded or generated: the world drawn now is the one drawn next frame.
 bool Game::worldSettled() const {
-    return stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0;
+    return stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0 && modelsReady();
 }
 
 bool Game::canKeepBackdrop() const { return menu_.isOpen() && !net_.active() && worldSettled(); }
@@ -362,6 +362,7 @@ void Game::render() {
         if (opt_.hidden && frameCount_ < 3) eye_ = target;       // a screenshot starts adapted
     }
     const double exposure = starExposure();
+    if (modelGpu_) modelGpu_->pump();
 
     hdrResolved_ = depthResolved_ = false;
     // A black hole bends the light of the whole sky, also of what is off the screen: the background is

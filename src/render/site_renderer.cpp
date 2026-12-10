@@ -816,7 +816,8 @@ void bindInstanceAttribsAtOffset(GLuint instanceVbo, GLsizei baseInstance) {
 
 }  // namespace
 
-SiteRenderer::SiteRenderer(const std::string& assetsDirectory) : crowd_(assetsDirectory) {
+SiteRenderer::SiteRenderer(const std::string& assetsDirectory, const std::shared_ptr<ModelGpu>& models) : crowd_(assetsDirectory) {
+    if (models) models_ = std::make_unique<ModelRenderer>(models);
     const std::string groundFs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kSiteMaterialGlsl + kGroundFs;
     const std::string buildingFs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kSiteMaterialGlsl + kBuildingFs;
     groundProgram_ = siteProgram("site ground", kGroundVs, groundFs.c_str());
@@ -881,11 +882,11 @@ SiteRenderer::~SiteRenderer() {
     if (cityHeight_) glDeleteTextures(1, &cityHeight_);
 }
 
-void SiteRenderer::setSite(const Site& site) {
+void SiteRenderer::setSite(const Site& site, const model::SiteDressing& dressing) {
     site_ = site;
     {
         WX_TRACE("site-crowd-set");
-        crowd_.setSite(site);
+        crowd_.setSite(site, dressing);
     }
     WX_TRACE("site-mesh");
 
@@ -909,7 +910,7 @@ void SiteRenderer::setSite(const Site& site) {
     std::vector<LoftVertex> loftVerts;
     std::vector<uint32_t> loftIndices;
     lofts_.clear();
-    const std::vector<ArchPart> parts = cityParts(site_);
+    const std::vector<ArchPart> parts = cityParts(site_, &dressing);
     // The meshes of the sculpted parts, each at both levels of detail, are made on all cores, then
     // joined in the order of the parts.
     struct LoftMesh {
@@ -971,6 +972,16 @@ void SiteRenderer::setSite(const Site& site) {
         }
     }
 
+    // The buildings drawn from models: their solid boxes shade the city as the parts do.
+    if (models_) {
+        std::vector<model::ModelInstance> instances;
+        for (const model::DressedBuilding& d : dressing.dressed) {
+            instances.push_back(model::instanceOf(d));
+            for (const model::Box& b : d.solids) shade(b.cx, b.cz, b.halfW, b.halfD, b.top);
+        }
+        models_->setInstances(instances);
+    }
+
     // Pack all non-empty ArchShape buckets into one contiguous instance VBO
     std::vector<float> flat;
     GLsizei runningOffset = 0;
@@ -994,7 +1005,7 @@ void SiteRenderer::setSite(const Site& site) {
 
     if (cityHeight_) glDeleteTextures(1, &cityHeight_);
     cityHeight_ = 0;
-    if (!site_.buildings.empty()) {
+    if (!site_.buildings.empty() || !dressing.empty()) {
         glGenTextures(1, &cityHeight_);
         glBindTexture(GL_TEXTURE_2D, cityHeight_);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, kCityMapSize, kCityMapSize, 0, GL_RED, GL_FLOAT, heights.data());
@@ -1090,6 +1101,10 @@ void SiteRenderer::draw(const SiteView& given) {
         }
     }
 
+    if (models_) {
+        WX_TRACE("site-models");
+        models_->draw(view);
+    }
     {
         WX_TRACE("site-gate");
         gate_.draw(view);
@@ -1102,6 +1117,7 @@ void SiteRenderer::draw(const SiteView& given) {
         WX_TRACE("site-surface");
         gate_.drawSurface(view);
     }
+    if (models_) models_->drawBlended(view);
     glBindVertexArray(0);
     glDisable(GL_DEPTH_TEST);
 }

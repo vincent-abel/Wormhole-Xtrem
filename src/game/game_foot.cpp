@@ -167,6 +167,18 @@ void Game::updateOnFoot(double dt) {
     dvec3 up = normalize(sysKm_ - p.posKm);
     const dvec3 before = sysKm_;
     updateShipArrival(dt);
+    if (eyeHeld_) {
+        // The eye of the `model` scene stays in the air until the pilot sets off.
+        eyeHeld_ = opt_.walkMS == 0 && !held(Action::Forward) && !held(Action::Back) && !held(Action::Left) && !held(Action::Right);
+        if (eyeHeld_) {
+            footHeading_ = normalize(footHeading_ - up * dot(footHeading_, up));
+            rot_ = quatLookAt(normalize(footHeading_ * std::cos(footPitch_) + up * std::sin(footPitch_)), up);
+            gal_ = system_.starPos + sysKm_ / kLyKm;
+            speedKmS_ = 0;
+            altitudeKm_ = kEyeM / 1000.0;
+            return;
+        }
+    }
 
     // Where the walker goes this frame. (The demonstration has already moved sysKm_ in updateTour.)
     dvec3 wanted = sysKm_;

@@ -15,7 +15,7 @@ std::string WorldClock::hourText(const Planet& p, const Quat& spin, const dvec3&
 std::optional<WorldClock::SceneHour> WorldClock::sceneHour(double asked, const std::string& planetType, const std::string& scene) {
     double hour = asked;
     if (hour < 0 && planetType == "nightcity") hour = 0.5;
-    const bool footScene = scene == "city" || scene == "gate" || scene == "gatetour" || scene == "ship" || scene == "portrait";
+    const bool footScene = scene == "city" || scene == "gate" || scene == "gatetour" || scene == "ship" || scene == "portrait" || scene == "model";
     // The scenes on foot in a city have their own light (see Game::placeScene); the others see it in the morning.
     if (hour < 0 && planetType == "city" && !footScene) hour = 10.0;
     if (hour < 0) return std::nullopt;

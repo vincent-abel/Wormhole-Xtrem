@@ -4,11 +4,14 @@
 #pragma once
 #include <array>
 #include <epoxy/gl.h>
+#include <memory>
 #include <vector>
 
+#include "model/site_dressing.h"
 #include "render/arch_meshes.h"
 #include "render/crowd_renderer.h"
 #include "render/gate_renderer.h"
+#include "render/model_renderer.h"
 #include "render/site_common.h"
 
 namespace wx {
@@ -16,12 +19,14 @@ namespace wx {
 class SiteRenderer {
 public:
     // `assetsDirectory`: where the game's files are (the figures of the crowd); may be empty.
-    explicit SiteRenderer(const std::string& assetsDirectory);
+    // `models`: the models on the card, or null when there are none.
+    explicit SiteRenderer(const std::string& assetsDirectory, const std::shared_ptr<ModelGpu>& models = nullptr);
     ~SiteRenderer();
     SiteRenderer(const SiteRenderer&) = delete;
     SiteRenderer& operator=(const SiteRenderer&) = delete;
 
-    void setSite(const Site& site);
+    // `dressing`: the buildings drawn from models instead of the built-in shapes.
+    void setSite(const Site& site, const model::SiteDressing& dressing = {});
     void draw(const SiteView& view);
     // The map of the city's roof heights that the shadows read, or 0 when the site has no city.
     GLuint cityHeightTex() const { return site_.city ? cityHeight_ : 0; }
@@ -32,6 +37,7 @@ private:
     Site site_;
     GateRenderer gate_;
     CrowdRenderer crowd_;
+    std::unique_ptr<ModelRenderer> models_;   // absent when there are no models
     ArchMeshLibrary meshes_;
     GLuint groundProgram_ = 0, buildingProgram_ = 0, noise_ = 0;
     GLuint cityHeight_ = 0;      // map of the roof heights over the city, for the shadows

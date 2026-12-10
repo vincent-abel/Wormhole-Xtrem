@@ -41,6 +41,7 @@
 #include "render/far_galaxies.h"
 #include "render/figure_assets.h"
 #include "render/gl_util.h"
+#include "render/model_gpu.h"
 #include "render/ground_textures.h"
 #include "render/nebula_renderer.h"
 #include "render/planet_renderer.h"
@@ -59,6 +60,7 @@
 #include "game/gate_tunnel.h"
 #include "game/menu.h"
 #include "game/menu_view.h"
+#include "game/model_preview.h"
 #include "game/planet_carry.h"
 #include "game/net_session.h"
 #include "game/net_session_view.h"
@@ -296,7 +298,7 @@ private:
     bool applySave(const SaveGame& s, std::string& error);
     void newUniverse(uint64_t seed);
     // Keys.
-    double fovY() const { return onFoot_ ? kFootFovY : kFovY; }
+    double fovY() const { return onFoot_ ? (previewFovY_ > 0 ? previewFovY_ : kFootFovY) : kFovY; }
     bool held(Action action) const;
     void press(Action action);
     // The menu opened with Esc (game/menu.h), which edits settings_ and keeps them in their file.
@@ -489,6 +491,15 @@ private:
         dvec3 originKm;            // the ground at the gate, relative to the star
         dvec3 east, up, north;
     };
+    model::ModelCatalog models_;             // the models and prefabs of the assets; often empty
+    std::shared_ptr<ModelGpu> modelGpu_;     // what they put on the card; absent without models
+    void loadModels();
+    bool modelsReady() const { return !modelGpu_ || modelGpu_->ready(); }
+    model::SiteDressing dressing_;           // the buildings of site_ drawn from models
+    void useSite(Site site, model::SiteDressing dressing, bool trees);   // makes it the gate site of the current system
+    void placeModelScene();                  // the `model` scene, once the pilot stands on the plaza
+    double previewFovY_ = 0;                 // field of view of the `model` scene's camera; 0: the usual one
+    bool eyeHeld_ = false;                   // the eye stays where that camera is until the pilot walks
     std::unique_ptr<SiteRenderer> siteRenderer_;
     int sitePlanet_ = -1;
     Site site_;

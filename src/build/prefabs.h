@@ -1,4 +1,5 @@
-// Catalogue of modular player-buildable prefabs (12 architectural & utility modules).
+// Catalogue of modular player-buildable prefabs (12 architectural & utility modules), read from
+// data/prefabs/build.wxprefab (embedded at build time, see model/build_catalog.h).
 // Pure C++20 (lives in wx_core) with no graphics dependency.
 #pragma once
 #include <cstdint>

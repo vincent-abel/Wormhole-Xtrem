@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "build/prefabs.h"
+#include "model/build_dress.h"
 #include "render/gl_util.h"
 #include "render/ground_textures.h"
 #include "render/pbr_glsl.h"
@@ -189,7 +190,11 @@ void bindInstanceAttribsAtOffset(GLuint instanceVbo, GLsizei baseInstance) {
 
 }  // namespace
 
-BuildRenderer::BuildRenderer() {
+BuildRenderer::BuildRenderer(const std::shared_ptr<ModelGpu>& models) : gpu_(models) {
+    if (gpu_) {
+        models_ = std::make_unique<ModelRenderer>(gpu_);
+        ghostModel_ = std::make_unique<ModelRenderer>(gpu_);
+    }
     const std::string fs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kBuildFs;
     program_ = siteProgram("build_structures", kBuildVs, fs.c_str());
     noise_ = makeNoiseTexture3D();
@@ -243,7 +248,12 @@ void BuildRenderer::packBuckets(const std::array<std::vector<WorldBox>, kArchSha
 void BuildRenderer::setStructures(const std::vector<StructureRecord>& structures) {
     std::array<std::vector<WorldBox>, kArchShapeCount> buckets;
     staticTotal_ = 0;
+    std::vector<model::ModelInstance> dressed;
     for (const StructureRecord& s : structures) {
+        if (model::ModelInstance instance; gpu_ && model::dressStructure(gpu_->catalog(), s, instance)) {
+            dressed.push_back(std::move(instance));
+            continue;
+        }
         for (const WorldBox& wb : structureBoxes(s)) {
             const int idx = std::clamp(int(wb.shape), 0, kArchShapeCount - 1);
             buckets[size_t(idx)].push_back(wb);
@@ -251,6 +261,7 @@ void BuildRenderer::setStructures(const std::vector<StructureRecord>& structures
         }
     }
     packBuckets(buckets, 0.0f, staticData_, staticOffsets_, staticCounts_);
+    if (models_) models_->setInstances(dressed);
 }
 
 void BuildRenderer::draw(const BuildView& view, const PlacementPreview* ghost) {
@@ -259,7 +270,11 @@ void BuildRenderer::draw(const BuildView& view, const PlacementPreview* ghost) {
     std::array<GLsizei, kArchShapeCount> gOffsets{};
     std::array<GLsizei, kArchShapeCount> gCounts{};
     GLsizei ghostTotal = 0;
-    if (ghost) {
+    bool ghostDressed = false;
+    if (model::ModelInstance instance; ghost && gpu_ && model::dressStructure(gpu_->catalog(), ghost->candidate, instance)) {
+        ghostModel_->setInstances({&instance, 1});
+        ghostDressed = true;
+    } else if (ghost) {
         for (const WorldBox& wb : structureBoxes(ghost->candidate)) {
             const int idx = std::clamp(int(wb.shape), 0, kArchShapeCount - 1);
             gBuckets[size_t(idx)].push_back(wb);
@@ -267,7 +282,8 @@ void BuildRenderer::draw(const BuildView& view, const PlacementPreview* ghost) {
         }
         if (ghostTotal > 0) packBuckets(gBuckets, ghost->valid ? 1.0f : 2.0f, ghostData, gOffsets, gCounts);
     }
-    if (staticTotal_ == 0 && ghostTotal == 0) return;
+    const bool dressed = models_ && !models_->empty();
+    if (staticTotal_ == 0 && ghostTotal == 0 && !dressed && !ghostDressed) return;
 
     SiteView sv;
     sv.originKm = view.originKm;
@@ -281,6 +297,7 @@ void BuildRenderer::draw(const BuildView& view, const PlacementPreview* ghost) {
     sv.time = view.time;
     sv.cityHeightTex = view.cityHeightTex;
 
+    if (dressed) models_->draw(sv);
     setSiteCommon(program_, sv, noise_);
     const float axes[9] = {float(view.east.x), float(view.east.y), float(view.east.z), float(view.up.x), float(view.up.y),
                            float(view.up.z), float(view.north.x), float(view.north.y), float(view.north.z)};
@@ -313,6 +330,8 @@ void BuildRenderer::draw(const BuildView& view, const PlacementPreview* ghost) {
         glDisable(GL_BLEND);
         drawBuckets(staticData_, staticOffsets_, staticCounts_);
     }
+    // The ghost's boxes right after the placed ones, with the program and the textures set above: the
+    // passes of the models bind their own.
     if (ghostTotal > 0) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -321,6 +340,8 @@ void BuildRenderer::draw(const BuildView& view, const PlacementPreview* ghost) {
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
+    if (dressed) models_->drawBlended(sv);
+    if (ghostDressed) ghostModel_->drawGhost(sv, ghost->valid);
     glBindVertexArray(0);
 }
 

@@ -6,6 +6,7 @@
 
 #include <vector>
 
+#include "model/site_dressing.h"
 #include "render/site_common.h"
 
 namespace wx {
@@ -17,7 +18,8 @@ public:
     TrafficRenderer(const TrafficRenderer&) = delete;
     TrafficRenderer& operator=(const TrafficRenderer&) = delete;
 
-    void setSite(const Site& site);
+    // A building drawn from a model is landed on only where the model has a `pad` socket.
+    void setSite(const Site& site, const model::SiteDressing& dressing = {});
     // The cars themselves, or the shadows they throw on the ground.
     void draw(const SiteView& view, bool shadows);
 

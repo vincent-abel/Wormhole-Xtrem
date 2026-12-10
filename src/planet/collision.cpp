@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "model/site_dressing.h"
+
 namespace wx {
 
 namespace {
@@ -50,7 +52,7 @@ std::vector<SolidBox> buildingTiers(const Building& b, CivilizationEra era) {
     return {{x, z, w, d, 12.0}, {x, z, w * 0.86, d * 0.86, h * 0.55}, {x, z, w * 0.66, d * 0.66, h * 0.88}, {x, z, w * 0.46, d * 0.46, h * 1.10}, {x, z, 0.5, 0.5, h * 1.32}};
 }
 
-SiteCollision::SiteCollision(const Site& site, bool trees) : city_(site.city) {
+SiteCollision::SiteCollision(const Site& site, bool trees, const model::SiteDressing* dressing) : city_(site.city) {
     // What stands on the plaza of a city: a walker goes round the basin, the planter, the pole, the
     // channel or the bench; the ship meets the basin's rim, the tree's crown or the pole.
     if (hasFormalPlaza(site))
@@ -63,11 +65,22 @@ SiteCollision::SiteCollision(const Site& site, bool trees) : city_(site.city) {
             else if (thing.kind == PlazaThingKind::Lamp) posts_.push_back({thing.x, thing.z, r, 6.5, r});
             else posts_.push_back({thing.x, thing.z, 0.25, 11.0, 0.25});
         }
-    for (const Building& b : site.buildings)
+    for (size_t i = 0; i < site.buildings.size(); ++i) {
+        const Building& b = site.buildings[i];
+        if (const model::DressedBuilding* d = dressing ? dressing->of(i) : nullptr) {
+            // Every box of the model in the building's own lot, as a building's tiers are.
+            const uint64_t lot = lotKey(lotOf(b.x), lotOf(b.z));
+            for (const model::Box& s : d->solids) {
+                lots_[lot].push_back(uint32_t(boxes_.size()));
+                boxes_.push_back({double(s.cx), double(s.cz), double(s.halfW), double(s.halfD), double(s.top)});
+            }
+            continue;
+        }
         for (const SolidBox& box : buildingTiers(b, site.era)) {
             lots_[lotKey(lotOf(box.x), lotOf(box.z))].push_back(uint32_t(boxes_.size()));
             boxes_.push_back(box);
         }
+    }
 }
 
 // Calls fn for every box whose lot lies within `reach` of the point. A building never leaves its lot.

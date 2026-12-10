@@ -12,11 +12,18 @@ option(WX_BUILD_GAME "Build the game executable (needs GLFW and libepoxy)" ON)
 option(WX_BUILD_SERVER "Build the dedicated server executable (needs sqlite3)" ON)
 
 add_compile_options(-Wall -Wextra -Wpedantic)
+# Never -ffast-math: the universe, the cities and the models placed in them are computed from seeds and
+# must come out the same on every machine, which needs IEEE arithmetic exactly as written.
 if(MINGW)
   # The C++ runtime goes inside the programs, so they need no compiler DLLs beside them.
   add_link_options(-static-libgcc -static-libstdc++)
 endif()
 find_package(Threads REQUIRED)
+
+# The construction pieces are data (data/prefabs/build.wxprefab), embedded at build time.
+file(READ ${CMAKE_SOURCE_DIR}/data/prefabs/build.wxprefab WX_BUILD_PREFABS)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/data/prefabs/build.wxprefab)
+configure_file(src/model/build_catalog_data.cpp.in ${CMAKE_BINARY_DIR}/generated/build_catalog_data.cpp @ONLY)
 
 # Procedural generation: no graphics dependency, so it can be tested anywhere.
 add_library(wx_core STATIC
@@ -53,6 +60,20 @@ add_library(wx_core STATIC
   src/game/hyperdrive.cpp
   src/core/paths.cpp
   src/core/disk_cache.cpp
+  src/core/json.cpp
+  src/model/names.cpp
+  src/model/gltf.cpp
+  src/model/tangents.cpp
+  src/model/prefab_text.cpp
+  src/model/model_catalog.cpp
+  src/model/choose.cpp
+  src/model/compose.cpp
+  src/model/site_dressing.cpp
+  src/model/build_catalog.cpp
+  src/model/build_dress.cpp
+  src/model/draw_list.cpp
+  ${CMAKE_BINARY_DIR}/generated/build_catalog_data.cpp
+  src/game/model_preview.cpp
   src/audio/synth.cpp
   src/net/protocol.cpp
   src/net/interpolator.cpp)
@@ -60,6 +81,31 @@ target_include_directories(wx_core PUBLIC src)
 if(WIN32)
   # CommandLineToArgvW, for the arguments in UTF-8 (core/paths.h).
   target_link_libraries(wx_core PUBLIC shell32)
+endif()
+
+# Decoding of the models' pictures: PNG always, JPEG when libjpeg is there. No graphics dependency, but
+# kept out of wx_core so that the server needs neither library.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(PNG IMPORTED_TARGET libpng)
+pkg_check_modules(JPEG IMPORTED_TARGET libjpeg)
+if(PNG_FOUND)
+  add_library(wx_image STATIC src/image/image_decode.cpp)
+  target_include_directories(wx_image PUBLIC src)
+  target_link_libraries(wx_image PUBLIC PkgConfig::PNG)
+  if(JPEG_FOUND)
+    target_link_libraries(wx_image PUBLIC PkgConfig::JPEG)
+    target_compile_definitions(wx_image PUBLIC WX_HAVE_JPEG=1)
+  else()
+    message(STATUS "libjpeg not found: JPEG textures disabled")
+  endif()
+
+  # The model checker: reads a model file or a folder as the game does and says what it found.
+  add_executable(wx_model_check tools/model_check.cpp)
+  target_link_libraries(wx_model_check PRIVATE wx_core wx_image)
+elseif(WX_BUILD_GAME)
+  message(FATAL_ERROR "The game needs libpng (Debian, Ubuntu: libpng-dev)")
+else()
+  message(STATUS "libpng not found: the model checker and the picture tests are left out")
 endif()
 
 add_library(wx_net STATIC
@@ -73,7 +119,6 @@ if(WIN32)
 endif()
 
 if(WX_BUILD_GAME)
-  find_package(PkgConfig REQUIRED)
   pkg_check_modules(GLFW REQUIRED IMPORTED_TARGET glfw3)
   pkg_check_modules(EPOXY REQUIRED IMPORTED_TARGET epoxy)
   add_executable(wormhole
@@ -106,6 +151,8 @@ if(WX_BUILD_GAME)
     src/render/shadow_map.cpp
     src/render/post_effects.cpp
     src/render/environment.cpp
+    src/render/model_gpu.cpp
+    src/render/model_renderer.cpp
     src/audio/output.cpp
     src/game/app.cpp
     src/game/game_blackhole.cpp
@@ -130,7 +177,7 @@ if(WX_BUILD_GAME)
     src/game/menu_view.cpp
     src/game/net_session_view.cpp
     src/game/main.cpp)
-  target_link_libraries(wormhole PRIVATE wx_net PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads ${CMAKE_DL_LIBS})
+  target_link_libraries(wormhole PRIVATE wx_net wx_image PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads ${CMAKE_DL_LIBS})
   if(WIN32)
     target_link_libraries(wormhole PRIVATE winmm)
   endif()
@@ -227,6 +274,35 @@ add_test(NAME input_focus COMMAND test_input_focus)
 add_executable(test_frame_pacer tests/test_frame_pacer.cpp)
 target_link_libraries(test_frame_pacer PRIVATE wx_core)
 add_test(NAME frame_pacer COMMAND test_frame_pacer)
+
+add_executable(test_json tests/test_json.cpp)
+target_link_libraries(test_json PRIVATE wx_core)
+add_test(NAME json COMMAND test_json)
+if(PNG_FOUND)
+  add_executable(test_image tests/test_image.cpp)
+  target_link_libraries(test_image PRIVATE wx_image PkgConfig::PNG)
+  add_test(NAME image COMMAND test_image)
+  add_executable(test_gltf tests/test_gltf.cpp)
+  target_compile_definitions(test_gltf PRIVATE WX_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/models" WX_ASSETS_DIR="${CMAKE_SOURCE_DIR}/assets")
+  target_link_libraries(test_gltf PRIVATE wx_core wx_image PkgConfig::PNG)
+  add_test(NAME gltf COMMAND test_gltf)
+  add_executable(test_model_catalog tests/test_model_catalog.cpp)
+  target_compile_definitions(test_model_catalog PRIVATE WX_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/models" WX_ASSETS_DIR="${CMAKE_SOURCE_DIR}/assets")
+  target_link_libraries(test_model_catalog PRIVATE wx_core wx_image)
+  add_test(NAME model_catalog COMMAND test_model_catalog)
+endif()
+add_executable(test_model_choice tests/test_model_choice.cpp)
+target_link_libraries(test_model_choice PRIVATE wx_core)
+add_test(NAME model_choice COMMAND test_model_choice)
+add_executable(test_site_dressing tests/test_site_dressing.cpp)
+target_link_libraries(test_site_dressing PRIVATE wx_core)
+add_test(NAME site_dressing COMMAND test_site_dressing)
+add_executable(test_model_preview tests/test_model_preview.cpp)
+target_link_libraries(test_model_preview PRIVATE wx_core)
+add_test(NAME model_preview COMMAND test_model_preview)
+add_executable(test_draw_list tests/test_draw_list.cpp)
+target_link_libraries(test_draw_list PRIVATE wx_core)
+add_test(NAME draw_list COMMAND test_draw_list)
 
 add_executable(test_era_cities tests/test_era_cities.cpp)
 target_link_libraries(test_era_cities PRIVATE wx_core)

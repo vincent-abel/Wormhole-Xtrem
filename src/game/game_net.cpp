@@ -33,6 +33,7 @@ Game::~Game() {
     audio_.reset();
     buildRenderer_.reset();
     siteRenderer_.reset();
+    modelGpu_.reset();
     cockpit_.reset();
     ship_.reset();
     sunShadows_.reset();

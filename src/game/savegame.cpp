@@ -1,5 +1,7 @@
 #include "game/savegame.h"
 
+#include "core/hash.h"
+
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -198,6 +200,102 @@ bool readSave(const std::string& path, SaveGame& save, std::string& error) {
     }
     if (s.throttle <= 0 || s.exposure <= 0) return fail("settings");
     save = s;
+    return true;
+}
+
+size_t KnownPlaceHash::operator()(const KnownPlace& k) const {
+    return size_t(hashCombine(k.seed, uint64_t(k.galaxy.x), uint64_t(k.galaxy.y), uint64_t(k.galaxy.z), uint64_t(k.star.cell.level),
+                              uint64_t(k.star.cell.x), uint64_t(k.star.cell.y), uint64_t(k.star.cell.z), uint64_t(k.star.index),
+                              uint64_t(int64_t(k.planet))));
+}
+
+bool KnownPlaces::add(const KnownPlace& place) {
+    bool added = false;
+    if (place.planet >= 0) {
+        KnownPlace system = place;
+        system.planet = -1;
+        added = add(system);
+    }
+    if (place.planet < -1 || places_.size() >= kMaxKnownPlaces || !set_.insert(place).second) return added;
+    places_.push_back(place);
+    return true;
+}
+
+bool KnownPlaces::knowsSystem(uint64_t seed, const GalaxyCell& galaxy, const StarId& star) const {
+    return set_.count(KnownPlace{seed, galaxy, star, -1}) > 0;
+}
+
+bool KnownPlaces::knowsPlanet(uint64_t seed, const GalaxyCell& galaxy, const StarId& star, int planet) const {
+    return set_.count(KnownPlace{seed, galaxy, star, planet}) > 0;
+}
+
+void KnownPlaces::clear() {
+    places_.clear();
+    set_.clear();
+}
+
+namespace {
+constexpr const char* kKnownHeader = "wormhole-xtrem known 1";
+}
+
+std::string defaultKnownPath() {
+    return (std::filesystem::path(defaultSavePath()).parent_path() / "known.txt").string();
+}
+
+bool writeKnownPlaces(const std::string& path, const KnownPlaces& known, std::string& error) {
+    std::error_code ec;
+    const std::filesystem::path file(path);
+    if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
+    std::ofstream out(path, std::ios::trunc);
+    if (!out) {
+        error = "cannot write " + path;
+        return false;
+    }
+    out << kKnownHeader << "\n";
+    for (const KnownPlace& k : known.places())
+        out << "known " << k.seed << integers({k.galaxy.x, k.galaxy.y, k.galaxy.z, k.star.cell.level, k.star.cell.x, k.star.cell.y,
+                                               k.star.cell.z, k.star.index, k.planet})
+            << "\n";
+    out.flush();
+    if (!out) {
+        error = "cannot write " + path;
+        return false;
+    }
+    return true;
+}
+
+bool readKnownPlaces(const std::string& path, KnownPlaces& known, std::string& error) {
+    std::ifstream in(path);
+    if (!in) {
+        error = "nothing known yet in " + path;
+        return false;
+    }
+    std::string line;
+    if (!std::getline(in, line) || line.substr(0, line.find('\r')) != kKnownHeader) {
+        error = path + " is not a file of known places";
+        return false;
+    }
+    KnownPlaces read;
+    int number = 1;
+    while (std::getline(in, line)) {
+        ++number;
+        line = line.substr(0, line.find('\r'));
+        if (line.empty()) continue;
+        std::istringstream fields(line);
+        std::string word;
+        KnownPlace k;
+        long long index = -1;
+        if (!(fields >> word) || word != "known" ||
+            !(fields >> k.seed >> k.galaxy.x >> k.galaxy.y >> k.galaxy.z >> k.star.cell.level >> k.star.cell.x >> k.star.cell.y >>
+              k.star.cell.z >> index >> k.planet) ||
+            index < 0 || k.planet < -1 || !(fields >> std::ws).eof()) {
+            error = path + ": line " + std::to_string(number) + " is damaged";
+            return false;
+        }
+        k.star.index = uint32_t(index);
+        read.add(k);
+    }
+    known = std::move(read);
     return true;
 }
 

@@ -359,9 +359,20 @@ private:
     double glowGain() const;
     void saveGame();
     void addBookmark();                    // the system or planet the ship is at
-    // Whether the player knows where the city of a gate world is. Every city is known for now; later
-    // a probe sent to the planet will have to find it first.
-    bool citySiteKnown(int planetIndex) const { return planetIndex >= 0; }
+    // Whether the player knows where the city of a gate world is: a probe found it, or he went there.
+    bool citySiteKnown(int planetIndex) const { return planetIndex >= 0 && planetKnown(planetIndex); }
+    // What the pilot knows (game/savegame.h): until a probe locks a system or a world at 100 %, or he
+    // goes there or bookmarks it, the tooltips show only what a telescope tells, and its gate, its
+    // civilization and its city stay hidden. Sol and its planets are known from the start.
+    bool placeKnown(const GalaxyCell& galaxy, const StarId& star, int planet) const;
+    bool systemKnown(const StarId& star) const { return placeKnown(frame_.cell, star, -1); }
+    bool planetKnown(int planetIndex) const { return inSystem_ && placeKnown(frame_.cell, system_.id, planetIndex); }
+    // Learns a place (a world brings its system); true when it was new. Kept on disk at once.
+    bool markKnown(const GalaxyCell& galaxy, const StarId& star, int planet);
+    void noteVisits();                     // the system the ship is in, and the world it flies close to
+    KnownPlaces known_;
+    std::string knownPath_;                // where they are kept; empty: nowhere (scripted runs)
+    bool sceneKnowsSites_ = false;         // a scripted scene knows the gate world of every system it enters
     // The centre of the current system's city (its gate) in system km, when there is one and it is known.
     std::optional<dvec3> citySiteKm() const;
     // A planet jump to a gate world ends looking at its city: the planet whose city to face, or -1.
@@ -946,6 +957,11 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
         std::string error;
         readBookmarks(bookmarksPath_, bookmarks_, error);
     }
+    knownPath_ = !opt_.knownFile.empty() ? opt_.knownFile : (opt_.hidden ? std::string() : defaultKnownPath());
+    if (!knownPath_.empty()) {
+        std::string error;
+        readKnownPlaces(knownPath_, known_, error);
+    }
     if (!opt_.serverHost.empty()) {
         // --server and --name fill the Multiplayer page; the connection is made once in the world.
         settings_.server = opt_.serverHost + (opt_.serverPort != 7777 ? fmt(":%u", unsigned(opt_.serverPort)) : std::string());
@@ -1057,6 +1073,7 @@ void Game::startWorld() {
     if (!explicitDest && galaxy_->params().isMilkyWay) startInSolarSystem();
     if (opt_.hasPosition) gal_ = {opt_.posX, opt_.posY, opt_.posZ};
     if (!opt_.scene.empty()) {
+        sceneKnowsSites_ = !opt_.fog;
         placeScene(opt_.scene);
         setSceneHour();
     }
@@ -3736,6 +3753,39 @@ void Game::press(Action action) {
     }
 }
 
+// ---- What the pilot knows ----------------------------------------------------------------------
+
+bool Game::placeKnown(const GalaxyCell& galaxy, const StarId& star, int planet) const {
+    if (galaxy == GalaxyCell{0, 0, 0} && star == kSolStarId) return true;
+    const uint64_t seed = universe_.seed();
+    if (planet < 0 ? known_.knowsSystem(seed, galaxy, star) : known_.knowsPlanet(seed, galaxy, star, planet)) return true;
+    // A bookmark was taken there, or shared: its place is known.
+    for (const Bookmark& b : bookmarks_)
+        if (b.seed == seed && b.galaxy == galaxy && b.star == star && (planet < 0 || b.planet == planet)) return true;
+    return false;
+}
+
+bool Game::markKnown(const GalaxyCell& galaxy, const StarId& star, int planet) {
+    if (!known_.add({universe_.seed(), galaxy, star, planet})) return false;
+    if (!knownPath_.empty()) {
+        std::string error;
+        if (!writeKnownPlaces(knownPath_, known_, error)) notify("Discoveries not saved: " + error);
+    }
+    return true;
+}
+
+// The system the ship is in is known, and so is a world once the ship comes within two of its radii
+// of the ground, close enough to see its lights. A scripted scene knows its gate worlds beforehand,
+// and so does the demonstration, which goes straight to their cities.
+void Game::noteVisits() {
+    if (!inWorld_ || !inSystem_) return;
+    if (!systemKnown(system_.id)) markKnown(frame_.cell, system_.id, -1);
+    if (nearPlanet_ >= 0 && nearPlanet_ < int(system_.planets.size()) &&
+        (onFoot_ || altitudeKm_ < 2.0 * system_.planets[size_t(nearPlanet_)].radiusKm) && !planetKnown(nearPlanet_))
+        markKnown(frame_.cell, system_.id, nearPlanet_);
+    if ((sceneKnowsSites_ || tour_ != Tour::Off) && sitePlanet_ >= 0 && !planetKnown(sitePlanet_)) markKnown(frame_.cell, system_.id, sitePlanet_);
+}
+
 // ---- Bookmarks ---------------------------------------------------------------------------------
 
 void Game::storeBookmarks() {
@@ -5110,12 +5160,21 @@ std::vector<std::string> Game::starLines(const StarHit& hit) const {
         lines.push_back("Planets      none");
     } else {
         lines.push_back(fmt("Planets      %zu  (%d landable, %d giant%s)", sys.planets.size(), landable, giants, giants == 1 ? "" : "s"));
-        for (const Planet& p : sys.planets)
+        // A gate shows once the system is known, its city once its world is.
+        const bool known = systemKnown(hit.id);
+        for (const Planet& p : sys.planets) {
+            const char* mark = "";
+            if (known && p.gate) mark = p.city && placeKnown(frame_.cell, hit.id, p.index) ? "  gate, city" : "  gate";
             lines.push_back(fmt("  %-9s %-13s %7.2f AU  %6.0f km%s", planetShortLabel(sys.name, p).c_str(), planetTypeName(p.type), p.orbitAu,
-                                p.radiusKm, p.city ? "  gate, city" : p.gate ? "  gate" : ""));
+                                p.radiusKm, mark));
+        }
         GateAddress address;
-        for (const Planet& p : sys.planets)
-            if (p.gate && encodeGateAddress(hit.id.cell, address)) lines.push_back("Gate address " + gateAddressText(address));
+        if (known) {
+            for (const Planet& p : sys.planets)
+                if (p.gate && encodeGateAddress(hit.id.cell, address)) lines.push_back("Gate address " + gateAddressText(address));
+        } else {
+            lines.push_back("Signals      unscanned, probe it to learn more");
+        }
     }
     return lines;
 }
@@ -5150,11 +5209,19 @@ std::vector<std::string> Game::planetLines(const Planet& p, double distKm) const
     const PlanetKey pk{frame_.cell, system_.id, p.index};
     std::string pCode;
     encodePlanetCode(pk, frame_.cell, pCode);
+    const bool known = planetKnown(p.index);
     const CivilizationProfile civ = planetCivilization(p.index);
-    std::vector<std::string> lines = {
-        formatDisplayAddress(planetDisplayName(p), pCode),
-        fmt("Code         %s", pCode.c_str()),
-        fmt("Civilization %s (%s)", civilizationEraName(civ.era), settlementStateName(civ.state)),
+    std::vector<std::string> lines;
+    // Before it is known only a telescope's data: no code, civilization, gate or city.
+    if (known) {
+        lines.push_back(formatDisplayAddress(planetDisplayName(p), pCode));
+        lines.push_back(fmt("Code         %s", pCode.c_str()));
+        lines.push_back(fmt("Civilization %s (%s)", civilizationEraName(civ.era), settlementStateName(civ.state)));
+    } else {
+        lines.push_back(planetDisplayName(p));
+        lines.push_back("Signals      unscanned, probe it to learn more");
+    }
+    const std::vector<std::string> passive = {
         fmt("Type         %s", planetTypeName(p.type)),
         fmt("Landing      %s", isLandable(p.type) ? "possible" : "impossible (no solid surface)"),
         "Distance     " + formatDistanceKm(distKm),
@@ -5166,8 +5233,10 @@ std::vector<std::string> Game::planetLines(const Planet& p, double distKm) const
         fmt("Temperature  %.0f K", p.tempK),
         fmt("Atmosphere   %s        Moons %d", p.atmosphere ? "yes" : "no ", p.moons),
     };
+    lines.insert(lines.end(), passive.begin(), passive.end());
     if (p.rings.present())
         lines.push_back(fmt("Ringed       %.2f to %.2f radii, tilt %.1f deg", p.rings.innerRadii, p.rings.outerRadii, planetObliquity(p) * 180.0 / kPi));
+    if (!known) return lines;
     if (civ.lightPollution > 0.01f) {
         lines.push_back(fmt("Light glow   %d %%", int(std::lround(civ.lightPollution * 100.0f))));
     }
@@ -5528,7 +5597,8 @@ void Game::drawHud() {
             const Planet& p = system_.planets[size_t(nearPlanet_)];
             std::string pCode;
             encodePlanetCode({frame_.cell, system_.id, nearPlanet_}, frame_.cell, pCode);
-            const std::string title = formatDisplayAddress(planetDisplayName(p), pCode);
+            // Its code is shown once the world is known.
+            const std::string title = planetKnown(nearPlanet_) ? formatDisplayAddress(planetDisplayName(p), pCode) : planetDisplayName(p);
             where = landed_ ? ("LANDED ON " + title) : (title + "  -  " + planetTypeName(p.type));
             icon = Icon::Planet;
         } else if (inSystem_) {
@@ -6878,6 +6948,7 @@ int Game::run() {
             WX_TRACE("update");
             handleInput(dt);
             updateShip(dt);
+            noteVisits();
             if (opt_.tracePlace) tracePlace();
         }
         if (netClient_) updateNetwork(dt);
@@ -7224,7 +7295,7 @@ void Game::drawMultiplayerOverlay() {
         } else {
             lines.push_back("Offline solo mode - launch with --server HOST:PORT");
             std::string pcode;
-            if (inSystem_ && nearPlanet_ >= 0 && encodePlanetCode(currentPlanetKey(), frame_.cell, pcode)) {
+            if (inSystem_ && nearPlanet_ >= 0 && planetKnown(nearPlanet_) && encodePlanetCode(currentPlanetKey(), frame_.cell, pcode)) {
                 lines.push_back("Current world: " + formatDisplayAddress(planetDisplayName(system_.planets[size_t(nearPlanet_)]), pcode));
             }
         }

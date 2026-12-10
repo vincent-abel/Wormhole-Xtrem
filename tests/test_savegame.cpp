@@ -142,6 +142,35 @@ int main() {
     CHECK(defaultSavePath() == "/home/user/.local/share/wormhole-xtrem/position.txt");
 #endif
 
+    // What the pilot found survives a restart: written, read back the same, damage refused.
+    {
+        const std::string knownPath = (dir / "deep" / "known.txt").string();
+        KnownPlaces known;
+        CHECK(known.add({42, {0, 0, 0}, {{1, 406, 0, 0}, 0}, 2}));
+        CHECK(!known.add({42, {0, 0, 0}, {{1, 406, 0, 0}, 0}, 2}));          // already known
+        CHECK(known.places().size() == 2);                                     // the world brought its system
+        CHECK(known.knowsSystem(42, {0, 0, 0}, {{1, 406, 0, 0}, 0}));
+        CHECK(known.knowsPlanet(42, {0, 0, 0}, {{1, 406, 0, 0}, 0}, 2));
+        CHECK(!known.knowsPlanet(42, {0, 0, 0}, {{1, 406, 0, 0}, 0}, 3));
+        CHECK(!known.knowsSystem(43, {0, 0, 0}, {{1, 406, 0, 0}, 0}));          // another universe
+        CHECK(known.add({18446744073709551557ull, {-3, 9007199254740993ll, 2}, {{1, -2048, 7, 2047}, 4000000000u}, -1}));
+        std::string error;
+        CHECK(writeKnownPlaces(knownPath, known, error));
+        KnownPlaces back;
+        CHECK(readKnownPlaces(knownPath, back, error));
+        CHECK(back.places() == known.places());
+        CHECK(back.knowsSystem(18446744073709551557ull, {-3, 9007199254740993ll, 2}, {{1, -2048, 7, 2047}, 4000000000u}));
+        CHECK(back.knowsPlanet(42, {0, 0, 0}, {{1, 406, 0, 0}, 0}, 2));
+        // A damaged line leaves what was known as it was.
+        std::ofstream(knownPath, std::ios::app) << "known 42 0 0 zero\n";
+        KnownPlaces kept = back;
+        CHECK(!readKnownPlaces(knownPath, kept, error));
+        CHECK(kept.places() == back.places());
+        CHECK(!readKnownPlaces((dir / "missing.txt").string(), kept, error));
+        std::ofstream(knownPath, std::ios::trunc) << "something else\n";
+        CHECK(!readKnownPlaces(knownPath, kept, error));
+    }
+
     std::filesystem::remove_all(dir);
     if (failures == 0) std::printf("savegame: all checks passed\n");
     return failures == 0 ? 0 : 1;

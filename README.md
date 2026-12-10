@@ -46,8 +46,14 @@ black holes.
   picked becomes the target, so `J` takes you there (its star first when it is in another system,
   then the planet; its galaxy first when it is in another galaxy). Each universe (seed) shows only its own bookmarks, up to 30; all are kept in `bookmarks.txt`
   beside the saved position.
-- Read the Tutorial, in the title menu or the game's menu: eight pages, from flying and hyperspace
-  to landing, the gates, claiming land, building and playing together, with your own keys.
+- Find what the worlds hide with the scanner and the probes. Until a world is found, its info bubble
+  shows only what a telescope tells (type, orbit, mass, gravity, temperature, atmosphere); its code,
+  its civilization, its gate and its city stay hidden. `Y` lists the raw signatures round the ship;
+  `U` launches a formation of probes, `I` scans with it, and a signature locked at 100 % is found for
+  good: targeted for `J`, ready for a bookmark, and published to the server's directory when you
+  are online. See [Scanning with probes](#scanning-with-probes).
+- Read the Tutorial, in the title menu or the game's menu: nine pages, from flying and hyperspace
+  to landing, the gates, claiming land, building, scanning and playing together, with your own keys.
 - Press `Esc` for the menu, which pauses the game: multiplayer, the tutorial, sound levels (master, music,
   effects), key bindings (click an action, press its new key), save, load, a new galaxy from a
   seed you type or draw at random, and quit. The sound levels, the keys, the last server and your
@@ -213,7 +219,10 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--gate-view E,N,YAW,PITCH` | In the scenes on foot, stand E metres east and N metres north of the gate, looking YAW degrees east of north and PITCH degrees up. |
 | `--settings-file PATH` | File where the sound levels and the keys are kept. Default: `wormhole-xtrem/settings.txt` in your configuration directory (`$XDG_CONFIG_HOME`, or `~/.config`). |
 | `--menu NAME` | For scripted checks: start with a menu open (`title`, `main`, `audio`, `keys`, `galaxy`, `multiplayer`, `bookmarks`, `tutorial` or `tutorial:N`; `hud-bookmarks` opens the bookmarks list of the HUD). |
-| `--panels LIST` | For scripted checks: start with these panels shown, separated by commas: `help` (the controls), `details` (the flight details), `directory` (the public beacons), `chat` (a sample conversation) and `console` (on foot: the dialling console). |
+| `--panels LIST` | For scripted checks: start with these panels shown, separated by commas: `help` (the controls), `details` (the flight details), `directory` (the public beacons), `chat` (a sample conversation), `console` (on foot: the dialling console) and `dscan` (the directional scanner). |
+| `--known-file PATH` | File where the places you have found are kept. Default: `known.txt` beside the saved position (none with `--hidden`, unless given). |
+| `--fog` | For scripted checks: a `--scene` knows only what a pilot would. Without it, a scene knows beforehand the gate world of every system it goes to, so that its cities are found as before. |
+| `--probes N[,STEP]` | For scripted checks: launch the probes and scan N times, the first scan at radius step STEP (0 is the widest), each next one centred on the best signature not yet locked, one step tighter. |
 | `--walk SPEED` | For scripted checks: on foot, walk straight ahead at SPEED metres per second. |
 | `--fly SPEED` | For scripted checks: the ship flies straight ahead at SPEED metres per second (for instance into a building, with `--scene surface --planet city`). |
 | `--record DIR` | Save every frame into `DIR` as PPM images, 30 per simulated second, each one taken once everything in view has loaded, with the soundtrack in `DIR/sound.wav`. `--record-seconds S` sets the length (default 40). |
@@ -265,9 +274,15 @@ changed in the menu.
 | `X` | Abort the jump (the ship drops out where it is), or clear the target |
 | `H` | Level the ship with the horizon of the nearest planet |
 | `F5` / `F9` | Save the position (with the seed) / load it back |
-| `N` | Bookmark the system or planet you are at |
+| `N` | Bookmark the system or planet you are at; with the probes out, the world they have just locked |
 | `O` | Open or close the bookmarks list on the HUD (also the BOOKMARKS tab, top right, or Esc > Bookmarks) |
 | `G` | Target the black hole at the centre of the galaxy |
+| `Y` | Open or close the directional scanner |
+| `U` | Launch the probes round the ship, or recall them |
+| `I` | Scan with the probes |
+| `,` / `.` | Probes: wider / tighter radius |
+| `/` | Probes: centre the formation on the next signature not yet locked |
+| `Z` | Probes: switch between Tetra 4 and Pinpoint 8 |
 | `0` to `9` | In a system: target its star (`0`) or one of its planets (`1` for the first); `J` then jumps there |
 | `[` / `]` | Darker / brighter stars |
 | `V` | Switch between the chase view and the cockpit view |
@@ -309,6 +324,47 @@ during the charge cancels the jump.
 A jump to another galaxy waits in the tunnel until that galaxy has been generated (one or two seconds
 on worker threads), then continues.
 
+### Scanning with probes
+
+Every world with a gate or a civilization, living or dead, gives a signature: life (biosphere), heat
+(forges, factories), radio (EM) and the gravity of a gate. Until it is found, the info bubbles show only
+what a telescope tells; a world is found when the probes lock it at 100 %, when you fly within two
+of its radii or walk on it, when you bookmark it, or when it is in the server's directory. Sol and its
+planets are known from the start. What you have found is kept in `known.txt` beside the saved
+position, written as soon as something is found.
+
+The scanner works at two scales: between the stars, across the galaxy, in light-years, where a
+signature is a whole gate system; inside a system, in astronomical units, where it is one world.
+
+- **Directional scanner** (`Y`). A panel on the left lists the signatures within 256 light-years (or
+  the worlds of the system), nearest first, by an anonymous number and their raw signal:
+  `SIG-204  Biosphere + Gravitic`, `SIG-406  Strong gravitic distortion`. Its reach is drawn round
+  the ship.
+- **Probes** (`U`). A formation of 4 probes (Tetra 4, a scan in 1.5 s) or 8 (Pinpoint 8, 2.5 s, more
+  forgiving off centre; `Z` switches) is launched round the ship. Its radius goes by steps, `,` wider
+  and `.` tighter: 256, 128, 64, 32, 16 and 8 light-years, or 16, 8, 4, 2, 1, 0.5, 0.25 and 0.05 AU.
+  Each probe's sphere is drawn in space; they stay at the scale, and in the system, they were
+  launched in.
+- **Scan** (`I`). A ping, then the lock on every signature the formation reaches: one probe can only
+  tell that something is there (20 % at most), two or three narrow it down (60 % at most), four or
+  more can place it exactly. The tighter the radius round a signature and the better centred, the
+  higher the lock; a large, strong signature (a metropolis) locks a step or two before a small, faint
+  one (a ruin). Each signature keeps its best lock until the probes are recalled.
+- **Closing in.** Each result is drawn as a sphere of uncertainty round where the scan placed it,
+  in the colour of its lock, with its number on the HUD. `/` centres the formation on the next one;
+  tighten, scan again, and the sphere shrinks.
+
+| Lock | Colour | What you learn |
+|---|---|---|
+| under 25 % | red | its number and its strongest signal |
+| 25 to 74 % | yellow | what it is: a gate in the wild, ruins, prehistoric tribes, a medieval civilization, an industrial world, a sci-fi civilization |
+| 75 to 99 % | amber | which star or world it is |
+| 100 % | green | its immutable code: the world is found, targeted for `J`, and `N` bookmarks it |
+
+Online, a world locked at 100 % is published to the public directory (`L`) in your name, if no one
+has published it before; the server checks that it gives a signature and names the entry itself.
+Offline it stays your own.
+
 ## How it works
 
 - **Universe.** Space is cut into cells of about two million light-years, indexed by 64-bit integers.
@@ -337,6 +393,13 @@ on worker threads), then continues.
   sun and dust forwards. The planet's shadow falls across the rings and theirs on the planet, both
   computed exactly in the shaders. Rings and tilts come from their own hash of each planet's seed, so
   adding them changed nothing else in the generated universe.
+- **Probes.** The signatures are a pure function of the seed: each world's civilization profile gives
+  its four signals and the size of its signature. Across the galaxy the scanner reads the first star
+  of each 64-light-year cell (where the gates stand), a few dozen cells a frame, and keeps them, so
+  that opening it never stalls the picture. A scan's lock is the probes that reach the signature
+  (capped at 20, 60 or 100 %) times how tight the formation is round it and how well centred; where it
+  is placed is the truth moved by a fixed direction of its own, the less the surer the scan. The
+  spheres are drawn as lines sent to the card as directions from the camera, exact at any distance.
 - **Gates.** A gate's address is its cell's coordinates packed into 36 bits, scrambled by steps that
   can each be undone, and written with seven symbols out of 36: every valid address names one cell and
   every gate has one address. The ground around a gate is levelled by the terrain function itself, so

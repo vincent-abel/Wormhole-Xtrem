@@ -147,6 +147,19 @@ int main() {
         for (int i = 0; i < 100; ++i) CHECK(std::fabs(pacer.step(0.003) - 0.003) < 1e-12);
     }
 
+    // After a pause (a minimised window) the pacer starts again owing nothing, with the beat it had
+    // learned: the first frame back is a plain beat.
+    {
+        FramePacer pacer(1.0 / 60.0);
+        FakeVsync display{1.0 / 59.94, 0.0005};
+        fly(pacer, display, 3000, 0);
+        const double beat = pacer.period();
+        pacer.restart();
+        CHECK(pacer.debt() == 0.0);
+        CHECK(pacer.period() == beat);
+        CHECK(std::fabs(pacer.step(beat) - beat) < 1e-12);
+    }
+
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return 1;

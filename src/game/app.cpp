@@ -511,6 +511,7 @@ private:
     static void onWindowSize(GLFWwindow* w, int width, int height);
     static void onFramebufferSize(GLFWwindow* w, int width, int height);
     static void onWindowPos(GLFWwindow* w, int, int);
+    static void onIconify(GLFWwindow* w, int iconified);
     void readCursor(GLFWwindow* w, double& x, double& y);
 
     Options opt_;
@@ -522,6 +523,8 @@ private:
     int newFbW_ = 0, newFbH_ = 0, winW_ = 1, winH_ = 1;
     double winCursorX_ = 0, winCursorY_ = 0;
     bool windowMoved_ = false;        // perhaps onto a display with another refresh rate
+    bool iconified_ = false;          // the window is minimised
+    bool paused_ = false;             // ...and the game stands still for it, silent
     GLuint hdrFbo_ = 0, hdrColor_ = 0, hdrDepth_ = 0, lensFbo_ = 0, lensColor_ = 0, ldrFbo_ = 0, ldrColor_ = 0;
     // With antialiasing the scene and the finished picture are drawn into multisampled targets
     // (hdrFbo_ and ldrFbo_), then resolved into the plain textures the post passes read (resolveFbo_
@@ -905,6 +908,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     glfwSetWindowSizeCallback(window_, onWindowSize);
     glfwSetFramebufferSizeCallback(window_, onFramebufferSize);
     glfwSetWindowPosCallback(window_, onWindowPos);
+    glfwSetWindowIconifyCallback(window_, onIconify);
     glfwGetWindowSize(window_, &winW_, &winH_);
     glfwGetCursorPos(window_, &winCursorX_, &winCursorY_);
 
@@ -3483,6 +3487,8 @@ void Game::onWindowSize(GLFWwindow* w, int width, int height) {
     g->winH_ = height;
 }
 
+void Game::onIconify(GLFWwindow* w, int iconified) { static_cast<Game*>(glfwGetWindowUserPointer(w))->iconified_ = iconified == GLFW_TRUE; }
+
 void Game::onWindowPos(GLFWwindow* w, int, int) { static_cast<Game*>(glfwGetWindowUserPointer(w))->windowMoved_ = true; }
 
 void Game::onFramebufferSize(GLFWwindow* w, int width, int height) {
@@ -5042,7 +5048,7 @@ void Game::updateHover() {
 // Tells the synthesiser what the ship is doing.
 void Game::updateAudio() {
     AudioState a;
-    a.master = settings_.master;
+    a.master = paused_ ? 0.0f : settings_.master;       // the sound fades out while the window is minimised
     a.effects = settings_.effects;
     a.thrust = float(drive_ == Drive::Hyper ? 0.35 : thrust_);
     a.charge = drive_ == Drive::Charging ? float(driveTime_ / kChargeSeconds) : 0.0f;
@@ -6799,10 +6805,26 @@ int Game::run() {
         }
         swallowNextChar_ = false;
         const int w = newFbW_, h = newFbH_;
-        if (w <= 0 || h <= 0) {
-            // Minimised (where that leaves no picture): wait for the window to come back.
+        if (iconified_ || w <= 0 || h <= 0) {
+            // Minimised (on some systems the picture is then 0 by 0): nothing is drawn and the world
+            // stands still, silent, while the loop sleeps until the window comes back; a connection to
+            // a server is kept alive.
+            const auto now = std::chrono::steady_clock::now();
+            if (!paused_) {
+                paused_ = true;
+                if (inWorld_) updateAudio();
+            }
+            if (netClient_) updateNetwork(std::min(std::chrono::duration<double>(now - last).count(), 0.1));
+            last = now;
             glfwWaitEventsTimeout(0.1);
             continue;
+        }
+        if (paused_) {
+            // Back: the time spent minimised is not the world's.
+            paused_ = false;
+            last = std::chrono::steady_clock::now();
+            pacer.restart();
+            frameTrace.skip();
         }
         if (windowMoved_ && paced) {
             // Moved onto another display, the beat may be another.
@@ -6814,9 +6836,6 @@ int Game::run() {
             fbH_ = h;
             createTargets(w, h);
         }
-        // Minimised where the picture keeps its size, the frames are not waited for by the screen:
-        // the game goes on at thirty frames a second instead of as fast as it can.
-        if (!opt_.hidden && glfwGetWindowAttrib(window_, GLFW_ICONIFIED)) std::this_thread::sleep_until(last + std::chrono::milliseconds(33));
         auto now = std::chrono::steady_clock::now();
         double dt = std::min(pacer.step(std::chrono::duration<double>(now - last).count()), 0.1);
         last = now;

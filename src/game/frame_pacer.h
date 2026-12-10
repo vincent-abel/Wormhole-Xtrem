@@ -33,6 +33,9 @@ public:
         debt_ += measured - dt;
         return dt;
     }
+    // After a pause (a minimised window): what was owed is forgotten, the beat is kept.
+    void restart() { debt_ = 0.0; }
+
     double period() const { return period_; }
     // Real time not yet given to the world (negative: given ahead of time).
     double debt() const { return debt_; }

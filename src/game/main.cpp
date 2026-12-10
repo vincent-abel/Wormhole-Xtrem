@@ -39,6 +39,8 @@ void usage() {
         "  --star NAME         in the star scene, this famous star of the Milky Way instead of the Sun (e.g. Betelgeuse)\n"
         "  --bh-radii N        in the blackhole, stellarhole and activehole scenes, the distance to the hole, in Schwarzschild\n"
         "                      radii (default: where a jump to it ends, 20 for the Milky Way's)\n"
+"  --bh-spin A         for checks: give every black hole the spin A, from 0 (Schwarzschild) to 0.998\n"
+        "                      (default: its own, a half to nine tenths for the Milky Way's)\n"
         "  --ship-view E,N     where the ship scene stands, in metres east and north of the ship\n"
         "  --load              start from the saved position, in the universe of its seed\n"
         "  --save-file PATH    file where F5 saves the position and F9 or --load reads it\n"
@@ -126,6 +128,7 @@ int main(int argc, char** argv) {
         else if (a == "--star") opt.starName = value();
         else if (a == "--star-radii") opt.starRadii = std::atof(value().c_str());
         else if (a == "--bh-radii") opt.bhRadii = std::atof(value().c_str());
+        else if (a == "--bh-spin") opt.bhSpin = std::clamp(std::atof(value().c_str()), 0.0, 0.998);
         else if (a == "--load") opt.load = true;
         else if (a == "--save-file") opt.saveFile = value();
         else if (a == "--save-at") opt.saveAt = std::atof(value().c_str());

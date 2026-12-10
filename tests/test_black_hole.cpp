@@ -80,14 +80,15 @@ int main() {
         for (uint64_t seed = 0; seed < 20; ++seed) {
             const BlackHoleModel m = blackHoleModel(mass, seed, mass > 1e4);
             CHECK(near(m.rsKm, schwarzschildRadiusKm(mass), 1e-12));
-            CHECK(m.discInner == kIscoRs);
+            CHECK(m.spin >= 0.0 && m.spin < 1.0);
+            CHECK(near(m.discInner, 0.5 * kerrIsco(m.spin), 1e-12) && m.discInner <= kIscoRs);
             CHECK(m.discOuter > 30.0 && m.discOuter < 200.0);
             CHECK(m.dangerRs >= 2.0 * kIscoRs && m.dangerRs >= m.tidalRs);
             CHECK(m.closestRs > m.dangerRs);
             CHECK(m.arrivalRs >= m.closestRs && m.arrivalRs >= 20.0);
             // The same hole is always drawn the same.
             const BlackHoleModel again = blackHoleModel(mass, seed, mass > 1e4);
-            CHECK(again.discOuter == m.discOuter && again.discTemp == m.discTemp && again.jets == m.jets);
+            CHECK(again.discOuter == m.discOuter && again.discTemp == m.discTemp && again.jets == m.jets && again.spin == m.spin);
         }
     }
     // Sagittarius A* is quiet, and the ship may come to 20 radii of it.
@@ -96,6 +97,69 @@ int main() {
         CHECK(!sgr.jets);
         CHECK(sgr.arrivalRs == 20.0);
         CHECK(sgr.dangerRs == 2.0 * kIscoRs);
+        CHECK(sgr.spin >= 0.5 && sgr.spin <= 0.9);
+        CHECK(blackHoleModel(kSgrAStarMass, 7, true, true).spin == sgr.spin);
+    }
+
+    // Kerr: horizon, circular orbits of light and innermost stable orbit against the spin (in M).
+    CHECK(kerrHorizon(0.0) == 2.0 && near(kerrHorizon(1.0), 1.0, 1e-12));
+    CHECK(near(kerrPhotonOrbit(0.0, true), 3.0, 1e-12) && near(kerrPhotonOrbit(0.0, false), 3.0, 1e-12));
+    CHECK(near(kerrPhotonOrbit(1.0, true), 1.0, 1e-9) && near(kerrPhotonOrbit(1.0, false), 4.0, 1e-12));
+    CHECK(near(kerrIsco(0.0), 6.0, 1e-12) && near(kerrIsco(1.0), 1.0, 1e-9) && near(kerrIsco(1.0, false), 9.0, 1e-12));
+    CHECK(near(kerrIsco(0.5), 4.233, 1e-3) && near(kerrIsco(0.9), 2.321, 1e-3));
+    for (double a = 0.05; a < 1.0; a += 0.1) {
+        CHECK(kerrIsco(a) < kerrIsco(a - 0.05) && kerrIsco(a, false) > kerrIsco(a - 0.05, false));
+        CHECK(kerrPhotonOrbit(a, true) < kerrPhotonOrbit(a - 0.05, true));
+        CHECK(kerrHorizon(a) < kerrPhotonOrbit(a, true) && kerrPhotonOrbit(a, true) < kerrIsco(a));
+        // The light circles at the photon orbit with Carter's constant 0: it stays in the equator.
+        for (bool pro : {true, false}) {
+            const double r = kerrPhotonOrbit(a, pro), L = kerrCriticalL(a, r);
+            CHECK(std::abs(r * r * r * (4.0 * a * a - r * (r - 3.0) * (r - 3.0)) / (a * a * (r - 1.0) * (r - 1.0))) < 1e-6);
+            CHECK(pro ? L > 0.0 : L < 0.0);
+        }
+    }
+
+    // The shadow, by following rays at the step the lensing uses: from 100 M along the equator, the
+    // edges are at the angular momenta of the two equatorial photon orbits (3 sqrt(3) M both ways
+    // without spin), narrower on the side that turns towards the light; from the axis, a circle.
+    {
+        auto edge = [](double a, double side, const dvec3& from, const dvec3& across) {
+            double lo = 0.0, hi = 0.2;
+            const dvec3 in = normalize(-from);
+            for (int i = 0; i < 40; ++i) {
+                const double t = 0.5 * (lo + hi);
+                const KerrRay k = kerrStart(a, 1.0, from, in * std::cos(t) + across * (side * std::sin(t)));
+                (kerrCaptured(k, 0.05) ? lo : hi) = t;
+            }
+            return kerrStart(a, 1.0, from, in * std::cos(lo) + across * (side * std::sin(lo)));
+        };
+        const dvec3 equator{100.0, 0.0, 0.0}, along{0.0, 1.0, 0.0};
+        CHECK(near(edge(0.0, 1.0, equator, along).L, kShadowRs * 2.0, 2e-4));
+        CHECK(near(edge(0.0, -1.0, equator, along).L, -kShadowRs * 2.0, 2e-4));
+        for (double a : {0.5, 0.9, 0.99}) {
+            const double pro = edge(a, 1.0, equator, along).L, retro = edge(a, -1.0, equator, along).L;
+            CHECK(near(pro, kerrCriticalL(a, kerrPhotonOrbit(a, true)), 2e-3));
+            CHECK(near(retro, kerrCriticalL(a, kerrPhotonOrbit(a, false)), 2e-3));
+            CHECK(pro < -retro);
+            // From the axis the shadow is round, of radius sqrt(Q + a^2) at the photon orbit of L = 0.
+            const KerrRay polar = edge(a, 1.0, {0.0, 1e-3, 100.0}, {1.0, 0.0, 0.0});
+            double r = 3.0;
+            for (int i = 0; i < 60; ++i) r -= (r * r * (3.0 - r) - a * a * (r + 1.0)) / (6.0 * r - 3.0 * r * r - a * a);
+            const double q = r * r * r * (4.0 * a * a - r * (r - 3.0) * (r - 3.0)) / (a * a * (r - 1.0) * (r - 1.0));
+            CHECK(near(std::sqrt(polar.Q + a * a), std::sqrt(q + a * a), 2e-3));
+        }
+    }
+
+    // Without spin every plane is the same: a ray that goes over a pole (exactly, or nearly) leaves in
+    // the direction of the same ray in the plane of the equator, turned the same way.
+    for (double t : {0.06, 0.1, 0.3}) {
+        dvec3 flat, over;
+        const bool flatIn = kerrCaptured(kerrStart(0.0, 1.0, {100.0, 0.0, 0.0}, {-std::cos(t), std::sin(t), 0.0}), 0.05, &flat);
+        for (double off : {0.0, 1e-6, 1e-3}) {
+            const bool overIn = kerrCaptured(kerrStart(0.0, 1.0, {100.0, 0.0, 0.0}, normalize(dvec3{-std::cos(t), off, std::sin(t)})), 0.05, &over);
+            CHECK(!flatIn && !overIn);
+            CHECK(std::abs(over.x - flat.x) < 2e-3 && std::abs(over.z - flat.y) < 2e-3);
+        }
     }
 
     if (failures == 0) std::printf("black_hole: all tests passed\n");

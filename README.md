@@ -196,6 +196,7 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--planet TYPE` | Planet used by the `system`, `orbit`, `surface` and `tour` scenes: `lava`, `barren`, `desert`, `terran`, `ocean`, `ice`, `gas`, `icegiant`, `city` (a gate world with a city, seen by day; the `tour` scene's choice when none is given), `nightcity` (a city, at an hour of its night), `gate` (a gate world without one), `ringed` (a giant with rings), or in the Milky Way a planet of the Solar System by its name, from `mercury` to `neptune` (`earth`, `mars`, `jupiter`, `saturn`...). |
 | `--star NAME` | In the `star` scene, this star of the Milky Way's list of named stars instead of the Sun: the neighbours (`Sirius A`, `Proxima Centauri`...) and the famous giants (`Betelgeuse`, `Antares`, `Rigel`...). |
 | `--star-radii N` | In the `star` scene, the distance to the centre of the star, in radii of that star (default `10`; at `3` its disc takes two thirds of the height of the view). |
+| `--bh-spin A` | For checks: give every black hole the spin `A`, from `0` (a hole that does not turn, Schwarzschild) to `0.998` (default: its own; Sagittarius A* turns at a half to nine tenths, the others anywhere up to 0.95). |
 | `--bh-radii N` | In the `blackhole`, `stellarhole` and `activehole` scenes, the distance to the hole, in Schwarzschild (horizon) radii (default: where a jump to it ends, `20` for Sagittarius A*; at `6` the shadow fills the middle of the view, at `1000` it is a point in a small ring of bent stars). |
 | `--orbit-view AZ,EL,D` | In the `orbit` scene, look at the planet from AZ degrees round its axis from the direction of its sun, EL degrees above its equator (and rings), and D planet radii from its centre (for instance `--planet saturn --orbit-view 180,-15,5`: the night side of the rings, towards the Sun). |
 | `--time-of-day H` | Start a scene at hour H by the sun (0 to 24; 6 is about sunrise, 12 noon) at its place: the gate of the scene's world, or the ground under the ship. The `tour` scene takes it as the hour at which it sets off. |
@@ -419,6 +420,13 @@ on worker threads), then continues.
   every pixel round the hole: in the plane of each ray it integrates d2u/dphi2 = 1.5 u^2 - u
   (u = r_s / r) with Runge-Kutta steps, finds exactly where the ray crosses the plane of the disc, and
   sees where it leaves; far from the hole and its disc the weak-field bending (2 r_s / b) is used.
+  Holes also turn (Kerr): Sagittarius A* with a spin a = J / (M c) between a half and nine tenths, the
+  others anywhere up to 0.95, shown in their details. Round them the pass follows the null geodesics of
+  the Kerr metric (Boyer-Lindquist coordinates, Carter's constant, Mino time, Runge-Kutta steps sized by
+  the ray's angular momentum and distance), so the shadow is flattened on the side that turns towards
+  the viewer; the disc lies in the plane of the equator, turns with the hole at the Kerr orbital speed
+  and comes in to the innermost stable orbit of its spin (3 r_s without spin, under 1 r_s at 0.95).
+  A spin of 0 gives the render of a hole that does not turn, exactly.
   The sky behind, off the screen too, is drawn round the camera into a cube map (all six faces at
   first, then one a frame every second and a half) and read with the blur that the spread of the bent
   rays asks for, so stars crowd into rings near the shadow without shimmering. The disc radiates as a

@@ -1,0 +1,650 @@
+// The scenes chosen on the command line and the guided tour.
+#include "game/game.h"
+
+namespace wx {
+
+// How good a gate world looks to a visitor, from 1 to 3: does the sun climb well above the gate in
+// the course of its day, and is the sky blue?
+int Game::gateWorldAppeal(const Planet& p) {
+    const Terrain there(p);
+    double lowest, highest;
+    sunHeightRange(p, there.siteDir(), lowest, highest);
+    if (highest < 0.5) return 1;
+    return p.type == PlanetType::Terran || p.type == PlanetType::Ocean ? 3 : 2;
+}
+
+// Finds, near the default starting point, a star with the planet the scenes need: the type asked with
+// --planet, or else a landable planet with an atmosphere (a terran one if possible).
+// The stellar black hole nearest to the starting point, for the stellarhole scene; with `activeOnly`,
+// the nearest one that blows jets, for the activehole scene.
+bool Game::findStellarHole(StarHit& hit, bool activeOnly) const {
+    const dvec3 from = startPosition();
+    const CellKey center = Galaxy::cellAt(2, from);
+    double best = 1e300;
+    for (int dx = -6; dx <= 6; ++dx)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dz = -6; dz <= 6; ++dz) {
+                const CellKey key{2, center.x + dx, center.y + dy, center.z + dz};
+                const std::vector<Star> cell = galaxy_->generateCell(key);
+                for (uint32_t i = 0; i < cell.size(); ++i) {
+                    const StarId id{key, i};
+                    if (galaxy_->isCentralBlackHole(id)) continue;
+                    const StarInfo info = galaxy_->describe(id, cell[i]);
+                    if (info.cls != StarClass::BlackHole || (activeOnly && !holeModel(id, info.mass).jets)) continue;
+                    const dvec3 pos = Galaxy::starPosition(key, cell[i]);
+                    if (length(pos - from) < best) {
+                        best = length(pos - from);
+                        hit = {id, cell[i], pos, 0.0, 0.0};
+                    }
+                }
+            }
+    return best < 1e300;
+}
+
+bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
+    static const char* const names[] = {"lava", "barren", "desert", "terran", "ocean", "ice", "gas", "icegiant"};
+    const bool wantNight = opt_.planetType == "nightcity";
+    const bool wantCity = opt_.planetType == "city" || wantNight, wantGate = opt_.planetType == "gate";
+    const bool wantRings = opt_.planetType == "ringed";
+    // A planet of the Solar System, by its name.
+    static const char* const solar[] = {"mercury", "venus", "earth", "mars", "jupiter", "saturn", "uranus", "neptune"};
+    for (int i = 0; i < 8; ++i)
+        if (opt_.planetType == solar[i] && galaxy_->params().isMilkyWay) {
+            const std::vector<Star> sol = galaxy_->generateCell(kSolCell);
+            if (sol.empty()) return false;
+            hit = {kSolStarId, sol[0], Galaxy::starPosition(kSolCell, sol[0]), 0.0, 0.0};
+            planetIndex = i;
+            return true;
+        }
+    int wanted = wantCity || wantGate || wantRings ? 100 : -1;
+    for (int i = 0; i < 8; ++i)
+        if (opt_.planetType == names[i]) wanted = i;
+    if (!opt_.planetType.empty() && wanted < 0)
+        throw std::runtime_error("unknown planet type '" + opt_.planetType + "' (expected lava, barren, desert, terran, ocean, ice, gas, icegiant, ringed, city, nightcity, gate, or in the Milky Way a planet of the Solar System by its name, mercury to neptune)");
+    const CellKey center = Galaxy::cellAt(1, startPosition());
+    // Gates stand only on a world of the first star of a cell, so those are looked for further away.
+    const bool site = wantCity || wantGate;
+    const int reach = site ? 8 : (wanted >= 0 ? 4 : 1);
+    int bestRank = 0;
+    for (int dx = -reach; dx <= reach; ++dx)
+        for (int dz = -reach; dz <= reach; ++dz) {
+            CellKey key{1, center.x + dx, center.y, center.z + dz};
+            auto cell = galaxy_->generateCell(key);
+            for (uint32_t i = 0; i < (site ? std::min<uint32_t>(1, uint32_t(cell.size())) : uint32_t(cell.size())); ++i) {
+                StarSystem sys = generateSystem(*galaxy_, {key, i}, cell[i]);
+                for (const Planet& p : sys.planets) {
+                    int rank = p.type == PlanetType::Terran ? 3 : (isLandable(p.type) && p.atmosphere ? 2 : (isLandable(p.type) ? 1 : 0));
+                    if (wanted >= 0) rank = int(p.type) == wanted ? 3 : 0;
+                    // Any city will do, but one in daylight is the better sight, and best under a blue sky.
+                    if (wantCity) rank = p.city ? gateWorldAppeal(p) : 0;
+                    // A city in the dark: one where night falls. The scene then starts at night.
+                    if (wantNight) {
+                        double lowest = 1.0, highest = 1.0;
+                        if (p.city) sunHeightRange(p, Terrain(p).siteDir(), lowest, highest);
+                        rank = p.city && lowest < -0.3 ? 3 : 0;
+                    }
+                    if (wantGate) rank = p.gate && !p.city ? 3 : 0;
+                    // Broad bright rings are the finest sight, then any rings.
+                    if (wantRings) rank = p.rings.style == RingStyle::Icy ? 3 : p.rings.present() ? 2 : 0;
+                    if (rank > bestRank) {
+                        bestRank = rank;
+                        hit = {{key, i}, cell[i], sys.starPos, 0.0, 0.0};
+                        planetIndex = p.index;
+                    }
+                }
+                if (bestRank == 3) return true;
+            }
+        }
+    return bestRank > 0;
+}
+
+// A point of a planet of the current system in daylight, the sun about 40 degrees up, on dry land.
+dvec3 Game::landingDirection(int planetIndex) const {
+    const Planet& p = system_.planets[size_t(planetIndex)];
+    const SpunTerrain terrain = planets_->ground(planetIndex);
+    const dvec3 sunDir = normalize(-p.posKm);
+    const dvec3 side = normalize(cross(sunDir, dvec3(0, 1, 0)));
+    // On a gate world, the landing ground is the plaza, a little south-east of the gate.
+    if (terrain->hasSite()) return normalize(terrain->siteDir() + (terrain->siteEast() * 0.024 - terrain->siteNorth() * 0.046) / p.radiusKm);
+    dvec3 dir = normalize(sunDir + side * 1.2);
+    for (int i = 0; i < 400 && terrain->hasSea() && terrain->rawHeight(dir, kMaxOctaves) < 0.05; ++i)
+        dir = normalize(sunDir + side * (1.2 * std::cos(i * 0.3)) + dvec3(0, 1, 0) * (1.2 * std::sin(i * 0.3)) + side * (i * 0.004));
+    return dir;
+}
+
+// Attitude of a ship standing at that point: looking along the ground, the sun off to one side.
+Quat Game::groundView(int planetIndex, const dvec3& dir) const {
+    const dvec3 sunDir = normalize(-system_.planets[size_t(planetIndex)].posKm);
+    const dvec3 toSun = normalize(sunDir - dir * dot(sunDir, dir));
+    const dvec3 east = normalize(cross(dir, toSun));
+    return quatLookAt(normalize(toSun * 0.75 + east * 0.66 - dir * 0.04), dir);
+}
+
+// Attitude of the ship when the demonstration lands it. On a gate world it stands with the gate on
+// its right, the side the pilot steps out on, so that the way to the console is clear.
+Quat Game::landingView(int planetIndex, const dvec3& dir) const {
+    const SpunTerrain terrain = planets_->ground(planetIndex);
+    if (!terrain->hasSite()) return groundView(planetIndex, dir);
+    const dvec3 toGate = terrain->siteDir() - dir * dot(terrain->siteDir(), dir);
+    if (length(toGate) < 1e-9) return groundView(planetIndex, dir);
+    return quatLookAt(cross(dir, normalize(toGate)), dir);
+}
+
+// The demonstration flight, one step per frame.
+void Game::updateTour(double dt) {
+    tourTime_ += dt;
+    switch (tour_) {
+        case Tour::Off:
+        case Tour::Done: break;
+        case Tour::FootStart:
+            if (tourTime_ > 2.5 && leavingShip_ <= 0) { tour_ = Tour::FootToConsole; tourTime_ = 0; }
+            break;
+        case Tour::FootToConsole:
+        case Tour::FootThrough:
+        case Tour::FootArrived: {
+            // Walk towards a point of the site, turning to face it.
+            const SiteFrame f = siteFrame();
+            const dvec3 here = toSiteM(sysKm_);
+            // To the gate, the way goes round the console, which is solid.
+            const dvec3 throughM = here.z < -kConsoleDistanceM + 0.6 ? dvec3(2.6, 0, -kConsoleDistanceM + 1.4) : dvec3(0, 0, 3.0);
+            const dvec3 goalM = tour_ == Tour::FootToConsole ? dvec3(0, 0, -kConsoleDistanceM - 2.2)
+                              : tour_ == Tour::FootThrough ? throughM : dvec3(-9.0, 0, -34.0);
+            dvec3 to(goalM.x - here.x, 0, goalM.z - here.z);
+            const double left = length(to);
+            if (left > 0.4) {
+                const dvec3 wish = normalize(f.east * to.x + f.north * to.z);
+                footHeading_ = normalize(footHeading_ + (wish - footHeading_) * std::min(1.0, 3.5 * dt));
+                // A brisk pace across the plaza, a slower one for the last steps.
+                const double pace = kWalkMS * (left > 22.0 ? 1.5 : 0.75);
+                sysKm_ += footHeading_ * (std::min(pace * dt, left) / 1000.0);
+            } else if (tour_ == Tour::FootToConsole) {
+                // The address is composed once the eyes are on the ring.
+                if (tourLookAtGate(dt) && tourTime_ > 1.0 && tourDestination(tourAddress_)) {
+                    dialUi_ = true;
+                    dialled_.clear();
+                    tour_ = Tour::FootDial;
+                    tourTime_ = 0;
+                }
+            } else if (tour_ == Tour::FootArrived) {
+                // Turn round for a last look at the gate.
+                const dvec3 back = normalize(f.north * 0.95 + f.east * 0.3);
+                footHeading_ = normalize(footHeading_ + (back - footHeading_) * std::min(1.0, 2.0 * dt));
+                footPitch_ += (0.12 - footPitch_) * std::min(1.0, 1.5 * dt);
+                if (tourTime_ > 14.0) { tour_ = Tour::Done; tourTime_ = 0; }
+            }
+            if (tour_ == Tour::FootThrough && !(system_.id == tourStar_.id)) { tour_ = Tour::FootArrived; tourTime_ = 0; }
+            break;
+        }
+        case Tour::FootDial:
+            tourLookAtGate(dt);
+            // One symbol every half second, as a player would.
+            if (tourTime_ > 0.5 && dialUi_) {
+                dialSymbol(tourAddress_.symbol[dialled_.size()]);
+                tourTime_ = 0;
+            }
+            if (!dialUi_) { tour_ = Tour::FootWait; tourTime_ = 0; }
+            break;
+        case Tour::FootWait:
+            tourLookAtGate(dt);
+            // The eruption is watched from the console, then the pool for a moment once it is at rest.
+            if (gate_ == GateState::Open && gateOpen_ > 0.95 && gateAge_ > 5.0) {
+                tourStar_.id = system_.id;      // remembered, to notice the arrival on another world
+                tour_ = Tour::FootThrough;
+                tourTime_ = 0;
+            }
+            break;
+        case Tour::Start:
+            if (tourTime_ > 2.0) {
+                Target t;
+                t.kind = Target::Kind::Star;
+                t.star = tourStar_;
+                t.name = galaxy_->starName(tourStar_.id);
+                target_ = t;
+                startJump();
+                tour_ = Tour::ToStar;
+            }
+            break;
+        case Tour::ToStar:
+            if (drive_ == Drive::Normal && inSystem_) { tour_ = Tour::AtStar; tourTime_ = 0; }
+            break;
+        case Tour::AtStar:
+            if (tourTime_ > 2.5) {
+                Target t;
+                t.kind = Target::Kind::Planet;
+                t.planetIndex = tourPlanet_;
+                t.name = system_.planets[size_t(tourPlanet_)].name;
+                target_ = t;
+                startJump();
+                tour_ = Tour::ToPlanet;
+            }
+            break;
+        case Tour::ToPlanet:
+            if (drive_ == Drive::Normal) { tour_ = Tour::AtPlanet; tourTime_ = 0; }
+            break;
+        case Tour::AtPlanet:
+            if (tourTime_ > 2.0) {
+                const Planet& p = system_.planets[size_t(tourPlanet_)];
+                tourStartDir_ = normalize(sysKm_ - p.posKm);
+                tourStartAltKm_ = length(sysKm_ - p.posKm) - p.radiusKm;
+                tourEndDir_ = landingDirection(tourPlanet_);
+                target_.reset();
+                tour_ = Tour::Descent;
+                tourTime_ = 0;
+            }
+            break;
+        case Tour::Descent: {
+            const Planet& p = system_.planets[size_t(tourPlanet_)];
+            const double u = std::min(tourTime_ / kDescentSeconds, 1.0);
+            // The altitude shrinks by the same factor every second, while the ship slides round the
+            // planet towards the landing point.
+            const double alt = tourStartAltKm_ * std::pow(kEyeHeightKm / tourStartAltKm_, smoothstep(0.0, 1.0, u));
+            // It is over the landing ground by mid-course, then glides to it, three metres forward for
+            // one down, so that the place comes into sight ahead and grows.
+            const double slide = smoothstep(0.0, 0.5, u);
+            const Basis landing = basisFromQuat(landingView(tourPlanet_, tourEndDir_));
+            const double glideKm = 3.0 * std::min(alt, 6.0) * slide;
+            const dvec3 dir = normalize(tourStartDir_ * (1.0 - slide) + tourEndDir_ * slide - landing.fwd * (glideKm / p.radiusKm));
+            const double ground = planets_->ground(tourPlanet_)->surfaceHeight(dir);
+            // Over a city the glide stays above every roof between the ship and its landing ground: it
+            // comes down in steps, each tower once passed.
+            double clearKm = 0.0;
+            if (sitePlanet_ == tourPlanet_ && slide > 0.97 && glideKm < 3.0) {
+                const SiteFrame f = siteFrame();
+                const dvec3 spot = toSiteM(p.posKm + tourEndDir_ * (p.radiusKm + ground));
+                const double fx = dot(landing.fwd, f.east), fz = dot(landing.fwd, f.north);
+                // Only the roofs it still has to pass over count: none behind the start of what is left of the glide.
+                for (double back = 0.0; back <= glideKm * 1000.0 + 8.0; back += 8.0) {
+                    const double roof = solid_.highestWithin(spot.x - fx * back, spot.z - fz * back, 27.0);
+                    if (roof > 0) clearKm = std::max(clearKm, (roof + 14.0) / 1000.0);
+                }
+            }
+            tourClearKm_ = clearKm > tourClearKm_ ? clearKm : tourClearKm_ + (clearKm - tourClearKm_) * std::min(1.0, 1.6 * dt);
+            sysKm_ = p.posKm + dir * (p.radiusKm + ground + std::max(alt, tourClearKm_));
+            gal_ = system_.starPos + sysKm_ / kLyKm;
+            // Nose down from orbit, level with the horizon near the ground.
+            const double level = 1.0 - smoothstep(std::log10(4.0), std::log10(2500.0), std::log10(std::max(alt, 1e-3)));
+            // The heading it will stand on, carried to where it is now.
+            const dvec3 ahead = normalize(landing.fwd - dir * dot(landing.fwd, dir));
+            const dvec3 fwd = normalize(-dir * (1.0 - level) + ahead * level);
+            const dvec3 up = normalize(ahead * (1.0 - level) + dir * level);
+            rot_ = quatLookAt(fwd, up);
+            // The engines brake the last kilometres, hardest just above the ground.
+            thrust_ = std::max(thrust_, 0.85 * (1.0 - smoothstep(0.0, 3.5, std::log10(std::max(alt, 1e-3)) + 3.0)) * (u < 1.0 ? 1.0 : 0.0) + 0.25 * (alt < 8.0 && u < 0.97 ? 1.0 : 0.0));
+            if (u >= 1.0) { tour_ = Tour::Landed; tourTime_ = 0; }
+            break;
+        }
+        case Tour::Landed:
+            // On a gate world the pilot gets out and goes to dial; elsewhere the flight ends here.
+            if (tourTime_ > 2.5) {
+                tourTime_ = 0;
+                if (sitePlanet_ == tourPlanet_ && landed_) {
+                    leaveShip();
+                    tour_ = Tour::FootStart;
+                } else {
+                    tour_ = Tour::Done;
+                }
+            }
+            break;
+    }
+}
+
+// Default starting point: in the disk, a little under half-way out (the Sun's place in the home galaxy).
+dvec3 Game::startPosition() const { return {galaxy_->radius() * (26.0 / 60.0), 20.0, galaxy_->radius() * 0.005}; }
+
+// Centre of another galaxy, in the frame of the current one.
+dvec3 Game::galaxyCenter(const GalaxyDesc& other) const {
+    return frame_.rot.conjugate().rotate(Universe::separation(frame_, other));
+}
+
+void Game::placeScene(const std::string& scene) {
+    const double radius = galaxy_->radius();
+    if (scene == "far") {
+        gal_ = {0.0, 0.75 * radius, 1.5833 * radius};
+        rot_ = quatLookAt(-gal_, dvec3(0, 1, 0));
+        return;
+    }
+    if (scene == "disk") {
+        gal_ = startPosition();
+        rot_ = quatLookAt(dvec3(-1, 0.05, 0.2), dvec3(0, 1, 0));
+        return;
+    }
+    if (scene == "nebula") {
+        // The nearest large emission nebula, seen from a little more than two radii away.
+        const Nebula* best = nullptr;
+        for (const Nebula& n : stars_->nebulae()) {
+            if (n.type != NebulaType::Emission || n.radius < 30.0) continue;
+            if (!best || length(n.pos - startPosition()) < length(best->pos - startPosition())) best = &n;
+        }
+        if (!best) throw std::runtime_error("this galaxy has no large emission nebula");
+        gal_ = best->pos + normalize(dvec3(0.6, 0.35, 0.7)) * (best->radius * 2.4);
+        rot_ = quatLookAt(best->pos - gal_, dvec3(0, 1, 0));
+        return;
+    }
+    if (scene == "blackhole" || scene == "capture" || scene == "stellarhole" || scene == "activehole") {
+        StarHit hit{};
+        const StarId centre{{kLevels - 1, 0, 0, 0}, 0};
+        Star centreStar{};
+        // activehole: the galaxy's central hole if it is active, else the nearest active stellar hole.
+        const bool activeCentre = scene == "activehole" && galaxy_->isCentralBlackHole(centre) && stars_->find(centre, centreStar) &&
+                                  holeModel(centre, galaxy_->describe(centre, centreStar).mass).jets;
+        if (scene == "stellarhole" || (scene == "activehole" && !activeCentre)) {
+            if (!findStellarHole(hit, scene == "activehole"))
+                throw std::runtime_error(scene == "activehole" ? "no active black hole found near the starting point for this seed"
+                                                               : "no stellar black hole found near the starting point for this seed");
+        } else {
+            hit.id = {{kLevels - 1, 0, 0, 0}, 0};
+            if (!galaxy_->isCentralBlackHole(hit.id) || !stars_->find(hit.id, hit.star)) throw std::runtime_error("this galaxy has no central black hole");
+            hit.pos = {0, 0, 0};
+        }
+        gal_ = hit.pos;
+        enterSystem(hit);
+        const dvec3 n = blackHoleDiskNormal();
+        const dvec3 side = normalize(cross(n, dvec3(0.2, 0.1, 1.0)));
+        // "capture" starts just inside the point of no return, to watch the fall and the wormhole; the
+        // others --bh-radii from the centre, by default where a jump to the hole ends.
+        const double radii = scene == "capture" ? 2.9 : (opt_.bhRadii > 0.0 ? std::max(opt_.bhRadii, 1.05) : blackHole().arrivalRs);
+        sysKm_ = (side * std::cos(0.2) + n * std::sin(0.2)) * (radii * blackHoleRadiusKm());
+        rot_ = quatLookAt(-sysKm_, n);
+        gal_ = system_.starPos + sysKm_ / kLyKm;
+        return;
+    }
+    if (scene == "star") {
+        // In front of a star, --star-radii from its centre: the Sun in the home galaxy, elsewhere the
+        // star of the demonstration.
+        StarHit hit{};
+        int planetIndex = 0;
+        const std::vector<Star> cell = galaxy_->params().isMilkyWay ? galaxy_->generateCell(kSolCell) : std::vector<Star>{};
+        if (!cell.empty()) hit = {kSolStarId, cell[0], Galaxy::starPosition(kSolCell, cell[0]), 0.0, 0.0};
+        if (!opt_.starName.empty()) {
+            // A real star of the Milky Way by its name, looked for in the cells of every level at its place.
+            bool found = false;
+            const std::optional<dvec3> at = galaxy_->params().isMilkyWay ? realStarPosition(opt_.starName) : std::nullopt;
+            for (int level = 0; at && level < kLevels && !found; ++level) {
+                const CellKey key = Galaxy::cellAt(level, *at);
+                const std::vector<Star> stars = galaxy_->generateCell(key);
+                for (uint32_t i = 0; i < stars.size() && !found; ++i) {
+                    std::string name;
+                    if (realStarName({key, i}, name) && name == opt_.starName) {
+                        hit = {{key, i}, stars[i], Galaxy::starPosition(key, stars[i]), 0.0, 0.0};
+                        found = true;
+                    }
+                }
+            }
+            if (!found) throw std::runtime_error("no real star named '" + opt_.starName + "' in this galaxy");
+        } else if (cell.empty() && !findDemoSystem(hit, planetIndex)) {
+            throw std::runtime_error("no star found near the starting point for this seed");
+        }
+        gal_ = hit.pos;
+        enterSystem(hit);
+        const dvec3 away = normalize(dvec3(0.75, 0.2, 0.63));
+        sysKm_ = away * (std::max(opt_.starRadii, 1.03) * system_.star.radius * kSolarRadiusKm);
+        rot_ = quatLookAt(-away, dvec3(0, 1, 0));
+        gal_ = system_.starPos + sysKm_ / kLyKm;
+        return;
+    }
+    if (scene == "intergalactic") {
+        // In the void, in front of the nearest large neighbour.
+        std::optional<GalaxyDesc> best;
+        for (int64_t x = -2; x <= 2; ++x)
+            for (int64_t y = -2; y <= 2; ++y)
+                for (int64_t z = -2; z <= 2; ++z) {
+                    auto d = universe_.galaxyAt({frame_.cell.x + x, frame_.cell.y + y, frame_.cell.z + z});
+                    if (!d || d->cell == frame_.cell || d->params.radius < 20000.0) continue;
+                    if (!best || length(galaxyCenter(*d)) < length(galaxyCenter(*best))) best = d;
+                }
+        if (!best) throw std::runtime_error("no large galaxy near this one");
+        const dvec3 center = galaxyCenter(*best);
+        gal_ = center * (1.0 - 4.5 * best->params.radius / length(center));
+        rot_ = quatLookAt(center - gal_, dvec3(0, 1, 0));
+        return;
+    }
+    if (scene == "outpost" || scene == "outpost-night") {
+        const bool nightScene = scene == "outpost-night";
+        StarHit hit{};
+        int planetIndex = 0;
+        bool haveHit = false;
+        if (galaxy_->params().isMilkyWay) {
+            const std::vector<Star> cell = galaxy_->generateCell(kSolCell);
+            if (!cell.empty()) {
+                hit = {kSolStarId, cell[0], Galaxy::starPosition(kSolCell, cell[0]), 0.0, 0.0};
+                planetIndex = 2;
+                haveHit = true;
+            }
+        }
+        if (!haveHit) {
+            if (opt_.planetType.empty()) opt_.planetType = "terran";
+            if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no suitable planet found for outpost scene");
+        }
+        enterSystem(hit);
+        if (planetIndex < 0 || planetIndex >= int(system_.planets.size())) planetIndex = 0;
+        const Planet& p = system_.planets[size_t(planetIndex)];
+        const SpunTerrain terrain = planets_->ground(planetIndex);
+        const dvec3 sunDir = normalize(-p.posKm);
+        const dvec3 wantSun = nightScene ? -sunDir : sunDir;
+        const dvec3 ref = std::abs(wantSun.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0);
+        const dvec3 uAxis = normalize(cross(ref, wantSun));
+        const dvec3 vAxis = cross(wantSun, uAxis);
+
+        dvec3 bestDir = wantSun;
+        double bestSlope = 1e9;
+        dvec3 fallbackDir = wantSun;
+        double fallbackSlope = 1e9;
+        for (int i = 0; i < 240; ++i) {
+            const double cosT = 0.52 + 0.46 * (double(i) / 239.0);
+            const double sinT = std::sqrt(std::max(0.0, 1.0 - cosT * cosT));
+            const double phi = double(i) * 2.399963229728653;
+            const dvec3 dir = normalize(wantSun * cosT + (uAxis * std::cos(phi) + vAxis * std::sin(phi)) * sinT);
+            if (terrain->hasSite()) {
+                const double gateDistM = std::acos(clampd(dot(dir, terrain->siteDir()), -1.0, 1.0)) * p.radiusKm * 1000.0;
+                if (gateDistM <= 500.0) continue;
+            }
+            const double rawH = terrain->rawHeight(dir, kMaxOctaves);
+            const dvec3 rRef = std::abs(dir.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0);
+            const dvec3 tangentA = normalize(cross(rRef, dir));
+            const dvec3 tangentB = cross(dir, tangentA);
+            const double delta = 0.020 / p.radiusKm;
+            const double h0 = terrain->surfaceHeight(dir);
+            const double slope = std::max({std::abs(terrain->surfaceHeight(normalize(dir + tangentA * delta)) - h0),
+                                           std::abs(terrain->surfaceHeight(normalize(dir - tangentA * delta)) - h0),
+                                           std::abs(terrain->surfaceHeight(normalize(dir + tangentB * delta)) - h0),
+                                           std::abs(terrain->surfaceHeight(normalize(dir - tangentB * delta)) - h0)});
+            if (rawH > 0.08 && slope < bestSlope) {
+                bestSlope = slope;
+                bestDir = dir;
+            } else if (rawH >= 0.0 && slope < fallbackSlope) {
+                fallbackSlope = slope;
+                fallbackDir = dir;
+            }
+        }
+        // The parcel is anchored to the ground, in the planet's own frame.
+        const dvec3 anchorDir = terrain.toBody(bestSlope < 1e8 ? bestDir : fallbackDir);
+
+        nearPlanet_ = planetIndex;
+        syncCurrentPlanetState();
+
+        ParcelRecord parcel;
+        parcel.id = 1;
+        parcel.planet = currentPlanetKey();
+        parcel.ownerId = localOwnerId();
+        parcel.ownerName = opt_.playerName;
+        parcel.title = "New Geneva Outpost";
+        parcel.anchorDir = anchorDir;
+        parcel.anchorHeightKm = terrain.body().surfaceHeight(anchorDir);
+        parcel.radiusM = 128.0f;
+        parcel.flags = kParcelPublicVisit | kParcelCommunityBuild;
+        planetParcels_.push_back(parcel);
+
+        uint64_t nextSid = 1;
+        auto addStruct = [&](uint16_t prefabId, float x, float y, float z, float yaw = 0.0f, float scale = 1.0f, int mat = -1) {
+            StructureRecord s;
+            s.id = nextSid++;
+            s.parcelId = parcel.id;
+            s.prefabId = prefabId;
+            s.x = x;
+            s.y = y;
+            s.z = z;
+            s.yaw = yaw;
+            s.scale = scale;
+            const auto* pd = build::getPrefab(prefabId);
+            s.material = mat >= 0 ? uint8_t(mat) : (pd ? pd->defaultMaterial : uint8_t(build::kMatConcrete));
+            s.colorRgba = 0xFFFFFFFFu;
+            s.ownerId = parcel.ownerId;
+            planetStructures_.push_back(s);
+        };
+
+        const float quarter = float(kPi * 0.5);
+        // Foundation terrace (24x16 m, top at y=0.5)
+        for (float fx : {-8.0f, 0.0f, 8.0f}) {
+            for (float fz : {-8.0f, 0.0f}) addStruct(0, fx, 0.0f, fz);
+        }
+        // Glazed pavilion on east deck
+        addStruct(2, 8.0f, 0.5f, -4.0f, 0.0f);
+        addStruct(2, 12.0f, 0.5f, 0.0f, quarter);
+        addStruct(1, 8.0f, 0.5f, 4.0f, 0.0f);
+        addStruct(3, 4.0f, 0.5f, -4.0f);
+        addStruct(3, 4.0f, 0.5f, 4.0f);
+        addStruct(4, 8.0f, 4.5f, 0.0f);
+        // Elevated skybridge & ramp
+        addStruct(5, 0.0f, 0.5f, 8.0f, 0.0f);
+        addStruct(4, 0.0f, 4.5f, 16.0f);
+        addStruct(3, -3.5f, 0.5f, 12.5f);
+        addStruct(3, 3.5f, 0.5f, 12.5f);
+        addStruct(3, -3.5f, 0.5f, 19.5f);
+        addStruct(3, 3.5f, 0.5f, 19.5f);
+        // Stacked habitats & west quarters
+        addStruct(6, -16.0f, 0.0f, 4.0f, 0.0f);
+        addStruct(6, -16.0f, 4.5f, 4.0f, quarter, 1.0f, build::kMatCladding);
+        addStruct(6, -16.0f, 0.0f, 16.0f, 0.0f);
+        // Watchtowers
+        addStruct(7, -8.0f, 0.0f, 18.0f, 0.0f, 1.25f);
+        addStruct(7, 14.0f, 0.0f, 18.0f, 0.0f, 1.0f);
+        // Landing pad & beacons & forecourt decor
+        addStruct(8, 28.0f, 0.0f, -4.0f, 0.0f);
+        addStruct(9, -10.0f, 0.0f, -18.0f);
+        addStruct(9, 10.0f, 0.0f, -18.0f);
+        addStruct(10, 0.0f, 0.5f, -11.5f);
+        addStruct(11, -15.0f, 0.0f, -10.0f);
+        addStruct(11, 15.0f, 0.0f, -10.0f);
+        addStruct(11, -15.0f, 0.0f, -20.0f);
+        addStruct(11, 4.0f, 0.0f, -20.0f);
+
+        rebuildParcelCache();
+        const build::ParcelFrame& f = activeParcels_[0].frame;
+        parked_ = {true, frame_.cell, system_.id, planetIndex, p.posKm + build::parcelToWorldKm(f, {28.0, 2.8, -4.0}),
+                   quatLookAt(normalize(f.north * 0.6 - f.east * 0.8), f.up)};
+        rampDown_ = 1.0;
+        onFoot_ = true;
+        sysKm_ = p.posKm + build::parcelToWorldKm(f, {-8.0, kEyeM, -45.0});
+        footHeading_ = normalize(f.north * 49.0 + f.east * 14.0);
+        footPitch_ = 0.06;
+        gal_ = system_.starPos + sysKm_ / kLyKm;
+        altitudeKm_ = kEyeM / 1000.0;
+        return;
+    }
+    const bool footScene = scene == "city" || scene == "gate" || scene == "gatetour" || scene == "ship" || scene == "portrait";
+    // The scenes on foot need a world with a gate and a city, and the tour ends on one.
+    if ((footScene || scene == "tour") && opt_.planetType.empty()) opt_.planetType = "city";
+    if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour" && !footScene)
+        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, star, orbit, surface, tour, city, gate, gatetour, ship, portrait, outpost, outpost-night, nebula, blackhole, stellarhole, activehole, capture or intergalactic)");
+    StarHit hit;
+    int planetIndex = 0;
+    if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no suitable planet found near the starting point for this seed");
+    if (scene == "tour") {
+        // A third of a light-year from the star, facing it; updateTour flies from there.
+        const dvec3 away = normalize(dvec3(0.8, 0.25, 0.55));
+        gal_ = hit.pos + away * 0.35;
+        rot_ = quatLookAt(-away, dvec3(0, 1, 0));
+        tourStar_ = hit;
+        tourPlanet_ = planetIndex;
+        tour_ = Tour::Start;
+        return;
+    }
+    enterSystem(hit);
+    if (footScene) {
+        if (sitePlanet_ < 0) throw std::runtime_error("the planet found has no gate");
+        // The ship is parked on the plaza; the pilot stands in front of the gate.
+        nearPlanet_ = sitePlanet_;
+        if (opt_.planetType == "city" && opt_.timeOfDay < 0) {
+            // The demo is shown in the late afternoon: the world is turned on its orbit so that the sun
+            // stands 30 degrees up, off to the left of the view and a little ahead, and every tower,
+            // tree and passer-by throws a long shadow across the plaza towards the camera.
+            const SiteFrame g = siteFrame();
+            const dvec3 view = normalize(g.north * 0.9 + g.east * 0.35), right = normalize(cross(view, g.up));
+            const double azimuth = 1.2, elevation = 0.52;
+            const dvec3 sun = normalize(g.up * std::sin(elevation) + (view * std::cos(azimuth) + right * std::sin(azimuth)) * std::cos(elevation));
+            Planet& p = system_.planets[size_t(sitePlanet_)];
+            p.posKm = -sun * length(p.posKm);
+            planets_->setSystem(&system_);
+        }
+        const SiteFrame f = siteFrame();
+        parked_ = {true, frame_.cell, system_.id, sitePlanet_, fromSiteM({46.0, 1.8, -30.0}), quatLookAt(f.north + f.east * 0.4, f.up)};
+        onFoot_ = true;
+        footPitch_ = scene == "city" ? 0.10 : 0.06;
+        if (scene == "city") {
+            sysKm_ = fromSiteM({-26.0, kEyeM, -64.0});
+            footHeading_ = normalize(f.north * 0.9 + f.east * 0.35);
+        } else if (scene == "portrait") {
+            // Four passers-by stand in a row on the plaza, turned three quarters to the sun; the pilot
+            // faces them from a little over a metre.
+            const dvec3 sun = normalize(-system_.planets[size_t(sitePlanet_)].posKm);
+            const double toSun = std::atan2(dot(sun, f.east), dot(sun, f.north));
+            portrait_ = {true, -30.0, -52.0, toSun + 0.6, opt_.portraitFirst};
+            const dvec3 facing = f.east * std::sin(portrait_.heading) + f.north * std::cos(portrait_.heading);
+            const dvec3 along = f.east * std::cos(portrait_.heading) - f.north * std::sin(portrait_.heading);
+            // In front of the whole row, or of one of the four, whose head is a little above or below the eyes.
+            const int who = opt_.portraitWho;
+            const double across = who >= 0 ? (who - 1.5) * 0.62 : 0.0, far = std::max(opt_.portraitDistance, 0.25);
+            sysKm_ = fromSiteM({portrait_.x, kEyeM, portrait_.z}) + (facing * far + along * across) / 1000.0;
+            footHeading_ = -facing;
+            footPitch_ = who >= 0 ? std::atan2((who >= 2 ? 1.57 : 1.69) - kEyeM, far) : -0.04;
+        } else if (scene == "ship") {
+            // In front of the parked ship, a little to one side.
+            sysKm_ = fromSiteM({46.0 + opt_.shipViewEast, kEyeM, -30.0 + opt_.shipViewNorth});
+            footHeading_ = normalize(-(f.east * opt_.shipViewEast + f.north * opt_.shipViewNorth));
+            footPitch_ = 0.0;
+            rampDown_ = 1.0;
+        } else {
+            sysKm_ = fromSiteM({scene == "gate" ? 3.5 : 26.0, kEyeM, scene == "gate" ? -27.0 : -62.0});
+            footHeading_ = normalize(f.north + f.east * (scene == "gate" ? -0.12 : 0.35));
+        }
+        gal_ = system_.starPos + sysKm_ / kLyKm;
+        if (scene == "gate" && !addressBook_.empty()) {
+            // Already dialled: the gate opens as the scene starts.
+            dialUi_ = true;
+            for (uint8_t symbol : addressBook_[0].address.symbol) dialSymbol(symbol);
+        }
+        if (scene == "gatetour") { tour_ = Tour::FootStart; tourTime_ = 0; }
+        syncCurrentPlanetState();
+        return;
+    }
+    const Planet& p = system_.planets[size_t(planetIndex)];
+    const dvec3 sunDir = normalize(-p.posKm);
+    const dvec3 side = normalize(cross(sunDir, dvec3(0, 1, 0)));
+    if (scene == "system") {
+        double reach = length(system_.planets.back().posKm);
+        sysKm_ = dvec3(0, 0.7, 1.1) * reach;
+        rot_ = quatLookAt(-sysKm_, dvec3(0, 1, 0));
+    } else if (scene == "orbit") {
+        sysKm_ = p.posKm + (sunDir * 2.6 + side * 1.6 + dvec3(0, 0.9, 0)) * p.radiusKm;
+        if (opt_.hasOrbitView) {
+            // Round the planet's own axis: azimuth from the direction of the sun, elevation above the equator.
+            const dvec3 axis = planetAxis(p);
+            const dvec3 east = normalize(cross(axis, length(cross(axis, sunDir)) > 1e-6 ? sunDir : dvec3(1, 0, 0)));
+            const dvec3 toSun = cross(east, axis);
+            const double az = opt_.orbitViewAzimuth * kPi / 180.0, el = opt_.orbitViewElevation * kPi / 180.0;
+            const dvec3 dir = (toSun * std::cos(az) + east * std::sin(az)) * std::cos(el) + axis * std::sin(el);
+            sysKm_ = p.posKm + dir * (opt_.orbitViewDistance * p.radiusKm);
+        }
+        rot_ = quatLookAt(p.posKm - sysKm_, dvec3(0, 1, 0));
+    } else {
+        if (!isLandable(p.type)) throw std::runtime_error("a " + std::string(planetTypeName(p.type)) + " has no surface to stand on; use --scene orbit");
+        const dvec3 dir = landingDirection(planetIndex);
+        sysKm_ = p.posKm + dir * (p.radiusKm + planets_->ground(planetIndex)->surfaceHeight(dir) + kEyeHeightKm);
+        rot_ = groundView(planetIndex, dir);
+    }
+    gal_ = system_.starPos + sysKm_ / kLyKm;
+    referenceDistanceLy(&nearPlanet_, &altitudeKm_);
+    syncCurrentPlanetState();
+}
+
+}  // namespace wx

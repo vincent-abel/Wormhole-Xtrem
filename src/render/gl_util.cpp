@@ -44,6 +44,16 @@ uint64_t driverKey() {
     return key;
 }
 
+// Whether the driver still takes binaries of this format: some drivers fail badly, rather than
+// refuse, a binary of a format they no longer list (after an update, or one card for another).
+bool formatAccepted(GLenum format) {
+    GLint count = 0;
+    glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &count);
+    std::vector<GLint> formats(size_t(std::max(count, 0)));
+    if (count > 0) glGetIntegerv(GL_PROGRAM_BINARY_FORMATS, formats.data());
+    return std::find(formats.begin(), formats.end(), GLint(format)) != formats.end();
+}
+
 bool binariesSupported() {
     static const bool supported = [] {
         GLint formats = 0;
@@ -75,8 +85,9 @@ GLuint makeProgram(const std::string& name, const char* vertexSrc, const char* f
         key = CacheKey("program").add(sources).add(driverKey()).value();
         entry = programEntry(name, sources);
         std::vector<std::vector<uint8_t>> blobs;
-        if (readCacheEntry(entry, key, blobs) && blobs.size() == 2 && blobs[0].size() == 4 && !blobs[1].empty()) {
-            const GLenum format = GLenum(blobs[0][0] | blobs[0][1] << 8 | blobs[0][2] << 16 | uint32_t(blobs[0][3]) << 24);
+        const bool read = readCacheEntry(entry, key, blobs) && blobs.size() == 2 && blobs[0].size() == 4 && !blobs[1].empty();
+        const GLenum format = read ? GLenum(blobs[0][0] | blobs[0][1] << 8 | blobs[0][2] << 16 | uint32_t(blobs[0][3]) << 24) : 0;
+        if (read && formatAccepted(format)) {
             GLuint p = glCreateProgram();
             glProgramBinary(p, format, blobs[1].data(), GLsizei(blobs[1].size()));
             GLint ok = 0;

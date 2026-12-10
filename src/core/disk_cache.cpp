@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -9,6 +10,22 @@
 #include <mutex>
 #include <random>
 #include <system_error>
+#include <thread>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "core/hash.h"
 
@@ -54,14 +71,91 @@ std::vector<std::string> readDirectories() {
     return all;
 }
 
+// Paths are UTF-8 strings everywhere in the game. On Windows the narrow functions of the C library
+// and std::filesystem::path(std::string) read them in the local code page instead, which turns a
+// user name such as "José" into another path: there they go through the wide functions.
+std::filesystem::path fsPath(const std::string& utf8) {
+#ifdef _WIN32
+    return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
+#else
+    return std::filesystem::path(utf8);
+#endif
+}
+
+// An environment variable, in UTF-8; empty when unset.
+std::string environment(const char* name) {
+#ifdef _WIN32
+    const std::filesystem::path wide = fsPath(name);
+    const wchar_t* value = _wgetenv(wide.c_str());
+    if (!value || !*value) return {};
+    const std::u8string u8 = std::filesystem::path(value).u8string();
+    return std::string(u8.begin(), u8.end());
+#else
+    const char* value = std::getenv(name);
+    return value ? std::string(value) : std::string();
+#endif
+}
+
+// Opens a file in binary mode. A reader lets the file be replaced while it reads it (on Windows a file
+// open in the usual way cannot be renamed over, so another copy of the game writing the same entry
+// would fail): it goes on reading the old contents.
+std::FILE* openFile(const std::string& path, bool write) {
+#ifdef _WIN32
+    const std::filesystem::path p = fsPath(path);
+    if (write) return _wfopen(p.c_str(), L"wb");
+    HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return nullptr;
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_RDONLY | _O_BINARY);
+    if (fd < 0) {
+        CloseHandle(h);
+        return nullptr;
+    }
+    std::FILE* f = _fdopen(fd, "rb");
+    if (!f) _close(fd);
+    return f;
+#else
+    return std::fopen(path.c_str(), write ? "wb" : "rb");
+#endif
+}
+
+// Puts the finished temporary file in the place of the entry, at once: a reader sees the old entry
+// or the new one, never none or half of one.
+bool replaceFile(const std::string& from, const std::string& to) {
+#ifdef _WIN32
+    // An antivirus or the indexer may hold a file that was just written for a moment: tried again
+    // a few times before giving up (the entry is then only not kept).
+    const std::filesystem::path a = fsPath(from), b = fsPath(to);
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        if (MoveFileExW(a.c_str(), b.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+        const DWORD error = GetLastError();
+        if (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2 << attempt));
+    }
+    return false;
+#else
+    std::error_code ec;
+    std::filesystem::rename(from, to, ec);      // rename(2): atomic, replaces the file that exists
+    return !ec;
+#endif
+}
+
+int processId() {
+#ifdef _WIN32
+    return _getpid();
+#else
+    return int(getpid());
+#endif
+}
+
 }  // namespace
 
 std::string defaultCacheDirectory() {
 #ifdef _WIN32
-    if (const char* local = std::getenv("LOCALAPPDATA"); local && *local) return std::string(local) + "/wormhole-xtrem/cache";
+    if (const std::string local = environment("LOCALAPPDATA"); !local.empty()) return local + "/wormhole-xtrem/cache";
 #endif
-    if (const char* cache = std::getenv("XDG_CACHE_HOME"); cache && *cache) return std::string(cache) + "/wormhole-xtrem";
-    if (const char* home = std::getenv("HOME"); home && *home) return std::string(home) + "/.cache/wormhole-xtrem";
+    if (const std::string cache = environment("XDG_CACHE_HOME"); !cache.empty()) return cache + "/wormhole-xtrem";
+    if (const std::string home = environment("HOME"); !home.empty()) return home + "/.cache/wormhole-xtrem";
     return {};
 }
 
@@ -77,8 +171,8 @@ std::string cacheDirectory() {
     std::lock_guard<std::mutex> lock(d.mutex);
     if (!d.set) {
         d.set = true;
-        const char* env = std::getenv("WORMHOLE_CACHE");
-        if (env && *env) d.write = std::strcmp(env, "off") == 0 ? std::string() : std::string(env);
+        const std::string env = environment("WORMHOLE_CACHE");
+        if (!env.empty()) d.write = env == "off" ? std::string() : env;
         else d.write = defaultCacheDirectory();
     }
     return d.write;
@@ -107,9 +201,10 @@ CacheKey& CacheKey::add(const void* bytes, size_t size) {
 }
 CacheKey& CacheKey::addFile(const std::string& path) {
     std::error_code ec;
-    const uintmax_t size = std::filesystem::file_size(path, ec);
+    const std::filesystem::path file = fsPath(path);
+    const uintmax_t size = std::filesystem::file_size(file, ec);
     if (ec) return add(std::string("missing")).add(path);
-    const auto time = std::filesystem::last_write_time(path, ec);
+    const auto time = std::filesystem::last_write_time(file, ec);
     return add(path).add(uint64_t(size)).add(ec ? uint64_t(0) : uint64_t(time.time_since_epoch().count()));
 }
 
@@ -133,7 +228,7 @@ uint64_t checksum(const void* bytes, size_t size, uint64_t seed) {
 
 bool readCacheFile(const std::string& path, uint64_t key, std::vector<std::vector<uint8_t>>& blobs) {
     blobs.clear();
-    std::FILE* f = std::fopen(path.c_str(), "rb");
+    std::FILE* f = openFile(path, false);
     if (!f) return false;
     bool ok = false;
     uint8_t head[28];
@@ -164,7 +259,7 @@ bool readCacheFile(const std::string& path, uint64_t key, std::vector<std::vecto
 bool writeCacheFile(const std::string& path, uint64_t key, const std::vector<std::vector<uint8_t>>& blobs) {
     static std::atomic<uint64_t> serial{0};
     std::error_code ec;
-    const std::filesystem::path file(path);
+    const std::filesystem::path file = fsPath(path);
     if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
     std::vector<uint8_t> head(kMagic, kMagic + 8);
     put32(head, kFormat);
@@ -177,23 +272,16 @@ bool writeCacheFile(const std::string& path, uint64_t key, const std::vector<std
     std::vector<uint8_t> tail;
     put64(tail, sum);
     // A name of its own for the temporary file, so two writers (threads or programs) never share one.
-    const std::string temporary = path + ".part" + std::to_string(serial++) + "-" + std::to_string(std::random_device{}());
-    std::FILE* f = std::fopen(temporary.c_str(), "wb");
+    const std::string temporary =
+        path + ".part" + std::to_string(processId()) + "-" + std::to_string(serial++) + "-" + std::to_string(std::random_device{}());
+    std::FILE* f = openFile(temporary, true);
     if (!f) return false;
     bool ok = std::fwrite(head.data(), 1, head.size(), f) == head.size() && std::fwrite(sizes.data(), 1, sizes.size(), f) == sizes.size();
     for (const auto& b : blobs) ok = ok && std::fwrite(b.data(), 1, b.size(), f) == b.size();
     ok = ok && std::fwrite(tail.data(), 1, tail.size(), f) == tail.size();
     ok = std::fclose(f) == 0 && ok;
-    if (ok) {
-        std::filesystem::rename(temporary, path, ec);
-        if (ec) {
-            // Some systems will not rename over a file that exists.
-            std::filesystem::remove(path, ec);
-            std::filesystem::rename(temporary, path, ec);
-        }
-        ok = !ec;
-    }
-    if (!ok) std::filesystem::remove(temporary, ec);
+    ok = ok && replaceFile(temporary, path);
+    if (!ok) std::filesystem::remove(fsPath(temporary), ec);
     return ok;
 }
 

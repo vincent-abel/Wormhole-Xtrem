@@ -123,7 +123,11 @@ black holes.
   and the Encke gap, tilted 26.7 degrees with the planet; Uranus has its dark narrow rings, turned on
   their side with it; Jupiter and Neptune have faint dusty ones, best seen looking towards the Sun.
   About a quarter of the other giants have rings too: broad bright icy ones, thin dusty ones or a few
-  dark ringlets. Their info bubble says "Ringed". Rings have no collision: the ship flies through them.
+  dark ringlets. Their info bubble says "Ringed". Seen from so far that the planet is a point, a ringed
+  giant is a little point with its ring round it, tilted as the ring is. Rings have no collision: the
+  ship flies through them, and within a couple of kilometres of their plane they are their rocks,
+  pebbles to blocks tens of metres wide, as many as the ring is dense, lit by the sun and shaded by
+  the planet; the smooth sheet that stands for them from afar gives way to them around the ship.
 
 ## Setup
 

@@ -93,6 +93,10 @@ private:
     void drawPlanet(int index, const FrameView& view);
     void drawStar(const FrameView& view);
     void drawRings(int index, const FrameView& view);
+    // A ringed planet seen as a point: the point with a tiny ring round it.
+    void drawRingDot(int index, const FrameView& view, const float rgb[3]);
+    // The rocks of the rings round a camera flying through them (instanced, made on the GPU).
+    void drawRingRocks(int index, const FrameView& view);
     void clearRingTextures();
 
     JobSystem& jobs_;
@@ -107,6 +111,8 @@ private:
     uint64_t generation_ = 0, frame_ = 0;
     GLuint terrainProgram_ = 0, skyProgram_ = 0, starProgram_ = 0, dotProgram_ = 0, ringProgram_ = 0;
     GLuint ringVao_ = 0, ringVbo_ = 0;
+    GLuint ringDotProgram_ = 0, rockProgram_ = 0, rockVao_ = 0, rockVbo_ = 0;
+    GLsizei rockVertexCount_ = 0;
     std::vector<GLuint> ringTex_;   // profile of each planet's rings, 0 for a planet without
     GLuint noise_ = 0;
     GroundTextures ground_;

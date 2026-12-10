@@ -71,6 +71,30 @@ dvec3 tiltedAxis(double obliquity, double azimuth);
 // Optical depth and colour of the rings at `samples` evenly spaced distances from the inner edge to
 // the outer one (the middle of each step): r, g, b, tau for each.
 std::vector<float> ringProfile(const PlanetRings& rings, int samples);
+// Where a point stands with respect to a planet's rings: its distance from the axis, in planet radii,
+// and its height above the plane of the rings, in km (negative below). `relKm` is from the planet's
+// centre, in the frame of the system.
+struct RingPlace {
+    double radiusRadii = 0, heightKm = 0;
+};
+RingPlace ringPlace(const Planet& planet, const dvec3& relKm);
+// The rocks a ring is made of, drawn round a ship that flies through it: three sizes, each scattered
+// over a grid of square cells in the plane of the rings that follows the ship, `perCell` places to a
+// cell, each place filled with the chance ringRockFill() gives. Sizes run from a centimetre to tens of
+// metres; `rangeM` is where the rocks of a size have faded out.
+struct RingRockTier {
+    double cellM, minSizeM, maxSizeM, rangeM;
+    int grid, perCell;
+};
+constexpr int kRingRockTiers = 3;
+const RingRockTier& ringRockTier(int tier);
+// Half the thickness of the layer of rocks, in metres.
+double ringSlabHalfM(const PlanetRings& rings);
+// The chance that a place holds a rock where the ring has normal optical depth `tau`: denser rings
+// are fuller, and the fine dust of a forward-scattering ring holds few rocks.
+double ringRockFill(const PlanetRings& rings, double tau);
+// Whether a camera at this place is near enough to the layer of rocks for any of them to show.
+bool nearRingRocks(const Planet& planet, const RingPlace& place);
 // Gives a generated giant its tilt and, for some, rings. Draws from its own hash of the planet's seed,
 // so the rest of the system comes out as it did before rings existed.
 void assignAxisAndRings(Planet& p);

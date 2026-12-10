@@ -259,4 +259,39 @@ void assignAxisAndRings(Planet& p) {
     }
 }
 
+RingPlace ringPlace(const Planet& planet, const dvec3& relKm) {
+    const dvec3 axis = planetAxis(planet);
+    const double height = dot(relKm, axis);
+    return {length(relKm - axis * height) / planet.radiusKm, height};
+}
+
+const RingRockTier& ringRockTier(int tier) {
+    // Pebbles and gravel near the ship, boulders further out, house-sized blocks to a couple of km.
+    static const RingRockTier tiers[kRingRockTiers] = {
+        {1.5, 0.01, 0.25, 30.0, 48, 3},
+        {12.0, 0.25, 3.0, 260.0, 48, 3},
+        {100.0, 3.0, 40.0, 2200.0, 48, 2},
+    };
+    return tiers[std::clamp(tier, 0, kRingRockTiers - 1)];
+}
+
+double ringSlabHalfM(const PlanetRings& rings) {
+    // Saturn's main rings are some ten metres thick; the narrow and dusty ones are puffier.
+    return rings.style == RingStyle::Saturn ? 20.0 : rings.style == RingStyle::Dusty ? 60.0 : 35.0;
+}
+
+double ringRockFill(const PlanetRings& rings, double tau) {
+    if (!(tau > 0.0)) return 0.0;
+    return (1.0 - std::exp(-1.5 * tau)) * (1.0 - 0.85 * std::clamp(rings.forward, 0.0, 1.0));
+}
+
+bool nearRingRocks(const Planet& planet, const RingPlace& place) {
+    if (!planet.rings.present()) return false;
+    const RingRockTier& widest = ringRockTier(kRingRockTiers - 1);
+    const double reachKm = (widest.rangeM + ringSlabHalfM(planet.rings) + widest.maxSizeM) / 1000.0;
+    const double reachRadii = reachKm / planet.radiusKm;
+    return std::fabs(place.heightKm) < reachKm && place.radiusRadii > planet.rings.innerRadii - reachRadii &&
+           place.radiusRadii < planet.rings.outerRadii + reachRadii;
+}
+
 }  // namespace wx

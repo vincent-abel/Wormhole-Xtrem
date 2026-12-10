@@ -161,7 +161,7 @@ void Game::updateTour(double dt) {
                 // The address is composed once the eyes are on the ring.
                 if (tourLookAtGate(dt) && tourTime_ > 1.0 && tourDestination(tourAddress_)) {
                     dialUi_ = true;
-                    dialled_.clear();
+                    gate_.clearDialled();
                     tour_ = Tour::FootDial;
                     tourTime_ = 0;
                 }
@@ -179,7 +179,7 @@ void Game::updateTour(double dt) {
             tourLookAtGate(dt);
             // One symbol every half second, as a player would.
             if (tourTime_ > 0.5 && dialUi_) {
-                dialSymbol(tourAddress_.symbol[dialled_.size()]);
+                dialSymbol(tourAddress_.symbol[gate_.dialled().size()]);
                 tourTime_ = 0;
             }
             if (!dialUi_) { tour_ = Tour::FootWait; tourTime_ = 0; }
@@ -187,7 +187,7 @@ void Game::updateTour(double dt) {
         case Tour::FootWait:
             tourLookAtGate(dt);
             // The eruption is watched from the console, then the pool for a moment once it is at rest.
-            if (gate_ == GateState::Open && gateOpen_ > 0.95 && gateAge_ > 5.0) {
+            if (gate_.state() == GateRing::State::Open && gate_.open() > 0.95 && gate_.age() > 5.0) {
                 tourStar_.id = system_.id;      // remembered, to notice the arrival on another world
                 tour_ = Tour::FootThrough;
                 tourTime_ = 0;
@@ -205,7 +205,7 @@ void Game::updateTour(double dt) {
             }
             break;
         case Tour::ToStar:
-            if (drive_ == Drive::Normal && inSystem_) { tour_ = Tour::AtStar; tourTime_ = 0; }
+            if (hyperdrive_.phase() == Drive::Normal && inSystem_) { tour_ = Tour::AtStar; tourTime_ = 0; }
             break;
         case Tour::AtStar:
             if (tourTime_ > 2.5) {
@@ -219,7 +219,7 @@ void Game::updateTour(double dt) {
             }
             break;
         case Tour::ToPlanet:
-            if (drive_ == Drive::Normal) { tour_ = Tour::AtPlanet; tourTime_ = 0; }
+            if (hyperdrive_.phase() == Drive::Normal) { tour_ = Tour::AtPlanet; tourTime_ = 0; }
             break;
         case Tour::AtPlanet:
             if (tourTime_ > 2.0) {
@@ -472,8 +472,7 @@ void Game::placeScene(const std::string& scene) {
         parcel.anchorHeightKm = terrain.body().surfaceHeight(anchorDir);
         parcel.radiusM = 128.0f;
         parcel.flags = kParcelPublicVisit | kParcelCommunityBuild;
-        planetParcels_.push_back(parcel);
-
+        std::vector<StructureRecord> structures;
         uint64_t nextSid = 1;
         auto addStruct = [&](uint16_t prefabId, float x, float y, float z, float yaw = 0.0f, float scale = 1.0f, int mat = -1) {
             StructureRecord s;
@@ -489,7 +488,7 @@ void Game::placeScene(const std::string& scene) {
             s.material = mat >= 0 ? uint8_t(mat) : (pd ? pd->defaultMaterial : uint8_t(build::kMatConcrete));
             s.colorRgba = 0xFFFFFFFFu;
             s.ownerId = parcel.ownerId;
-            planetStructures_.push_back(s);
+            structures.push_back(s);
         };
 
         const float quarter = float(kPi * 0.5);
@@ -528,8 +527,8 @@ void Game::placeScene(const std::string& scene) {
         addStruct(11, -15.0f, 0.0f, -20.0f);
         addStruct(11, 4.0f, 0.0f, -20.0f);
 
-        rebuildParcelCache();
-        const build::ParcelFrame& f = activeParcels_[0].frame;
+        builder_.replace({parcel}, std::move(structures), buildSituation());
+        const build::ParcelFrame& f = builder_.parcels()[0].frame;
         parked_ = {true, frame_.cell, system_.id, planetIndex, p.posKm + build::parcelToWorldKm(f, {28.0, 2.8, -4.0}),
                    quatLookAt(normalize(f.north * 0.6 - f.east * 0.8), f.up)};
         rampDown_ = 1.0;

@@ -24,6 +24,8 @@ add_library(wx_core STATIC
   src/galaxy/universe.cpp
   src/galaxy/system.cpp
   src/galaxy/spin.cpp
+  src/game/world_clock.cpp
+  src/game/planet_carry.cpp
   src/galaxy/real_stars.cpp
   src/galaxy/rings.cpp
   src/galaxy/path_stars.cpp
@@ -39,8 +41,16 @@ add_library(wx_core STATIC
   src/build/parcel.cpp
   src/build/placement.cpp
   src/game/savegame.cpp
+  src/game/save_state.cpp
   src/game/settings.cpp
   src/game/bookmarks.cpp
+  src/game/scanner.cpp
+  src/game/gate_ring.cpp
+  src/game/gate_tunnel.cpp
+  src/game/builder.cpp
+  src/game/black_hole_fall.cpp
+  src/game/menu.cpp
+  src/game/hyperdrive.cpp
   src/core/paths.cpp
   src/core/disk_cache.cpp
   src/audio/synth.cpp
@@ -55,7 +65,8 @@ endif()
 add_library(wx_net STATIC
   src/net/socket_os.cpp
   src/net/transport.cpp
-  src/net/client.cpp)
+  src/net/client.cpp
+  src/game/net_session.cpp)
 target_link_libraries(wx_net PUBLIC wx_core Threads::Threads)
 if(WIN32)
   target_link_libraries(wx_net PUBLIC ws2_32)
@@ -100,6 +111,7 @@ if(WX_BUILD_GAME)
     src/game/game_blackhole.cpp
     src/game/game_bookmarks.cpp
     src/game/game_build.cpp
+    src/game/game_drive.cpp
     src/game/game_flight.cpp
     src/game/game_foot.cpp
     src/game/game_gate.cpp
@@ -113,6 +125,10 @@ if(WX_BUILD_GAME)
     src/game/game_scenes.cpp
     src/game/game_world.cpp
     src/game/post_shaders.cpp
+    src/game/bookmarks_view.cpp
+    src/game/scanner_view.cpp
+    src/game/menu_view.cpp
+    src/game/net_session_view.cpp
     src/game/main.cpp)
   target_link_libraries(wormhole PRIVATE wx_net PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads ${CMAKE_DL_LIBS})
   if(WIN32)
@@ -124,6 +140,9 @@ enable_testing()
 add_executable(test_black_hole tests/test_black_hole.cpp)
 target_link_libraries(test_black_hole PRIVATE wx_core)
 add_test(NAME black_hole COMMAND test_black_hole)
+add_executable(test_black_hole_fall tests/test_black_hole_fall.cpp)
+target_link_libraries(test_black_hole_fall PRIVATE wx_core)
+add_test(NAME black_hole_fall COMMAND test_black_hole_fall)
 add_executable(test_generation tests/test_generation.cpp)
 target_link_libraries(test_generation PRIVATE wx_core)
 add_test(NAME generation COMMAND test_generation)
@@ -136,6 +155,9 @@ add_test(NAME collision COMMAND test_collision)
 add_executable(test_savegame tests/test_savegame.cpp)
 target_link_libraries(test_savegame PRIVATE wx_core)
 add_test(NAME savegame COMMAND test_savegame)
+add_executable(test_save_state tests/test_save_state.cpp)
+target_link_libraries(test_save_state PRIVATE wx_core)
+add_test(NAME save_state COMMAND test_save_state)
 add_executable(test_disk_cache tests/test_disk_cache.cpp)
 target_link_libraries(test_disk_cache PRIVATE wx_core Threads::Threads)
 add_test(NAME disk_cache COMMAND test_disk_cache)
@@ -160,10 +182,25 @@ add_test(NAME address COMMAND test_address)
 add_executable(test_probes tests/test_probes.cpp)
 target_link_libraries(test_probes PRIVATE wx_core)
 add_test(NAME probes COMMAND test_probes)
+add_executable(test_scanner tests/test_scanner.cpp)
+target_link_libraries(test_scanner PRIVATE wx_core)
+add_test(NAME scanner COMMAND test_scanner)
+add_executable(test_gate tests/test_gate.cpp)
+target_link_libraries(test_gate PRIVATE wx_core)
+add_test(NAME gate COMMAND test_gate)
+add_executable(test_menu tests/test_menu.cpp)
+target_link_libraries(test_menu PRIVATE wx_core)
+add_test(NAME menu COMMAND test_menu)
+add_executable(test_hyperdrive tests/test_hyperdrive.cpp)
+target_link_libraries(test_hyperdrive PRIVATE wx_core)
+add_test(NAME hyperdrive COMMAND test_hyperdrive)
 
 add_executable(test_build tests/test_build.cpp)
 target_link_libraries(test_build PRIVATE wx_core)
 add_test(NAME build COMMAND test_build)
+add_executable(test_builder tests/test_builder.cpp)
+target_link_libraries(test_builder PRIVATE wx_core)
+add_test(NAME builder COMMAND test_builder)
 
 add_executable(test_real_stars tests/test_real_stars.cpp)
 target_link_libraries(test_real_stars PRIVATE wx_core)
@@ -175,6 +212,9 @@ add_test(NAME path_stars COMMAND test_path_stars)
 add_executable(test_spin tests/test_spin.cpp)
 target_link_libraries(test_spin PRIVATE wx_core)
 add_test(NAME spin COMMAND test_spin)
+add_executable(test_world_clock tests/test_world_clock.cpp)
+target_link_libraries(test_world_clock PRIVATE wx_core)
+add_test(NAME world_clock COMMAND test_world_clock)
 
 add_executable(test_bookmarks tests/test_bookmarks.cpp)
 target_link_libraries(test_bookmarks PRIVATE wx_core)
@@ -206,4 +246,7 @@ if(WX_BUILD_SERVER)
   add_executable(test_net tests/test_net.cpp)
   target_link_libraries(test_net PRIVATE wx_server)
   add_test(NAME net COMMAND test_net)
+  add_executable(test_net_session tests/test_net_session.cpp)
+  target_link_libraries(test_net_session PRIVATE wx_server)
+  add_test(NAME net_session COMMAND test_net_session)
 endif()

@@ -98,7 +98,7 @@ bool Game::worldSettled() const {
     return stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0;
 }
 
-bool Game::canKeepBackdrop() const { return menu_ != Menu::Closed && !netClient_ && worldSettled(); }
+bool Game::canKeepBackdrop() const { return menu_.isOpen() && !net_.active() && worldSettled(); }
 
 // Copies the finished picture of the world, before the menu is drawn over it, sample for sample.
 void Game::keepBackdrop() {
@@ -299,7 +299,7 @@ CockpitInstruments Game::cockpitInstruments() const {
     c.speedFraction = std::log10(std::max(speedKmS_, 1e-3) / 1e-3) / std::log10(kLightSpeedKmS / 1e-3);
     c.speedAlert = speedKmS_ > kLightSpeedKmS * 1.001;
     c.throttle = throttle_;
-    c.thrust = drive_ == Drive::Hyper ? 1.0 : thrust_;
+    c.thrust = hyperdrive_.phase() == Drive::Hyper ? 1.0 : thrust_;
     const Planet* world = inSystem_ && nearPlanet_ >= 0 ? &system_.planets[size_t(nearPlanet_)] : nullptr;
     const bool nearGround = world && altitudeKm_ < world->radiusKm * 4.0;
     const double rangeKm = nearGround ? altitudeKm_ : inSystem_ ? length(sysKm_) : nearestStar_ ? nearestStar_->distance * kLyKm : kLyKm * 1e6;
@@ -307,16 +307,16 @@ CockpitInstruments Game::cockpitInstruments() const {
     c.rangeText = formatDistanceKm(rangeKm);
     c.rangeFraction = std::log10(std::max(rangeKm, 1e-3) / 1e-3) / std::log10(kLyKm / 1e-3);
     c.rangeAlert = nearGround && altitudeKm_ < 0.05 && !landed_;
-    if (falling_) c.driveText = "DRIVES OFFLINE";
-    else if (drive_ == Drive::Charging) { c.driveText = "CHARGING  " + hyperLabel_; c.driveProgress = driveTime_ / kChargeSeconds; }
-    else if (drive_ == Drive::Hyper) { c.driveText = std::string(hyperForced_ ? "WORMHOLE  " : "HYPERSPACE  ") + hyperLabel_; c.driveProgress = driveTime_ / hyperDuration_; }
+    if (hole_.falling()) c.driveText = "DRIVES OFFLINE";
+    else if (hyperdrive_.phase() == Drive::Charging) { c.driveText = "CHARGING  " + hyperdrive_.label(); c.driveProgress = hyperdrive_.progress(); }
+    else if (hyperdrive_.phase() == Drive::Hyper) { c.driveText = std::string(hyperdrive_.forced() ? "WORMHOLE  " : "HYPERSPACE  ") + hyperdrive_.label(); c.driveProgress = hyperdrive_.progress(); }
     else c.driveText = "HYPERDRIVE READY";
     // What the bottom panel of the HUD says beside the drive, which the cockpit view does not show.
     const std::string jump = keyName(settings_.key[int(Action::Jump)]);
-    if (drive_ == Drive::Hyper && hyperGalaxy_ && !loadReady()) c.driveHint = "GENERATING GALAXY";
-    else if (drive_ == Drive::Normal && !falling_)
-        c.driveHint = jump + "  " + (target_ ? std::string("JUMP TO TARGET") : "JUMP " + formatDistanceKm(freeJumpLy_ * kLyKm) + " AHEAD");
-    c.driveBusy = falling_ || drive_ != Drive::Normal;
+    if (hyperdrive_.phase() == Drive::Hyper && hyperdrive_.destinationGalaxy() && !loadReady()) c.driveHint = "GENERATING GALAXY";
+    else if (hyperdrive_.phase() == Drive::Normal && !hole_.falling())
+        c.driveHint = jump + "  " + (target_ ? std::string("JUMP TO TARGET") : "JUMP " + formatDistanceKm(hyperdrive_.freeJumpLy() * kLyKm) + " AHEAD");
+    c.driveBusy = hole_.falling() || hyperdrive_.phase() != Drive::Normal;
     c.hasTarget = target_.has_value();
     c.targetText = target_ ? "TGT " + target_->name + "  " + formatDistanceKm(length(targetOffsetLy(*target_)) * kLyKm) : "NO TARGET";
     // The horizon is the ground's near a world, the plane of the galaxy elsewhere.
@@ -334,7 +334,7 @@ CockpitInstruments Game::cockpitInstruments() const {
     c.heading = std::atan2(dot(ship.fwd, east), dot(ship.fwd, north));
     c.gearDown = world && altitudeKm_ < 0.05;
     c.landed = landed_;
-    c.warning = falling_ || danger_ || c.rangeAlert;
+    c.warning = hole_.falling() || hole_.danger() || c.rangeAlert;
     return c;
 }
 
@@ -342,7 +342,7 @@ CockpitInstruments Game::cockpitInstruments() const {
 // outside of a turn, and shakes with the engines, the air and the tunnel. Metres, in the ship's axes
 // (x right, y up, z aft).
 dvec3 Game::cockpitHeadM() const {
-    const double shake = 0.0012 * thrust_ + 0.004 * shipHeat_ + (drive_ == Drive::Hyper ? 0.0025 : 0.0);
+    const double shake = 0.0012 * thrust_ + 0.004 * shipHeat_ + (hyperdrive_.phase() == Drive::Hyper ? 0.0025 : 0.0);
     return dvec3(0.012 * camSwayM_.x + shake * std::sin(time_ * 61.0), 0.012 * camSwayM_.y + shake * std::sin(time_ * 47.0 + 1.3), 0.010 * camSwayM_.z);
 }
 
@@ -416,9 +416,9 @@ void Game::render() {
                     keepClear = std::min(keepClear, solid_.freeFraction(from, to, 1.5));
                 }
             }
-            if (altitudeKm_ < 0.7 && !activeParcels_.empty()) {
+            if (altitudeKm_ < 0.7 && !builder_.parcels().empty()) {
                 const dvec3 pCentre = system_.planets[size_t(nearPlanet_)].posKm;
-                for (const ActiveParcel& ap : activeParcels_) {
+                for (const ActiveParcel& ap : builder_.parcels()) {
                     if (ap.collision.boxCount() == 0) continue;
                     const dvec3 from = build::worldKmToParcel(ap.frame, sysKm_ + up * 0.006 - pCentre);
                     if (std::hypot(from.x, from.z) > double(ap.record.radiusM) + 80.0) continue;
@@ -444,7 +444,7 @@ void Game::render() {
     // The player's ship as it is drawn this frame, if it is: in front of the chase camera, round the
     // cockpit, or parked. `always` gives it even when it is not drawn, for the light that falls on it.
     auto shipView = [&](bool always = false) -> std::optional<ShipView> {
-        if (!always && !((!falling_ && !onFoot_) || parkedInSight)) return std::nullopt;
+        if (!always && !((!hole_.falling() && !onFoot_) || parkedInSight)) return std::nullopt;
         ShipView ship;
         ship.cityHeightTex = shadowTex_;
         if (shadowTex_) {
@@ -468,7 +468,7 @@ void Game::render() {
         ship.enginesOn = !parkedInSight || flyingIn;
         if (inSystem_ && nearPlanet_ >= 0 && system_.planets[size_t(nearPlanet_)].atmosphere)
             ship.air = std::exp(-std::max(parkedInSight ? 0.0 : altitudeKm_, 0.0) / 12.0);
-        ship.hyperspace = !parkedInSight && drive_ == Drive::Hyper;
+        ship.hyperspace = !parkedInSight && hyperdrive_.phase() == Drive::Hyper;
         ship.gear = parkedInSight ? 1.0 : (inSystem_ && nearPlanet_ >= 0 ? 1.0 - smoothstep(0.02, 0.08, altitudeKm_) : 0.0);
         ship.ramp = parkedInSight ? rampDown_ : 0.0;
         ship.time = time_;
@@ -523,24 +523,24 @@ void Game::render() {
                 for (int i = 0; i < 3; ++i) sv.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
                 sv.time = time_;
                 // The surface is there a quarter of a second after the last lock; it fades as it tears up.
-                sv.gateOpen = gateClosing_ ? gateOpen_ : (gate_ == GateState::Open ? saturate(gateAge_ / 0.25) : 0.0);
-                sv.gateClosing = gateClosing_ ? 1.0 - gateOpen_ : 0.0;
-                sv.gateAge = gateAge_;
-                sv.rippleAge = rippleAge_;
-                sv.rippleAt[0] = rippleAt_[0];
-                sv.rippleAt[1] = rippleAt_[1];
-                sv.bandTurn = bandTurn_;
-                for (int i = 0; i < kGateLength; ++i) sv.lockMove[i] = lockMove_[size_t(i)];
+                sv.gateOpen = gate_.closing() ? gate_.open() : (gate_.state() == GateRing::State::Open ? saturate(gate_.age() / 0.25) : 0.0);
+                sv.gateClosing = gate_.closing() ? 1.0 - gate_.open() : 0.0;
+                sv.gateAge = gate_.age();
+                sv.rippleAge = gate_.rippleAge();
+                sv.rippleAt[0] = gate_.rippleAt()[0];
+                sv.rippleAt[1] = gate_.rippleAt()[1];
+                sv.bandTurn = gate_.bandTurn();
+                for (int i = 0; i < kGateLength; ++i) sv.lockMove[i] = gate_.lockMove()[size_t(i)];
                 // Keys stay down from the moment they are pressed until the gate closes.
-                const std::vector<uint8_t>& pressed = gate_ == GateState::Idle ? dialled_ : shownAddress_;
+                const std::vector<uint8_t>& pressed = gate_.state() == GateRing::State::Idle ? gate_.dialled() : gate_.shownAddress();
                 for (int i = 0; i < kGateLength; ++i) sv.keys[i] = i < int(pressed.size()) ? int(pressed[size_t(i)]) : -1;
-                sv.dome = gate_ == GateState::Open ? 1.0 : gate_ == GateState::Dialling ? 0.5 : 0.05 * double(dialled_.size());
-                sv.locks = locks_;
+                sv.dome = gate_.state() == GateRing::State::Open ? 1.0 : gate_.state() == GateRing::State::Dialling ? 0.5 : 0.05 * double(gate_.dialled().size());
+                sv.locks = gate_.locks();
                 sv.planetRadiusM = (p.radiusKm + planets_->terrain(sitePlanet_)->siteHeightKm()) * 1000.0;
-                sv.dial = gate_ == GateState::Dialling ? 1.0 : 0.0;
-                sv.lockFlash = lockFlash_;
+                sv.dial = gate_.state() == GateRing::State::Dialling ? 1.0 : 0.0;
+                sv.lockFlash = gate_.lockFlash();
                 // The signs of the address light up one after the other, each with its lamp.
-                for (int i = 0; i < kGateLength; ++i) sv.dialled[i] = i < locks_ && i < int(shownAddress_.size()) ? int(shownAddress_[size_t(i)]) : -1;
+                for (int i = 0; i < kGateLength; ++i) sv.dialled[i] = i < gate_.locks() && i < int(gate_.shownAddress().size()) ? int(gate_.shownAddress()[size_t(i)]) : -1;
                 const float lawn[3][3] = {{0.16f, 0.30f, 0.10f}, {0.50f, 0.39f, 0.26f}, {0.72f, 0.76f, 0.80f}};
                 const int ground = p.type == PlanetType::Desert ? 1 : (p.type == PlanetType::Ice ? 2 : 0);
                 for (int i = 0; i < 3; ++i) sv.lawn[i] = lawn[ground][i];
@@ -559,13 +559,13 @@ void Game::render() {
         }
         // The parcels near enough to be seen, each with the view it is drawn with.
         std::vector<std::pair<size_t, build::BuildView>> parcelViews;
-        if (nearPlanet_ >= 0 && !activeParcels_.empty()) {
+        if (nearPlanet_ >= 0 && !builder_.parcels().empty()) {
             const Planet& p = system_.planets[size_t(nearPlanet_)];
-            for (size_t idx = 0; idx < activeParcels_.size(); ++idx) {
-                const ActiveParcel& ap = activeParcels_[idx];
+            for (size_t idx = 0; idx < builder_.parcels().size(); ++idx) {
+                const ActiveParcel& ap = builder_.parcels()[idx];
                 const dvec3 origin = p.posKm + ap.frame.originKm - view.camKm;
                 if (length(origin) >= 40.0) continue;
-                const build::PlacementPreview* ghost = (buildMode_ && int(idx) == activeBuildParcel_ && buildPreview_) ? &(*buildPreview_) : nullptr;
+                const build::PlacementPreview* ghost = builder_.ghost(idx);
                 if (ap.structures.empty() && !ghost) continue;
 
                 build::BuildView bv;
@@ -594,12 +594,12 @@ void Game::render() {
             glDepthMask(GL_TRUE);
             glDisable(GL_CULL_FACE);
             for (auto [idx, bv] : parcelViews) {
-                const ActiveParcel& ap = activeParcels_[idx];
-                const build::PlacementPreview* ghost = (buildMode_ && int(idx) == activeBuildParcel_ && buildPreview_) ? &(*buildPreview_) : nullptr;
-                if (renderedParcelId_ != ap.record.id || renderedParcelVersion_ != parcelVersion_) {
+                const ActiveParcel& ap = builder_.parcels()[idx];
+                const build::PlacementPreview* ghost = builder_.ghost(idx);
+                if (renderedParcelId_ != ap.record.id || renderedParcelVersion_ != builder_.version()) {
                     buildRenderer_->setStructures(ap.structures);
                     renderedParcelId_ = ap.record.id;
-                    renderedParcelVersion_ = parcelVersion_;
+                    renderedParcelVersion_ = builder_.version();
                 }
                 if (caster) {
                     bv.viewProj = *caster;
@@ -706,7 +706,7 @@ void Game::render() {
             // which turns hundreds of times a second, no faster than a turn in two seconds.
             v.discTime = time_ * std::min(60.0 * kLightSpeedKmS / rs, 23.0);
             v.fallSpeed = fallSpeed();
-            v.whiteout = falling_ ? flash_ : 0.0;
+            v.whiteout = hole_.falling() ? hole_.flash() : 0.0;
             v.foregroundKm = std::max(length(toStar) - model.discOuter * rs, 0.0);
             v.nearKm = kNearKm;
             blackHole_->apply(hdrColor_, hdrDepth_, v);
@@ -752,8 +752,8 @@ void Game::render() {
     // are drawn over the finished picture instead. In the tunnel between two gates nothing of the world
     // left behind is drawn: the ship parked by the gate, the other players' ships and their exhaust
     // would seem to follow the traveller into it.
-    const bool inTunnel = gateTransit_ > 0;
-    const bool shipsOver = lensing || drive_ != Drive::Normal || lastDrive_ == Drive::Hyper || time_ - hyperExitTime_ < 1.5;
+    const bool inTunnel = gate_.transit() > 0;
+    const bool shipsOver = lensing || hyperdrive_.phase() != Drive::Normal || lastDrive_ == Drive::Hyper || time_ - hyperExitTime_ < 1.5;
     auto drawShips = [&](bool over) {
         if (inTunnel) return;
         const double bloom = over ? 0.0 : saturate(bloomGain / 0.12);
@@ -762,8 +762,8 @@ void Game::render() {
             ship->bloom = bloom;
             ship_->draw(*ship);
         }
-        if (!netClient_ || netClient_->state() != net::ConnectionState::Connected || !inSystem_) return;
-        for (const RemotePlayerState& rp : netClient_->remotePlayers()) {
+        if (!net_.online() || !inSystem_) return;
+        for (const RemotePlayerState& rp : net_.remotePlayers()) {
             if (rp.zone.galaxy != frame_.cell || !rp.zone.inSystem || !(rp.zone.star == system_.id)) continue;
             dvec3 rpSysKm = rp.posKm;
             Quat rpRot = rp.rot;
@@ -855,38 +855,37 @@ void Game::render() {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, scene);
     setInt(tonemapProgram_, "uHdr", 0);
-    setFloat(tonemapProgram_, "uFlash", falling_ ? 0.0 : flash_);
+    setFloat(tonemapProgram_, "uFlash", hole_.falling() ? 0.0 : hole_.flash());
     setFloat(tonemapProgram_, "uDither", lensing ? 1.0 : 0.0);
     // The passage between normal space and hyperspace. While the drive charges, a window on the tunnel
     // opens ahead; the ship then lunges into it, and the window sweeps over the whole view. At the end
     // of the tunnel a window on normal space opens in the same way, and its glare fades once through.
     int portalMode = 0;
     double portal = 0.0, stretch = 0.0, burst = 0.0;
-    if (drive_ == Drive::Charging) {
-        const double u = driveTime_ / kChargeSeconds;
+    if (hyperdrive_.phase() == Drive::Charging) {
+        const double u = hyperdrive_.progress();
         portalMode = 1;
         portal = kWindowOpen * u * u * (3.0 - 2.0 * u);
         stretch = 0.15 * u;
-    } else if (drive_ == Drive::Hyper) {
-        const double left = hyperDuration_ - driveTime_;
+    } else if (hyperdrive_.phase() == Drive::Hyper) {
         portalMode = 1;
         portal = 3.0;
-        if (driveTime_ < kEnterSeconds) {
-            const double e = driveTime_ / kEnterSeconds;
+        if (const std::optional<double> entering = hyperdrive_.entering()) {
+            const double e = *entering;
             portal = kWindowOpen * std::pow(3.0 / kWindowOpen, e);
             stretch = 0.15 + 0.85 * e;
             burst = 0.75 * std::exp(-std::pow((e - 0.80) / 0.22, 2.0));
-        } else if (left < kExitSeconds) {
-            const double e = 1.0 - left / kExitSeconds;
+        } else if (const std::optional<double> leaving = hyperdrive_.leaving()) {
+            const double e = *leaving;
             portalMode = 2;
             portal = 0.012 * std::pow(3.0 / 0.012, e);
             stretch = 1.0 - 0.6 * e;
             burst = 0.55 * std::exp(-std::pow((e - 0.85) / 0.20, 2.0));
         }
     }
-    if (drive_ != Drive::Hyper && lastDrive_ == Drive::Hyper) hyperExitTime_ = time_;
-    lastDrive_ = drive_;
-    if (drive_ == Drive::Normal) {
+    if (hyperdrive_.phase() != Drive::Hyper && lastDrive_ == Drive::Hyper) hyperExitTime_ = time_;
+    lastDrive_ = hyperdrive_.phase();
+    if (hyperdrive_.phase() == Drive::Normal) {
         const double since = time_ - hyperExitTime_;
         burst = 0.45 * std::exp(-since * 3.5);
         stretch = 0.4 * std::exp(-since * 3.0);
@@ -897,27 +896,27 @@ void Game::render() {
     // The surface that filled the view on stepping in is kept on screen at first, rushes past and
     // melts into its light, which thins out on the tunnel; the glare of the way out fades on the far
     // world after the last step, rather than stop with the tunnel.
-    const double inside = gateTransit_ > 0 ? gateTransitSeconds_ - gateTransit_ : 0.0;   // seconds in the tunnel
+    const double inside = gate_.transit() > 0 ? gate_.transitSeconds() - gate_.transit() : 0.0;   // seconds in the tunnel
     double hold = 0.0;
-    if (gateTransit_ > 0) {
+    if (gate_.transit() > 0) {
         portalMode = 1;
         portal = 3.0;
         if (inside < kTransitEnterSeconds) {
             hold = heldFbo_ ? 1.0 - smoothstep(0.08, 0.42, inside) : 0.0;
             burst = std::max(burst, 0.85 * smoothstep(0.0, 0.20, inside) * (1.0 - smoothstep(0.20, kTransitEnterSeconds, inside)));
-        } else if (gateTransit_ < kTransitExitSeconds) {
+        } else if (gate_.transit() < kTransitExitSeconds) {
             portalMode = 2;
-            portal = 0.012 * std::pow(3.0 / 0.012, 1.0 - gateTransit_ / kTransitExitSeconds);
+            portal = 0.012 * std::pow(3.0 / 0.012, 1.0 - gate_.transit() / kTransitExitSeconds);
         }
     }
-    const double outFor = gateTransit_ > 0 ? -gateTransit_ : time_ - gateExitTime_;   // seconds since the last step out
+    const double outFor = gate_.transit() > 0 ? -gate_.transit() : time_ - gate_.exitTime();   // seconds since the last step out
     if (outFor < 1.5) burst = std::max(burst, 0.5 * std::exp(-std::pow((outFor + 0.225) / 0.45, 2.0)));
     glActiveTexture(GL_TEXTURE5);
     glBindTexture(GL_TEXTURE_2D, heldColor_);
     setInt(tonemapProgram_, "uHeld", 5);
     setFloat(tonemapProgram_, "uHold", hold);
     setFloat(tonemapProgram_, "uHeldZoom", 1.0 + 1.6 * inside * inside);
-    setFloat(tonemapProgram_, "uGate", gateTransit_ > 0 ? 1.0 : 0.0);
+    setFloat(tonemapProgram_, "uGate", gate_.transit() > 0 ? 1.0 : 0.0);
     setFloat(tonemapProgram_, "uRush", inside * 8.0);
     setTunnelStars(inside);
     setInt(tonemapProgram_, "uPortalMode", portalMode);
@@ -933,11 +932,11 @@ void Game::render() {
     glBindVertexArray(emptyVao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     // Before the walker steps into the open gate, the picture is kept for the first instants of the tunnel.
-    if (onFoot_ && gate_ == GateState::Open && !gateIncoming_ && gateTransit_ <= 0 && nearPlanet_ == sitePlanet_) keepGateView();
+    if (onFoot_ && gate_.state() == GateRing::State::Open && !gate_.incoming() && gate_.transit() <= 0 && nearPlanet_ == sitePlanet_) keepGateView();
     if (shipsOver) drawShips(true);
     // What the ship's motion throws up: exhaust, shimmer, dust, plasma. Also for a ship flying in by itself.
     const bool shipFlyingIn = parkedInSight && shipArriving_ > 0;
-    if (!inTunnel && ((!onFoot_ && !falling_) || shipFlyingIn)) {
+    if (!inTunnel && ((!onFoot_ && !hole_.falling()) || shipFlyingIn)) {
         EffectsView ev;
         ev.viewProj = viewProj;
         ev.camera = basis;
@@ -945,7 +944,7 @@ void Game::render() {
         ev.ship = shipFlyingIn ? basisFromQuat(parked_.rot) : shipBasis;
         for (int i = 0; i < 3; ++i) ev.nozzleM[i] = kNozzlesM[i];
         ev.thrust = shipFlyingIn ? 0.75 * smoothstep(0.0, 0.6, shipArriving_) : thrust_;
-        ev.hyperspace = !shipFlyingIn && drive_ == Drive::Hyper;
+        ev.hyperspace = !shipFlyingIn && hyperdrive_.phase() == Drive::Hyper;
         ev.heat = shipFlyingIn ? 0.0 : shipHeat_;
         ev.velDir = shipVelDir_;
         ev.time = time_;
@@ -973,7 +972,16 @@ void Game::render() {
         effects_->draw(ev);
     }
     // The scanner's spheres, over the picture and under the cockpit.
-    if (!inTunnel && !onFoot_) drawScanSpheres(viewProj, basis, cameraOffsetKm);
+    if (!inTunnel && !onFoot_) {
+        ScanView view;
+        view.viewProj = viewProj;
+        view.camera = basis;
+        addScanSpheres(scanner_, scanSituation(), cameraOffsetKm, view.spheres);
+        if (!view.spheres.empty()) {
+            WX_TRACE("scan-spheres");
+            scanRenderer_->draw(view);
+        }
+    }
     // Cockpit view: the room round the pilot, over everything that is outside it.
     if (!chaseView_ && !onFoot_ && !inTunnel) {
         cockpit_->drawInstruments(*text_, cockpitInstruments());
@@ -1003,7 +1011,7 @@ void Game::render() {
         WX_TRACE("hud");
         drawHud();
     }
-    if (menu_ != Menu::Closed) {
+    if (menu_.isOpen()) {
         // A few frames after the last load, as some passes use what the frame before them drew.
         settledFrames_ = canKeepBackdrop() ? settledFrames_ + 1 : 0;
         if (settledFrames_ >= 12) keepBackdrop();

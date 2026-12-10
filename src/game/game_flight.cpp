@@ -1,4 +1,4 @@
-// Flying the ship: collisions, hyperspace jumps, the ship controls and what the pointer hovers.
+// Flying the ship: collisions, the ship controls and what the pointer hovers (the jumps: game_drive.cpp).
 #include "game/game.h"
 
 namespace wx {
@@ -21,9 +21,9 @@ double Game::groundRadiusKm(int planet, const dvec3& posKm) const {
             radius += (floor + drop) / 1000.0;
         }
     }
-    if (planet == nearPlanet_ && !activeParcels_.empty()) {
+    if (planet == nearPlanet_ && !builder_.parcels().empty()) {
         const dvec3 relKm = posKm - p.posKm;
-        for (const ActiveParcel& ap : activeParcels_) {
+        for (const ActiveParcel& ap : builder_.parcels()) {
             if (ap.collision.boxCount() == 0) continue;
             const dvec3 m = build::worldKmToParcel(ap.frame, relKm);
             if (std::hypot(m.x, m.z) < double(ap.record.radiusM) + 20.0) {
@@ -72,9 +72,9 @@ void Game::collideShip(const dvec3& beforeKm) {
             }
         }
     }
-    if (nearPlanet_ >= 0 && !activeParcels_.empty()) {
+    if (nearPlanet_ >= 0 && !builder_.parcels().empty()) {
         const dvec3 pCentre = system_.planets[size_t(nearPlanet_)].posKm;
-        for (const ActiveParcel& ap : activeParcels_) {
+        for (const ActiveParcel& ap : builder_.parcels()) {
             if (ap.collision.boxCount() == 0) continue;
             const dvec3 to = build::worldKmToParcel(ap.frame, sysKm_ - pCentre);
             if (std::hypot(to.x, to.z) > double(ap.record.radiusM) + 60.0 || to.y > 600.0) continue;
@@ -121,152 +121,19 @@ void Game::moveBy(const dvec3& ly) {
     }
 }
 
-void Game::startJumpBy(const dvec3& vectorLy, const std::string& label, bool forced) {
-    if ((drive_ != Drive::Normal && !forced) || length(vectorLy) <= 0) return;
-    hyperVector_ = vectorLy;
-    hyperLabel_ = label;
-    arriveFacingCity_ = -1;     // set again by the caller when the jump goes to a city
-    hyperDone_ = 0;
-    driveTime_ = 0;
-    hyperForced_ = forced;
-    // A jump lasts at least 12.5 s, even between two planets of a system: about one second to enter the
-    // tunnel, one to leave it, and more than 10 s inside. It lasts longer with the distance: about 15 s
-    // to a nearby star, 25 s across a galaxy, 31 s to another galaxy.
-    hyperDuration_ = clampd(12.5 + 2.8 * std::log10(1.0 + length(vectorLy)), 12.5, 31.5);
-    drive_ = forced ? Drive::Hyper : Drive::Charging;
-    if (forced) synth_->trigger(Sound::GateTravel);
-}
-
-// Starts generating a galaxy on worker threads.
-void Game::beginLoad(const GalaxyDesc& desc) {
-    if (loading_ && loading_->desc.cell == desc.cell) return;
-    if (loading_) abandoned_.push_back(std::move(loading_->future));
-    loading_ = Loading{desc, std::async(std::launch::async, [params = desc.params] {
-                           return buildGalaxyData(std::make_shared<const Galaxy>(params));
-                       })};
-}
-
-bool Game::loadReady() const {
-    return loading_ && loading_->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
-}
-
-// Makes the loaded galaxy the current one: the ship's position, attitude and jump vector are
-// re-expressed in its frame, so nothing moves on screen.
-void Game::switchGalaxy() {
-    std::shared_ptr<const GalaxyData> data = loading_->future.get();
-    const GalaxyDesc desc = loading_->desc;
-    loading_.reset();
-    if (inSystem_) leaveSystem();
-    gal_ = Universe::convertPoint(frame_, desc, gal_);
-    rot_ = Universe::convertOrientation(frame_, desc, rot_);
-    hyperVector_ = Universe::convertDirection(frame_, desc, hyperVector_);
-    frame_ = desc;
-    galaxy_ = data->galaxy;
-    stars_ = std::make_unique<Starfield>(data, *jobs_);
-    target_.reset();
-    hoverStar_.reset();
-    hoverGalaxy_.reset();
-    hoverNebula_.reset();
-    nearestStar_.reset();
-    hyperGalaxy_.reset();
-}
-
-// Vector from the ship to the centre of a target, in light-years.
-std::optional<dvec3> Game::citySiteKm() const {
-    if (!inSystem_ || sitePlanet_ < 0 || !citySiteKnown(sitePlanet_)) return std::nullopt;
-    const Terrain* terrain = planets_->terrain(sitePlanet_);
-    if (!terrain || !terrain->hasSite()) return std::nullopt;
-    return siteFrame().originKm;
-}
-
-dvec3 Game::targetOffsetLy(const Target& t) const {
-    switch (t.kind) {
-        case Target::Kind::Planet: return (system_.planets[size_t(t.planetIndex)].posKm - sysKm_) / kLyKm;
-        case Target::Kind::Galaxy: return galaxyCenter(t.galaxy) - gal_;
-        case Target::Kind::Nebula: return stars_->nebulae()[t.nebula].pos - gal_;
-        case Target::Kind::Star: break;
-    }
-    return inSystem_ && system_.id == t.star.id ? -sysKm_ / kLyKm : t.star.pos - gal_;
-}
-
-// Arms a jump to the target, or straight ahead by the free-jump distance when there is none.
-void Game::startJump() {
-    if (drive_ != Drive::Normal || falling_) return;
-    if (!target_) {
-        startJumpBy(basisFromQuat(rot_).fwd * freeJumpLy_, formatDistanceKm(freeJumpLy_ * kLyKm) + " ahead");
-        return;
-    }
-    // A gate world whose city is known: the jump ends high above it, a little to its south, and the
-    // ship comes out looking at it.
-    if (target_->kind == Target::Kind::Planet && target_->planetIndex == sitePlanet_) {
-        if (const std::optional<dvec3> city = citySiteKm()) {
-            const Planet& p = system_.planets[size_t(sitePlanet_)];
-            auto above = [&](const SiteFrame& f) { return p.posKm + normalize(f.up * 1.35 - f.north * 0.45) * (p.radiusKm * 1.5); };
-            const dvec3 vectorKm = above(siteFrame()) - sysKm_;
-            if (length(vectorKm) > p.radiusKm * 0.2) {
-                startJumpBy(vectorKm / kLyKm, target_->name);
-                if (drive_ == Drive::Charging) {
-                    arriveFacingCity_ = sitePlanet_;
-                    // The planet turns during the jump: the way out is above where the city will be then.
-                    const double rate = sharedClock() ? kGameSecondsPerSecond : clockRate_;
-                    const Quat then = planetSpin(p, clock_ + (kChargeSeconds + hyperDuration_) * rate);
-                    hyperVector_ = (above(siteFrame(then)) - sysKm_) / kLyKm;
-                }
-            }
-            return;
-        }
-    }
-    const dvec3 to = targetOffsetLy(*target_);
-    double stop = 0;    // light-years short of the target's centre
-    switch (target_->kind) {
-        case Target::Kind::Planet: stop = system_.planets[size_t(target_->planetIndex)].radiusKm * 3.0 / kLyKm; break;
-        case Target::Kind::Galaxy: stop = target_->galaxy.params.radius * 1.3; break;
-        case Target::Kind::Nebula: stop = stars_->nebulae()[target_->nebula].radius * 2.2; break;
-        case Target::Kind::Star: {
-            // Arrive just outside the outermost planet, so the whole system is in view.
-            StarSystem sys = generateSystem(*galaxy_, target_->star.id, target_->star.star);
-            const double starKm = sys.star.radius * kSolarRadiusKm;
-            double arriveKm = std::max(2.0 * kAuKm, starKm * 30.0);
-            if (!sys.planets.empty()) arriveKm = std::max(arriveKm, 1.25 * sys.planets.back().orbitAu * kAuKm);
-            // From among its planets, a jump to the star goes close: three radii, where its disc takes two
-            // thirds of the height of the view (at ten it took a fifth, and the star looked small).
-            // From further out the jump still ends at the edge of the system, for the view of the whole.
-            if (sys.star.cls != StarClass::BlackHole && inSystem_ && system_.id == target_->star.id && length(sysKm_) < 3.0 * arriveKm) arriveKm = starKm * 3.0;
-            if (sys.star.cls == StarClass::BlackHole) {
-                // A black hole is too large to be approached on normal engines: light itself takes
-                // minutes to cross what is left. The first jump ends where its disc fills the view, safely
-                // outside its pull and its tides; each further jump halves the distance, down to a
-                // quarter outside the danger zone.
-                const BlackHoleModel model = holeModel(target_->star.id, sys.star.mass);
-                arriveKm = starKm * model.arrivalRs;
-                if (inSystem_ && system_.id == target_->star.id) arriveKm = std::max(starKm * model.closestRs, std::min(arriveKm, 0.5 * length(sysKm_)));
-            }
-            stop = arriveKm / kLyKm;
-            break;
-        }
-    }
-    const double dist = length(to);
-    if (dist <= stop * 1.05) return;
-    if (target_->kind == Target::Kind::Galaxy) {
-        hyperGalaxy_ = target_->galaxy;
-        beginLoad(target_->galaxy);
-    }
-    startJumpBy(to / dist * (dist - stop), target_->name);
-}
-
 void Game::updateShip(double dt) {
     time_ += dt;
     advanceClock(dt);       // before anything looks at the ground: the planets turn, and carry what stands on them
-    if (!falling_) flash_ = std::max(0.0, flash_ - dt / 1.5);
+    hole_.fade(dt);
     std::erase_if(abandoned_, [](auto& f) { return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
 
     // A ship that wandered into another galaxy without targeting it: load that galaxy, then move in.
     const GalaxyCell frameBefore = frame_.cell;
-    if (drive_ != Drive::Hyper && !loading_) {
+    if (hyperdrive_.phase() != Drive::Hyper && !loading_) {
         GalaxyHit around;
         if (far_->containing(frame_, gal_, around)) beginLoad(around.desc);
     }
-    if (!hyperGalaxy_ && loadReady()) switchGalaxy();
+    if (!hyperdrive_.destinationGalaxy() && loadReady()) switchGalaxy();
 
     // Which system are we in?
     StarHit near;
@@ -276,7 +143,7 @@ void Game::updateShip(double dt) {
         if (length(sysKm_) / kLyKm > kLeaveSystemLy) leaveSystem();
     }
     // In hyperspace, the systems crossed on the way are not entered.
-    const bool passingBy = drive_ == Drive::Hyper;
+    const bool passingBy = hyperdrive_.phase() == Drive::Hyper;
     if (!inSystem_ && !passingBy && nearestStar_ && nearestStar_->distance < kEnterSystemLy) enterSystem(*nearestStar_);
 
     updateGate(dt);
@@ -301,7 +168,7 @@ void Game::updateShip(double dt) {
     const Basis b = basisFromQuat(rot_);
     auto down = [&](int key) { return glfwGetKey(window_, key) == GLFW_PRESS; };
     dvec3 dir;
-    if (!chatInput_) {
+    if (!net_.chatOpen()) {
         if (held(Action::Forward)) dir += b.fwd;
         if (held(Action::Back)) dir -= b.fwd;
         if (held(Action::Right)) dir += b.right;
@@ -310,49 +177,11 @@ void Game::updateShip(double dt) {
         if (held(Action::Down)) dir -= b.up;      // Ctrl is kept for the camera (Ctrl + wheel)
     }
 
-    const double wanted = drive_ == Drive::Hyper ? 1.0 : (length(dir) > 0 && !falling_ ? 0.8 : 0.0);
+    const double wanted = hyperdrive_.phase() == Drive::Hyper ? 1.0 : (length(dir) > 0 && !hole_.falling() ? 0.8 : 0.0);
     thrust_ += (wanted - thrust_) * std::min(1.0, 6.0 * dt);
 
-    if (drive_ == Drive::Hyper) {
-        double next = driveTime_ + dt;
-        // A jump to another galaxy changes frame at mid-course, and waits there, in the tunnel, until
-        // the destination has been generated.
-        if (hyperGalaxy_ && next >= 0.5 * hyperDuration_) {
-            if (loadReady()) switchGalaxy();
-            else next = 0.5 * hyperDuration_;
-        }
-        driveTime_ = next;
-        double u = std::min(driveTime_ / hyperDuration_, 1.0);
-        double eased = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
-        moveBy(hyperVector_ * (eased - hyperDone_));
-        hyperDone_ = eased;
-        if (u >= 1.0) {
-            drive_ = Drive::Normal;
-            hyperForced_ = false;
-            synth_->trigger(Sound::JumpEnd);
-            if (arriveFacingCity_ >= 0 && arriveFacingCity_ == sitePlanet_) {
-                if (const std::optional<dvec3> city = citySiteKm()) {
-                    rot_ = lastRot_ = quatLookAt(normalize(*city - sysKm_), siteFrame().up);
-                    notify("Above the city  -  fly down to the cyan marker");
-                }
-            }
-            arriveFacingCity_ = -1;
-        }
-    } else if (falling_) {
-        // Captured by a black hole: the controls are dead.
-    } else if (drive_ == Drive::Charging && length(dir) > 0) {
-        drive_ = Drive::Normal;   // touching the controls cancels the jump
-    } else if (drive_ == Drive::Charging) {
-        driveTime_ += dt;
-        dvec3 fwd = normalize(b.fwd + (normalize(hyperVector_) - b.fwd) * std::min(1.0, 5.0 * dt));
-        rot_ = quatLookAt(fwd, b.up);
-        if (driveTime_ >= kChargeSeconds) {
-            drive_ = Drive::Hyper;
-            driveTime_ = 0;
-            synth_->trigger(Sound::JumpStart);
-        }
-    }
-    if (drive_ == Drive::Normal && !falling_) {
+    hyperdrive_.update(dt, driveSituation(length(dir) > 0));
+    if (hyperdrive_.phase() == Drive::Normal && !hole_.falling()) {
         // Normal engines: the speed follows the distance to the nearest body and never exceeds light.
         // It is kept as a fraction of that distance per second, in the ship's axes, and eases towards
         // what the keys ask for (a quarter of a second to get going, a little more to coast to a stop),
@@ -376,7 +205,7 @@ void Game::updateShip(double dt) {
     }
 
     // For scripted checks: the ship flies straight ahead at a set speed, as if the pilot held the stick.
-    if (opt_.flyMS != 0 && inSystem_ && !onFoot_ && drive_ == Drive::Normal) moveBy(b.fwd * (opt_.flyMS * dt / 1000.0 / kLyKm));
+    if (opt_.flyMS != 0 && inSystem_ && !onFoot_ && hyperdrive_.phase() == Drive::Normal) moveBy(b.fwd * (opt_.flyMS * dt / 1000.0 / kLyKm));
     // Stay out of the star and above the ground.
     landed_ = giantFloor_ = false;
     nearPlanet_ = -1;
@@ -397,7 +226,7 @@ void Game::updateShip(double dt) {
             landed_ = solid && altitudeKm_ < kEyeHeightKm * 2.0;
             giantFloor_ = !solid && altitudeKm_ < floor * 1.5;
             // What is built on a gate site or parcel is solid too.
-            if (solid && (nearPlanet_ == sitePlanet_ || !activeParcels_.empty()) && drive_ == Drive::Normal && wasInSystem &&
+            if (solid && (nearPlanet_ == sitePlanet_ || !builder_.parcels().empty()) && hyperdrive_.phase() == Drive::Normal && wasInSystem &&
                 (tour_ == Tour::Off || tour_ == Tour::Done))
                 collideShip(before);
         }
@@ -410,7 +239,7 @@ void Game::updateShip(double dt) {
         if (speedKmS_ > 1e-9) shipVelDir_ = normalize(after - before);
         // Falling into a black hole, the ship passes the observers at rest ever faster, but never as
         // fast as light (the picture's swirl round the hole is not its speed).
-        if (falling_) speedKmS_ = fallSpeed() * kLightSpeedKmS;
+        if (hole_.falling()) speedKmS_ = fallSpeed() * kLightSpeedKmS;
     }
     updateShipLook(dt);
 }
@@ -425,7 +254,7 @@ void Game::updateShipLook(double dt) {
     lastRot_ = rot_;
     const double sign = turn.w < 0 ? -1.0 : 1.0;
     const double pitchRate = 2.0 * sign * turn.x / dt, yawRate = 2.0 * sign * turn.y / dt;
-    const bool steady = onFoot_ || drive_ == Drive::Hyper;
+    const bool steady = onFoot_ || hyperdrive_.phase() == Drive::Hyper;
     const double roll = steady ? 0.0 : clampd(yawRate * 0.45, -0.55, 0.55);
     double pitch = steady ? 0.0 : clampd(pitchRate * 0.25, -0.22, 0.22);
 
@@ -449,7 +278,7 @@ void Game::updateShipLook(double dt) {
 
     // Friction: the product of the air's density and the square of the speed, with a ceiling.
     double heat = 0.0;
-    if (!onFoot_ && inSystem_ && nearPlanet_ >= 0 && system_.planets[size_t(nearPlanet_)].atmosphere && drive_ == Drive::Normal) {
+    if (!onFoot_ && inSystem_ && nearPlanet_ >= 0 && system_.planets[size_t(nearPlanet_)].atmosphere && hyperdrive_.phase() == Drive::Normal) {
         const double density = std::exp(-std::max(altitudeKm_, 0.0) / 9.0);
         heat = saturate(density * speedKmS_ * speedKmS_ / 9.0);
     }
@@ -458,13 +287,13 @@ void Game::updateShipLook(double dt) {
     // The chase camera is not bolted to the ship: it falls back when the engines push, swings to the
     // outside of a turn, and comes back like a weight on a spring.
     const dvec3 swayTo = onFoot_ ? dvec3() : dvec3(clampd(yawRate * 2.6, -5.0, 5.0), clampd(-pitchRate * 1.6, -3.0, 3.0),
-                                                    3.5 * thrust_ + (drive_ == Drive::Hyper ? 7.0 : 0.0) + (drive_ == Drive::Charging ? -2.0 : 0.0));
+                                                    3.5 * thrust_ + (hyperdrive_.phase() == Drive::Hyper ? 7.0 : 0.0) + (hyperdrive_.phase() == Drive::Charging ? -2.0 : 0.0));
     const double stiff = 4.5;
     camSwayVel_ += ((swayTo - camSwayM_) * (stiff * stiff) - camSwayVel_ * (2.0 * stiff)) * dt;
     camSwayM_ += camSwayVel_ * dt;
     // The free look eases back behind the ship when asked, and by itself when a jump starts.
     if (onFoot_) camYaw_ = camPitch_ = 0;
-    if ((camRecentre_ || drive_ != Drive::Normal) && !orbiting_) {
+    if ((camRecentre_ || hyperdrive_.phase() != Drive::Normal) && !orbiting_) {
         const double keep = std::exp(-4.0 * dt);
         camYaw_ *= keep;
         camPitch_ *= keep;
@@ -492,14 +321,15 @@ void Game::updateHover() {
         clickPending_ = false;
         return;
     }
-    if (buildMode_ && onFoot_) {
+    if (builder_.building() && onFoot_) {
         hoverStar_.reset();
         hoverGalaxy_.reset();
         hoverNebula_.reset();
         hoverPlanet_ = -1;
-        updateBuildPreview();
+        const BuildSituation at = buildSituation();
+        builder_.updatePreview(at);
         if (clickPending_) {
-            placeBuiltStructure();
+            builder_.place(at);
             clickPending_ = false;
         }
         return;

@@ -12,8 +12,6 @@ namespace wx {
 // Length of the eruption, in metres out of the ring towards the south, `age` seconds after the
 // surface formed; negative while the surface swings back behind the ring before it settles.
 double gateJetLengthM(double age);
-// Seconds after which the surface is at rest and can be crossed.
-constexpr double kGateSettleSeconds = 3.2;
 
 class GateRenderer {
 public:

@@ -74,17 +74,10 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     synth_ = std::make_unique<Synth>(opt_.seed);
     if (!opt_.hidden && !opt_.mute) audio_ = std::make_unique<AudioOutput>(*synth_);
     // The player's settings; scripted runs keep the defaults unless a file is named.
-    settingsPath_ = !opt_.settingsFile.empty() ? opt_.settingsFile : (opt_.hidden ? std::string() : defaultSettingsPath());
-    if (!settingsPath_.empty()) {
-        std::string error;
-        readSettings(settingsPath_, settings_, error);
-        if (wantedSamples() != samples_) createTargets(fbW_, fbH_);
-    }
-    bookmarksPath_ = !opt_.bookmarksFile.empty() ? opt_.bookmarksFile : (opt_.hidden ? std::string() : defaultBookmarksPath());
-    if (!bookmarksPath_.empty()) {
-        std::string error;
-        readBookmarks(bookmarksPath_, bookmarks_, error);
-    }
+    const std::string settingsPath = !opt_.settingsFile.empty() ? opt_.settingsFile : (opt_.hidden ? std::string() : defaultSettingsPath());
+    menu_.keepSettingsIn(settingsPath);
+    if (!settingsPath.empty() && wantedSamples() != samples_) createTargets(fbW_, fbH_);
+    bookmarks_.useFile(!opt_.bookmarksFile.empty() ? opt_.bookmarksFile : (opt_.hidden ? std::string() : defaultBookmarksPath()));
     knownPath_ = !opt_.knownFile.empty() ? opt_.knownFile : (opt_.hidden ? std::string() : defaultKnownPath());
     if (!knownPath_.empty()) {
         std::string error;
@@ -96,41 +89,36 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
         if (opt_.playerName != "Pilot" || settings_.playerName.empty()) settings_.playerName = opt_.playerName;
     }
     if (asked) startWorld();
-    else openMenu(Menu::Main);
-    if (opt_.menu == "main") openMenu(Menu::Main);
-    else if (opt_.menu == "audio") openMenu(Menu::Audio);
-    else if (opt_.menu == "keys") openMenu(Menu::Keys);
-    else if (opt_.menu == "galaxy") openMenu(Menu::NewGalaxy);
-    else if (opt_.menu == "multiplayer") openMenu(Menu::Multiplayer);
-    else if (opt_.menu == "bookmarks") openMenu(Menu::Bookmarks);
+    else openMenu(MenuPage::Main);
+    if (opt_.menu == "main") openMenu(MenuPage::Main);
+    else if (opt_.menu == "audio") openMenu(MenuPage::Audio);
+    else if (opt_.menu == "keys") openMenu(MenuPage::Keys);
+    else if (opt_.menu == "galaxy") openMenu(MenuPage::NewGalaxy);
+    else if (opt_.menu == "multiplayer") openMenu(MenuPage::Multiplayer);
+    else if (opt_.menu == "bookmarks") openMenu(MenuPage::Bookmarks);
     else if (opt_.menu == "hud-bookmarks") setBookmarkPanel(true);
     else if (opt_.menu.rfind("tutorial", 0) == 0) {
         // "tutorial" opens its first page, "tutorial:N" its page N.
         const size_t colon = opt_.menu.find(':');
-        const int pages = int(tutorialPages().size());
-        if (colon != std::string::npos) tutorialPage_ = std::clamp(std::atoi(opt_.menu.c_str() + colon + 1) - 1, 0, pages - 1);
-        openMenu(Menu::Tutorial);
+        if (colon != std::string::npos) menu_.setTutorialPage(std::atoi(opt_.menu.c_str() + colon + 1) - 1);
+        openMenu(MenuPage::Tutorial);
     } else if (!opt_.menu.empty() && opt_.menu != "title")
         throw std::runtime_error("unknown menu '" + opt_.menu + "' (expected title, main, audio, keys, galaxy, multiplayer, bookmarks, hud-bookmarks or tutorial[:page])");
     // For scripted checks: panels that a key would open, shown from the start.
     showHelp_ = opt_.panels.find("help") != std::string::npos;
     showDetails_ = opt_.panels.find("details") != std::string::npos;
-    showDirectory_ = opt_.panels.find("directory") != std::string::npos;
-    dscanOpen_ = opt_.panels.find("dscan") != std::string::npos;
-    if (showDirectory_) bookmarkPanel_ = false;    // as with the keys: they share the right of the screen
+    net_.setDirectoryOpen(opt_.panels.find("directory") != std::string::npos);
+    if (opt_.panels.find("dscan") != std::string::npos) scanner_.toggleDScan();
+    scanner_.script(opt_.probeScans, opt_.probeStep);
+    if (net_.directoryOpen()) bookmarks_.close();    // as with the keys: they share the right of the screen
     if (opt_.panels.find("chat") != std::string::npos) {
-        ChatMessage nearby, everyone;
-        nearby.senderName = "Ada";
-        nearby.text = "Anyone near the gate?";
-        everyone.senderName = "Tycho";
-        everyone.text = "On my way, two jumps out";
-        everyone.global = true;
-        chatLog_ = {nearby, everyone};
+        net_.addChatLine("Ada", "Anyone near the gate?", false);
+        net_.addChatLine("Tycho", "On my way, two jumps out", true);
     }
     if (opt_.panels.find("console") != std::string::npos && onFoot_ && !addressBook_.empty()) {
         // The dialling console, three symbols typed.
         dialUi_ = true;
-        dialled_.assign(addressBook_[0].address.symbol.begin(), addressBook_[0].address.symbol.begin() + 3);
+        gate_.presetDialled({addressBook_[0].address.symbol.begin(), addressBook_[0].address.symbol.begin() + 3});
     }
     if (opt_.mouseX >= 0) { cursorX_ = opt_.mouseX; cursorY_ = opt_.mouseY; }
     else if (!opt_.screenshot.empty() || !opt_.record.empty()) { opt_.mouseX = opt_.mouseY = 1e9; cursorX_ = cursorY_ = 1e9; }   // no info bubble
@@ -193,9 +181,9 @@ void Game::startWorld() {
     // The world's clock: where asked, and at the pace asked. A picture taken "once everything is
     // loaded" waits an unknown time for it, so the clock stands still for it unless told otherwise:
     // the same command always gives the same light.
-    clock_ = std::max(opt_.clock, 0.0);
-    clockRate_ = opt_.timeScale >= 0 ? opt_.timeScale : (!opt_.screenshot.empty() && opt_.screenshotAt <= 0 && opt_.record.empty() ? 0.0 : kGameSecondsPerSecond);
-    planets_->setClock(clock_);
+    clock_.start(std::max(opt_.clock, 0.0),
+                 opt_.timeScale >= 0 ? opt_.timeScale : (!opt_.screenshot.empty() && opt_.screenshotAt <= 0 && opt_.record.empty() ? 0.0 : kGameSecondsPerSecond));
+    planets_->setClock(clock_.now());
 
     gal_ = startPosition();
     rot_ = quatLookAt(dvec3(-1, 0, 0), dvec3(0, 1, 0));
@@ -227,9 +215,9 @@ void Game::updateAudio() {
     AudioState a;
     a.master = paused_ ? 0.0f : settings_.master;       // the sound fades out while the window is minimised
     a.effects = settings_.effects;
-    a.thrust = float(drive_ == Drive::Hyper ? 0.35 : thrust_);
-    a.charge = drive_ == Drive::Charging ? float(driveTime_ / kChargeSeconds) : 0.0f;
-    a.tunnel = drive_ == Drive::Hyper ? 1.0f : 0.0f;
+    a.thrust = float(hyperdrive_.phase() == Drive::Hyper ? 0.35 : thrust_);
+    a.charge = hyperdrive_.phase() == Drive::Charging ? float(hyperdrive_.progress()) : 0.0f;
+    a.tunnel = hyperdrive_.phase() == Drive::Hyper ? 1.0f : 0.0f;
     if (inSystem_ && nearPlanet_ >= 0 && system_.planets[size_t(nearPlanet_)].atmosphere) {
         // Air: louder with speed, fading out with height; a breeze on the ground.
         const double thickness = std::exp(-std::max(altitudeKm_, 0.0) / 25.0);
@@ -240,15 +228,15 @@ void Game::updateAudio() {
     if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_) {
         // The hum of the open surface and the grinding of the band, both fading with the distance.
         const double nearness = saturate(1.0 - length(toSiteM(sysKm_)) / 120.0);
-        a.gate = float(gateOpen_ * nearness);
-        a.gateTurn = float(saturate(bandSpeed_ / 0.45) * nearness);
+        a.gate = float(gate_.open() * nearness);
+        a.gateTurn = float(saturate(gate_.bandSpeed() / 0.45) * nearness);
     }
     a.music *= settings_.music;
     synth_->setState(a);
 
     if (landed_ && !wasLanded_) synth_->trigger(Sound::Land);
     wasLanded_ = landed_;
-    if (danger_ && time_ - warningTime_ > 2.0) {
+    if (hole_.danger() && time_ - warningTime_ > 2.0) {
         synth_->trigger(Sound::Warning);
         warningTime_ = time_;
     }
@@ -350,7 +338,7 @@ int Game::run() {
                 paused_ = true;
                 if (inWorld_) updateAudio();
             }
-            if (netClient_) updateNetwork(std::min(std::chrono::duration<double>(now - last).count(), 0.1));
+            if (net_.active()) net_.update(std::min(std::chrono::duration<double>(now - last).count(), 0.1), netSituation());
             last = now;
             glfwWaitEventsTimeout(0.1);
             continue;
@@ -408,18 +396,17 @@ int Game::run() {
             continue;
         }
 
-        if (menu_ != Menu::Closed) {
+        if (menu_.isOpen()) {
             menuPointer();      // the game stands still behind the menu
         } else {
             WX_TRACE("update");
             handleInput(dt);
             updateShip(dt);
             noteVisits();
-            updateScanner();
-            updateProbes(dt);
+            scanner_.update(dt, scanSituation());
             if (opt_.tracePlace) tracePlace();
         }
-        if (netClient_) updateNetwork(dt);
+        if (net_.active()) net_.update(dt, netSituation());
         {
             WX_TRACE("stars");
             stars_->update(gal_);
@@ -436,7 +423,7 @@ int Game::run() {
             WX_TRACE("audio");
             updateAudio();
         }
-        if (menu_ == Menu::Closed && backdropFbo_) releaseBackdrop();
+        if (!menu_.isOpen() && backdropFbo_) releaseBackdrop();
         if (backdropKept_ && (backdropInputs_ != inputEvents_ || backdropCursorX_ != cursorX_ || backdropCursorY_ != cursorY_)) {
             backdropKept_ = false;      // the menu was used: the world is drawn again until it settles
             settledFrames_ = 0;
@@ -483,14 +470,14 @@ int Game::run() {
 
         if (!opt_.screenshot.empty()) {
             // Wait until nothing is loading any more, then a few frames for the picture to settle.
-            if (stepped && menu_ == Menu::Closed) {
+            if (stepped && !menu_.isOpen()) {
                 waitForLoads(true);
                 frameTrace.skip();
             }
             const bool idle = stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0;
             settled = idle ? settled + 1 : 0;
             double elapsed = std::chrono::duration<double>(now - start).count();
-            const bool due = opt_.screenshotAt > 0 ? elapsed >= opt_.screenshotAt : (settled > 12 && drive_ == Drive::Normal && (!falling_ || fallTime_ >= kFallShotSeconds));
+            const bool due = opt_.screenshotAt > 0 ? elapsed >= opt_.screenshotAt : (settled > 12 && hyperdrive_.phase() == Drive::Normal && (!hole_.falling() || hole_.fallTime() >= kFallShotSeconds));
             if (rateFrom < 0.0 && opt_.screenshotAt > 0 && elapsed >= 0.5 * opt_.screenshotAt) {
                 rateFrom = elapsed;
                 rateFrames = frameCount_;

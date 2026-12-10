@@ -10,25 +10,16 @@ void Game::onChar(GLFWwindow* w, unsigned int codepoint) {
         g->swallowNextChar_ = false;
         return;
     }
-    if (g->menu_ == Menu::Multiplayer && g->menuItem_ <= 1) {
-        // The address takes letters, digits, dots, colons and dashes; the name no spaces.
-        std::string& field = g->menuItem_ == 0 ? g->serverText_ : g->nameText_;
-        const bool fits = g->menuItem_ == 0 ? (std::isalnum(int(codepoint)) || codepoint == '.' || codepoint == ':' || codepoint == '-')
-                                            : (codepoint > 32 && codepoint <= 126);
-        if (codepoint < 128 && fits && field.size() < 40) field += char(codepoint);
-        return;
-    }
-    if (g->chatInput_) {
-        if (g->menu_ == Menu::Closed && codepoint >= 32 && codepoint <= 126 && g->chatDraft_.size() < kMaxChatLen) {
-            g->chatDraft_ += char(codepoint);
-        }
+    if (g->menu_.character(codepoint)) return;     // a field of the menu being typed in
+    if (g->net_.chatOpen()) {
+        if (!g->menu_.isOpen()) g->net_.type(codepoint);
         return;
     }
     if (!g->dialUi_ || codepoint > 127) return;
     const int symbol = gateSymbolFromChar(char(codepoint));
     // The key that closes the console (see interact) is not a symbol; every other letter and digit is.
     const int closes = g->settings_.key[int(Action::Interact)];
-    if (g->menu_ == Menu::Closed && symbol >= 0 && std::toupper(int(codepoint)) != closes) g->dialSymbol(symbol);
+    if (!g->menu_.isOpen() && symbol >= 0 && std::toupper(int(codepoint)) != closes) g->dialSymbol(symbol);
 }
 
 void Game::onCursorPos(GLFWwindow* w, double x, double y) {
@@ -64,15 +55,13 @@ void Game::readCursor(GLFWwindow* w, double& x, double& y) {
 void Game::onScroll(GLFWwindow* w, double, double dy) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
     ++g->inputEvents_;
-    if (g->menu_ != Menu::Closed || g->chatInput_) return;
+    if (g->menu_.isOpen() || g->net_.chatOpen()) return;
     if (g->bookmarkListOpen() && g->overBookmarkHud(g->cursorX_, g->cursorY_)) {   // the wheel scrolls the list
-        g->bookmarkScroll_ = std::max(0, g->bookmarkScroll_ - (dy > 0 ? 1 : (dy < 0 ? -1 : 0)));
+        g->bookmarks_.scroll(dy);
         return;
     }
-    if (g->buildMode_ && g->onFoot_ && !g->dialUi_) {
-        const int step = dy > 0 ? 1 : (dy < 0 ? -1 : 0);
-        g->buildPrefab_ = uint16_t((int(g->buildPrefab_) + step + kPrefabCount) % kPrefabCount);
-        if (const auto* pd = build::getPrefab(g->buildPrefab_)) g->buildMaterial_ = pd->defaultMaterial;
+    if (g->builder_.building() && g->onFoot_ && !g->dialUi_) {
+        g->builder_.stepPrefab(dy > 0 ? 1 : (dy < 0 ? -1 : 0));
         return;
     }
     // With Ctrl held the wheel moves the chase camera nearer or further; alone it is the throttle.
@@ -104,8 +93,8 @@ Quat Game::viewRotation() const {
 void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
     ++g->inputEvents_;
-    if (g->chatInput_) return;
-    if (g->menu_ != Menu::Closed) {
+    if (g->net_.chatOpen()) return;
+    if (g->menu_.isOpen()) {
         if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) {
             g->menuPointer();
             g->menuClick();
@@ -134,7 +123,7 @@ void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
             g->readCursor(w, g->lastX_, g->lastY_);
         }
     } else if (button == GLFW_MOUSE_BUTTON_MIDDLE && action == GLFW_PRESS) {
-        if (g->buildMode_ && g->onFoot_ && !g->dialUi_) g->removeAimedStructure();
+        if (g->builder_.building() && g->onFoot_ && !g->dialUi_) g->builder_.removeAimed(g->buildSituation());
         else g->camRecentre_ = true;
     }
 }
@@ -142,12 +131,12 @@ void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
 void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
     ++g->inputEvents_;
-    if (g->chatInput_) {
+    if (g->net_.chatOpen()) {
         if (action == GLFW_PRESS || action == GLFW_REPEAT) g->handleChatKey(key);
         return;
     }
     if (action != GLFW_PRESS) return;
-    if (g->menu_ != Menu::Closed) {
+    if (g->menu_.isOpen()) {
         g->menuKey(key);
         return;
     }
@@ -159,92 +148,50 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
     // Keys that are not the player's to change: Esc, the digits and Backspace.
     if (key == GLFW_KEY_ESCAPE) {
         if (g->dialUi_) g->dialUi_ = false;
-        else if (g->buildMode_) {
-            g->buildMode_ = false;
-            g->buildPreview_.reset();
-        } else g->openMenu(Menu::Main);
+        else if (g->builder_.building()) g->builder_.stopBuilding();
+        else g->openMenu(MenuPage::Main);
         return;
     }
     // The chat, the beacons list, parcels and building: keys the player can change, which act before
     // the others and take the key for themselves. Enter always opens the chat as well.
     auto bound = [&](Action a) { return key == g->settings_.key[int(a)]; };
     if (!g->dialUi_ && (bound(Action::Chat) || key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)) {
-        g->chatInput_ = true;
-        g->chatDraft_.clear();
+        g->net_.openChat();
         g->swallowNextChar_ = key != GLFW_KEY_ENTER && key != GLFW_KEY_KP_ENTER;   // the key's own letter is not typed
         if (g->mouseLook_) g->setMouseLook(false);
         return;
     }
     if (!g->dialUi_ && bound(Action::BookmarksList)) {
-        g->setBookmarkPanel(!g->bookmarkPanel_);
+        g->setBookmarkPanel(!g->bookmarks_.isOpen());
         return;
     }
     if (!g->dialUi_ && bound(Action::Directory)) {
-        g->showDirectory_ = !g->showDirectory_;
-        if (g->showDirectory_) g->setBookmarkPanel(false);   // they share the right of the screen
-        if (g->showDirectory_ && g->netClient_ && g->netClient_->state() == net::ConnectionState::Connected) {
-            g->netClient_->requestDirectory(24);
-        }
+        g->net_.setDirectoryOpen(!g->net_.directoryOpen());
+        if (g->net_.directoryOpen()) g->setBookmarkPanel(false);   // they share the right of the screen
         return;
     }
     if (g->onFoot_ && !g->dialUi_ && bound(Action::ClaimParcel)) {
-        g->claimParcelHere("");
+        g->builder_.claim("", g->buildSituation());
         return;
     }
     if (g->onFoot_ && !g->dialUi_ && bound(Action::BuildMode)) {
-        if (g->buildMode_) {
-            g->buildMode_ = false;
-            g->buildPreview_.reset();
-        } else if (g->activeParcels_.empty()) {
-            g->notify("No parcel here - press " + keyName(g->settings_.key[int(Action::ClaimParcel)]) + " to claim a parcel first");
-        } else {
-            g->setBookmarkPanel(false);     // build mode and the list both want Backspace and the wheel
-            g->buildMode_ = true;
-            g->updateBuildPreview();
-            if (g->activeBuildParcel_ < 0) {
-                g->buildMode_ = false;
-                g->buildPreview_.reset();
-                g->notify("Move inside an owned parcel to build (" + keyName(g->settings_.key[int(Action::ClaimParcel)]) + " to claim)");
-            }
-        }
+        // Build mode and the list both want Backspace and the wheel.
+        if (!g->builder_.building() && !g->builder_.parcels().empty()) g->setBookmarkPanel(false);
+        g->builder_.toggleBuilding(g->buildSituation());
         return;
     }
-    if (g->buildMode_ && g->onFoot_ && !g->dialUi_) {
-        if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
-            g->buildPrefab_ = uint16_t(key - GLFW_KEY_1);
-            if (const auto* pd = build::getPrefab(g->buildPrefab_)) g->buildMaterial_ = pd->defaultMaterial;
-            return;
-        }
-        if (key == GLFW_KEY_0) {
-            g->buildPrefab_ = 9;
-            if (const auto* pd = build::getPrefab(g->buildPrefab_)) g->buildMaterial_ = pd->defaultMaterial;
-            return;
-        }
-        if (key == GLFW_KEY_MINUS || key == GLFW_KEY_EQUAL) {
-            const int step = key == GLFW_KEY_EQUAL ? 1 : -1;
-            g->buildPrefab_ = uint16_t((int(g->buildPrefab_) + step + kPrefabCount) % kPrefabCount);
-            if (const auto* pd = build::getPrefab(g->buildPrefab_)) g->buildMaterial_ = pd->defaultMaterial;
-            return;
-        }
-        if (key == GLFW_KEY_Q) {
-            g->buildYaw_ -= float(kPi / 12.0);
-            return;
-        }
-        if (key == GLFW_KEY_R) {
-            g->buildYaw_ += float(kPi / 12.0);
-            return;
-        }
-        if (key == GLFW_KEY_M) {
-            g->buildMaterial_ = uint8_t((g->buildMaterial_ + 1) % kBuiltMaterialCount);
-            return;
-        }
-        if (key == GLFW_KEY_BACKSPACE) {
-            g->removeAimedStructure();
-            return;
-        }
+    if (g->builder_.building() && g->onFoot_ && !g->dialUi_) {
+        Builder& b = g->builder_;
+        if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) return b.selectPrefab(uint16_t(key - GLFW_KEY_1));
+        if (key == GLFW_KEY_0) return b.selectPrefab(9);
+        if (key == GLFW_KEY_MINUS || key == GLFW_KEY_EQUAL) return b.stepPrefab(key == GLFW_KEY_EQUAL ? 1 : -1);
+        if (key == GLFW_KEY_Q) return b.turnPrefab(-1);
+        if (key == GLFW_KEY_R) return b.turnPrefab(1);
+        if (key == GLFW_KEY_M) return b.nextMaterial();
+        if (key == GLFW_KEY_BACKSPACE) return b.removeAimed(g->buildSituation());
     }
     if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9 && !g->onFoot_ && !g->dialUi_) g->targetBody(key - GLFW_KEY_0);
-    if (key == GLFW_KEY_BACKSPACE && g->dialUi_ && !g->dialled_.empty()) g->dialled_.pop_back();
+    if (key == GLFW_KEY_BACKSPACE && g->dialUi_) g->gate_.eraseLastSign();
     // A key may be bound to several actions (E rolls the ship in flight and opens its door on the ground).
     for (int i = 0; i < kActionCount; ++i)
         if (g->settings_.key[i] == key) g->press(Action(i));
@@ -262,19 +209,17 @@ void Game::press(Action action) {
         case Action::Bookmark: addBookmark(); break;
         case Action::DScan:
             if (onFoot_ || dialUi_) break;
-            dscanOpen_ = !dscanOpen_;
-            dscanAt_ = -1e9;     // made again at once
+            scanner_.toggleDScan();
             break;
         case Action::Probes:
             if (onFoot_ || dialUi_) break;
-            if (probes_.out) recallProbes("Probes recalled");
-            else launchProbes();
+            scanner_.toggleProbes(scanSituation());
             break;
-        case Action::ProbeScan: if (!onFoot_ && !dialUi_) startProbeScan(); break;
-        case Action::ProbeWider: if (!onFoot_ && !dialUi_) changeProbeRadius(-1); break;
-        case Action::ProbeTighter: if (!onFoot_ && !dialUi_) changeProbeRadius(1); break;
-        case Action::ProbeNext: if (!onFoot_ && !dialUi_) centreOnNextResult(); break;
-        case Action::ProbeFormation: if (!onFoot_ && !dialUi_) toggleFormation(); break;
+        case Action::ProbeScan: if (!onFoot_ && !dialUi_) scanner_.startScan(); break;
+        case Action::ProbeWider: if (!onFoot_ && !dialUi_) scanner_.changeRadius(-1); break;
+        case Action::ProbeTighter: if (!onFoot_ && !dialUi_) scanner_.changeRadius(1); break;
+        case Action::ProbeNext: if (!onFoot_ && !dialUi_) scanner_.centreOnNext(); break;
+        case Action::ProbeFormation: if (!onFoot_ && !dialUi_) scanner_.toggleFormation(); break;
         case Action::TargetCentre: if (!onFoot_ && !dialUi_) targetGalacticCentre(); break;
         case Action::View: chaseView_ = !chaseView_; break;
         case Action::MouseLook: setMouseLook(!mouseLook_); break;
@@ -283,16 +228,11 @@ void Game::press(Action action) {
         case Action::CallShip: callShip(); break;
         case Action::Jump: if (!onFoot_) startJump(); break;
         case Action::Abort:
-            if (drive_ != Drive::Normal) {
-                if (!hyperForced_) {   // drop out of hyperspace here; a wormhole cannot be left
-                    drive_ = Drive::Normal;
-                    hyperGalaxy_.reset();
-                }
-            }
+            if (hyperdrive_.phase() != Drive::Normal) hyperdrive_.abort();   // drop out of hyperspace here
             else target_.reset();
             break;
-        case Action::JumpFurther: freeJumpLy_ = std::min(freeJumpLy_ * 10.0, 100000.0); break;
-        case Action::JumpNearer: freeJumpLy_ = std::max(freeJumpLy_ / 10.0, 0.001); break;
+        case Action::JumpFurther: hyperdrive_.jumpFurther(); break;
+        case Action::JumpNearer: hyperdrive_.jumpNearer(); break;
         case Action::Darker: exposureGain_ = std::max(exposureGain_ / 1.5, 0.01); break;
         case Action::Brighter: exposureGain_ = std::min(exposureGain_ * 1.5, 1000.0); break;
         case Action::LevelHorizon:
@@ -309,7 +249,7 @@ void Game::press(Action action) {
 
 void Game::handleInput(double dt) {
     double x = winCursorX_, y = winCursorY_;
-    if (chatInput_) {
+    if (net_.chatOpen()) {
         lastX_ = x;
         lastY_ = y;
         return;

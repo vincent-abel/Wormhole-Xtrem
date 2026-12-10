@@ -206,7 +206,7 @@ void Game::drawDialUi() {
     const float slotW = l.slot - ui.px(6), slotH = ui.px(66), slotY = l.y - ui.px(88);
     for (int i = 0; i < kGateLength; ++i) {
         const float sx = l.x + float(i) * l.slot;
-        const bool filled = i < int(dialled_.size()), next = i == int(dialled_.size());
+        const bool filled = i < int(gate_.dialled().size()), next = i == int(gate_.dialled().size());
         const float pulse = next ? 0.35f + 0.25f * float(std::sin(uiClock_ * 4.0)) : 0.0f;
         const Corners corners{ui.px(2), ui.px(7)};
         if (filled) t.boxGlow(sx, slotY, slotW, slotH, corners, ui.px(10), ui.tone(Tone::Accent, 0.16f));
@@ -215,8 +215,8 @@ void Game::drawDialUi() {
         t.boxOutline(sx, slotY, slotW, slotH, corners, 1.0f, ui.tone(Tone::Accent, filled ? 0.80f : 0.18f + pulse));
         if (filled) {
             const float g = std::round(slotW * 0.56f);
-            drawGlyph(dialled_[size_t(i)], sx + std::round((slotW - g) / 2), slotY + ui.px(8), g, ui.tone(Tone::Text));
-            ui.text(sx + slotW / 2, slotY + slotH - lhSmall - ui.px(3), std::string(1, gateSymbolChar(dialled_[size_t(i)])), Type::Small,
+            drawGlyph(gate_.dialled()[size_t(i)], sx + std::round((slotW - g) / 2), slotY + ui.px(8), g, ui.tone(Tone::Text));
+            ui.text(sx + slotW / 2, slotY + slotH - lhSmall - ui.px(3), std::string(1, gateSymbolChar(gate_.dialled()[size_t(i)])), Type::Small,
                     ui.tone(Tone::Accent), ui::Align::Centre);
         } else {
             ui.text(sx + slotW / 2, slotY + std::round((slotH - lhSmall) / 2), std::to_string(i + 1), Type::Small, ui.tone(Tone::Dim, 0.45f),
@@ -243,7 +243,7 @@ void Game::drawDialUi() {
         const float top = row.y + std::round((row.h - lh - lhSmall) / 2);
         // Whether it is day at that gate is told now: its world turns.
         const KnownGate& known = addressBook_[i];
-        const std::string name = known.name + (sunHeight(known.world, clock_, known.siteDir) > 0.15 ? "  day" : "  night");
+        const std::string name = known.name + (sunHeight(known.world, clock_.now(), known.siteDir) > 0.15 ? "  day" : "  night");
         ui.text(row.x + ui.px(14), top, name, Type::Body, ui.tone(Tone::Text, hot ? 1.0f : 0.88f));
         const float ay = top + lh;
         const std::string code = gateAddressText(addressBook_[i].address);
@@ -273,7 +273,7 @@ bool Game::dialUiClick() {
     for (size_t i = 0; i < addressBook_.size(); ++i) {
         const ui::Rect row{l.bookX, l.bookY + float(i) * l.bookRow, l.bookW, l.bookH};
         if (row.contains(cursorX_, cursorY_)) {
-            dialled_.clear();
+            gate_.clearDialled();
             for (uint8_t symbol : addressBook_[i].address.symbol) dialSymbol(symbol);
             return true;
         }
@@ -308,7 +308,7 @@ void Game::drawHud() {
             ui.tag(box.x + keyW, box.y, name, detail, tone);
         };
         // The two arcs of the flight instruments, with their marks, keep their room (see below).
-        if (!onFoot_ && (chaseView_ || gateTransit_ > 0)) {
+        if (!onFoot_ && (chaseView_ || gate_.transit() > 0)) {
             const float W = float(fbW_), H = float(fbH_), radius = std::round(std::min(H * 0.37f, W * 0.30f));
             const float inner = radius * std::cos(0.5f) - ui.px(12), outer = radius + ui.px(110);
             const float top = H / 2 - radius * std::sin(0.5f) - ui.px(52), bottom = H / 2 + radius * std::sin(0.5f) + ui.px(64);
@@ -363,7 +363,7 @@ void Game::drawHud() {
         ui.notice(cx, H * 0.16f, gateMessage_, noticeTone(gateMessage_), noticeVisible(time_ - gateMessageTime_, 4.0));
         // A marker over the parked ship.
         float x, y;
-        if (shipIsHere() && gateTransit_ <= 0 && project(parked_.posKm - sysKm_, x, y) && x > 0 && x < W && y > 0 && y < H) {
+        if (shipIsHere() && gate_.transit() <= 0 && project(parked_.posKm - sysKm_, x, y) && x > 0 && x < W && y > 0 && y < H) {
             const std::string distance = formatDistanceKm(length(parked_.posKm - sysKm_));
             const float size = ui.px(16), w = size + ui.px(7) + ui.tagWidth("ship", distance), left = std::round(x - w / 2), top = y - ui.px(60);
             ui.icon(Icon::Ship, left + size / 2 + 1, top + lh / 2 + 1, size, {0.0f, 0.012f, 0.03f, 0.5f});
@@ -407,10 +407,10 @@ void Game::drawHud() {
 
     // In the cockpit view the dashboard's screens show the speed, the throttle, the range, the horizon,
     // the drive and the target (cockpitInstruments): the HUD does not draw them a second time.
-    const bool cockpit = !chaseView_ && gateTransit_ <= 0;
+    const bool cockpit = !chaseView_ && gate_.transit() <= 0;
 
     // Artificial horizon and pitch ladder, close to a planet.
-    if (!cockpit && inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 0.5 && !falling_) {
+    if (!cockpit && inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 0.5 && !hole_.falling()) {
         const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
         const double pitch = std::asin(clampd(dot(basis.fwd, up), -1.0, 1.0));
         const double ux = dot(up, basis.right), uy = dot(up, basis.up);
@@ -493,17 +493,17 @@ void Game::drawHud() {
         std::string state, detail, hint;
         double progress = -1;
         Tone tone = Tone::Accent;
-        if (falling_) { state = "DRIVES OFFLINE"; tone = Tone::Danger; }
-        else if (drive_ == Drive::Charging) { state = "HYPERDRIVE CHARGING"; detail = hyperLabel_; progress = driveTime_ / kChargeSeconds; tone = Tone::Warn; }
-        else if (drive_ == Drive::Hyper) {
-            state = hyperForced_ ? "WORMHOLE" : "HYPERSPACE";
-            detail = hyperLabel_;
-            if (hyperGalaxy_ && !loadReady()) detail += "  (generating galaxy)";
-            progress = driveTime_ / hyperDuration_;
+        if (hole_.falling()) { state = "DRIVES OFFLINE"; tone = Tone::Danger; }
+        else if (hyperdrive_.phase() == Drive::Charging) { state = "HYPERDRIVE CHARGING"; detail = hyperdrive_.label(); progress = hyperdrive_.progress(); tone = Tone::Warn; }
+        else if (hyperdrive_.phase() == Drive::Hyper) {
+            state = hyperdrive_.forced() ? "WORMHOLE" : "HYPERSPACE";
+            detail = hyperdrive_.label();
+            if (hyperdrive_.destinationGalaxy() && !loadReady()) detail += "  (generating galaxy)";
+            progress = hyperdrive_.progress();
             tone = Tone::Warn;
         } else {
             state = "HYPERDRIVE READY";
-            hint = keyName(settings_.key[int(Action::Jump)]) + (target_ ? ": jump to target" : ": jump " + formatDistanceKm(freeJumpLy_ * kLyKm) + " ahead");
+            hint = keyName(settings_.key[int(Action::Jump)]) + (target_ ? ": jump to target" : ": jump " + formatDistanceKm(hyperdrive_.freeJumpLy() * kLyKm) + " ahead");
         }
         const std::string targetName = target_ ? target_->name : std::string();
         const std::string targetDistance = target_ ? formatDistanceKm(length(targetOffsetLy(*target_)) * kLyKm) : std::string();
@@ -565,19 +565,20 @@ void Game::drawHud() {
             details.push_back("Nearest    " + galaxy_->starName(nearestStar_->id) + "  " + formatDistanceKm(nearestStar_->distance * kLyKm));
         details.push_back("Speed      " + formatSpeedKmS(speedKmS_) + fmt("   (throttle x%.2f)", throttle_));
         details.push_back(fmt("Loaded     %zu stars around the ship", stars_->loadedStars()));
-        if (netClient_) {
-            const char* st = netClient_->state() == net::ConnectionState::Connected    ? "Connected"
-                           : netClient_->state() == net::ConnectionState::Connecting   ? "Connecting"
-                           : netClient_->state() == net::ConnectionState::Handshaking  ? "Handshaking"
-                           : netClient_->state() == net::ConnectionState::Failed       ? "Failed"
-                                                                                       : "Disconnected";
+        if (net_.active()) {
+            const char* st = net_.state() == net::ConnectionState::Connected    ? "Connected"
+                           : net_.state() == net::ConnectionState::Connecting   ? "Connecting"
+                           : net_.state() == net::ConnectionState::Handshaking  ? "Handshaking"
+                           : net_.state() == net::ConnectionState::Failed       ? "Failed"
+                                                                                 : "Disconnected";
             details.push_back(fmt("Server     %s:%u (%s)", opt_.serverHost.c_str(), unsigned(opt_.serverPort), st));
         }
         scanTop = ui.infoPanel(status.x, status.y + status.h + ui.px(10), details);
     }
-    const float scanBottom = drawScanPanel(status.x, (showDetails_ ? scanTop.y + scanTop.h : status.y + status.h) + ui.px(10));
-    drawProbePanel(status.x, scanBottom + ui.px(10));
-    drawScanMarkers();
+    const ScanSituation scanAt = scanSituation();
+    const float scanBottom = drawDScanPanel(ui, scanner_, scanAt, settings_, status.x, (showDetails_ ? scanTop.y + scanTop.h : status.y + status.h) + ui.px(10));
+    drawProbePanel(ui, scanner_, scanAt, settings_, status.x, scanBottom + ui.px(10));
+    drawScanMarkers(ui, scanner_, scanAt, [this](const dvec3& p, float& x, float& y) { return project(p, x, y); }, float(fbW_), float(fbH_));
 
     // The chat and the beacons list, then the controls over them: F1 is asked for, it goes in front.
     drawMultiplayerOverlay();
@@ -593,9 +594,9 @@ void Game::drawHud() {
             tone = noticeTone(notice_);
             visible = noticeVisible(time_ - noticeTime_, 4.0);
         } else {
-            if (falling_) { message = "CAPTURED BY THE BLACK HOLE"; tone = Tone::Danger; }
-            else if (drive_ == Drive::Hyper && hyperForced_) message = "WORMHOLE";
-            else if (danger_) {
+            if (hole_.falling()) { message = "CAPTURED BY THE BLACK HOLE"; tone = Tone::Danger; }
+            else if (hyperdrive_.phase() == Drive::Hyper && hyperdrive_.forced()) message = "WORMHOLE";
+            else if (hole_.danger()) {
                 const bool tides = length(sysKm_) < blackHole().tidalRs * blackHoleRadiusKm();
                 message = tides ? "DANGER - TIDAL FORCES - THE HULL IS BEING STRETCHED - FULL THRUST AWAY OR JUMP"
                                 : "DANGER - INNERMOST STABLE ORBIT AHEAD - FULL THRUST AWAY OR JUMP";

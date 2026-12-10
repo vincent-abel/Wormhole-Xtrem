@@ -25,6 +25,7 @@
 #include "build/placement.h"
 #include "build/prefabs.h"
 #include "core/disk_cache.h"
+#include "core/format.h"
 #include "core/hash.h"
 #include "core/frame_trace.h"
 #include "core/jobs.h"
@@ -46,11 +47,25 @@
 #include "render/environment.h"
 #include "render/post_effects.h"
 #include "render/shadow_map.h"
-#include "game/savegame.h"
+#include "game/save_state.h"
+#include "game/black_hole_fall.h"
 #include "game/bookmarks.h"
+#include "game/bookmarks_view.h"
+#include "game/builder.h"
 #include "game/frame_pacer.h"
+#include "game/hyperdrive.h"
 #include "game/input_focus.h"
+#include "game/gate_ring.h"
+#include "game/gate_tunnel.h"
+#include "game/menu.h"
+#include "game/menu_view.h"
+#include "game/planet_carry.h"
+#include "game/net_session.h"
+#include "game/net_session_view.h"
+#include "game/scanner.h"
+#include "game/scanner_view.h"
 #include "game/settings.h"
+#include "game/world_clock.h"
 #include "net/client.h"
 #include "net/protocol.h"
 #include "planet/civilization.h"
@@ -81,15 +96,8 @@ inline constexpr double kEyeHeightKm = 0.0018;
 inline constexpr double kLightSpeedKmS = 299792.458;
 inline constexpr double kHoverPixels = 14.0;
 inline constexpr double kLightSpeedLyS = kLightSpeedKmS / kLyKm;
-inline constexpr double kChargeSeconds = 1.5;
-// Entering and leaving hyperspace: how long the window takes to sweep over the view, and its radius
-// (in screen heights) when the drive is charged.
-inline constexpr double kEnterSeconds = 0.9, kExitSeconds = 1.1, kWindowOpen = 0.13;
-// Black holes, in Schwarzschild radii: gravity pulls inside the danger radius of the hole (twice its
-// innermost stable orbit, or further out where its tides would tear the ship: see BlackHoleModel), and
-// inside the innermost stable orbit neither the engines nor the hyperdrive can pull the ship out.
-inline constexpr double kCaptureRadius = kIscoRs;
-inline constexpr double kFallSeconds = 5.0;
+// The radius (in screen heights) of the window on the tunnel when the drive is charged.
+inline constexpr double kWindowOpen = 0.13;
 // A screenshot taken once loaded while the ship falls (the capture scene) waits this far into the fall:
 // a quarter of the way down, the shadow fills the view inside the ring of the disc, long before the
 // white of the wormhole.
@@ -108,27 +116,9 @@ inline constexpr double kDescentSeconds = 24.0;
 // On foot.
 inline constexpr double kEyeM = 1.7, kWalkMS = 5.0, kRunMS = 11.0;
 inline constexpr double kBoardRangeM = 16.0, kConsoleRangeM = 4.5;
-// Gate: seconds between two lock lamps, and how long an opened gate stays open.
-inline constexpr double kGateOpenSeconds = 38.0;
-// A lock: the band turns for 1.1 to 2.0 s according to the way to go, then the jaws take 0.8 s to
-// close.
-inline constexpr double kClampSeconds = 0.8;
-// Crossing a gate takes from 3 s in its tunnel, to a neighbouring cell, to 13 s across the galaxy;
-// the far side is reached half-way. The light of the surface fades in the first seconds, and the
-// window on the far world opens in the last ones.
-inline constexpr double kTransitMinSeconds = 3.0, kTransitSpanSeconds = 10.0, kTransitMaxSeconds = 15.0;
-inline constexpr double kTransitEnterSeconds = 0.55, kTransitExitSeconds = 1.1;
 // How long "You have arrived" stays at the bottom once out of the gate.
 inline constexpr double kArrivedNoticeSeconds = 4.0;
 
-inline std::string fmt(const char* format, ...) {
-    char buf[512];
-    va_list args;
-    va_start(args, format);
-    std::vsnprintf(buf, sizeof buf, format, args);
-    va_end(args);
-    return buf;
-}
 
 inline std::string formatDistanceKm(double km) {
     if (km < 1.0) return fmt("%.1f m", km * 1000.0);
@@ -209,7 +199,6 @@ private:
     double glowGain() const;
     void saveGame();
     void addBookmark();                    // the system or planet the ship is at, or the world the probes have locked
-    void addBookmarkOf(const Bookmark& b);
     void targetPlace(const Bookmark& b);   // so that the jump key goes there (see goToBookmark)
     // Whether the player knows where the city of a gate world is: a probe found it, or he went there.
     bool citySiteKnown(int planetIndex) const { return planetIndex >= 0 && planetKnown(planetIndex); }
@@ -225,92 +214,82 @@ private:
     KnownPlaces known_;
     std::string knownPath_;                // where they are kept; empty: nowhere (scripted runs)
     bool sceneKnowsSites_ = false;         // a scripted scene knows the gate world of every system it enters
-    // The scanner (scan/probes.h). Between the stars it works at the galactic scale, in light-years
-    // round the ship; inside a system at the system scale, in AU from its star.
-    ScanScale scanScale() const { return inSystem_ ? ScanScale::System : ScanScale::Galactic; }
-    dvec3 scanShipPos() const { return inSystem_ ? sysKm_ / kAuKm : gal_; }
-    // The signatures of the gate systems round a point of the galaxy. The cells are worked out a few
-    // a frame and kept, so that opening the scanner never stalls the picture: `missing` counts those
-    // still to do.
-    std::vector<Signature> galacticSignaturesNear(const dvec3& centreLy, double rangeLy, int& missing);
-    std::vector<Signature> systemSignaturesHere() const;   // the worlds of this system, with the civilization shown on them
-    std::vector<Signature> scanSignatures(const dvec3& centre, double range, int& missing);   // at the current scale
-    // What is known of a signature: its best lock (100 once its world is known) and where it was placed.
-    ScanResult scanView(const Signature& sig) const;
-    std::string scanDistance(const dvec3& from, const dvec3& to) const;
-    void updateScanner();
-    float drawScanPanel(float x, float y);    // returns the bottom of what it drew
-    bool dscanOpen_ = false;
-    std::vector<Signature> dscan_;         // what the directional scanner sees, nearest first
-    int dscanMissing_ = 0;                 // cells it has still to look at
-    double dscanAt_ = -1e9;                // when the list was last made
-    std::unordered_map<CellKey, std::optional<Signature>, CellKeyHash> sigCells_;
-    GalaxyCell sigCellsGalaxy_;
-    uint64_t sigCellsSeed_ = 0;
-    ProbeScanner galacticScanner_, systemScanner_;
-    // The probes: a formation launched from the ship, which stays at the scale (and, inside a system,
-    // in the system) it was launched in. A scan takes the formation's cooldown; its results come at the end.
-    struct Probes {
-        bool out = false;
-        ScanScale scale = ScanScale::Galactic;
-        ProbeFormation f;
-        Formation kind = Formation::Tetra4;     // the one the next launch takes
-        StarId system;                          // the system scale: the system they were launched in
-        double scanLeft = 0;                    // seconds until the scan under way ends (0: none)
-        double scanLength = 1;
-        bool waiting = false;                   // the scan has ended, the signatures are still being worked out
-        std::vector<ScanResult> results;        // of the last scan, best lock first
-        int selected = -1;                      // the result the formation was last centred on
-    } probes_;
-    int scriptedScans_ = 0;                     // scans started by --probes
+    // The scanner (game/scanner.h) and what it asks of the game (game_scan.cpp).
+    class ScanLink final : public ScanHost {
+    public:
+        explicit ScanLink(Game& game) : game_(game) {}
+        bool knows(const PlanetKey& place) const override;
+        bool learn(const PlanetKey& place) override;
+        void discovered(const PlanetKey& place) override;
+        void lockedFirst(const ScanResult& result) override;
+        CivilizationProfile civilization(int planetIndex) const override;
+        std::string keyName(Action action) const override;
+        void notify(const std::string& text) override;
+        void sound(Sound sound) override;
+
+    private:
+        Game& game_;
+    };
+    ScanLink scanLink_{*this};
+    Scanner scanner_{scanLink_};
+    ScanSituation scanSituation() const;     // where the ship is, for the scanner
     Bookmark scanPlace(const ScanResult& r) const;   // the world a result stands for, as a bookmark
-    std::vector<uint32_t> publishRequests_;     // discoveries sent to the server's directory, waiting for its answer
-    ProbeScanner& probeScanner() { return probes_.scale == ScanScale::Galactic ? galacticScanner_ : systemScanner_; }
-    void launchProbes();
-    void recallProbes(const std::string& why);
-    void startProbeScan();
-    void finishProbeScan();
-    void updateProbes(double dt);
-    void centreOnNextResult();
-    void changeProbeRadius(int delta);
-    void toggleFormation();
-    dvec3 scanToCameraKm(const dvec3& p, ScanScale scale, const dvec3& cameraOffsetKm) const;   // a point of a scale, from the camera
-    float drawProbePanel(float x, float y);
-    void drawScanSpheres(const Mat4& viewProj, const Basis& basis, const dvec3& cameraOffsetKm);
-    void drawScanMarkers();
     // The centre of the current system's city (its gate) in system km, when there is one and it is known.
     std::optional<dvec3> citySiteKm() const;
-    // A planet jump to a gate world ends looking at its city: the planet whose city to face, or -1.
-    int arriveFacingCity_ = -1;
-    void goToBookmark(size_t index);       // targets it, or the galaxy it is in
-    void storeBookmarks();
-    std::string bookmarkWhere(const Bookmark& b) const;
-    std::optional<Bookmark> placeHere() const;   // what the bookmark key would take, if anything
-    // The bookmarks on the HUD: a tab in the top right corner, and the list it opens under it. The
-    // list does not pause the game; the mouse and the arrow keys work in it.
-    enum class HudHit { Panel, Tab, Close, Go, Remove, Add };
-    struct HudButton {
-        float x, y, w, h;
-        HudHit hit;
-        int row;          // Go and Remove: the bookmark, in the order of shownBookmarks()
+    // The hyperdrive (game/hyperdrive.h) and what it asks of the game (game_drive.cpp).
+    class DriveLink final : public DriveHost {
+    public:
+        explicit DriveLink(Game& game) : game_(game) {}
+        void loadGalaxy(const GalaxyDesc& desc) override;
+        bool enterGalaxy() override;
+        void move(const dvec3& ly) override;
+        void turn(const Quat& rot) override;
+        void arrived(int facingCity) override;
+        void sound(Sound sound) override;
+
+    private:
+        Game& game_;
     };
-    bool bookmarkPanel_ = false;            // the list is open
+    DriveLink driveLink_{*this};
+    Hyperdrive hyperdrive_{driveLink_};
+    DriveSituation driveSituation(bool steering) const;     // the ship, for the hyperdrive
+    JumpAim jumpAim(const Target& t) const;                  // where a jump to the target goes
+    // The bookmarks (game/bookmarks.h) and what they ask of the game (game_bookmarks.cpp).
+    class BookmarkLink final : public BookmarkHost {
+    public:
+        explicit BookmarkLink(Game& game) : game_(game) {}
+        void targetGalaxy(const GalaxyDesc& galaxy, const std::string& name) override;
+        void targetStar(const StarId& id, const Star& star, const dvec3& posLy, double distanceLy, const std::string& name) override;
+        void targetPlanet(int planetIndex, const std::string& name) override;
+        void closeMenu() override;
+        void listOpened() override;
+        std::string keyName(Action action) const override;
+        void notify(const std::string& text) override;
+        void sound(Sound sound) override;
+
+    private:
+        Game& game_;
+    };
+    BookmarkLink bookmarkLink_{*this};
+    Bookmarks bookmarks_{bookmarkLink_};
+    BookmarkSituation bookmarkSituation() const;   // where the ship is, for the bookmarks
+    std::optional<Bookmark> placeHere() const;   // what the bookmark key would take, if anything
+    // The ones of the universe being played, the only ones shown: indices into bookmarks_.all().
+    std::vector<size_t> shownBookmarks() const { return bookmarks_.shown(universe_.seed()); }
+    void goToBookmark(size_t index);       // targets it, or the galaxy it is in
+    std::string bookmarkWhere(const Bookmark& b) const;
     // Neither the tab nor the list is shown at the gate's console or in the demonstration.
     bool bookmarkHudShown() const { return !dialUi_ && tour_ == Tour::Off; }
-    bool bookmarkListOpen() const { return bookmarkPanel_ && bookmarkHudShown(); }
+    bool bookmarkListOpen() const { return bookmarks_.isOpen() && bookmarkHudShown(); }
     // Who the keys go to now (see game/input_focus.h).
     KeyFocus keyFocus() const {
-        return wx::keyFocus({chatInput_, menu_ != Menu::Closed, dialUi_, buildMode_ && onFoot_, bookmarkListOpen()});
+        return wx::keyFocus({net_.chatOpen(), menu_.isOpen(), dialUi_, builder_.building() && onFoot_, bookmarkListOpen()});
     }
-    int bookmarkItem_ = 0;                  // the row the keyboard is on; the last one adds this place
-    int bookmarkScroll_ = 0;                // the first bookmark shown when they do not all fit
-    int bookmarkVisible_ = 1;               // how many bookmarks the list had room for last frame
-    std::vector<HudButton> bookmarkButtons_;   // where the tab and the list were drawn last frame
     void removeBookmark(size_t index);
     void setBookmarkPanel(bool open);
     bool bookmarkPanelKey(int key);         // true when the open list took the key
     bool bookmarkHudClick(double x, double y);   // true when the click was on the tab or the list
-    bool overBookmarkHud(double x, double y) const;
+    bool overBookmarkHud(double x, double y) const { return bookmarks_.covers(x, y); }
     void pointerPosition(double& x, double& y) const;   // the cursor, in framebuffer pixels
     void drawBookmarkHud(float topRight, float topBottom, float bottomLimit);
     void loadGame();
@@ -320,50 +299,24 @@ private:
     double fovY() const { return onFoot_ ? kFootFovY : kFovY; }
     bool held(Action action) const;
     void press(Action action);
-    // The menu opened with Esc.
-    enum class Menu { Closed, Main, Audio, Keys, NewGalaxy, Multiplayer, Tutorial, Bookmarks };
-    enum class RowKind { Button, Slider, Key, Text };
-    struct MenuRow {
-        std::string label, value;
-        RowKind kind;
-        double fraction;      // of a slider
-    };
-    struct MenuBox {
-        float x, y, w, h;
-    };
-    void openMenu(Menu menu);
+    // The menu opened with Esc (game/menu.h), which edits settings_ and keeps them in their file.
+    Menu menu_{settings_};
+    void openMenu(MenuPage page);
     void startWorld();                      // builds the galaxy and puts the player in it (from the title menu)
     void showLoading(const std::string& what);   // a frame with only a loading line, while startWorld() works
     // Joins the server named in the menu or on the command line. A hidden scripted run joins only a
     // server named on its own command line, never the one kept in the settings.
     void connectToServer(bool fromCommandLine = false);
     void disconnectFromServer();
-    std::string serverStatus() const;
     bool inWorld_ = false;                  // false while the title menu is shown and nothing is loaded
-    std::string serverText_, nameText_;     // the Multiplayer page's fields while they are typed
     void closeMenu();
-    void storeSettings();
-    std::vector<MenuRow> menuRows() const;
-    // The other actions on the same key as `action`, by their labels ("" when it has its key alone).
-    std::string sharedWith(int action) const;
-    struct TutorialPage {
-        std::string heading;
-        std::vector<std::string> lines;
-    };
-    std::vector<TutorialPage> tutorialPages() const;
-    MenuBox menuBox(int row, int count) const;
-    // The long lists (the keys, many bookmarks) are drawn in two columns.
-    bool twoColumns(int count) const { return menu_ == Menu::Keys || (menu_ == Menu::Bookmarks && count > 10); }
-    float tutorialBodyHeight() const;   // the room the tutorial's text takes above its rows
-    int menuRowAt(double x, double y) const;
-    void setVolume(int row, double value);
-    void menuActivate(int row);
+    MenuSituation menuSituation() const;    // what the menu needs to know of the game
+    void carryOut(const MenuResult& result);   // what the menu asks the game to do
     void menuKey(int key);
     void menuClick();
     void menuPointer();
     void drawMenu();
     void notify(const std::string& text);
-    std::string savePath() const;
     void enterSystem(const StarHit& hit);
     void leaveSystem();
     void startInSolarSystem();
@@ -373,23 +326,14 @@ private:
     std::string planetDisplayName(const Planet& p) const;
     uint64_t localOwnerId() const;
     void syncCurrentPlanetState();
-    void clearParcelState();
-    void rebuildParcelCache();
-    void claimParcelHere(const std::string& title);
-    void updateBuildPreview();
-    void placeBuiltStructure();
-    void removeAimedStructure();
-    void updateNetwork(double dt);
     void handleChatKey(int key);
-    void submitChat();
-    void addChatLine(const std::string& sender, const std::string& text, bool global);
     void drawMultiplayerOverlay();
     void drawControls();
     void handleInput(double dt);
     void updateShip(double dt);
     void moveBy(const dvec3& ly);
     void startJump();
-    void startJumpBy(const dvec3& vectorLy, const std::string& label, bool forced = false);
+    void startJumpBy(const dvec3& vectorLy, const std::string& label, bool forced = false, const std::optional<GalaxyDesc>& galaxy = {});
     void beginLoad(const GalaxyDesc& desc);
     bool loadReady() const;
     void switchGalaxy();
@@ -401,8 +345,9 @@ private:
     BlackHoleModel holeModel(const StarId& id, double mass) const;
     BlackHoleModel blackHole() const { return holeModel(system_.id, system_.star.mass); }
     double fallSpeed() const;
+    // The black hole near the ship (game/black_hole_fall.h): where the ship is for it, and what it does.
+    HoleSituation holeSituation() const;
     void updateBlackHole(double dt);
-    void ejectThroughWormhole();
     std::vector<std::string> galaxyLines(const GalaxyHit& hit);
     std::vector<std::string> nebulaLines(const Nebula& n) const;
     double referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const;
@@ -511,7 +456,6 @@ private:
         std::future<std::shared_ptr<const GalaxyData>> future;
     };
     std::optional<HomeGalaxy> homeGalaxy_;
-    std::optional<GalaxyDesc> hyperGalaxy_;     // destination galaxy of the jump, until the frame is switched
     std::unordered_map<GalaxyCell, double, GalaxyCellHash> starCounts_;
 
     // Ship
@@ -528,17 +472,9 @@ private:
     double speedKmS_ = 0;
     std::optional<StarHit> nearestStar_;
     std::optional<Target> target_;
-    // Hyperdrive. Normal engines never exceed the speed of light; a jump moves the ship along a
-    // fixed vector, slowly at both ends and enormously fast in the middle.
-    enum class Drive { Normal, Charging, Hyper };
-    Drive drive_ = Drive::Normal;
-    double driveTime_ = 0, hyperDuration_ = 0, hyperDone_ = 0;
+    // Normal engines never exceed the speed of light; the hyperdrive (hyperdrive_) jumps.
     Drive lastDrive_ = Drive::Normal;   // drive state at the last frame drawn
     double hyperExitTime_ = -1e9;       // when the ship last dropped out of hyperspace
-    dvec3 hyperVector_;                 // light-years, from the ship's position when the jump was armed
-    std::string hyperLabel_;
-    double freeJumpLy_ = 100.0;
-    bool hyperForced_ = false;          // a wormhole: cannot be aborted
 
     // Demonstration flight (scene "tour"): jump to a star, jump to one of its planets, go down and land.
     enum class Tour { Off, Start, ToStar, AtStar, ToPlanet, AtPlanet, Descent, Landed, Done, FootStart, FootToConsole, FootDial, FootWait, FootThrough, FootArrived };
@@ -578,14 +514,10 @@ private:
     // says how far every planet has turned. Positions are kept in the frame of the system, which
     // does not turn, so whatever a planet carries (the pilot on its ground, the ship parked on it,
     // a ship in its low air) is turned with it each time the clock moves: see carryWithPlanets().
-    double clock_ = 0;
-    double clockRate_ = kGameSecondsPerSecond;   // game seconds per second when the clock is the game's own
-    double carried_ = -1;                // share of the nearest planet's turn the ship takes (0..1); negative: not known yet
-    // The parked ship from the centre of its planet, in the planet's own frame, and parked_ as it was
-    // last set from it: a parked_ that differs has been given a new place by the game.
-    dvec3 parkedBodyKm_, parkedSeenKm_;
-    Quat parkedBodyRot_, parkedSeenRot_;
-    bool sharedClock() const { return netClient_ && netClient_->state() == net::ConnectionState::Connected; }
+    WorldClock clock_;
+    PlanetCarrier carrier_;             // how much of its planet's turn the ship takes, and the parked ship on its planet
+    CarrySituation carrySituation() const;
+    bool sharedClock() const { return net_.online(); }
     Quat spin(int planet) const { return planets_->spin(planet); }
     std::vector<Quat> spins() const;                 // of every planet of the current system
     void setClock(double clock);                     // moves the clock, and with it what the planets carry
@@ -608,46 +540,27 @@ private:
     void updateOnFoot(double dt);
     std::string footPrompt() const;
 
-    // The gate and its dialling console.
-    enum class GateState { Idle, Dialling, Open };
-    GateState gate_ = GateState::Idle;
-    bool dialUi_ = false;
-    std::vector<uint8_t> dialled_;      // symbols entered so far
-    std::vector<uint8_t> shownAddress_; // address whose signs are lit on the ring
-    double lockFlash_ = 0;              // 1 when a lamp has just locked, fading to 0
-    int locks_ = 0;
-    double gateTimer_ = 0, gateOpen_ = 0, gateHold_ = 0;      // gateOpen_: 0 closed .. 1 settled, can be crossed
-    double bandTurn_ = 0, bandFrom_ = 0, bandTravel_ = 0;     // the band of signs, in turns
-    double turnSeconds_ = 1, bandSpeed_ = 0;
-    bool clamping_ = false;             // dialling: the band has stopped and the lock is closing on its sign
-    std::array<float, kGateLength> lockMove_{};   // each lock: 0 released .. 1 clamped
-    double gateAge_ = 1e9;              // seconds since the surface formed
-    bool gateClosing_ = false;          // the surface is tearing up
-    double gateTransit_ = 0;            // seconds left in the tunnel between two gates
-    double gateExitTime_ = -1e9;        // when the traveller last stepped out of a gate
-    double gateTransitSeconds_ = kTransitMinSeconds;   // how long that tunnel takes, by the distance crossed
-    double rippleAge_ = 1e9;            // seconds since something crossed the surface
-    float rippleAt_[2] = {0, 0};
-    GateWorld gateDest_;
-    // The real stars met on the way to the dialled world: searched a little every frame from the
-    // moment the address is known, so that the search never stalls one, and kept for the tunnel.
-    std::shared_ptr<const Galaxy> pathGalaxy_;    // the search reads it
-    PathStarSearch pathSearch_;
-    bool pathSearching_ = false;
-    std::vector<PathStar> pathStars_;
-    dvec3 pathFrom_, pathTo_;                     // the two ends of the way, galactic light-years
-    dvec3 pathRight_{1, 0, 0}, pathUp_{0, 1, 0}, pathFwd_{0, 0, -1};   // the traveller's view on stepping in
-    void startPathStars();
-    double transitSecondsTo(const GateWorld& dest) const;
+    // The gate of the current system (game/gate_ring.h), the tunnel between two gates
+    // (game/gate_tunnel.h), and what the ring tells the game (game_gate.cpp).
+    class GateLink final : public GateHost {
+    public:
+        explicit GateLink(Game& game) : game_(game) {}
+        void sound(Sound sound) override;
+        void sendEvent(const PlanetKey& to, net::GateEventKind kind, int locks) override;
+        void message(const std::string& text) override;
+        void opened(const GateWorld& dest) override;
+        void arrive(const GateWorld& dest) override;
+
+    private:
+        Game& game_;
+    };
+    GateLink gateLink_{*this};
+    GateRing gate_{gateLink_};
+    GateTunnel tunnel_;
+    GateSituation gateSituation() const;
+    bool dialUi_ = false;               // the console is open
     void setTunnelStars(double inside);   // the stars of the way as seen at that time in the tunnel
-    void stepPathStars();
-    // The world being dialled, known from the moment the seven signs are in, so that its gate can be
-    // told of each lock on a server; empty when the address leads nowhere.
-    std::optional<PlanetKey> dialTarget_;
-    void sendGateEvent(net::GateEventKind kind);      // to the dialled gate, through the server
     void receiveGateEvent(const net::GateEventMsg& event);
-    bool gateValid_ = false;
-    bool gateIncoming_ = false;         // the open gate is the one just arrived through: it cannot be entered
     std::string gateMessage_;
     double gateMessageTime_ = -100;
     struct KnownGate {
@@ -660,10 +573,9 @@ private:
     GateAddress tourAddress_;           // address the demonstration dials
     std::vector<KnownGate> addressBook_;
     void dialSymbol(int symbol);
-    void startBandTurn();
     void updateGate(double dt);
     void travelThroughGate();
-    void arriveThroughGate();
+    void arriveThroughGate(GateWorld dest);   // a copy: the ring it comes from is reset on the way
     void buildAddressBook();
     void warmUpSite();
     bool siteWarm_ = false;           // the sites' programs have met the driver in every state they are drawn in
@@ -673,8 +585,8 @@ private:
     static void onChar(GLFWwindow* w, unsigned int codepoint);
 
     // Black hole capture.
-    bool falling_ = false, danger_ = false;
-    double fallTime_ = 0, fallStartRs_ = 0, flash_ = 0, time_ = 0;
+    BlackHoleFall hole_;
+    double time_ = 0;
     bool holeSkyReady_ = false;         // the cube map of the sky round a black hole has all its faces
     double holeSkyTime_ = 0;            // when a face of it was last drawn
 
@@ -709,20 +621,7 @@ private:
     double tourClearKm_ = 0;            // height the demonstration's glide keeps, to pass over the roofs
     double fallMS_ = 0;                 // speed at which the walker is falling, metres per second
     bool shipTouching_ = false;         // the ship is against a building, the platform or the ring
-    Settings settings_;                 // sound levels and keys
-    std::string settingsPath_;          // where they are kept; empty: nowhere (scripted runs)
-    std::vector<Bookmark> bookmarks_;   // places the player bookmarked, in every universe, in the order taken
-    // The ones of the universe being played, the only ones shown: indices into bookmarks_.
-    std::vector<size_t> shownBookmarks() const { return bookmarksOfUniverse(bookmarks_, universe_.seed()); }
-    std::string bookmarksPath_;         // where they are kept; empty: nowhere (scripted runs)
-    // A bookmarked planet whose star was targeted from elsewhere: on arrival in that system, the
-    // planet becomes the target.
-    std::optional<Bookmark> pendingBookmark_;
-    Menu menu_ = Menu::Closed;
-    int menuItem_ = 0;                  // the row the keyboard is on
-    int tutorialPage_ = 0;              // the page of the tutorial last read
-    int rebind_ = -1;                   // the action whose new key is awaited, in the key bindings
-    std::string seedText_;              // the seed being typed for a new galaxy
+    Settings settings_;                 // sound levels and keys, edited and stored by the menu
     std::string notice_;                // a short message shown for a few seconds (position saved, loaded)
     double noticeTime_ = -1e9;
     // Camera. The view can be turned away from the ship's attitude: the ship flies along rot_, the
@@ -758,43 +657,49 @@ private:
     int hoverPlanet_ = -1;
     uint64_t frameCount_ = 0;
 
-    // Parcel building
-    std::unique_ptr<build::BuildRenderer> buildRenderer_;
-    struct ActiveParcel {
-        ParcelRecord record;
-        build::ParcelFrame bodyFrame;    // in the planet's own frame, which turns
-        build::ParcelFrame frame;        // the same as it stands now, with the axes of the system
-        std::vector<StructureRecord> structures;
-        build::ParcelCollision collision;
-    };
-    int parcelPlanet_ = -1;
-    std::optional<DiscoveryRecord> planetDiscovery_;
-    std::vector<ParcelRecord> planetParcels_;
-    std::vector<StructureRecord> planetStructures_;
-    std::vector<ActiveParcel> activeParcels_;
-    uint64_t parcelVersion_ = 0, renderedParcelVersion_ = 0;
-    ParcelId renderedParcelId_ = 0;
-    bool buildMode_ = false;
-    uint16_t buildPrefab_ = 0;
-    uint8_t buildMaterial_ = 0;
-    float buildYaw_ = 0.0f;
-    int activeBuildParcel_ = -1;
-    std::optional<build::PlacementPreview> buildPreview_;
-    ParcelId nextLocalParcelId_ = 100000;
-    StructureId nextLocalStructId_ = 100000;
+    // Parcel building: the builder (game/builder.h) and what it asks of the game (game_build.cpp).
+    class BuildLink final : public BuildHost {
+    public:
+        explicit BuildLink(Game& game) : game_(game) {}
+        bool online() const override;
+        void requestParcel(const ParcelRecord& candidate) override;
+        void requestPlacement(const PlanetKey& planet, const StructureRecord& structure) override;
+        void requestRemoval(const PlanetKey& planet, StructureId structure) override;
+        std::string keyName(Action action) const override;
+        void notify(const std::string& text) override;
+        void sound(Sound sound) override;
 
-    // Multiplayer
-    std::unique_ptr<net::NetClient> netClient_;
-    net::ConnectionState lastNetState_ = net::ConnectionState::Disconnected;
-    double netSendAccum_ = 0.0;
-    bool netSubscribed_ = false;
-    PlanetKey subscribedPlanet_;
-    std::vector<ChatMessage> chatLog_;
-    bool chatInput_ = false;
+    private:
+        Game& game_;
+    };
+    BuildLink buildLink_{*this};
+    Builder builder_{buildLink_};
+    BuildSituation buildSituation() const;   // where the player is, for the builder
+    std::unique_ptr<build::BuildRenderer> buildRenderer_;
+    uint64_t renderedParcelVersion_ = 0;     // what the build renderer was last given
+    ParcelId renderedParcelId_ = 0;
+    std::optional<DiscoveryRecord> planetDiscovery_;
+
+    // Multiplayer: the session on a server, its chat and the directory (game/net_session.h), and the
+    // adapter through which it reports to the game.
+    class NetLink final : public NetHost {
+    public:
+        explicit NetLink(Game& game) : game_(game) {}
+        void notify(const std::string& text) override;
+        void learn(const PlanetKey& place) override;
+        void gateEvent(const net::GateEventMsg& event) override;
+        void planetSnapshot(const net::PlanetSnapshotMsg& snapshot) override;
+        void planetDeltas(const std::vector<net::DeltaBroadcastMsg>& deltas) override;
+        void namePlanet(const DiscoveryRecord& discovery) override;
+        void claimParcel(const std::string& title) override;
+
+    private:
+        Game& game_;
+    };
+    NetLink netLink_{*this};
+    NetSession net_{netLink_};
+    NetSituation netSituation() const;       // where the player is, for the session
     bool swallowNextChar_ = false;
-    std::string chatDraft_;
-    bool showDirectory_ = false;
-    std::vector<BeaconRecord> directoryEntries_;
 };
 
 }  // namespace wx

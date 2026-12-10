@@ -23,7 +23,7 @@ void Game::leaveShip() {
     footBob_ = footBobAmount_ = 0;
     camYaw_ = camPitch_ = 0;
     onFoot_ = true;
-    drive_ = Drive::Normal;
+    hyperdrive_.halt();
     target_.reset();
     synth_->trigger(Sound::Board);
 }

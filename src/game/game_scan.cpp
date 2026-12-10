@@ -49,7 +49,7 @@ ScanSituation Game::scanSituation() const {
     at.hub = hubPlanetKey();
     at.inWorld = inWorld_;
     at.onFoot = onFoot_;
-    at.normalSpace = drive_ == Drive::Normal;
+    at.normalSpace = hyperdrive_.phase() == Drive::Normal;
     at.time = time_;
     at.frame = frameCount_;
     return at;
@@ -67,7 +67,7 @@ void Game::ScanLink::discovered(const PlanetKey& place) {
 
 // What a scan has just locked is targeted: the jump key goes there, the bookmark key keeps it.
 void Game::ScanLink::lockedFirst(const ScanResult& result) {
-    if (game_.drive_ == Drive::Normal) game_.targetPlace(game_.scanPlace(result));
+    if (game_.hyperdrive_.phase() == Drive::Normal) game_.targetPlace(game_.scanPlace(result));
 }
 
 CivilizationProfile Game::ScanLink::civilization(int planetIndex) const { return game_.planetCivilization(planetIndex); }

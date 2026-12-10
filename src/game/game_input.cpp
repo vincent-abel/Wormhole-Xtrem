@@ -281,16 +281,11 @@ void Game::press(Action action) {
         case Action::CallShip: callShip(); break;
         case Action::Jump: if (!onFoot_) startJump(); break;
         case Action::Abort:
-            if (drive_ != Drive::Normal) {
-                if (!hyperForced_) {   // drop out of hyperspace here; a wormhole cannot be left
-                    drive_ = Drive::Normal;
-                    hyperGalaxy_.reset();
-                }
-            }
+            if (hyperdrive_.phase() != Drive::Normal) hyperdrive_.abort();   // drop out of hyperspace here
             else target_.reset();
             break;
-        case Action::JumpFurther: freeJumpLy_ = std::min(freeJumpLy_ * 10.0, 100000.0); break;
-        case Action::JumpNearer: freeJumpLy_ = std::max(freeJumpLy_ / 10.0, 0.001); break;
+        case Action::JumpFurther: hyperdrive_.jumpFurther(); break;
+        case Action::JumpNearer: hyperdrive_.jumpNearer(); break;
         case Action::Darker: exposureGain_ = std::max(exposureGain_ / 1.5, 0.01); break;
         case Action::Brighter: exposureGain_ = std::min(exposureGain_ * 1.5, 1000.0); break;
         case Action::LevelHorizon:

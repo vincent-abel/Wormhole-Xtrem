@@ -34,7 +34,7 @@ double Game::fallSpeed() const {
 // spirals down to the horizon and leaves through a wormhole.
 void Game::updateBlackHole(double dt) {
     danger_ = false;
-    if (!inSystem_ || system_.star.cls != StarClass::BlackHole || drive_ == Drive::Hyper) {
+    if (!inSystem_ || system_.star.cls != StarClass::BlackHole || hyperdrive_.phase() == Drive::Hyper) {
         falling_ = false;
         return;
     }
@@ -53,7 +53,7 @@ void Game::updateBlackHole(double dt) {
         falling_ = true;
         fallTime_ = 0;
         fallStartRs_ = d;
-        drive_ = Drive::Normal;
+        hyperdrive_.halt();
         synth_->trigger(Sound::Capture);
     } else if (const double danger = blackHole().dangerRs; d < danger) {
         danger_ = true;
@@ -76,10 +76,8 @@ void Game::ejectThroughWormhole() {
             auto dest = universe_.galaxyAt(cell);
             if (!dest) continue;
             const dvec3 to = galaxyCenter(*dest) - gal_;
-            hyperGalaxy_ = *dest;
-            beginLoad(*dest);
             rot_ = quatLookAt(to, basisFromQuat(rot_).up);   // come out facing the galaxy
-            startJumpBy(to * (1.0 - 1.3 * dest->params.radius / length(to)), "wormhole to " + dest->name, true);
+            startJumpBy(to * (1.0 - 1.3 * dest->params.radius / length(to)), "wormhole to " + dest->name, true, *dest);
             return;
         }
     }

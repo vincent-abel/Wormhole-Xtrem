@@ -247,7 +247,7 @@ std::string Game::planetDisplayName(const Planet& p) const {
 void Game::advanceClock(double dt) {
     if (inSystem_ && nearPlanet_ >= 0) {
         const bool held = onFoot_ || landed_;
-        const double wanted = held ? 1.0 : (drive_ == Drive::Hyper || falling_ ? 0.0 : carriedShare(system_.planets[size_t(nearPlanet_)], altitudeKm_));
+        const double wanted = held ? 1.0 : (hyperdrive_.phase() == Drive::Hyper || falling_ ? 0.0 : carriedShare(system_.planets[size_t(nearPlanet_)], altitudeKm_));
         carried_ = carried_ < 0 || held ? wanted : carried_ + clampd(wanted - carried_, -2.0 * dt, 2.0 * dt);
     } else {
         carried_ = -1;

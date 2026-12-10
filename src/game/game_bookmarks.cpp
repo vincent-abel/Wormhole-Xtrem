@@ -105,7 +105,7 @@ void Game::targetPlace(const Bookmark& b) {
         notify(fmt("%s is in another universe: start New galaxy with seed %llu first", b.name.c_str(), static_cast<unsigned long long>(b.seed)));
         return;
     }
-    if (drive_ != Drive::Normal) {
+    if (hyperdrive_.phase() != Drive::Normal) {
         notify("Wait for the end of the jump");
         return;
     }

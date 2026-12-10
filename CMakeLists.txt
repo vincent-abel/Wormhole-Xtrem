@@ -42,6 +42,7 @@ add_library(wx_core STATIC
   src/game/settings.cpp
   src/game/bookmarks.cpp
   src/game/scanner.cpp
+  src/game/hyperdrive.cpp
   src/core/paths.cpp
   src/core/disk_cache.cpp
   src/audio/synth.cpp
@@ -101,6 +102,7 @@ if(WX_BUILD_GAME)
     src/game/game_blackhole.cpp
     src/game/game_bookmarks.cpp
     src/game/game_build.cpp
+    src/game/game_drive.cpp
     src/game/game_flight.cpp
     src/game/game_foot.cpp
     src/game/game_gate.cpp
@@ -165,6 +167,9 @@ add_test(NAME probes COMMAND test_probes)
 add_executable(test_scanner tests/test_scanner.cpp)
 target_link_libraries(test_scanner PRIVATE wx_core)
 add_test(NAME scanner COMMAND test_scanner)
+add_executable(test_hyperdrive tests/test_hyperdrive.cpp)
+target_link_libraries(test_hyperdrive PRIVATE wx_core)
+add_test(NAME hyperdrive COMMAND test_hyperdrive)
 
 add_executable(test_build tests/test_build.cpp)
 target_link_libraries(test_build PRIVATE wx_core)

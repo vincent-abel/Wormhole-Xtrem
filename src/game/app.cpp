@@ -228,9 +228,9 @@ void Game::updateAudio() {
     AudioState a;
     a.master = paused_ ? 0.0f : settings_.master;       // the sound fades out while the window is minimised
     a.effects = settings_.effects;
-    a.thrust = float(drive_ == Drive::Hyper ? 0.35 : thrust_);
-    a.charge = drive_ == Drive::Charging ? float(driveTime_ / kChargeSeconds) : 0.0f;
-    a.tunnel = drive_ == Drive::Hyper ? 1.0f : 0.0f;
+    a.thrust = float(hyperdrive_.phase() == Drive::Hyper ? 0.35 : thrust_);
+    a.charge = hyperdrive_.phase() == Drive::Charging ? float(hyperdrive_.progress()) : 0.0f;
+    a.tunnel = hyperdrive_.phase() == Drive::Hyper ? 1.0f : 0.0f;
     if (inSystem_ && nearPlanet_ >= 0 && system_.planets[size_t(nearPlanet_)].atmosphere) {
         // Air: louder with speed, fading out with height; a breeze on the ground.
         const double thickness = std::exp(-std::max(altitudeKm_, 0.0) / 25.0);
@@ -490,7 +490,7 @@ int Game::run() {
             const bool idle = stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0;
             settled = idle ? settled + 1 : 0;
             double elapsed = std::chrono::duration<double>(now - start).count();
-            const bool due = opt_.screenshotAt > 0 ? elapsed >= opt_.screenshotAt : (settled > 12 && drive_ == Drive::Normal && (!falling_ || fallTime_ >= kFallShotSeconds));
+            const bool due = opt_.screenshotAt > 0 ? elapsed >= opt_.screenshotAt : (settled > 12 && hyperdrive_.phase() == Drive::Normal && (!falling_ || fallTime_ >= kFallShotSeconds));
             if (rateFrom < 0.0 && opt_.screenshotAt > 0 && elapsed >= 0.5 * opt_.screenshotAt) {
                 rateFrom = elapsed;
                 rateFrames = frameCount_;

@@ -506,10 +506,19 @@ private:
     static void onScroll(GLFWwindow* w, double, double dy);
     static void onMouseButton(GLFWwindow* w, int button, int action, int);
     static void onKey(GLFWwindow* w, int key, int, int action, int);
+    static void onCursorPos(GLFWwindow* w, double x, double y);
+    static void onWindowSize(GLFWwindow* w, int width, int height);
+    static void onFramebufferSize(GLFWwindow* w, int width, int height);
+    void readCursor(GLFWwindow* w, double& x, double& y);
 
     Options opt_;
     GLFWwindow* window_ = nullptr;
     int fbW_ = 0, fbH_ = 0;
+    // What the window system last said of the window, kept from its events: asking it every frame
+    // (glfwGetFramebufferSize, glfwGetCursorPos...) waits for the X server, which now and then takes
+    // tens of milliseconds to answer.
+    int newFbW_ = 0, newFbH_ = 0, winW_ = 1, winH_ = 1;
+    double winCursorX_ = 0, winCursorY_ = 0;
     GLuint hdrFbo_ = 0, hdrColor_ = 0, hdrDepth_ = 0, lensFbo_ = 0, lensColor_ = 0, ldrFbo_ = 0, ldrColor_ = 0;
     // With antialiasing the scene and the finished picture are drawn into multisampled targets
     // (hdrFbo_ and ldrFbo_), then resolved into the plain textures the post passes read (resolveFbo_
@@ -719,6 +728,8 @@ private:
     void travelThroughGate();
     void arriveThroughGate();
     void buildAddressBook();
+    void warmUpSite();
+    bool siteWarm_ = false;           // the site's programs have met the driver in every state they are drawn in
     void drawGlyph(int symbol, float x, float y, float size, Rgba color);
     void drawDialUi();
     bool dialUiClick();
@@ -887,6 +898,11 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     glfwSetMouseButtonCallback(window_, onMouseButton);
     glfwSetKeyCallback(window_, onKey);
     glfwSetCharCallback(window_, onChar);
+    glfwSetCursorPosCallback(window_, onCursorPos);
+    glfwSetWindowSizeCallback(window_, onWindowSize);
+    glfwSetFramebufferSizeCallback(window_, onFramebufferSize);
+    glfwGetWindowSize(window_, &winW_, &winH_);
+    glfwGetCursorPos(window_, &winCursorX_, &winCursorY_);
 
     // Reversed depth (1 at the near plane, 0 at infinity) keeps precision from one metre to light-years.
     glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
@@ -898,6 +914,8 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     noise_ = makeNoiseTexture3D();
     glGenVertexArrays(1, &emptyVao_);
     glfwGetFramebufferSize(window_, &fbW_, &fbH_);
+    newFbW_ = fbW_;
+    newFbH_ = fbH_;
     createTargets(fbW_, fbH_);
     sunShadows_ = std::make_unique<SunShadowMaps>(2048);
     occlusion_ = std::make_unique<AmbientOcclusion>();
@@ -1971,6 +1989,7 @@ void Game::enterSystem(const StarHit& hit) {
             WX_TRACE("address-book");
             buildAddressBook();
         }
+        warmUpSite();
     }
     carried_ = -1;
     settleParked(nullptr);      // a ship left here earlier stands where its planet has taken it since
@@ -1986,6 +2005,93 @@ void Game::enterSystem(const StarHit& hit) {
             notify("Bookmark: " + b.name + " targeted  -  " + keyName(settings_.key[int(Action::Jump)]) + " to jump there");
         }
     }
+}
+
+// The driver finishes compiling a program only when it first draws with it, for each state it draws
+// in (into the sun's shadow maps, into the antialiased scene): for the city, its gate and its people
+// that is about a second and a half, which would freeze the picture when they first come into view.
+// So the first site is drawn once as soon as it is set, as seen from its plaza with the gate open,
+// with the sun's shadows, into a single pixel that the next frame clears: the wait falls here, while
+// the system is entered, and only once in the life of the program (the driver keeps what it compiled
+// on disk, so later starts are fast).
+void Game::warmUpSite() {
+    if (siteWarm_ || sitePlanet_ < 0 || fbW_ <= 0 || fbH_ <= 0) return;
+    siteWarm_ = true;
+    WX_TRACE("site-warm-up");
+    const SiteFrame f = siteFrame();
+    const Planet& p = system_.planets[size_t(sitePlanet_)];
+    const dvec3 camKm = fromSiteM({-26.0, kEyeM, -64.0});
+    Basis basis;
+    basis.fwd = normalize(f.north * 0.9 + f.east * 0.35);
+    basis.up = f.up;
+    basis.right = normalize(cross(basis.fwd, basis.up));
+    const double aspect = double(fbW_) / fbH_;
+    SiteView sv;
+    sv.originKm = f.originKm - camKm;
+    sv.east = f.east; sv.up = f.up; sv.north = f.north;
+    sv.viewProj = viewProjection(basis, kFootFovY, aspect, kNearKm);
+    sv.sunDir = normalize(f.up * 2.0 + f.east);       // the sun up, so that everything casts a shadow
+    for (int i = 0; i < 3; ++i) sv.sunColor[i] = sv.skyColor[i] = 1.0f;
+    sv.time = time_;
+    sv.gateOpen = 1.0;
+    sv.gateAge = 0.5;
+    sv.locks = kGateLength;
+    sv.dome = 1.0;
+    sv.planetRadiusM = (p.radiusKm + planets_->terrain(sitePlanet_)->siteHeightKm()) * 1000.0;
+    sv.cameraM = toSiteM(camKm);
+    environment_->bind({0.45, 0.89, 0.0}, 0.0, p.atmosphere ? 1.0 : 0.0);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, 1, 1);
+    SunShadowMaps::Fit fit;
+    fit.originKm = sv.originKm;
+    fit.east = sv.east; fit.up = sv.up; fit.north = sv.north;
+    fit.sunDir = sv.sunDir;
+    fit.camera = basis;
+    fit.fovY = kFootFovY;
+    fit.aspect = aspect;
+    sunShadows_->off();
+    if (sunShadows_->fit(fit)) {
+        for (int i = 0; i < kSunCascades; ++i) {
+            sunShadows_->begin(i);
+            SiteView caster = sv;
+            caster.viewProj = sunShadows_->caster(i);
+            siteRenderer_->draw(caster);
+        }
+        sunShadows_->end();
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
+    glViewport(0, 0, fbW_, fbH_);
+    siteRenderer_->draw(sv);
+    // And the passes that only work near the ground: the darkening of corners, and the glow of lights.
+    hdrResolved_ = depthResolved_ = false;
+    resolveHdr(true);
+    AmbientOcclusion::View ao;
+    ao.camera = basis;
+    ao.tanHalf = std::tan(kFootFovY * 0.5);
+    ao.aspect = aspect;
+    ao.nearKm = kNearKm;
+    ao.sunDir = sv.sunDir;
+    occlusion_->compute(hdrDepth_, fbW_, fbH_, ao);
+    occlusion_->apply(hdrColor_, hdrDepth_, fbW_, fbH_);
+    if (samples_ > 1) {
+        glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
+        glViewport(0, 0, fbW_, fbH_);
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glDisable(GL_BLEND);
+        glUseProgram(copyProgram_);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, hdrColor_);
+        setInt(copyProgram_, "uSrc", 0);
+        glBindVertexArray(emptyVao_);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDepthMask(GL_TRUE);
+    }
+    bloom_->compute(hdrColor_, fbW_, fbH_, 2.0);
+    hdrResolved_ = depthResolved_ = false;
+    glDisable(GL_SCISSOR_TEST);
+    sunShadows_->off();
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
 void Game::leaveSystem() {
@@ -3349,6 +3455,32 @@ double Game::referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const {
     return std::max(galaxy_->radius() / 20.0, 0.5 * galaxy_->distanceOutside(gal_));
 }
 
+void Game::onCursorPos(GLFWwindow* w, double x, double y) {
+    auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
+    g->winCursorX_ = x;
+    g->winCursorY_ = y;
+}
+
+void Game::onWindowSize(GLFWwindow* w, int width, int height) {
+    auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
+    g->winW_ = width;
+    g->winH_ = height;
+}
+
+void Game::onFramebufferSize(GLFWwindow* w, int width, int height) {
+    auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
+    g->newFbW_ = width;
+    g->newFbH_ = height;
+}
+
+// Where the cursor is now, asked of the window system: after the cursor was captured or let go, when
+// the position kept from the events may not have caught up yet.
+void Game::readCursor(GLFWwindow* w, double& x, double& y) {
+    glfwGetCursorPos(w, &winCursorX_, &winCursorY_);
+    x = winCursorX_;
+    y = winCursorY_;
+}
+
 void Game::onScroll(GLFWwindow* w, double, double dy) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
     ++g->inputEvents_;
@@ -3379,7 +3511,7 @@ void Game::setMouseLook(bool on) {
     mouseLook_ = on;
     glfwSetInputMode(window_, GLFW_CURSOR, mouseLook_ || looking_ || orbiting_ ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
     if (glfwRawMouseMotionSupported()) glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, mouseLook_ ? GLFW_TRUE : GLFW_FALSE);
-    glfwGetCursorPos(window_, &lastX_, &lastY_);
+    readCursor(window_, lastX_, lastY_);
 }
 
 // The direction the picture is drawn along. In flight it is the ship's attitude turned by the angles
@@ -3409,7 +3541,7 @@ void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
         // Held: the mouse steers the ship, or the walker's look.
         g->looking_ = action == GLFW_PRESS;
         glfwSetInputMode(w, GLFW_CURSOR, g->looking_ || g->mouseLook_ || g->orbiting_ ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
-        glfwGetCursorPos(w, &g->lastX_, &g->lastY_);
+        g->readCursor(w, g->lastX_, g->lastY_);
     } else if (button == GLFW_MOUSE_BUTTON_LEFT) {
         // A click selects what is under the cursor; a drag turns the camera round the ship (see handleInput).
         if (action == GLFW_PRESS) {
@@ -3419,7 +3551,7 @@ void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
             if (!g->orbiting_) g->clickPending_ = true;
             g->leftDown_ = g->orbiting_ = false;
             glfwSetInputMode(w, GLFW_CURSOR, g->looking_ || g->mouseLook_ ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
-            glfwGetCursorPos(w, &g->lastX_, &g->lastY_);
+            g->readCursor(w, g->lastX_, g->lastY_);
         }
     } else if (button == GLFW_MOUSE_BUTTON_MIDDLE && action == GLFW_PRESS) {
         if (g->buildMode_ && g->onFoot_ && !g->dialUi_) g->removeAimedStructure();
@@ -3773,12 +3905,8 @@ void Game::pointerPosition(double& x, double& y) const {
         y = cursorY_;
         return;
     }
-    double wx, wy;
-    glfwGetCursorPos(window_, &wx, &wy);
-    int winW, winH;
-    glfwGetWindowSize(window_, &winW, &winH);
-    x = wx * fbW_ / std::max(winW, 1);
-    y = wy * fbH_ / std::max(winH, 1);
+    x = winCursorX_ * fbW_ / std::max(winW_, 1);
+    y = winCursorY_ * fbH_ / std::max(winH_, 1);
 }
 
 // A click on the tab opens or closes the list; on a bookmark it targets it and closes the list.
@@ -3971,7 +4099,7 @@ void Game::closeMenu() {
     if (!inWorld_) return;      // the title menu stays until the player picks a way into the game
     menu_ = Menu::Closed;
     rebind_ = -1;
-    glfwGetCursorPos(window_, &lastX_, &lastY_);
+    readCursor(window_, lastX_, lastY_);
 }
 
 void Game::storeSettings() {
@@ -4327,12 +4455,8 @@ void Game::menuClick() {
 
 // While the menu is open the game does not read the mouse: only where the cursor is.
 void Game::menuPointer() {
-    double x, y;
-    glfwGetCursorPos(window_, &x, &y);
-    int winW, winH;
-    glfwGetWindowSize(window_, &winW, &winH);
     if (opt_.mouseX < 0) {
-        const double cx = x * fbW_ / std::max(winW, 1), cy = y * fbH_ / std::max(winH, 1);
+        const double cx = winCursorX_ * fbW_ / std::max(winW_, 1), cy = winCursorY_ * fbH_ / std::max(winH_, 1);
         if (cx != cursorX_ || cy != cursorY_) {
             cursorX_ = cx;
             cursorY_ = cy;
@@ -4340,8 +4464,8 @@ void Game::menuPointer() {
             if (row >= 0 && rebind_ < 0) menuItem_ = row;
         }
     }
-    lastX_ = x;
-    lastY_ = y;
+    lastX_ = winCursorX_;
+    lastY_ = winCursorY_;
 }
 
 void Game::drawMenu() {
@@ -4463,8 +4587,7 @@ void Game::newUniverse(uint64_t seed) {
 }
 
 void Game::handleInput(double dt) {
-    double x, y;
-    glfwGetCursorPos(window_, &x, &y);
+    double x = winCursorX_, y = winCursorY_;
     if (chatInput_) {
         lastX_ = x;
         lastY_ = y;
@@ -4479,7 +4602,7 @@ void Game::handleInput(double dt) {
             orbiting_ = true;
             camRecentre_ = false;
             if (canCaptureMouse()) glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
-            glfwGetCursorPos(window_, &x, &y);
+            readCursor(window_, x, y);
             lastX_ = x;
             lastY_ = y;
         }
@@ -4510,10 +4633,8 @@ void Game::handleInput(double dt) {
         cursorX_ = fbW_ * 0.5;
         cursorY_ = fbH_ * 0.5;
     } else if (!looking_ && !orbiting_ && opt_.mouseX < 0) {
-        int winW, winH;
-        glfwGetWindowSize(window_, &winW, &winH);
-        cursorX_ = x * fbW_ / std::max(winW, 1);
-        cursorY_ = y * fbH_ / std::max(winH, 1);
+        cursorX_ = x * fbW_ / std::max(winW_, 1);
+        cursorY_ = y * fbH_ / std::max(winH_, 1);
     }
     lastX_ = x;
     lastY_ = y;
@@ -6664,8 +6785,7 @@ int Game::run() {
             glfwPollEvents();
         }
         swallowNextChar_ = false;
-        int w, h;
-        glfwGetFramebufferSize(window_, &w, &h);
+        const int w = newFbW_, h = newFbH_;
         if (w <= 0 || h <= 0) {
             // Minimised (where that leaves no picture): wait for the window to come back.
             glfwWaitEventsTimeout(0.1);

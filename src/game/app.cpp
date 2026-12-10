@@ -732,7 +732,7 @@ private:
     void arriveThroughGate();
     void buildAddressBook();
     void warmUpSite();
-    bool siteWarm_ = false;           // the site's programs have met the driver in every state they are drawn in
+    bool siteWarm_ = false;           // the sites' programs have met the driver in every state they are drawn in
     void drawGlyph(int symbol, float x, float y, float size, Rgba color);
     void drawDialUi();
     bool dialUiClick();
@@ -1038,6 +1038,7 @@ void Game::startWorld() {
     siteRenderer_ = std::make_unique<SiteRenderer>(findAssetsDirectory(opt_.assetsDir));
     buildRenderer_ = std::make_unique<build::BuildRenderer>();
     environment_ = std::make_unique<Environment>(findAssetsDirectory(opt_.assetsDir));
+    warmUpSite();
 
     // The world's clock: where asked, and at the pace asked. A picture taken "once everything is
     // loaded" waits an unknown time for it, so the clock stands still for it unless told otherwise:
@@ -1983,7 +1984,6 @@ void Game::enterSystem(const StarHit& hit) {
             WX_TRACE("address-book");
             buildAddressBook();
         }
-        warmUpSite();
     }
     carried_ = -1;
     settleParked(nullptr);      // a ship left here earlier stands where its planet has taken it since
@@ -2002,38 +2002,45 @@ void Game::enterSystem(const StarHit& hit) {
 }
 
 // The driver finishes compiling a program only when it first draws with it, for each state it draws
-// in (into the sun's shadow maps, into the antialiased scene): for the city, its gate and its people
-// that is about a second and a half, which would freeze the picture when they first come into view.
-// So the first site is drawn once as soon as it is set, as seen from its plaza with the gate open,
-// with the sun's shadows, into a single pixel that the next frame clears: the wait falls here, while
-// the system is entered, and only once in the life of the program (the driver keeps what it compiled
-// on disk, so later starts are fast).
+// in (into the sun's shadow maps, into the antialiased scene): for a city, its gate and its people
+// that is about a second and a half (half of it for the buildings' program alone, which cannot be
+// split), and it would freeze the picture when a city first comes into view, or when its system is
+// entered at the end of a jump or in the tunnel of a gate. So while the game loads, behind its
+// loading screen, a city made for the purpose is drawn once, as seen from its plaza with the gate
+// open and the sun's shadows, into a single pixel. With the driver's own cache on disk this costs a
+// few milliseconds at later starts.
 void Game::warmUpSite() {
-    if (siteWarm_ || sitePlanet_ < 0 || fbW_ <= 0 || fbH_ <= 0) return;
+    if (siteWarm_ || fbW_ <= 0 || fbH_ <= 0) return;
     siteWarm_ = true;
     WX_TRACE("site-warm-up");
-    const SiteFrame f = siteFrame();
-    const Planet& p = system_.planets[size_t(sitePlanet_)];
-    const dvec3 camKm = fromSiteM({-26.0, kEyeM, -64.0});
+    Planet p;
+    p.type = PlanetType::Terran;
+    p.seed = 0x5741524D55505ull;
+    p.radiusKm = 6000.0;
+    p.atmosphere = p.gate = p.city = true;
+    const CivilizationProfile civ = civilizationProfile(p, CivilizationEra::SciFi, SettlementState::Metropolis);
+    siteRenderer_->setSite(generateSite(p, &civ));
+    // The site's own axes (east, up, north) taken as the world's, the camera on the plaza.
+    const dvec3 east(1, 0, 0), up(0, 1, 0), north(0, 0, -1), camM(-26.0, kEyeM, -64.0);
     Basis basis;
-    basis.fwd = normalize(f.north * 0.9 + f.east * 0.35);
-    basis.up = f.up;
+    basis.fwd = normalize(north * 0.9 + east * 0.35);
+    basis.up = up;
     basis.right = normalize(cross(basis.fwd, basis.up));
     const double aspect = double(fbW_) / fbH_;
     SiteView sv;
-    sv.originKm = f.originKm - camKm;
-    sv.east = f.east; sv.up = f.up; sv.north = f.north;
+    sv.originKm = -(east * camM.x + up * camM.y + north * camM.z) / 1000.0;
+    sv.east = east; sv.up = up; sv.north = north;
     sv.viewProj = viewProjection(basis, kFootFovY, aspect, kNearKm);
-    sv.sunDir = normalize(f.up * 2.0 + f.east);       // the sun up, so that everything casts a shadow
+    sv.sunDir = normalize(up * 2.0 + east);       // the sun up, so that everything casts a shadow
     for (int i = 0; i < 3; ++i) sv.sunColor[i] = sv.skyColor[i] = 1.0f;
     sv.time = time_;
     sv.gateOpen = 1.0;
     sv.gateAge = 0.5;
     sv.locks = kGateLength;
     sv.dome = 1.0;
-    sv.planetRadiusM = (p.radiusKm + planets_->terrain(sitePlanet_)->siteHeightKm()) * 1000.0;
-    sv.cameraM = toSiteM(camKm);
-    environment_->bind({0.45, 0.89, 0.0}, 0.0, p.atmosphere ? 1.0 : 0.0);
+    sv.planetRadiusM = p.radiusKm * 1000.0;
+    sv.cameraM = camM;
+    environment_->bind({0.45, 0.89, 0.0}, 0.0, 1.0);
     glEnable(GL_SCISSOR_TEST);
     glScissor(0, 0, 1, 1);
     SunShadowMaps::Fit fit;

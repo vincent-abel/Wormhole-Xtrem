@@ -50,12 +50,58 @@ const float kCritical = 2.5980762;       // impact parameter of the rays that gr
 const float kMaxTurn = 4.0 * kPi;        // rays that wind further are taken as lost in the photon ring
 const float kLayer = 36.0;               // life of one layer of the gas pattern, in r_s / c
 
+float noiseAt(vec3 q, float lod) { return textureLod(uNoise, q, lod).r; }
+
+// The two jets of an active hole, along the axis of its disc: plasma thrown out at nearly the speed of
+// light (Lorentz factor 3) from a couple of radii above the hole, narrow at its foot and widening as a
+// paraboloid, with bright knots, shocks that run outwards, and twisted filaments. The light of a jet
+// coming towards the viewer is beamed (as the Doppler factor to the power 2.5), that of the other one
+// is all but lost. `toCam` is the way its light leaves `p` towards the camera; returns light per r_s.
+const float kJetReach = 420.0;
+const float kJetBeta = 0.943;
+const float kJetGamma = 3.0;
+float jetWidth(float az) { return 0.45 + 0.42 * sqrt(az) + 0.012 * az; }
+vec3 jetLight(vec3 p, vec3 toCam, float lod) {
+    float z = dot(p, uDiskN);
+    float az = abs(z);
+    if (az < 1.6 || az > kJetReach) return vec3(0.0);
+    float w = jetWidth(az);
+    vec3 across = p - uDiskN * z;
+    float rho2 = dot(across, across) / (w * w);
+    if (rho2 > 6.0) return vec3(0.0);
+    float side = z > 0.0 ? 0.0 : 1.0;
+    float lz = log(az);
+    // A bright spine in a fainter sheath; light spreads as the jet widens.
+    float body = exp(-3.2 * rho2) + 0.35 * exp(-1.1 * rho2);
+    // Knots, spaced by the logarithm of the height and moving out, each of its own strength, sharper
+    // on their outer side like the shocks they are.
+    float phase = 2.1 * lz - 0.035 * uDiscTime + 0.37 * side;
+    float cell = floor(phase);
+    float strength = fract(sin(cell * 12.9898 + side * 78.233) * 43758.5453);
+    float f = fract(phase);
+    float knot = exp(-f * 7.0) + exp(-(1.0 - f) * 30.0);
+    knot = 0.3 + 2.4 * knot * (0.25 + 0.75 * strength);
+    // Filaments twisted round the axis.
+    float ang = atan(dot(across, uDiskB), dot(across, uDiskA));
+    vec2 cs = vec2(cos(ang + 1.7 * lz), sin(ang + 1.7 * lz));
+    float fil = noiseAt(vec3(cs * 0.35 + side * 5.0, lz * 1.4 - 0.012 * uDiscTime), lod);
+    fil = 0.45 + 1.2 * smoothstep(0.3, 0.75, fil);
+    float rise = smoothstep(1.6, 4.5, az) * (1.0 - smoothstep(kJetReach * 0.5, kJetReach, az));
+    float cosA = dot(sign(z) * uDiskN, toCam);
+    float delta = 1.0 / (kJetGamma * (1.0 - kJetBeta * cosA));
+    float beam = pow(delta * kJetGamma, 2.5);       // 1 seen side-on
+    // Seen from in front, the light of the moving gas is bluer; from behind, redder.
+    vec3 tint = mix(vec3(0.78, 0.62, 1.0), vec3(0.58, 0.76, 1.0), smoothstep(0.25, 2.0, delta));
+    return tint * (0.32 * body * knot * fil * rise * beam / w);
+}
+
 struct Ray {
     vec3 dir;            // direction it leaves in, when it escapes
     bool lost;           // fell through the horizon, or circles for ever
     int hits;            // crossings of the disc, nearest first
     vec3 pos[3];
     float g[3];          // received over emitted frequency at each crossing
+    vec3 jet[2];         // light of the jets met before the first crossing of the disc, and after it
 };
 
 float lapseAtCam;
@@ -74,11 +120,32 @@ float discShift(vec3 p, float r, float u, vec3 ephi, float b) {
 
 vec2 deriv(vec2 y) { return vec2(y.y, 1.5 * y.x * y.x - y.x); }
 
-Ray trace(vec3 ro, vec3 rd, float step, float strongReach) {
+// Light of the jets along the straight line from `ro` along `rd`, up to `tMax`.
+vec3 jetsStraight(vec3 ro, vec3 rd, float tMax, float jitter) {
+    float bq = dot(ro, rd), cq = dot(ro, ro) - kJetReach * kJetReach;
+    float disc = bq * bq - cq;
+    if (disc <= 0.0) return vec3(0.0);
+    float t0 = max(-bq - sqrt(disc), 0.0), t1 = min(-bq + sqrt(disc), tMax);
+    if (t1 <= t0) return vec3(0.0);
+    const int kSteps = 64;
+    float dt = (t1 - t0) / float(kSteps);
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < kSteps; ++i) {
+        vec3 p = ro + rd * (t0 + (float(i) + jitter) * dt);
+        sum += jetLight(p, -rd, 1.0) * dt;
+    }
+    return sum;
+}
+
+// `jitter` (0..1) staggers the samples of the jets from pixel to pixel; negative, the jets are not
+// followed.
+Ray trace(vec3 ro, vec3 rd, float step, float strongReach, float jitter) {
     Ray R;
     R.dir = rd;
     R.lost = false;
     R.hits = 0;
+    R.jet[0] = R.jet[1] = vec3(0.0);
+    bool jets = uJets > 0.0 && jitter >= 0.0;
     for (int i = 0; i < 3; ++i) { R.pos[i] = vec3(0.0); R.g[i] = 1.0; }
     float r0 = length(ro);
     vec3 e1 = ro / r0;
@@ -101,6 +168,7 @@ Ray trace(vec3 ro, vec3 rd, float step, float strongReach) {
         float along = 1.0 + tca / r0;
         float bend = along / b + 0.7363 * 0.5 * along / (b * b);
         R.dir = normalize(rd - normalize(nearest) * bend);
+        if (jets) R.jet[0] = jetsStraight(ro, rd, 1e9, jitter);
         return R;
     }
     vec2 y = vec2(u, -u * lapse * c / s);
@@ -133,6 +201,20 @@ Ray trace(vec3 ro, vec3 rd, float step, float strongReach) {
                 R.hits++;
             }
         }
+        if (jets) {
+            // The jets along the bent path: a sample within the step, where the light at that point
+            // travels back along the path to the camera.
+            float pm = phi + jitter * step;
+            vec2 ym = mix(y, yn, jitter);
+            if (ym.x > 0.0 && ym.x < 1.0) {
+                vec3 er = cos(pm) * e1 + sin(pm) * e2;
+                vec3 ephi = -sin(pm) * e1 + cos(pm) * e2;
+                vec3 tangent = -ym.y * er + ym.x * ephi;
+                float len = length(tangent);
+                float ds = len / (ym.x * ym.x) * step;
+                R.jet[min(R.hits, 1)] += jetLight(er / ym.x, -tangent / len, 0.0) * ds;
+            }
+        }
         y = yn;
         phi = phin;
         if (y.x >= 1.0) { R.lost = true; return R; }
@@ -145,6 +227,8 @@ Ray trace(vec3 ro, vec3 rd, float step, float strongReach) {
     // Past that point the path is a straight line, whose direction is its tangent; that holds also
     // when the last step went past infinity (u < 0), along the same line.
     R.dir = normalize(-y.y * er + y.x * ephi);
+    // The rest of the jets, along the straight line the light follows from there.
+    if (jets && y.x > 1.0 / kJetReach) R.jet[min(R.hits, 1)] += jetsStraight(er / y.x, R.dir, 1e9, jitter);
     return R;
 }
 
@@ -165,7 +249,6 @@ vec3 blackbody(float t) {
 
 float discFlux(float r) { return r <= uDiscIn ? 0.0 : (1.0 - sqrt(uDiscIn / r)) / (r * r * r); }
 
-float noiseAt(vec3 q, float lod) { return textureLod(uNoise, q, lod).r; }
 
 // The gas: streaks drawn out along the orbits at three scales, turning at the Keplerian speed of their
 // radius. The shear would wind them ever tighter, so two layers live in turn, each fading in and out.
@@ -274,35 +357,6 @@ float hash12(vec2 p) {
     return fract((p3.x + p3.y) * p3.z);
 }
 
-// The two jets of an active hole, along the axis of its disc, as a straight ray sees them (the bending
-// matters only at their foot, hidden in the glare of the disc). The one coming towards the viewer is
-// brighter (relativistic beaming at 0.9 c).
-vec3 jets(vec3 ro, vec3 rd, float tMax, float jitter) {
-    const float reach = 260.0;
-    float bq = dot(ro, rd), cq = dot(ro, ro) - reach * reach;
-    float disc = bq * bq - cq;
-    if (disc <= 0.0) return vec3(0.0);
-    float t0 = max(-bq - sqrt(disc), 0.0), t1 = min(-bq + sqrt(disc), tMax);
-    if (t1 <= t0) return vec3(0.0);
-    const int kSteps = 56;
-    float dt = (t1 - t0) / float(kSteps);
-    vec3 sum = vec3(0.0);
-    for (int i = 0; i < kSteps; ++i) {
-        vec3 p = ro + rd * (t0 + (float(i) + jitter) * dt);
-        float z = dot(p, uDiskN);
-        float az = abs(z);
-        float rho = length(p - uDiskN * z);
-        float width = 0.7 + 0.085 * az;
-        float body = exp(-rho * rho / (width * width)) / (width * width);
-        float knots = 0.55 + 0.45 * sin(az * 0.09 - uDiscTime * 0.08 + (z > 0.0 ? 0.0 : 1.7));
-        float rise = smoothstep(1.5, 9.0, az) * (1.0 - smoothstep(reach * 0.45, reach, az));
-        float cosA = dot(sign(z) * uDiskN, -rd);
-        float beam = 1.0 / (2.294 * (1.0 - 0.9 * cosA));
-        sum += vec3(0.55, 0.70, 1.0) * body * knots * rise * pow(beam, 3.0) * dt;
-    }
-    return sum * 2.2;
-}
-
 // Static-frame direction of the light seen along `look` by a camera falling inwards at uFall.
 vec3 aberrate(vec3 look, out float shift) {
     shift = 1.0;
@@ -331,7 +385,8 @@ void main() {
     float camShift;
     vec3 rd = aberrate(look, camShift);
     float strongReach = max(uDiscOut * 1.1, 40.0);
-    Ray R = trace(uCam, rd, uStep, strongReach);
+    float jitter = hash12(gl_FragCoord.xy);
+    Ray R = trace(uCam, rd, uStep, strongReach, jitter);
 
     // How wide a pixel is where the ray lands, for filtering what it sees there: the sky by the spread
     // of the directions the rays leave in, the disc by the spread of the points they cross it at.
@@ -352,7 +407,7 @@ void main() {
     float bPixel = r0 * abs(dot(rd, normalize(uCam))) * uPixel / lapseAtCam + 1e-6;
     bool edge = r0 > 1.6 && abs(b - kCritical) < 3.0 * bPixel + 0.004 * kCritical && !front;
 
-    vec3 sum = vec3(0.0), points = vec3(0.0);
+    vec3 sum = vec3(0.0), points = vec3(0.0), jetCol = vec3(0.0);
     int samples = edge ? 5 : 1;
     for (int k = 0; k < samples; ++k) {
         Ray S = R;
@@ -362,7 +417,7 @@ void main() {
             vec2 ndc = vNdc + o * uPixel / uTan;
             vec3 l2 = normalize(uRight * (ndc.x * uTan.x) + uUp * (ndc.y * uTan.y) + uFwd);
             float sh;
-            S = trace(uCam, aberrate(l2, sh), uStep * 0.75, strongReach);
+            S = trace(uCam, aberrate(l2, sh), uStep * 0.75, strongReach, -1.0);
         }
         vec3 col = vec3(0.0);
         float through = 1.0;
@@ -371,7 +426,9 @@ void main() {
             vec4 d = discLight(S.pos[h], S.g[h] * camShift, h == 0 ? foot0 : (h == 1 ? foot1 : 0.5));
             col += through * d.rgb;
             through *= 1.0 - d.a;
+            if (k == 0 && h == 0) jetCol = R.jet[0] + through * R.jet[1];
         }
+        if (k == 0 && S.hits == 0) jetCol = R.jet[0];
         if (!S.lost) {
             float gain = through * min(camShift / lapseAtCam, 3.0);
             col += gain * sky(S.dir, skyLod, squeeze);
@@ -386,11 +443,7 @@ void main() {
         float bent = length(R.dir - rd) / uPixel;
         col = mix(scene, col, smoothstep(0.25, 1.0, bent));
     }
-    if (uJets > 0.0) {
-        float tca = -dot(uCam, rd);
-        float tMax = b < kCritical && tca > 0.0 ? tca : 1e9;
-        col += jets(uCam, rd, tMax, hash12(gl_FragCoord.xy));
-    }
+    col += jetCol;
     if (front) col = scene;
     oCol = vec4(mix(col, vec3(6.0), uWhiteout), 1.0);
 })";

@@ -130,6 +130,12 @@ void testProtocolRoundTrip() {
         CHECK(out.structures.size() == 1 && out.structures[0].prefabId == 8 && out.structures[0].colorRgba == 0xFFAA8844u);
     }
     {
+        PublishScanMsg in{9, samplePlanet(2)}, out;
+        auto bytes = encodePublishScan(in);
+        CHECK(decodePublishScan(bytes.data(), bytes.size(), out) && out.requestId == 9 && out.planet == in.planet);
+        CHECK(!decodePublishScan(bytes.data(), bytes.size() - 1, out));
+    }
+    {
         ClaimPlanetMsg in{7, samplePlanet(0), "Aethel"}, out;
         auto bytes = encodeClaimPlanet(in);
         CHECK(decodeClaimPlanet(bytes.data(), bytes.size(), out) && out.requestId == 7 && out.customName == "Aethel");
@@ -296,6 +302,24 @@ void testWorldStore() {
     std::string msg;
     CHECK(store.claimPlanet(hub, "Prime Hub", "Alice", 100, disc, msg) == ActionError::Ok);
     CHECK(store.claimPlanet(hub, "Other", "Bob", 101, disc, msg) == ActionError::AlreadyExists);
+
+    // PublishScan: a world that gives a signature is listed once, by its first discoverer; a giant
+    // without a gate or a civilization gives none and is refused.
+    {
+        BeaconRecord beacon;
+        CHECK(store.publishScan(hub, hub, "Alice", beacon, msg) == ActionError::Ok);
+        CHECK(beacon.code.rfind("S-", 0) == 0 && beacon.planet == hub && beacon.ownerName == "Alice");
+        CHECK(beacon.title.find("Sci-fi civilization") == 0);
+        CHECK(store.publishScan(hub, hub, "Bob", beacon, msg) == ActionError::AlreadyExists);
+        CHECK(store.publishScan(giantKey, hub, "Alice", beacon, msg) == ActionError::NotFound);
+        PlanetKey missing = hub;
+        missing.planet = 99;
+        CHECK(store.publishScan(missing, hub, "Alice", beacon, msg) == ActionError::NotFound);
+        bool listed = false;
+        for (const BeaconRecord& b : store.listBeacons(16))
+            if (b.planet == hub && b.ownerName == "Alice" && b.code.rfind("S-", 0) == 0) listed = true;
+        CHECK(listed);
+    }
 
     // ClaimParcel: gas giant -> InvalidArgument.
     ParcelRecord parcel;
@@ -555,7 +579,19 @@ void testLoopbackServerAndClients() {
     CHECK(bDeltas.back().kind == DeltaKind::StructureRemoved && bDeltas.back().removedStructureId == structId);
     CHECK(cDeltas.back().kind == DeltaKind::StructureRemoved && cDeltas.back().removedStructureId == structId);
 
-    // Directory response includes HUB and P-1 beacon.
+    // A world locked with the probes goes to the directory for everyone.
+    const uint32_t publishReq = bob.publishScan(hub);
+    CHECK(publishReq != 0);
+    std::vector<ActionResultMsg> pubRes;
+    CHECK(pump(
+        [&] {
+            for (auto& r : bob.drainActionResults()) pubRes.push_back(std::move(r));
+            return !pubRes.empty();
+        },
+        200, &charlie));
+    CHECK(!pubRes.empty() && pubRes.back().requestId == publishReq && pubRes.back().error == ActionError::Ok);
+
+    // Directory response includes HUB, the P-1 beacon and Bob's discovery.
     CHECK(alice.requestDirectory(16));
     std::vector<DirectoryResponseMsg> dirs;
     CHECK(pump(
@@ -570,6 +606,10 @@ void testLoopbackServerAndClients() {
         if (b.code == "P-1" && b.title == "Founders Plaza") sawBeacon = true;
     }
     CHECK(sawBeacon);
+    bool sawDiscovery = false;
+    for (const BeaconRecord& b : dirs.back().entries)
+        if (b.code.rfind("S-", 0) == 0 && b.planet == hub && b.ownerName == "Bob") sawDiscovery = true;
+    CHECK(sawDiscovery);
 
     alice.disconnect();
     bob.disconnect();

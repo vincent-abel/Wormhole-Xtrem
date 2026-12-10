@@ -52,6 +52,10 @@ public:
                                 ParcelId& outParcelId, std::string& outMsg);
 
     std::vector<BeaconRecord> listBeacons(uint32_t maxEntries);
+    // Lists a world found with the probes as a beacon of the directory, named after what it is. The
+    // world must exist and give a signature (scan/probes.h); the first discoverer keeps the entry.
+    ActionError publishScan(const PlanetKey& planet, const PlanetKey& hub, const std::string& discovererName, BeaconRecord& outRecord,
+                            std::string& outMsg);
     void incrementBeaconVisit(const PlanetKey& planet);
 
 private:

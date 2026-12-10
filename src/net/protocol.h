@@ -34,6 +34,7 @@ enum class MsgType : uint16_t {
     ActionResult = 37,
     DirectoryRequest = 40,
     DirectoryResponse = 41,
+    PublishScan = 42,     // client -> server: a world a probe locked at 100 %, for the public directory
     GateEvent = 50,       // client -> server: what the gate it dials is doing
     GateIncoming = 51,    // server -> clients in the dialled system: the same, to show it there
 };
@@ -145,6 +146,13 @@ struct DirectoryResponseMsg {
     std::vector<BeaconRecord> entries;
 };
 
+// The server checks that the world gives a signature and names the entry itself (what it is and
+// its name), so that a client cannot list what does not exist. The first to publish a world keeps it.
+struct PublishScanMsg {
+    uint32_t requestId = 0;
+    PlanetKey planet;
+};
+
 // Frame codec: 8-byte header [magic:u16][type:u16][len:u32] + payload.
 std::vector<uint8_t> encodeFrame(MsgType type, const std::vector<uint8_t>& payload);
 FrameStatus tryDecodeFrame(const uint8_t* data, size_t len, MsgType& outType, std::vector<uint8_t>& outPayload, size_t& consumed);
@@ -200,5 +208,8 @@ bool decodeDirectoryRequest(const uint8_t* data, size_t len, DirectoryRequestMsg
 
 std::vector<uint8_t> encodeDirectoryResponse(const DirectoryResponseMsg& m);
 bool decodeDirectoryResponse(const uint8_t* data, size_t len, DirectoryResponseMsg& out);
+
+std::vector<uint8_t> encodePublishScan(const PublishScanMsg& m);
+bool decodePublishScan(const uint8_t* data, size_t len, PublishScanMsg& out);
 
 }  // namespace wx::net

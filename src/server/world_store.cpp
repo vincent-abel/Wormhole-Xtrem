@@ -12,6 +12,8 @@
 #include "galaxy/system.h"
 #include "planet/site.h"
 #include "planet/terrain.h"
+#include "scan/probes.h"
+#include "world/address.h"
 
 namespace wx::server {
 
@@ -714,6 +716,68 @@ ActionError WorldStore::removeStructure(const PlanetKey& planet, uint64_t reques
     }
 
     outMsg = "structure removed";
+    return ActionError::Ok;
+}
+
+ActionError WorldStore::publishScan(const PlanetKey& planet, const PlanetKey& hub, const std::string& discovererName, BeaconRecord& outRecord,
+                                    std::string& outMsg) {
+    if (!db_ || !universe_) {
+        outMsg = "database unavailable";
+        return ActionError::InternalError;
+    }
+    // The world, and the signature it gives.
+    Signature sig;
+    bool found = false;
+    const auto gal = universe_->galaxyAt(planet.galaxy);
+    if (gal && planet.planet >= 0 && planet.star.cell.level >= 0 && planet.star.cell.level < kLevels) {
+        const Galaxy g(gal->params);
+        const std::vector<Star> stars = g.generateCell(planet.star.cell);
+        if (planet.star.index < stars.size()) {
+            const StarSystem sys = generateSystem(g, planet.star, stars[planet.star.index]);
+            if (size_t(planet.planet) < sys.planets.size()) {
+                const Planet& p = sys.planets[size_t(planet.planet)];
+                found = planetSignature(p, planet, classifyPlanet(p, planet == hub), sig);
+            }
+        }
+    }
+    if (!found) {
+        outMsg = "no signature there";
+        return ActionError::NotFound;
+    }
+    std::string code;
+    if (!encodePlanetCode(planet, GalaxyCell{0, 0, 0}, code)) {
+        outMsg = "no code for that world";
+        return ActionError::InvalidArgument;
+    }
+    std::string sqlErr;
+    Stmt b;
+    if (!b.prepare(db_,
+                   "INSERT OR IGNORE INTO beacons "
+                   "(code, galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, "
+                   "title, owner_name, visits) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0);",
+                   sqlErr)) {
+        outMsg = sqlErr;
+        return ActionError::InternalError;
+    }
+    const std::string title = (std::string(signatureKindName(sig.kind)) + ", " + sig.place).substr(0, kMaxTitleLen);
+    bindText(b.get(), 1, "S-" + code);
+    bindPlanet(b.get(), 2, planet);
+    bindText(b.get(), 11, title);
+    bindText(b.get(), 12, discovererName.substr(0, kMaxPlayerNameLen));
+    if (sqlite3_step(b.get()) != SQLITE_DONE) {
+        outMsg = sqlite3_errmsg(db_);
+        return ActionError::InternalError;
+    }
+    if (sqlite3_changes(db_) == 0) {
+        outMsg = "already in the directory";
+        return ActionError::AlreadyExists;
+    }
+    outRecord = BeaconRecord{};
+    outRecord.code = "S-" + code;
+    outRecord.planet = planet;
+    outRecord.title = title;
+    outRecord.ownerName = discovererName.substr(0, kMaxPlayerNameLen);
+    outMsg = "Discovery published to the directory: " + title;
     return ActionError::Ok;
 }
 

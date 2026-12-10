@@ -256,6 +256,13 @@ uint32_t NetClient::removeStructure(const PlanetKey& planet, StructureId structu
     return id;
 }
 
+uint32_t NetClient::publishScan(const PlanetKey& planet) {
+    if (state_ != ConnectionState::Connected) return 0;
+    const uint32_t id = nextRequestId_++;
+    if (!socket_.queueFrame(MsgType::PublishScan, encodePublishScan({id, planet}))) return 0;
+    return id;
+}
+
 bool NetClient::requestDirectory(uint32_t maxEntries) {
     if (state_ != ConnectionState::Connected) return false;
     return socket_.queueFrame(MsgType::DirectoryRequest, encodeDirectoryRequest({maxEntries}));

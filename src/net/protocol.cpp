@@ -516,6 +516,20 @@ bool decodeClaimPlanet(const uint8_t* data, size_t len, ClaimPlanetMsg& out) {
     return r.done();
 }
 
+std::vector<uint8_t> encodePublishScan(const PublishScanMsg& m) {
+    ByteWriter w;
+    w.u32(m.requestId);
+    w.planetKey(m.planet);
+    return w.take();
+}
+
+bool decodePublishScan(const uint8_t* data, size_t len, PublishScanMsg& out) {
+    ByteReader r(data, len);
+    out.requestId = r.u32();
+    out.planet = r.planetKey();
+    return r.done();
+}
+
 std::vector<uint8_t> encodeClaimParcel(const ClaimParcelMsg& m) {
     ByteWriter w;
     w.u32(m.requestId);

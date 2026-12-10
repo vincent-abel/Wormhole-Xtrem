@@ -43,6 +43,8 @@ public:
     uint32_t placeStructure(const PlanetKey& planet, const StructureRecord& structure);
     uint32_t removeStructure(const PlanetKey& planet, StructureId structureId);
     bool requestDirectory(uint32_t maxEntries = 32);
+    // Lists a world a probe locked at 100 % in the public directory; returns the request id, 0 when offline.
+    uint32_t publishScan(const PlanetKey& planet);
 
     std::vector<ChatMessage> drainChat();
     std::vector<PlanetSnapshotMsg> drainSnapshots();

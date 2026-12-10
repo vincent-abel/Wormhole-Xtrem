@@ -267,6 +267,15 @@ void GameServer::handleFrame(Peer& peer, const net::Frame& frame) {
             }
             break;
         }
+        case net::MsgType::PublishScan: {
+            net::PublishScanMsg req;
+            if (!net::decodePublishScan(p, n, req)) return;
+            BeaconRecord rec;
+            std::string msg;
+            const ActionError err = store_.publishScan(req.planet, hubPlanet_, peer.name, rec, msg);
+            peer.socket.queueFrame(net::MsgType::ActionResult, net::encodeActionResult({req.requestId, err, 0, msg}));
+            break;
+        }
         case net::MsgType::DirectoryRequest: {
             net::DirectoryRequestMsg req;
             if (!net::decodeDirectoryRequest(p, n, req)) return;

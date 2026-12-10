@@ -9,6 +9,8 @@
 #include <sstream>
 #include <vector>
 
+#include "core/paths.h"
+
 namespace wx {
 namespace {
 
@@ -67,7 +69,7 @@ Environment::~Environment() {
 }
 
 bool Environment::load(const std::string& path, Sky& sky) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(fsPath(path), std::ios::binary);
     if (!in) return false;
     std::string magic, size, sun;
     if (!std::getline(in, magic) || magic != "WXSKY1" || !std::getline(in, size) || !std::getline(in, sun)) return false;

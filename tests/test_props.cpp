@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "core/paths.h"
+#include "render/figure_assets.h"
 #include "render/prop_models.h"
 
 using namespace wx;
@@ -43,10 +45,10 @@ int main() {
         for (int i = 0; i < 3; ++i) put(bytes, PropVertex{float(i), float(i), 0.0f, {0, 127, 0, 0}, 0, 0});
         for (uint32_t i : {0u, 1u, 2u}) put(bytes, i);
     }
-    const auto dir = std::filesystem::temp_directory_path() / "wx_test_props";
+    const auto dir = std::filesystem::temp_directory_path() / fsPath("wx_test_props-José-ж");
     std::filesystem::create_directories(dir);
-    const std::string path = (dir / "tree_0.wxm").string();
-    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+    const std::string path = utf8Path(dir / "tree_0.wxm");
+    std::ofstream(fsPath(path), std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
     PropModel model;
     std::string error;
     CHECK(loadPropModel(path, model, error));
@@ -56,10 +58,19 @@ int main() {
     // An index past the vertices, and a file cut short, are refused.
     std::vector<uint8_t> bad = bytes;
     bad[bad.size() - 4] = 9;
-    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(bad.data()), std::streamsize(bad.size()));
+    std::ofstream(fsPath(path), std::ios::binary).write(reinterpret_cast<const char*>(bad.data()), std::streamsize(bad.size()));
     CHECK(!loadPropModel(path, model, error));
-    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size() - 7));
+    std::ofstream(fsPath(path), std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size() - 7));
     CHECK(!loadPropModel(path, model, error));
+    // A set listed in props.txt, in a directory named with accents (an install folder on Windows), found
+    // as the assets directory when given, or through $WORMHOLE_ASSETS.
+    std::ofstream(fsPath(path), std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+    std::ofstream(dir / "props.txt") << "# kind file asset source\ntree tree_0.wxm example_tree example\n";
+    std::vector<PropModel> set;
+    CHECK(loadPropSet(utf8Path(dir), set, error) && set.size() == 1 && set[0].source == "example");
+    CHECK(findAssetsDirectory(utf8Path(dir)) == utf8Path(dir));
+    CHECK(findAssetsDirectory(utf8Path(dir / "missing")).empty());
+    CHECK(setEnvironment("WORMHOLE_ASSETS", utf8Path(dir)) && findAssetsDirectory("") == utf8Path(dir));
     std::filesystem::remove_all(dir);
 
     // The fetched models, if any.

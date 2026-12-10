@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "core/hash.h"
+#include "core/paths.h"
 #include "render/gl_util.h"
 #include "render/site_common.h"
 #include "render/ground_textures.h"
@@ -1578,9 +1579,9 @@ struct EngineTest {
 const EngineTest& engineTest() {
     static const EngineTest test = [] {
         EngineTest t;
-        if (const char* text = std::getenv("WORMHOLE_SHIP_ENGINES")) {
+        if (const std::string engines = environment("WORMHOLE_SHIP_ENGINES"); !engines.empty()) {
             char word[16] = "";
-            const int read = std::sscanf(text, "%lf,%lf,%15s", &t.thrust, &t.air, word);
+            const int read = std::sscanf(engines.c_str(), "%lf,%lf,%15s", &t.thrust, &t.air, word);
             t.on = read >= 1;
             t.hyper = read >= 3 && std::string(word) == "hyper";
             t.thrust = saturate(t.thrust);
@@ -1646,7 +1647,7 @@ ShipRenderer::ShipRenderer() {
     glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(Lamp), reinterpret_cast<void*>(offsetof(Lamp, size)));
     glGenVertexArrays(1, &emptyVao_);
     glBindVertexArray(0);
-    if (std::getenv("WORMHOLE_SHIP_STATS")) std::printf("ship: %d triangles, %d seen from far, %d glows\n", int(count_[0] / 3), int(count_[1] / 3), int(lamps.size()));
+    if (!environment("WORMHOLE_SHIP_STATS").empty()) std::printf("ship: %d triangles, %d seen from far, %d glows\n", int(count_[0] / 3), int(count_[1] / 3), int(lamps.size()));
 }
 
 ShipRenderer::~ShipRenderer() {

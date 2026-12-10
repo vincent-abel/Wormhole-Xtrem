@@ -58,7 +58,7 @@ int main() {
     s.thrust = s.charge = s.tunnel = s.wind = s.danger = s.gate = s.gateTurn = 1.0f;
     loud.setState(s);
     for (Sound sound : {Sound::Click, Sound::Target, Sound::JumpStart, Sound::JumpEnd, Sound::Land, Sound::Step, Sound::Board, Sound::GateLock,
-                        Sound::GateOpen, Sound::GateClose, Sound::GateFail, Sound::GateTravel, Sound::Capture, Sound::Warning})
+                        Sound::GateOpen, Sound::GateClose, Sound::GateFail, Sound::GateTravel, Sound::Capture, Sound::Warning, Sound::Ping})
         loud.trigger(sound);
     Level l = measure(renderSeconds(loud, 8.0));
     std::printf("everything: peak %.3f rms %.4f\n", l.peak, l.rms);
@@ -66,7 +66,7 @@ int main() {
 
     // Each effect makes a sound and ends.
     for (Sound sound : {Sound::Click, Sound::Target, Sound::JumpStart, Sound::JumpEnd, Sound::Land, Sound::Step, Sound::Board, Sound::GateLock,
-                        Sound::GateOpen, Sound::GateClose, Sound::GateFail, Sound::GateTravel, Sound::Capture, Sound::Warning}) {
+                        Sound::GateOpen, Sound::GateClose, Sound::GateFail, Sound::GateTravel, Sound::Capture, Sound::Warning, Sound::Ping}) {
         Synth quiet(1);
         AudioState off;
         off.music = 0;

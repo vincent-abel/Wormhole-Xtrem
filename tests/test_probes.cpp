@@ -175,6 +175,22 @@ void testScannerKeepsBest() {
     CHECK(length(res[0].estimate - s.pos) < 1e-9 && res[0].uncertainty == 0.0);
     scanner.reset();
     CHECK(scanner.best(s.key) == 0 && scanner.tracked() == 0);
+    // A tighter scan that locks less still places the signature better: the lock stays, the place improves.
+    {
+        ProbeScanner sc;
+        sc.scan({Formation::Tetra4, s.pos, 0}, ScanScale::Galactic, {s});
+        int lockWide = 0, lock = 0;
+        dvec3 eWide, e;
+        double uWide = 0, u = 0;
+        CHECK(sc.bestOf(s.key, lockWide, eWide, uWide));
+        // Off centre at a tight radius: a lower lock, a smaller sphere.
+        const int tightLock = scanLock({Formation::Tetra4, s.pos + dvec3(40.0, 0, 0), 2}, ScanScale::Galactic, s);
+        CHECK(tightLock > 0 && tightLock < lockWide);
+        sc.scan({Formation::Tetra4, s.pos + dvec3(40.0, 0, 0), 2}, ScanScale::Galactic, {s});
+        CHECK(sc.bestOf(s.key, lock, e, u));
+        CHECK(lock == lockWide);
+        CHECK(u < uWide && length(e - s.pos) < length(eWide - s.pos) + 1e-9);
+    }
     // The estimate is nearer the truth as the lock grows, and never farther than its uncertainty.
     dvec3 e1, e2;
     double u1 = 0, u2 = 0;

@@ -141,12 +141,15 @@ black holes.
 
 ## Setup
 
-You need a C++20 compiler, CMake 3.20 or later, GLFW 3 and libepoxy, and a graphics card with
+You need a C++20 compiler, CMake 3.20 or later, GLFW 3, libepoxy and libpng, and a graphics card with
 OpenGL 4.5. On Ubuntu:
 
 ```bash
-sudo apt install build-essential cmake pkg-config libglfw3-dev libepoxy-dev
+sudo apt install build-essential cmake pkg-config libglfw3-dev libepoxy-dev libpng-dev
 ```
+
+libjpeg is optional (`libjpeg-turbo8-dev` on Ubuntu, `libjpeg-dev` on Debian): with it, models may
+carry JPEG textures; without it, only PNG.
 
 Build:
 
@@ -578,6 +581,15 @@ program); without it, it uses its generated materials. On the graphics card the 
 block-compressed texture arrays with mipmaps and anisotropic filtering, tiled at their real size; the
 grounds without a pattern blend in a second, turned sample to hide the repetition, and slabs and
 streets vary from one to the next.
+
+### Buildings from models
+
+Buildings of the cities and the pieces players build can be models made in Blender, exported as glTF
+(`.glb`) into `assets/models` (not part of this repository). [docs/models.md](docs/models.md) is the
+guide for the author: axes and names, variants and prefabs, materials, the `.wxprefab` format, the
+checker (`wx_model_check`) and the CC0 samples (`tools/make_sample_models.py`). Every choice is drawn
+from the seeds, so players with the same files see the same city. Without `assets/models` every city
+is built from code.
 
 ### The trees, shrubs and rocks
 

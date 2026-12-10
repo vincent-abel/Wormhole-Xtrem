@@ -241,12 +241,13 @@ int main() {
         CHECK(!readGltf(utf8Path(dir / "missing.glb"), f, error, warnings) && error == "cannot open");
         std::filesystem::remove_all(dir);
     }
-    // Tangents: along +U, handed by the UVs (mirrored UVs turn w over).
+    // Tangents: along +U, w (n x t) up the picture, that is against V, as Blender's exporter writes
+    // them (a plane facing +z whose V grows downwards has w = 1); mirrored UVs turn w over.
     {
         GltfPrimitive p;
         p.pos = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0};
         p.nrm = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
-        p.uv0 = {0, 0, 1, 0, 1, 1, 0, 1};
+        p.uv0 = {0, 1, 1, 1, 1, 0, 0, 0};
         p.idx = {0, 1, 2, 0, 2, 3};
         generateTangents(p);
         CHECK(p.tan.size() == 16 && near(p.tan[0], 1) && near(p.tan[1], 0) && p.tan[3] == 1.0f);

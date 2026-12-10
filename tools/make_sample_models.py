@@ -233,6 +233,7 @@ def empty(name, parent=None, location=(0, 0, 0), scale=(1, 1, 1), rotation=(0, 0
 def box(sx, sy, sz, z0=0.0, x=0.0, y=0.0):
     """A box of size (sx, sy, sz) standing on z0, centred on (x, y)."""
     def build(bm):
+        bm.loops.layers.uv.verify()   # calc_uvs fills a layer that exists, and makes none
         bmesh.ops.create_cube(bm, size=1.0, calc_uvs=True)
         for v in bm.verts:
             v.co.x = v.co.x * sx + x
@@ -243,6 +244,7 @@ def box(sx, sy, sz, z0=0.0, x=0.0, y=0.0):
 
 def cylinder(radius, height, z0=0.0, segments=24, top_radius=None, x=0.0, y=0.0):
     def build(bm):
+        bm.loops.layers.uv.verify()
         bmesh.ops.create_cone(bm, cap_ends=True, segments=segments, radius1=radius, radius2=radius if top_radius is None else top_radius,
                               depth=height, calc_uvs=True)
         for v in bm.verts:
@@ -254,6 +256,7 @@ def cylinder(radius, height, z0=0.0, segments=24, top_radius=None, x=0.0, y=0.0)
 
 def dome(radius, z0=0.0):
     def build(bm):
+        bm.loops.layers.uv.verify()
         bmesh.ops.create_uvsphere(bm, u_segments=24, v_segments=12, radius=radius, calc_uvs=True)
         bmesh.ops.delete(bm, geom=[v for v in bm.verts if v.co.z < -1e-4], context="VERTS")
         for v in bm.verts:

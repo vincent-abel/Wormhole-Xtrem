@@ -50,9 +50,10 @@ void generateTangents(GltfPrimitive& p) {
         tx /= len;
         ty /= len;
         tz /= len;
-        // Handedness: whether (n x t) points along the accumulated bitangent.
+        // Handedness: glTF's V runs down the picture and its normal maps have their green upwards, so
+        // w (n x t) must point against the accumulated direction of V.
         const double cx = ny * tz - nz * ty, cy = nz * tx - nx * tz, cz = nx * ty - ny * tx;
-        const double w = (cx * b[i * 3] + cy * b[i * 3 + 1] + cz * b[i * 3 + 2]) < 0.0 ? -1.0 : 1.0;
+        const double w = (cx * b[i * 3] + cy * b[i * 3 + 1] + cz * b[i * 3 + 2]) > 0.0 ? -1.0 : 1.0;
         p.tan[i * 4] = float(tx);
         p.tan[i * 4 + 1] = float(ty);
         p.tan[i * 4 + 2] = float(tz);

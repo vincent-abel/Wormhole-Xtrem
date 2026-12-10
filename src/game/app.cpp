@@ -91,6 +91,10 @@ constexpr double kEnterSeconds = 0.9, kExitSeconds = 1.1, kWindowOpen = 0.13;
 // inside the innermost stable orbit neither the engines nor the hyperdrive can pull the ship out.
 constexpr double kCaptureRadius = kIscoRs;
 constexpr double kFallSeconds = 5.0;
+// A screenshot taken once loaded while the ship falls (the capture scene) waits this far into the fall:
+// a quarter of the way down, the shadow fills the view inside the ring of the disc, long before the
+// white of the wormhole.
+constexpr double kFallShotSeconds = 0.25 * kFallSeconds;
 constexpr double kRecordFps = 30.0;
 // Chase camera: behind and above the ship, in km.
 constexpr double kChaseBackKm = 0.058, kChaseUpKm = 0.018;
@@ -7729,7 +7733,7 @@ int Game::run() {
             const bool idle = stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0;
             settled = idle ? settled + 1 : 0;
             double elapsed = std::chrono::duration<double>(now - start).count();
-            const bool due = opt_.screenshotAt > 0 ? elapsed >= opt_.screenshotAt : (settled > 12 && drive_ == Drive::Normal && !falling_);
+            const bool due = opt_.screenshotAt > 0 ? elapsed >= opt_.screenshotAt : (settled > 12 && drive_ == Drive::Normal && (!falling_ || fallTime_ >= kFallShotSeconds));
             if (rateFrom < 0.0 && opt_.screenshotAt > 0 && elapsed >= 0.5 * opt_.screenshotAt) {
                 rateFrom = elapsed;
                 rateFrames = frameCount_;

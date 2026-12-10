@@ -152,12 +152,14 @@ uniform float uDither;     // 1: break the smooth gradients (a black hole's disc
 out vec4 oCol;
 float hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 // The stars seen through the walls of a gate's tunnel: they come out of the far end and stream past,
-// in three layers at different speeds. `angle` and `depth` are polar coordinates round the tunnel.
+// in three layers at different speeds. `angle` and `depth` are polar coordinates round the tunnel;
+// a star keeps its place in `q` while `flow` grows, so its depth falls and it comes towards the
+// traveller, like the clouds of the walls.
 vec3 passingStars(float angle, float depth, float flow) {
     vec3 sum = vec3(0.0);
     for (int layer = 0; layer < 3; ++layer) {
         float n = 26.0 + 18.0 * float(layer);
-        vec2 q = vec2(angle / 6.2831853 * n, log(depth + 1.0) * (5.0 + 2.0 * float(layer)) - flow * (0.9 + 0.5 * float(layer)));
+        vec2 q = vec2(angle / 6.2831853 * n, log(depth + 1.0) * (5.0 + 2.0 * float(layer)) + flow * (0.9 + 0.5 * float(layer)));
         vec2 cell = floor(q), f = fract(q) - 0.5;
         float h = hash21(cell + float(layer) * 17.0);
         if (h > 0.70) {
@@ -231,7 +233,7 @@ void main() {
             vec3 space = vec3(0.001, 0.002, 0.006) + vec3(0.008, 0.006, 0.016) * texture(uNoise, vec3(dw * 0.7, uRush * 0.01)).r;
             vec2 across = vec2(cos(0.6 + uRush * 0.004), sin(0.6 + uRush * 0.004));
             float off = dot(dw, across);
-            float dust = texture(uNoise, vec3(angle * 0.6, log(depth + 1.0) * 1.3 - flow * 0.35, 0.3)).r;
+            float dust = texture(uNoise, vec3(angle * 0.6, log(depth + 1.0) * 1.3 + flow * 0.35, 0.3)).r;
             space += vec3(0.090, 0.075, 0.056) * exp(-off * off * 14.0) * (0.25 + 1.1 * smoothstep(0.40, 0.70, dust)) * smoothstep(0.0, 0.25, rw);
             space += passingStars(angle, depth, flow) * 1.5;
             for (int k = 0; k < 3; ++k) {

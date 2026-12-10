@@ -37,14 +37,17 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
-      # The cache on disk again, from a temporary directory whose name is not ASCII, as it is for a
-      # Windows user named with an accent: the paths must go through the wide functions.
-      - name: Test the disk cache under a non-ASCII path
+      # Every test again, with the temporary directory and the user's directories (%APPDATA%,
+      # %LOCALAPPDATA%) under a folder whose name is not ASCII, as they are for a Windows user named
+      # José: the cache, the settings, the save, the bookmarks, the known places, the props, the
+      # figures and the server's database must all go through the wide functions.
+      - name: Test under non-ASCII paths
         run: |
-          dir="$(cygpath -u "$RUNNER_TEMP")/caché-ü"
-          mkdir -p "$dir"
-          win="$(cygpath -w "$dir")"
-          TMP="$win" TEMP="$win" ./build/test_disk_cache.exe
+          dir="$(cygpath -u "$RUNNER_TEMP")/Users/José-ü"
+          mkdir -p "$dir/Temp" "$dir/AppData/Roaming" "$dir/AppData/Local"
+          TMP="$(cygpath -w "$dir/Temp")" TEMP="$(cygpath -w "$dir/Temp")" \
+            APPDATA="$(cygpath -w "$dir/AppData/Roaming")" LOCALAPPDATA="$(cygpath -w "$dir/AppData/Local")" \
+            ctest --test-dir build --output-on-failure
 
       - name: Package
         run: |
@@ -67,10 +70,11 @@ jobs:
           retention-days: 14
 
       # A start of the game that makes the cache (--precompile: hidden window, one frame of the city),
-      # then a second one that reads it back, through Mesa's software OpenGL (llvmpipe) from the MSYS2
-      # package, since the runner has no graphics card. Installed only now, after packaging, so that
-      # its opengl32.dll never ends up in the package. Not yet a gate: it does not fail the build
-      # until it has been seen to pass on the runner.
+      # with the assets copied into a folder named with accents and given on the command line (so the
+      # arguments must come in as UTF-8), then a second one that reads it back, through Mesa's software
+      # OpenGL (llvmpipe) from the MSYS2 package, since the runner has no graphics card. Installed only
+      # now, after packaging, so that its opengl32.dll never ends up in the package. Not yet a gate: it
+      # does not fail the build until it has been seen to pass on the runner.
       - name: Precompile smoke test (software OpenGL)
         continue-on-error: true
         timeout-minutes: 20
@@ -81,7 +85,13 @@ jobs:
           cp /ucrt64/bin/opengl32.dll build/
           cache="$(cygpath -u "$RUNNER_TEMP")/wx-cache-é"
           export WORMHOLE_CACHE="$(cygpath -w "$cache")"
-          ./build/wormhole.exe --precompile --assets assets 2> first.log; cat first.log
+          game="$(cygpath -u "$RUNNER_TEMP")/Jeux-José"
+          mkdir -p "$game"
+          cp -r assets "$game/"
+          assets="$(cygpath -w "$game/assets")"
+          ./build/wormhole.exe --precompile --assets "$assets" 2> first.log; cat first.log
+          # The people's files were read from there.
+          if grep -q "no modelled figures" first.log; then exit 1; fi
           # The textures are always kept; the programs only when the driver offers a binary format
           # (Mesa on Windows may offer none, and says so).
           test -n "$(ls -A "$cache")"
@@ -91,6 +101,6 @@ jobs:
             test -n "$(ls "$cache/programs")"
           fi
           first=$(find "$cache" -type f | wc -l)
-          ./build/wormhole.exe --precompile --assets assets
+          ./build/wormhole.exe --precompile --assets "$assets"
           test "$(find "$cache" -type f | wc -l)" -eq "$first"
           echo "$first files kept in the cache and read back"

@@ -153,6 +153,10 @@ add_executable(test_input_focus tests/test_input_focus.cpp)
 target_link_libraries(test_input_focus PRIVATE wx_core)
 add_test(NAME input_focus COMMAND test_input_focus)
 
+add_executable(test_frame_pacer tests/test_frame_pacer.cpp)
+target_link_libraries(test_frame_pacer PRIVATE wx_core)
+add_test(NAME frame_pacer COMMAND test_frame_pacer)
+
 add_executable(test_era_cities tests/test_era_cities.cpp)
 target_link_libraries(test_era_cities PRIVATE wx_core)
 add_test(NAME era_cities COMMAND test_era_cities)

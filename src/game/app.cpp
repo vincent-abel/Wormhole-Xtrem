@@ -45,6 +45,7 @@
 #include "render/shadow_map.h"
 #include "game/savegame.h"
 #include "game/bookmarks.h"
+#include "game/frame_pacer.h"
 #include "game/input_focus.h"
 #include "game/settings.h"
 #include "net/client.h"
@@ -509,6 +510,7 @@ private:
     static void onCursorPos(GLFWwindow* w, double x, double y);
     static void onWindowSize(GLFWwindow* w, int width, int height);
     static void onFramebufferSize(GLFWwindow* w, int width, int height);
+    static void onWindowPos(GLFWwindow* w, int, int);
     void readCursor(GLFWwindow* w, double& x, double& y);
 
     Options opt_;
@@ -519,6 +521,7 @@ private:
     // tens of milliseconds to answer.
     int newFbW_ = 0, newFbH_ = 0, winW_ = 1, winH_ = 1;
     double winCursorX_ = 0, winCursorY_ = 0;
+    bool windowMoved_ = false;        // perhaps onto a display with another refresh rate
     GLuint hdrFbo_ = 0, hdrColor_ = 0, hdrDepth_ = 0, lensFbo_ = 0, lensColor_ = 0, ldrFbo_ = 0, ldrColor_ = 0;
     // With antialiasing the scene and the finished picture are drawn into multisampled targets
     // (hdrFbo_ and ldrFbo_), then resolved into the plain textures the post passes read (resolveFbo_
@@ -729,7 +732,7 @@ private:
     void arriveThroughGate();
     void buildAddressBook();
     void warmUpSite();
-    bool siteWarm_ = false;           // the site's programs have met the driver in every state they are drawn in
+    bool siteWarm_ = false;           // the sites' programs have met the driver in every state they are drawn in
     void drawGlyph(int symbol, float x, float y, float size, Rgba color);
     void drawDialUi();
     bool dialUiClick();
@@ -901,6 +904,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     glfwSetCursorPosCallback(window_, onCursorPos);
     glfwSetWindowSizeCallback(window_, onWindowSize);
     glfwSetFramebufferSizeCallback(window_, onFramebufferSize);
+    glfwSetWindowPosCallback(window_, onWindowPos);
     glfwGetWindowSize(window_, &winW_, &winH_);
     glfwGetCursorPos(window_, &winCursorX_, &winCursorY_);
 
@@ -1034,6 +1038,7 @@ void Game::startWorld() {
     siteRenderer_ = std::make_unique<SiteRenderer>(findAssetsDirectory(opt_.assetsDir));
     buildRenderer_ = std::make_unique<build::BuildRenderer>();
     environment_ = std::make_unique<Environment>(findAssetsDirectory(opt_.assetsDir));
+    warmUpSite();
 
     // The world's clock: where asked, and at the pace asked. A picture taken "once everything is
     // loaded" waits an unknown time for it, so the clock stands still for it unless told otherwise:
@@ -1989,7 +1994,6 @@ void Game::enterSystem(const StarHit& hit) {
             WX_TRACE("address-book");
             buildAddressBook();
         }
-        warmUpSite();
     }
     carried_ = -1;
     settleParked(nullptr);      // a ship left here earlier stands where its planet has taken it since
@@ -2008,38 +2012,45 @@ void Game::enterSystem(const StarHit& hit) {
 }
 
 // The driver finishes compiling a program only when it first draws with it, for each state it draws
-// in (into the sun's shadow maps, into the antialiased scene): for the city, its gate and its people
-// that is about a second and a half, which would freeze the picture when they first come into view.
-// So the first site is drawn once as soon as it is set, as seen from its plaza with the gate open,
-// with the sun's shadows, into a single pixel that the next frame clears: the wait falls here, while
-// the system is entered, and only once in the life of the program (the driver keeps what it compiled
-// on disk, so later starts are fast).
+// in (into the sun's shadow maps, into the antialiased scene): for a city, its gate and its people
+// that is about a second and a half (half of it for the buildings' program alone, which cannot be
+// split), and it would freeze the picture when a city first comes into view, or when its system is
+// entered at the end of a jump or in the tunnel of a gate. So while the game loads, behind its
+// loading screen, a city made for the purpose is drawn once, as seen from its plaza with the gate
+// open and the sun's shadows, into a single pixel. With the driver's own cache on disk this costs a
+// few milliseconds at later starts.
 void Game::warmUpSite() {
-    if (siteWarm_ || sitePlanet_ < 0 || fbW_ <= 0 || fbH_ <= 0) return;
+    if (siteWarm_ || fbW_ <= 0 || fbH_ <= 0) return;
     siteWarm_ = true;
     WX_TRACE("site-warm-up");
-    const SiteFrame f = siteFrame();
-    const Planet& p = system_.planets[size_t(sitePlanet_)];
-    const dvec3 camKm = fromSiteM({-26.0, kEyeM, -64.0});
+    Planet p;
+    p.type = PlanetType::Terran;
+    p.seed = 0x5741524D55505ull;
+    p.radiusKm = 6000.0;
+    p.atmosphere = p.gate = p.city = true;
+    const CivilizationProfile civ = civilizationProfile(p, CivilizationEra::SciFi, SettlementState::Metropolis);
+    siteRenderer_->setSite(generateSite(p, &civ));
+    // The site's own axes (east, up, north) taken as the world's, the camera on the plaza.
+    const dvec3 east(1, 0, 0), up(0, 1, 0), north(0, 0, -1), camM(-26.0, kEyeM, -64.0);
     Basis basis;
-    basis.fwd = normalize(f.north * 0.9 + f.east * 0.35);
-    basis.up = f.up;
+    basis.fwd = normalize(north * 0.9 + east * 0.35);
+    basis.up = up;
     basis.right = normalize(cross(basis.fwd, basis.up));
     const double aspect = double(fbW_) / fbH_;
     SiteView sv;
-    sv.originKm = f.originKm - camKm;
-    sv.east = f.east; sv.up = f.up; sv.north = f.north;
+    sv.originKm = -(east * camM.x + up * camM.y + north * camM.z) / 1000.0;
+    sv.east = east; sv.up = up; sv.north = north;
     sv.viewProj = viewProjection(basis, kFootFovY, aspect, kNearKm);
-    sv.sunDir = normalize(f.up * 2.0 + f.east);       // the sun up, so that everything casts a shadow
+    sv.sunDir = normalize(up * 2.0 + east);       // the sun up, so that everything casts a shadow
     for (int i = 0; i < 3; ++i) sv.sunColor[i] = sv.skyColor[i] = 1.0f;
     sv.time = time_;
     sv.gateOpen = 1.0;
     sv.gateAge = 0.5;
     sv.locks = kGateLength;
     sv.dome = 1.0;
-    sv.planetRadiusM = (p.radiusKm + planets_->terrain(sitePlanet_)->siteHeightKm()) * 1000.0;
-    sv.cameraM = toSiteM(camKm);
-    environment_->bind({0.45, 0.89, 0.0}, 0.0, p.atmosphere ? 1.0 : 0.0);
+    sv.planetRadiusM = p.radiusKm * 1000.0;
+    sv.cameraM = camM;
+    environment_->bind({0.45, 0.89, 0.0}, 0.0, 1.0);
     glEnable(GL_SCISSOR_TEST);
     glScissor(0, 0, 1, 1);
     SunShadowMaps::Fit fit;
@@ -3471,6 +3482,8 @@ void Game::onWindowSize(GLFWwindow* w, int width, int height) {
     g->winW_ = width;
     g->winH_ = height;
 }
+
+void Game::onWindowPos(GLFWwindow* w, int, int) { static_cast<Game*>(glfwGetWindowUserPointer(w))->windowMoved_ = true; }
 
 void Game::onFramebufferSize(GLFWwindow* w, int width, int height) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
@@ -6726,44 +6739,35 @@ void Game::saveRecordedSound() const {
 
 namespace {
 
-// With vertical sync, frames reach the screen at a steady beat, but the time measured between two
-// turns of the loop wobbles by a millisecond or two around it. Moving the world by that wobble makes
-// steady flight judder; moving it by whole beats of the display does not. When the frame time is
-// near a whole number of beats it is taken as that, the beat itself is learned (a "60 Hz" screen may
-// run at 59.94), and what was rounded away is paid back a little at a time, so the game's clock
-// keeps to the real one. Anything off the beat (no vsync, a variable refresh rate) is taken as measured.
-class FramePacer {
-public:
-    explicit FramePacer(double period) : period_(period) {}
-    double step(double measured) {
-        if (period_ <= 0.0) return measured;
-        const double beats = std::round(measured / period_);
-        if (beats < 1.0 || std::fabs(measured - beats * period_) > 0.2 * period_) {
-            const double dt = std::max(measured + debt_, 0.0);
-            debt_ = 0.0;
-            return dt;
+// The refresh period of the display the window is shown on: the monitor it fills, else the one that
+// holds its centre, else the primary one. 0 when it is not known.
+double displayPeriod(GLFWwindow* window) {
+    GLFWmonitor* monitor = glfwGetWindowMonitor(window);
+    if (!monitor) {
+        int x = 0, y = 0, w = 0, h = 0, count = 0;
+        glfwGetWindowPos(window, &x, &y);
+        glfwGetWindowSize(window, &w, &h);
+        const int cx = x + w / 2, cy = y + h / 2;
+        GLFWmonitor** monitors = glfwGetMonitors(&count);
+        for (int i = 0; i < count && !monitor; ++i) {
+            int mx = 0, my = 0;
+            glfwGetMonitorPos(monitors[i], &mx, &my);
+            const GLFWvidmode* m = glfwGetVideoMode(monitors[i]);
+            if (m && cx >= mx && cx < mx + m->width && cy >= my && cy < my + m->height) monitor = monitors[i];
         }
-        period_ += (measured / beats - period_) * 0.01;
-        const double dt = beats * period_ + debt_ * 0.05;
-        debt_ += measured - dt;
-        return dt;
+        if (!monitor) monitor = glfwGetPrimaryMonitor();
     }
-
-private:
-    double period_, debt_ = 0.0;
-};
+    const GLFWvidmode* mode = monitor ? glfwGetVideoMode(monitor) : nullptr;
+    return mode && mode->refreshRate > 0 ? 1.0 / mode->refreshRate : 0.0;
+}
 
 }  // namespace
 
 int Game::run() {
     // The display's beat, when vertical sync paces the frames.
-    double period = 0.0;
-    if (opt_.screenshot.empty() && opt_.record.empty()) {
-        GLFWmonitor* monitor = glfwGetWindowMonitor(window_) ? glfwGetWindowMonitor(window_) : glfwGetPrimaryMonitor();
-        const GLFWvidmode* mode = monitor ? glfwGetVideoMode(monitor) : nullptr;
-        if (mode && mode->refreshRate > 0) period = 1.0 / mode->refreshRate;
-    }
-    FramePacer pacer(period);
+    const bool paced = opt_.screenshot.empty() && opt_.record.empty();
+    double beat = paced ? displayPeriod(window_) : 0.0;
+    FramePacer pacer(beat);
     auto last = std::chrono::steady_clock::now();
     const auto start = last;
     int settled = 0;
@@ -6799,6 +6803,11 @@ int Game::run() {
             // Minimised (where that leaves no picture): wait for the window to come back.
             glfwWaitEventsTimeout(0.1);
             continue;
+        }
+        if (windowMoved_ && paced) {
+            // Moved onto another display, the beat may be another.
+            windowMoved_ = false;
+            if (const double now = displayPeriod(window_); now != beat) pacer = FramePacer(beat = now);
         }
         if (w != fbW_ || h != fbH_) {
             fbW_ = w;

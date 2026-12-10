@@ -720,6 +720,7 @@ uniform float uTime, uJet, uAge, uCentreY, uRippleAge;
 uniform vec2 uRippleAt;
 out vec3 vRel; out vec3 vPos; out vec3 vN; out float vS; out float vColumn;
 const float kBore = 3.95;
+const float kJetSide = 1.0;     // the eruption goes out of the back of the ring (north), away from the console
 float field(vec3 p) { return clamp((textureLod(uNoise, p, 0.0).r - 0.5) * 2.4, -0.5, 0.5); }
 // Height of the waves of the pool at a point of the disc, in metres towards the south.
 float waves(vec2 d, float s) {
@@ -743,7 +744,7 @@ vec3 sheet(float s, float phi) {
     float reach = uJet * pow(smoothstep(0.03, 1.0, a), 0.85);
     float angle = phi + column * (1.5 * a + 0.25 * sin(uTime * 2.3 + a * 7.0));
     vec3 radial = vec3(cos(angle), sin(angle), 0.0);
-    vec3 p = radial * rho + vec3(0.0, 0.0, -reach);
+    vec3 p = radial * rho + vec3(0.0, 0.0, kJetSide * reach);
     // The churning of the column, carried along it.
     // Billows a metre across, carried along the column, with smaller ones riding on them.
     vec3 q = vec3(p.xy * 0.085, p.z * 0.075 + uTime * 0.22);
@@ -864,7 +865,8 @@ void main() {
     vec3 pos = uCameraM + uCamRight * (ndc.x * ahead / uProj.x) + uCamUp * (ndc.y * ahead / uProj.y) + uCamFwd * ahead;
     // The nearest point of the light: the middle of the surface, or the axis of the column.
     vec3 centre = vec3(0.0, uCentreY, 0.0);
-    vec3 source = centre + vec3(0.0, 0.0, -clamp(-(pos.z), 0.0, max(uJet, 0.0)));
+    const float kJetSide = 1.0;     // the column stands out of the back of the ring (north)
+    vec3 source = centre + vec3(0.0, 0.0, kJetSide * clamp(kJetSide * pos.z, 0.0, max(uJet, 0.0)));
     vec3 to = source - pos;
     float d2 = dot(to, to);
     vec3 n = normalize(cross(dFdx(pos), dFdy(pos)));
@@ -897,8 +899,9 @@ void main() {
     vec3 radial = vec3(cos(angle), sin(angle), 0.0);
     // The column is as long, when the drop is born, as it has had time to grow.
     float grown = clamp((born - 0.25) / 0.35, 0.0, 1.0);
-    vec3 start = radial * (0.5 + 1.1 * rnd(id + 3u)) + vec3(0.0, 0.0, -(0.6 + 6.5 * rnd(id + 4u)) * grown);
-    vec3 velocity = radial * (1.0 + 4.5 * rnd(id + 5u)) + vec3(0.0, 1.5, -(1.0 + 7.0 * rnd(id + 6u)));
+    const float kJetSide = 1.0;     // thrown out of the back of the ring (north), like the column
+    vec3 start = radial * (0.5 + 1.1 * rnd(id + 3u)) + vec3(0.0, 0.0, kJetSide * (0.6 + 6.5 * rnd(id + 4u)) * grown);
+    vec3 velocity = radial * (1.0 + 4.5 * rnd(id + 5u)) + vec3(0.0, 1.5, kJetSide * (1.0 + 7.0 * rnd(id + 6u)));
     vec3 p = vec3(0.0, uCentreY, 0.0) + start + velocity * t + vec3(0.0, -4.9, 0.0) * t * t;
     vec3 rel = placed(p);
     gl_Position = uViewProj * vec4(rel, 1.0);

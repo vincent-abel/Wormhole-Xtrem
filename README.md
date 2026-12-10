@@ -70,7 +70,7 @@ black holes.
   address (by clicking the symbols or typing their keys). The ring carries a band of the 36 signs that
   turns, like the dial of a safe, to bring each sign of the address under its lock; the lock bites on
   it, its lens lights, and the console key stays down. When the seventh lock closes, the surface forms
-  from the rim, erupts several metres out of the ring, falls back and settles into a pool that
+  from the rim, erupts several metres out of the back of the ring, away from the console, falls back and settles into a pool that
   ripples, bends what is seen through it and lights the platform and the people around. It can be
   crossed once it is at rest: walking through takes you down a tunnel that winds between the stars,
   its walls hardly more than a veil through which space rushes past, the galaxy's band of light, the

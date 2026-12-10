@@ -494,16 +494,16 @@ void Game::drawHud() {
         double progress = -1;
         Tone tone = Tone::Accent;
         if (hole_.falling()) { state = "DRIVES OFFLINE"; tone = Tone::Danger; }
-        else if (drive_ == Drive::Charging) { state = "HYPERDRIVE CHARGING"; detail = hyperLabel_; progress = driveTime_ / kChargeSeconds; tone = Tone::Warn; }
-        else if (drive_ == Drive::Hyper) {
-            state = hyperForced_ ? "WORMHOLE" : "HYPERSPACE";
-            detail = hyperLabel_;
-            if (hyperGalaxy_ && !loadReady()) detail += "  (generating galaxy)";
-            progress = driveTime_ / hyperDuration_;
+        else if (hyperdrive_.phase() == Drive::Charging) { state = "HYPERDRIVE CHARGING"; detail = hyperdrive_.label(); progress = hyperdrive_.progress(); tone = Tone::Warn; }
+        else if (hyperdrive_.phase() == Drive::Hyper) {
+            state = hyperdrive_.forced() ? "WORMHOLE" : "HYPERSPACE";
+            detail = hyperdrive_.label();
+            if (hyperdrive_.destinationGalaxy() && !loadReady()) detail += "  (generating galaxy)";
+            progress = hyperdrive_.progress();
             tone = Tone::Warn;
         } else {
             state = "HYPERDRIVE READY";
-            hint = keyName(settings_.key[int(Action::Jump)]) + (target_ ? ": jump to target" : ": jump " + formatDistanceKm(freeJumpLy_ * kLyKm) + " ahead");
+            hint = keyName(settings_.key[int(Action::Jump)]) + (target_ ? ": jump to target" : ": jump " + formatDistanceKm(hyperdrive_.freeJumpLy() * kLyKm) + " ahead");
         }
         const std::string targetName = target_ ? target_->name : std::string();
         const std::string targetDistance = target_ ? formatDistanceKm(length(targetOffsetLy(*target_)) * kLyKm) : std::string();
@@ -595,7 +595,7 @@ void Game::drawHud() {
             visible = noticeVisible(time_ - noticeTime_, 4.0);
         } else {
             if (hole_.falling()) { message = "CAPTURED BY THE BLACK HOLE"; tone = Tone::Danger; }
-            else if (drive_ == Drive::Hyper && hyperForced_) message = "WORMHOLE";
+            else if (hyperdrive_.phase() == Drive::Hyper && hyperdrive_.forced()) message = "WORMHOLE";
             else if (hole_.danger()) {
                 const bool tides = length(sysKm_) < blackHole().tidalRs * blackHoleRadiusKm();
                 message = tides ? "DANGER - TIDAL FORCES - THE HULL IS BEING STRETCHED - FULL THRUST AWAY OR JUMP"

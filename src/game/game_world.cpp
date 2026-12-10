@@ -232,7 +232,7 @@ CarrySituation Game::carrySituation() const {
     if (inSystem_ && nearPlanet_ >= 0) at.planet = &system_.planets[size_t(nearPlanet_)];
     at.altitudeKm = altitudeKm_;
     at.held = onFoot_ || landed_;
-    at.loose = drive_ == Drive::Hyper || hole_.falling();
+    at.loose = hyperdrive_.phase() == Drive::Hyper || hole_.falling();
     return at;
 }
 

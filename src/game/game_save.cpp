@@ -41,9 +41,7 @@ bool Game::applySave(const SaveGame& s, std::string& error) {
 
     // Whatever was going on stops.
     tour_ = Tour::Off;
-    drive_ = Drive::Normal;
-    hyperGalaxy_.reset();
-    hyperForced_ = false;
+    hyperdrive_.reset();
     hole_.reset();
     if (inSystem_) leaveSystem();
     onFoot_ = false;

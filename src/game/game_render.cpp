@@ -299,7 +299,7 @@ CockpitInstruments Game::cockpitInstruments() const {
     c.speedFraction = std::log10(std::max(speedKmS_, 1e-3) / 1e-3) / std::log10(kLightSpeedKmS / 1e-3);
     c.speedAlert = speedKmS_ > kLightSpeedKmS * 1.001;
     c.throttle = throttle_;
-    c.thrust = drive_ == Drive::Hyper ? 1.0 : thrust_;
+    c.thrust = hyperdrive_.phase() == Drive::Hyper ? 1.0 : thrust_;
     const Planet* world = inSystem_ && nearPlanet_ >= 0 ? &system_.planets[size_t(nearPlanet_)] : nullptr;
     const bool nearGround = world && altitudeKm_ < world->radiusKm * 4.0;
     const double rangeKm = nearGround ? altitudeKm_ : inSystem_ ? length(sysKm_) : nearestStar_ ? nearestStar_->distance * kLyKm : kLyKm * 1e6;
@@ -308,15 +308,15 @@ CockpitInstruments Game::cockpitInstruments() const {
     c.rangeFraction = std::log10(std::max(rangeKm, 1e-3) / 1e-3) / std::log10(kLyKm / 1e-3);
     c.rangeAlert = nearGround && altitudeKm_ < 0.05 && !landed_;
     if (hole_.falling()) c.driveText = "DRIVES OFFLINE";
-    else if (drive_ == Drive::Charging) { c.driveText = "CHARGING  " + hyperLabel_; c.driveProgress = driveTime_ / kChargeSeconds; }
-    else if (drive_ == Drive::Hyper) { c.driveText = std::string(hyperForced_ ? "WORMHOLE  " : "HYPERSPACE  ") + hyperLabel_; c.driveProgress = driveTime_ / hyperDuration_; }
+    else if (hyperdrive_.phase() == Drive::Charging) { c.driveText = "CHARGING  " + hyperdrive_.label(); c.driveProgress = hyperdrive_.progress(); }
+    else if (hyperdrive_.phase() == Drive::Hyper) { c.driveText = std::string(hyperdrive_.forced() ? "WORMHOLE  " : "HYPERSPACE  ") + hyperdrive_.label(); c.driveProgress = hyperdrive_.progress(); }
     else c.driveText = "HYPERDRIVE READY";
     // What the bottom panel of the HUD says beside the drive, which the cockpit view does not show.
     const std::string jump = keyName(settings_.key[int(Action::Jump)]);
-    if (drive_ == Drive::Hyper && hyperGalaxy_ && !loadReady()) c.driveHint = "GENERATING GALAXY";
-    else if (drive_ == Drive::Normal && !hole_.falling())
-        c.driveHint = jump + "  " + (target_ ? std::string("JUMP TO TARGET") : "JUMP " + formatDistanceKm(freeJumpLy_ * kLyKm) + " AHEAD");
-    c.driveBusy = hole_.falling() || drive_ != Drive::Normal;
+    if (hyperdrive_.phase() == Drive::Hyper && hyperdrive_.destinationGalaxy() && !loadReady()) c.driveHint = "GENERATING GALAXY";
+    else if (hyperdrive_.phase() == Drive::Normal && !hole_.falling())
+        c.driveHint = jump + "  " + (target_ ? std::string("JUMP TO TARGET") : "JUMP " + formatDistanceKm(hyperdrive_.freeJumpLy() * kLyKm) + " AHEAD");
+    c.driveBusy = hole_.falling() || hyperdrive_.phase() != Drive::Normal;
     c.hasTarget = target_.has_value();
     c.targetText = target_ ? "TGT " + target_->name + "  " + formatDistanceKm(length(targetOffsetLy(*target_)) * kLyKm) : "NO TARGET";
     // The horizon is the ground's near a world, the plane of the galaxy elsewhere.
@@ -342,7 +342,7 @@ CockpitInstruments Game::cockpitInstruments() const {
 // outside of a turn, and shakes with the engines, the air and the tunnel. Metres, in the ship's axes
 // (x right, y up, z aft).
 dvec3 Game::cockpitHeadM() const {
-    const double shake = 0.0012 * thrust_ + 0.004 * shipHeat_ + (drive_ == Drive::Hyper ? 0.0025 : 0.0);
+    const double shake = 0.0012 * thrust_ + 0.004 * shipHeat_ + (hyperdrive_.phase() == Drive::Hyper ? 0.0025 : 0.0);
     return dvec3(0.012 * camSwayM_.x + shake * std::sin(time_ * 61.0), 0.012 * camSwayM_.y + shake * std::sin(time_ * 47.0 + 1.3), 0.010 * camSwayM_.z);
 }
 
@@ -468,7 +468,7 @@ void Game::render() {
         ship.enginesOn = !parkedInSight || flyingIn;
         if (inSystem_ && nearPlanet_ >= 0 && system_.planets[size_t(nearPlanet_)].atmosphere)
             ship.air = std::exp(-std::max(parkedInSight ? 0.0 : altitudeKm_, 0.0) / 12.0);
-        ship.hyperspace = !parkedInSight && drive_ == Drive::Hyper;
+        ship.hyperspace = !parkedInSight && hyperdrive_.phase() == Drive::Hyper;
         ship.gear = parkedInSight ? 1.0 : (inSystem_ && nearPlanet_ >= 0 ? 1.0 - smoothstep(0.02, 0.08, altitudeKm_) : 0.0);
         ship.ramp = parkedInSight ? rampDown_ : 0.0;
         ship.time = time_;
@@ -753,7 +753,7 @@ void Game::render() {
     // left behind is drawn: the ship parked by the gate, the other players' ships and their exhaust
     // would seem to follow the traveller into it.
     const bool inTunnel = gate_.transit() > 0;
-    const bool shipsOver = lensing || drive_ != Drive::Normal || lastDrive_ == Drive::Hyper || time_ - hyperExitTime_ < 1.5;
+    const bool shipsOver = lensing || hyperdrive_.phase() != Drive::Normal || lastDrive_ == Drive::Hyper || time_ - hyperExitTime_ < 1.5;
     auto drawShips = [&](bool over) {
         if (inTunnel) return;
         const double bloom = over ? 0.0 : saturate(bloomGain / 0.12);
@@ -862,31 +862,30 @@ void Game::render() {
     // of the tunnel a window on normal space opens in the same way, and its glare fades once through.
     int portalMode = 0;
     double portal = 0.0, stretch = 0.0, burst = 0.0;
-    if (drive_ == Drive::Charging) {
-        const double u = driveTime_ / kChargeSeconds;
+    if (hyperdrive_.phase() == Drive::Charging) {
+        const double u = hyperdrive_.progress();
         portalMode = 1;
         portal = kWindowOpen * u * u * (3.0 - 2.0 * u);
         stretch = 0.15 * u;
-    } else if (drive_ == Drive::Hyper) {
-        const double left = hyperDuration_ - driveTime_;
+    } else if (hyperdrive_.phase() == Drive::Hyper) {
         portalMode = 1;
         portal = 3.0;
-        if (driveTime_ < kEnterSeconds) {
-            const double e = driveTime_ / kEnterSeconds;
+        if (const std::optional<double> entering = hyperdrive_.entering()) {
+            const double e = *entering;
             portal = kWindowOpen * std::pow(3.0 / kWindowOpen, e);
             stretch = 0.15 + 0.85 * e;
             burst = 0.75 * std::exp(-std::pow((e - 0.80) / 0.22, 2.0));
-        } else if (left < kExitSeconds) {
-            const double e = 1.0 - left / kExitSeconds;
+        } else if (const std::optional<double> leaving = hyperdrive_.leaving()) {
+            const double e = *leaving;
             portalMode = 2;
             portal = 0.012 * std::pow(3.0 / 0.012, e);
             stretch = 1.0 - 0.6 * e;
             burst = 0.55 * std::exp(-std::pow((e - 0.85) / 0.20, 2.0));
         }
     }
-    if (drive_ != Drive::Hyper && lastDrive_ == Drive::Hyper) hyperExitTime_ = time_;
-    lastDrive_ = drive_;
-    if (drive_ == Drive::Normal) {
+    if (hyperdrive_.phase() != Drive::Hyper && lastDrive_ == Drive::Hyper) hyperExitTime_ = time_;
+    lastDrive_ = hyperdrive_.phase();
+    if (hyperdrive_.phase() == Drive::Normal) {
         const double since = time_ - hyperExitTime_;
         burst = 0.45 * std::exp(-since * 3.5);
         stretch = 0.4 * std::exp(-since * 3.0);
@@ -945,7 +944,7 @@ void Game::render() {
         ev.ship = shipFlyingIn ? basisFromQuat(parked_.rot) : shipBasis;
         for (int i = 0; i < 3; ++i) ev.nozzleM[i] = kNozzlesM[i];
         ev.thrust = shipFlyingIn ? 0.75 * smoothstep(0.0, 0.6, shipArriving_) : thrust_;
-        ev.hyperspace = !shipFlyingIn && drive_ == Drive::Hyper;
+        ev.hyperspace = !shipFlyingIn && hyperdrive_.phase() == Drive::Hyper;
         ev.heat = shipFlyingIn ? 0.0 : shipHeat_;
         ev.velDir = shipVelDir_;
         ev.time = time_;

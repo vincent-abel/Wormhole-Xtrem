@@ -16,7 +16,7 @@ HoleSituation Game::holeSituation() const {
     HoleSituation at;
     at.galaxy = galaxy_.get();
     at.system = inSystem_ ? &system_ : nullptr;
-    at.hyperspace = drive_ == Drive::Hyper;
+    at.hyperspace = hyperdrive_.phase() == Drive::Hyper;
     at.spin = opt_.bhSpin;
     at.sysKm = sysKm_;
     at.rot = rot_;
@@ -32,13 +32,13 @@ void Game::updateBlackHole(double dt) {
     sysKm_ = step.sysKm;
     rot_ = step.rot;
     if (step.captured) {
-        drive_ = Drive::Normal;
+        hyperdrive_.halt();
         synth_->trigger(Sound::Capture);
     }
     if (step.exit) {
         if (step.exit->galaxy) {
-            hyperGalaxy_ = *step.exit->galaxy;
-            beginLoad(*step.exit->galaxy);
+            startJumpBy(step.exit->jumpLy, step.exit->label, true, *step.exit->galaxy);
+            return;
         }
         startJumpBy(step.exit->jumpLy, step.exit->label, true);
     }

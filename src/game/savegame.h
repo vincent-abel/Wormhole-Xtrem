@@ -4,6 +4,8 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <unordered_set>
+#include <vector>
 
 #include "core/math.h"
 #include "galaxy/galaxy.h"
@@ -50,5 +52,44 @@ bool writeSave(const std::string& path, const SaveGame& save, std::string& error
 // Reads one back, exactly as it was written. Returns false and sets `error` when the file is
 // missing, incomplete or not a save. Saves of the format before planets turned are read too.
 bool readSave(const std::string& path, SaveGame& save, std::string& error);
+
+// What the pilot has found out, in every universe: the systems and worlds whose secrets (their
+// gate, their civilization, their city, their immutable code) a probe locked at 100 %, or that he
+// went to. Until then only what a telescope tells is shown. It is kept beside the saved position,
+// one place per line, and written as soon as something new is found, so that it survives a restart.
+struct KnownPlace {
+    uint64_t seed = 0;       // the universe
+    GalaxyCell galaxy;
+    StarId star;
+    int planet = -1;         // index of the world in its system, or -1 for the system itself
+    bool operator==(const KnownPlace& o) const {
+        return seed == o.seed && galaxy == o.galaxy && star == o.star && planet == o.planet;
+    }
+};
+struct KnownPlaceHash {
+    size_t operator()(const KnownPlace& k) const;
+};
+
+class KnownPlaces {
+public:
+    // Adds a place; a world brings its system along. True when something was new.
+    bool add(const KnownPlace& place);
+    bool knowsSystem(uint64_t seed, const GalaxyCell& galaxy, const StarId& star) const;
+    bool knowsPlanet(uint64_t seed, const GalaxyCell& galaxy, const StarId& star, int planet) const;
+    const std::vector<KnownPlace>& places() const { return places_; }
+    void clear();
+
+private:
+    std::vector<KnownPlace> places_;     // in the order found
+    std::unordered_set<KnownPlace, KnownPlaceHash> set_;
+};
+
+constexpr size_t kMaxKnownPlaces = 100000;
+
+// Where they are kept unless told otherwise: known.txt beside the saved position.
+std::string defaultKnownPath();
+bool writeKnownPlaces(const std::string& path, const KnownPlaces& known, std::string& error);
+// Reads the file back. False, with `known` left as it was, when it is missing or damaged.
+bool readKnownPlaces(const std::string& path, KnownPlaces& known, std::string& error);
 
 }  // namespace wx

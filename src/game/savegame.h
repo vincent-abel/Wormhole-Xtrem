@@ -46,6 +46,9 @@ struct SaveGame {
 // Where positions are saved unless told otherwise: wormhole-xtrem/position.txt in the user's data
 // directory ($XDG_DATA_HOME, or .local/share in the home directory).
 std::string defaultSavePath();
+// A file beside the default save (the known places, the bookmarks), written with the same separators
+// as the save's own path (on Windows, the APPDATA part keeps its own separators).
+std::string besideSavePath(const std::string& name);
 
 // Writes a save, creating the directory if needed. Returns false and sets `error` on failure.
 bool writeSave(const std::string& path, const SaveGame& save, std::string& error);

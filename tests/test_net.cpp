@@ -4,11 +4,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "core/paths.h"
 #include "galaxy/galaxy.h"
 #include "galaxy/spin.h"
 #include "galaxy/system.h"
@@ -265,6 +267,27 @@ void testInterpolator() {
     // Stale pruning.
     interp.pruneStale(12.5);
     CHECK(interp.playerCount() == 0);
+}
+
+// The server's database in a directory named with accents (--db takes a UTF-8 path, which SQLite
+// opens as such on every system).
+void testWorldStoreFile() {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / fsPath("wormhole-xtrem-test-server-José-ж");
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::string db = utf8Path(dir / fsPath("monde-é.db"));
+    {
+        WorldStore store;
+        std::string err;
+        CHECK(store.open(db, kOfficialSeed, err));
+    }
+    CHECK(std::filesystem::is_regular_file(fsPath(db)));
+    {
+        WorldStore again;
+        std::string err;
+        CHECK(again.open(db, kOfficialSeed, err));
+    }
+    std::filesystem::remove_all(dir);
 }
 
 void testWorldStore() {
@@ -623,6 +646,7 @@ int main() {
     testProtocolRoundTrip();
     testInterpolator();
     testWorldStore();
+    testWorldStoreFile();
     testLoopbackServerAndClients();
     if (failures) {
         std::printf("%d check(s) failed\n", failures);

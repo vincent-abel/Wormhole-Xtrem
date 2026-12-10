@@ -5,6 +5,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
+
+#include "core/paths.h"
 
 namespace {
 
@@ -21,14 +24,17 @@ void printUsage(const char* argv0) {
 int main(int argc, char** argv) {
     wx::server::ServerConfig cfg;
 
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
+    // The arguments in UTF-8, so that a --db path named with accents survives on Windows.
+    const std::vector<std::string> args = wx::utf8Arguments(argc, argv);
+    const int count = int(args.size());
+    for (int i = 1; i < count; ++i) {
+        const std::string& arg = args[i];
         auto nextArg = [&](const char* flag) -> const char* {
-            if (i + 1 >= argc) {
+            if (i + 1 >= count) {
                 std::fprintf(stderr, "Missing value for %s\n", flag);
                 return nullptr;
             }
-            return argv[++i];
+            return args[++i].c_str();
         };
         if (arg == "--host") {
             const char* v = nextArg("--host");

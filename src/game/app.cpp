@@ -27,6 +27,7 @@
 #include "core/hash.h"
 #include "core/frame_trace.h"
 #include "core/jobs.h"
+#include "core/paths.h"
 #include "galaxy/galaxy.h"
 #include "galaxy/path_stars.h"
 #include "galaxy/real_stars.h"
@@ -7498,7 +7499,7 @@ void Game::saveScreenshot(const std::string& path) const {
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, fbW_, fbH_, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-    std::ofstream out(path, std::ios::binary);
+    std::ofstream out(fsPath(path), std::ios::binary);
     if (!out) throw std::runtime_error("cannot write screenshot to '" + path + "'");
     out << "P6\n" << fbW_ << " " << fbH_ << "\n255\n";
     for (int y = fbH_ - 1; y >= 0; --y) out.write(reinterpret_cast<const char*>(&pixels[size_t(y) * size_t(fbW_) * 3]), fbW_ * 3);
@@ -7506,7 +7507,7 @@ void Game::saveScreenshot(const std::string& path) const {
 
 void Game::saveRecordedSound() const {
     const std::string path = opt_.record + "/sound.wav";
-    std::ofstream out(path, std::ios::binary);
+    std::ofstream out(fsPath(path), std::ios::binary);
     if (!out) throw std::runtime_error("cannot write the soundtrack to '" + path + "'");
     const uint32_t dataBytes = uint32_t(recordedSound_.size() * sizeof(int16_t)), rate = uint32_t(synth_->sampleRate());
     auto put32 = [&](uint32_t v) { out.write(reinterpret_cast<const char*>(&v), 4); };
@@ -7568,7 +7569,7 @@ int Game::run() {
     };
     {
         std::string log = opt_.frameLog;
-        if (const char* env = std::getenv("WORMHOLE_FRAME_LOG"); log.empty() && env && *env) log = env;
+        if (log.empty()) log = environment("WORMHOLE_FRAME_LOG");
         if (!log.empty() && !frameTrace.open(log)) std::fprintf(stderr, "cannot write the frame log to '%s'\n", log.c_str());
     }
     while (!glfwWindowShouldClose(window_)) {

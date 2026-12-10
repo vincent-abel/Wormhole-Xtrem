@@ -3,6 +3,9 @@
 #include <cstdlib>
 #include <exception>
 #include <string>
+#include <vector>
+
+#include "core/paths.h"
 
 #include "galaxy/universe.h"
 #include "game/app.h"
@@ -100,14 +103,17 @@ void usage() {
 int main(int argc, char** argv) {
     wx::Options opt;
     bool listGalaxies = false;
-    for (int i = 1; i < argc; ++i) {
-        std::string a = argv[i];
+    // The arguments in UTF-8, so that the paths given on the command line survive on Windows.
+    const std::vector<std::string> args = wx::utf8Arguments(argc, argv);
+    const int count = int(args.size());
+    for (int i = 1; i < count; ++i) {
+        const std::string a = args[i];
         auto value = [&]() -> std::string {
-            if (i + 1 >= argc) {
+            if (i + 1 >= count) {
                 std::fprintf(stderr, "missing value after %s\n", a.c_str());
                 std::exit(2);
             }
-            return argv[++i];
+            return args[++i];
         };
         if (a == "--help" || a == "-h") { usage(); return 0; }
         else if (a == "--seed") opt.seed = std::strtoull(value().c_str(), nullptr, 0);

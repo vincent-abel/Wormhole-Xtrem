@@ -1,5 +1,6 @@
 // Black hole: a full-screen pass that follows, for each pixel, the path of light round a hole that
-// does not turn (Schwarzschild). It gives the shadow and its thin photon ring, the sky bent round the
+// does not turn (Schwarzschild) or that turns (Kerr: the shadow is then flattened on the side that
+// turns towards the viewer, and the disc, in the plane of its equator, comes closer in). It gives the shadow and its thin photon ring, the sky bent round the
 // hole (sampled from a cube map of the background drawn round the camera), the accretion disc with the
 // colours of its heat, brighter and bluer on the side that comes towards the viewer and reddened by the
 // pull of the hole, its far side lifted over and under the shadow, and the jets of an active hole.
@@ -22,6 +23,7 @@ struct BlackHoleView {
     double discInner, discOuter;   // edges of the disc, in Schwarzschild radii
     double discTemp;        // kelvin, its hottest ring
     bool jets;
+    double spin;            // a = J / (M c), 0 to 1, round diskNormal: the disc turns the same way
     double discTime;        // animates the gas, in units of r_s / c
     double fallSpeed;       // 0 hovering; else the camera's inward speed, as a fraction of c, past an observer at rest
     double whiteout;        // 0..1, the flash at the end of a fall

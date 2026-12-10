@@ -3249,8 +3249,13 @@ double Game::blackHoleRadiusKm() const { return system_.star.radius * kSolarRadi
 
 BlackHoleModel Game::holeModel(const StarId& id, double mass) const {
     const bool central = galaxy_->isCentralBlackHole(id);
-    return blackHoleModel(mass, hashCombine(galaxy_->seed(), CellKeyHash{}(id.cell), uint64_t(id.index)), central,
-                          central && galaxy_->params().isMilkyWay);
+    BlackHoleModel m = blackHoleModel(mass, hashCombine(galaxy_->seed(), CellKeyHash{}(id.cell), uint64_t(id.index)), central,
+                                      central && galaxy_->params().isMilkyWay);
+    if (opt_.bhSpin >= 0.0) {
+        m.spin = opt_.bhSpin;
+        m.discInner = 0.5 * kerrIsco(m.spin);
+    }
+    return m;
 }
 
 dvec3 Game::blackHoleDiskNormal() const {
@@ -4948,11 +4953,14 @@ std::vector<std::string> Game::starLines(const StarHit& hit) const {
         const double horizonKm = sys.star.radius * kSolarRadiusKm;
         const BlackHoleModel model = holeModel(hit.id, sys.star.mass);
         lines.push_back(fmt("Mass         %.4g Msun", sys.star.mass));
-        lines.push_back("Horizon      " + formatDistanceKm(horizonKm) + " radius");
-        lines.push_back("Shadow       " + formatDistanceKm(horizonKm * kShadowRs) + " radius");
+        // Sizes of a hole that turns, in r_s: half of those of kerr.h, which are in units of M.
+        lines.push_back(fmt("Spin         a = %.2f (prograde disc, innermost stable orbit %.2f r_s)", model.spin, model.discInner));
+        lines.push_back("Horizon      " + formatDistanceKm(horizonKm * 0.5 * kerrHorizon(model.spin)) + " radius");
+        lines.push_back("Shadow       " + formatDistanceKm(horizonKm * 0.5 * kerrCriticalLMin(model.spin)) + " to " +
+                        formatDistanceKm(horizonKm * 0.5 * kerrCriticalLMax(model.spin)) + " across the equator, from the centre");
         lines.push_back("Disc         " + formatDistanceKm(horizonKm * model.discInner) + " to " + formatDistanceKm(horizonKm * model.discOuter) +
                         (model.jets ? ", jets" : ""));
-        lines.push_back("No return    inside " + formatDistanceKm(horizonKm * kCaptureRadius) + " (innermost stable orbit)");
+        lines.push_back("No return    inside " + formatDistanceKm(horizonKm * kCaptureRadius) + " (innermost stable orbit without spin)");
         if (model.tidalRs > kCaptureRadius) lines.push_back("Tides        tear ships apart inside " + formatDistanceKm(horizonKm * model.tidalRs));
         lines.push_back(galaxy_->isCentralBlackHole(hit.id) ? "Wormhole     leads to another galaxy" : "Wormhole     leads elsewhere in this galaxy");
     } else {
@@ -6261,6 +6269,7 @@ void Game::render() {
             v.discOuter = model.discOuter;
             v.discTemp = model.discTemp;
             v.jets = model.jets;
+            v.spin = model.spin;
             // The gas of a giant hole turns as fast as the planets of the game (sixty times its true
             // speed: half a minute per turn at the inner edge round Sagittarius A*); that of a small one,
             // which turns hundreds of times a second, no faster than a turn in two seconds.

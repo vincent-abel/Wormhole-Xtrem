@@ -1,5 +1,7 @@
 // The sizes of a black hole that does not turn (Schwarzschild), of the light round it and of the disc of
-// gas that falls into it, and the distances the ship keeps from it. Lengths are in Schwarzschild radii
+// gas that falls into it, and the distances the ship keeps from it. A hole that turns (Kerr) is drawn
+// with its own shadow and the inner edge of its disc (see kerr.h); the distances the ship keeps are
+// those of a hole that does not turn, which are the larger. Lengths are in Schwarzschild radii
 // (r_s = 2GM/c^2, the radius of the horizon) unless the name says km.
 #pragma once
 #include <algorithm>
@@ -7,6 +9,7 @@
 #include <cstdint>
 
 #include "core/hash.h"
+#include "galaxy/kerr.h"
 
 namespace wx {
 
@@ -52,6 +55,7 @@ struct BlackHoleModel {
     double rsKm = 0.0;        // Schwarzschild radius
     double discInner = kIscoRs, discOuter = 60.0;   // edges of the accretion disc, in r_s
     double discTemp = 9000.0; // temperature of its hottest ring, in kelvin, as it is drawn
+    double spin = 0.0;        // a = J / (M c), 0 to 1; the disc turns the same way, in the plane of its equator
     bool jets = false;        // an active hole blows two jets along the axis of its disc
     double tidalRs = 0.0;     // where the stretching becomes too much (see tidalRadiusKm)
     double dangerRs = 6.0;    // inside: the warning sounds and the hole pulls the ship in
@@ -81,6 +85,12 @@ inline BlackHoleModel blackHoleModel(double solarMasses, uint64_t seed, bool sup
     // the eye sees, from orange to blue-white.
     m.discTemp = supermassive ? rng.range(5500.0, 8000.0) : rng.range(7500.0, 12000.0);
     m.jets = !quiet && rng.uniform() < (supermassive ? 0.35 : 0.25);
+    // Holes turn: Sagittarius A* moderately (its spin is not well measured, a half to nine tenths), the
+    // others anything up to nearly the fastest a hole can turn. Drawn apart, so the rest stays the same.
+    Rng spinRng(hashCombine(seed, 0x5350494Eull));
+    m.spin = quiet ? spinRng.range(0.5, 0.9) : spinRng.range(supermassive ? 0.3 : 0.0, 0.95);
+    // The disc ends at the innermost stable orbit, closer in round a hole that turns.
+    m.discInner = kerrIsco(m.spin) * 0.5;
     m.tidalRs = tidalRadiusKm(solarMasses) / m.rsKm;
     m.dangerRs = std::max(2.0 * kIscoRs, m.tidalRs);
     m.arrivalRs = std::max(20.0, 1.5 * m.dangerRs);

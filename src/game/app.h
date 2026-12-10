@@ -35,6 +35,7 @@ struct Options {
     double flyMS = 0;             // for scripted checks: fly straight ahead at this speed, in metres per second
     double starRadii = 10.0;      // the `star` scene: distance to the centre of the star, in radii of that star
     std::string starName;         // the `star` scene: this real star of the Milky Way instead of the Sun (e.g. Betelgeuse)
+    double bhSpin = -1.0;         // for checks: the spin of every black hole, 0 to 0.998 (negative: its own)
     double bhRadii = 0.0;         // the `blackhole`, `stellarhole` and `activehole` scenes: distance to the hole, in Schwarzschild radii (0: where a jump ends)
     std::string planetType;       // planet wanted by the system, orbit, surface and tour scenes (e.g. "lava")
     bool hasOrbitView = false;    // the orbit scene: look at the planet from this direction (degrees from the

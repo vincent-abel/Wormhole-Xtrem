@@ -21,7 +21,8 @@ PathStarSearch::PathStarSearch(const Galaxy& galaxy, const dvec3& from, const dv
     length_ = length(way);
     if (length_ < 1e-6 || cap_ == 0) return;
     dir_ = way / length_;
-    sections_ = std::clamp<size_t>(size_t(std::ceil(length_ / kSectionLy)), 1, kMaxSections);
+    // No more sections than stars kept, so that each has its place.
+    sections_ = std::clamp<size_t>(size_t(std::ceil(length_ / kSectionLy)), 1, std::min(kMaxSections, cap_));
     perSection_ = std::min(cap_, (2 * cap_ + sections_ - 1) / sections_);
     best_.resize(sections_);
 
@@ -98,10 +99,15 @@ bool PathStarSearch::step(size_t maxCells) {
 std::vector<PathStar> PathStarSearch::result() const {
     // The best of every section first, then the second best of each, and so on: the way is never
     // left empty for long while one crowded stretch takes every place.
-    std::vector<const Candidate*> chosen;
-    for (size_t rank = 0; rank < perSection_ && chosen.size() < cap_; ++rank)
-        for (size_t k = 0; k < sections_ && chosen.size() < cap_; ++k)
-            if (rank < best_[k].size()) chosen.push_back(&best_[k][rank]);
+    // Within one round, the brightest first.
+    std::vector<const Candidate*> chosen, round;
+    for (size_t rank = 0; rank < perSection_ && chosen.size() < cap_; ++rank) {
+        round.clear();
+        for (size_t k = 0; k < sections_; ++k)
+            if (rank < best_[k].size()) round.push_back(&best_[k][rank]);
+        std::stable_sort(round.begin(), round.end(), [](const Candidate* a, const Candidate* b) { return a->score > b->score; });
+        for (size_t i = 0; i < round.size() && chosen.size() < cap_; ++i) chosen.push_back(round[i]);
+    }
     std::sort(chosen.begin(), chosen.end(), [](const Candidate* a, const Candidate* b) { return a->t < b->t; });
     std::vector<PathStar> out;
     out.reserve(chosen.size());

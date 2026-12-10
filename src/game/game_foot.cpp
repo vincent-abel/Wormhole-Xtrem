@@ -178,7 +178,7 @@ void Game::updateOnFoot(double dt) {
         const double turned = smoothstep(0.40, 0.95, u);
         footHeading_ = normalize(leaveHeadFrom_ * (1.0 - turned) + leaveHeadTo_ * turned);
         footPitch_ += (0.0 - footPitch_) * std::min(1.0, 2.0 * dt);
-    } else if (!dialUi_ && !chatInput_ && tour_ == Tour::Off) {
+    } else if (!dialUi_ && !net_.chatOpen() && tour_ == Tour::Off) {
         const dvec3 side = normalize(cross(footHeading_, up));
         dvec3 move;
         if (held(Action::Forward)) move += footHeading_;
@@ -186,7 +186,7 @@ void Game::updateOnFoot(double dt) {
         if (held(Action::Right)) move += side;
         if (held(Action::Left)) move -= side;
         // For scripted checks: the walker goes straight ahead at a set speed, as if a key were held.
-        if (opt_.walkMS != 0 && !dialUi_ && !chatInput_ && tour_ == Tour::Off) move += footHeading_ * (opt_.walkMS > 0 ? 1.0 : -1.0);
+        if (opt_.walkMS != 0 && !dialUi_ && !net_.chatOpen() && tour_ == Tour::Off) move += footHeading_ * (opt_.walkMS > 0 ? 1.0 : -1.0);
         const double pace = opt_.walkMS != 0 ? std::fabs(opt_.walkMS) : (held(Action::Fast) ? kRunMS : kWalkMS);
         if (length(move) > 0) wanted += normalize(move) * (pace * dt / 1000.0);
     }

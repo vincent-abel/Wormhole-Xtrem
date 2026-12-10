@@ -166,8 +166,7 @@ void Game::leaveSystem() {
     hole_.release();
     builder_.clear();
     planetDiscovery_.reset();
-    netSubscribed_ = false;
-    subscribedPlanet_ = {};
+    net_.resubscribe();
 }
 
 void Game::startInSolarSystem() {
@@ -194,7 +193,7 @@ PlanetKey Game::currentPlanetKey() const {
 }
 
 PlanetKey Game::hubPlanetKey() const {
-    if (netClient_ && netClient_->state() == net::ConnectionState::Connected) return netClient_->hubPlanet();
+    if (net_.online()) return net_.hubPlanet();
     if (galaxy_->params().isMilkyWay && frame_.cell == GalaxyCell{0, 0, 0}) return kEarthPlanetKey;
     return {};
 }
@@ -241,7 +240,7 @@ CarrySituation Game::carrySituation() const {
 // game's own pace otherwise. How much of its planet's turn the ship takes is settled first.
 void Game::advanceClock(double dt) {
     carrier_.follow(carrySituation(), dt);
-    setClock(clock_.next(dt, sharedClock() ? std::optional<double>(netClient_->worldClock()) : std::nullopt));
+    setClock(clock_.next(dt, sharedClock() ? std::optional<double>(net_.worldClock()) : std::nullopt));
 }
 
 void Game::setClock(double clock) {

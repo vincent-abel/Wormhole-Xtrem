@@ -53,8 +53,8 @@ void Game::dialSymbol(int symbol) {
 void Game::GateLink::sound(Sound sound) { game_.synth_->trigger(sound); }
 
 void Game::GateLink::sendEvent(const PlanetKey& to, net::GateEventKind kind, int locks) {
-    if (!game_.netClient_ || game_.netClient_->state() != net::ConnectionState::Connected) return;
-    game_.netClient_->sendGateEvent({PlanetKey{game_.frame_.cell, game_.system_.id, game_.sitePlanet_}, to, kind, uint8_t(locks)});
+    if (!game_.net_.online()) return;
+    game_.net_.sendGateEvent({PlanetKey{game_.frame_.cell, game_.system_.id, game_.sitePlanet_}, to, kind, uint8_t(locks)});
 }
 
 void Game::GateLink::message(const std::string& text) {

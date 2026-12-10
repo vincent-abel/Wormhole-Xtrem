@@ -59,8 +59,7 @@ bool Game::ScanLink::learn(const PlanetKey& place) { return game_.markKnown(plac
 
 // Online, a discovery goes to the public directory; offline it stays the pilot's own.
 void Game::ScanLink::discovered(const PlanetKey& place) {
-    if (game_.netClient_ && game_.netClient_->state() == net::ConnectionState::Connected)
-        if (const uint32_t id = game_.netClient_->publishScan(place)) game_.publishRequests_.push_back(id);
+    game_.net_.publishScan(place);
 }
 
 // What a scan has just locked is targeted: the jump key goes there, the bookmark key keeps it.

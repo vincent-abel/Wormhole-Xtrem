@@ -107,18 +107,13 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     // For scripted checks: panels that a key would open, shown from the start.
     showHelp_ = opt_.panels.find("help") != std::string::npos;
     showDetails_ = opt_.panels.find("details") != std::string::npos;
-    showDirectory_ = opt_.panels.find("directory") != std::string::npos;
+    net_.setDirectoryOpen(opt_.panels.find("directory") != std::string::npos);
     if (opt_.panels.find("dscan") != std::string::npos) scanner_.toggleDScan();
     scanner_.script(opt_.probeScans, opt_.probeStep);
-    if (showDirectory_) bookmarks_.close();    // as with the keys: they share the right of the screen
+    if (net_.directoryOpen()) bookmarks_.close();    // as with the keys: they share the right of the screen
     if (opt_.panels.find("chat") != std::string::npos) {
-        ChatMessage nearby, everyone;
-        nearby.senderName = "Ada";
-        nearby.text = "Anyone near the gate?";
-        everyone.senderName = "Tycho";
-        everyone.text = "On my way, two jumps out";
-        everyone.global = true;
-        chatLog_ = {nearby, everyone};
+        net_.addChatLine("Ada", "Anyone near the gate?", false);
+        net_.addChatLine("Tycho", "On my way, two jumps out", true);
     }
     if (opt_.panels.find("console") != std::string::npos && onFoot_ && !addressBook_.empty()) {
         // The dialling console, three symbols typed.
@@ -343,7 +338,7 @@ int Game::run() {
                 paused_ = true;
                 if (inWorld_) updateAudio();
             }
-            if (netClient_) updateNetwork(std::min(std::chrono::duration<double>(now - last).count(), 0.1));
+            if (net_.active()) net_.update(std::min(std::chrono::duration<double>(now - last).count(), 0.1), netSituation());
             last = now;
             glfwWaitEventsTimeout(0.1);
             continue;
@@ -411,7 +406,7 @@ int Game::run() {
             scanner_.update(dt, scanSituation());
             if (opt_.tracePlace) tracePlace();
         }
-        if (netClient_) updateNetwork(dt);
+        if (net_.active()) net_.update(dt, netSituation());
         {
             WX_TRACE("stars");
             stars_->update(gal_);

@@ -98,7 +98,7 @@ bool Game::worldSettled() const {
     return stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0;
 }
 
-bool Game::canKeepBackdrop() const { return menu_.isOpen() && !netClient_ && worldSettled(); }
+bool Game::canKeepBackdrop() const { return menu_.isOpen() && !net_.active() && worldSettled(); }
 
 // Copies the finished picture of the world, before the menu is drawn over it, sample for sample.
 void Game::keepBackdrop() {
@@ -762,8 +762,8 @@ void Game::render() {
             ship->bloom = bloom;
             ship_->draw(*ship);
         }
-        if (!netClient_ || netClient_->state() != net::ConnectionState::Connected || !inSystem_) return;
-        for (const RemotePlayerState& rp : netClient_->remotePlayers()) {
+        if (!net_.online() || !inSystem_) return;
+        for (const RemotePlayerState& rp : net_.remotePlayers()) {
             if (rp.zone.galaxy != frame_.cell || !rp.zone.inSystem || !(rp.zone.star == system_.id)) continue;
             dvec3 rpSysKm = rp.posKm;
             Quat rpRot = rp.rot;

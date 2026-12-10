@@ -4,8 +4,8 @@
 namespace wx {
 
 uint64_t Game::localOwnerId() const {
-    if (netClient_ && netClient_->state() == net::ConnectionState::Connected && netClient_->localPlayerId() != 0) {
-        return netClient_->localPlayerId();
+    if (net_.online() && net_.localPlayerId() != 0) {
+        return net_.localPlayerId();
     }
     return 1;
 }
@@ -13,7 +13,7 @@ uint64_t Game::localOwnerId() const {
 void Game::syncCurrentPlanetState() {
     if (!builder_.follow(inSystem_ ? nearPlanet_ : -1)) return;
     planetDiscovery_.reset();
-    netSubscribed_ = false;
+    net_.resubscribe();
 }
 
 // The parcels are anchored to the ground, which turns: their frames as they stand now.
@@ -42,17 +42,17 @@ BuildSituation Game::buildSituation() const {
 }
 
 // Online, the server decides what is built: the builder's requests go to it.
-bool Game::BuildLink::online() const { return game_.netClient_ && game_.netClient_->state() == net::ConnectionState::Connected; }
+bool Game::BuildLink::online() const { return game_.net_.online(); }
 
 void Game::BuildLink::requestParcel(const ParcelRecord& c) {
-    game_.netClient_->claimParcel(c.planet, c.title, c.anchorDir, c.anchorHeightKm, c.radiusM, c.flags);
+    game_.net_.claimParcel(c.planet, c.title, c.anchorDir, c.anchorHeightKm, c.radiusM, c.flags);
 }
 
 void Game::BuildLink::requestPlacement(const PlanetKey& planet, const StructureRecord& structure) {
-    game_.netClient_->placeStructure(planet, structure);
+    game_.net_.placeStructure(planet, structure);
 }
 
-void Game::BuildLink::requestRemoval(const PlanetKey& planet, StructureId structure) { game_.netClient_->removeStructure(planet, structure); }
+void Game::BuildLink::requestRemoval(const PlanetKey& planet, StructureId structure) { game_.net_.removeStructure(planet, structure); }
 
 std::string Game::BuildLink::keyName(Action action) const { return wx::keyName(game_.settings_.key[int(action)]); }
 

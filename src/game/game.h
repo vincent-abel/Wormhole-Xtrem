@@ -59,6 +59,8 @@
 #include "game/menu.h"
 #include "game/menu_view.h"
 #include "game/planet_carry.h"
+#include "game/net_session.h"
+#include "game/net_session_view.h"
 #include "game/scanner.h"
 #include "game/scanner_view.h"
 #include "game/settings.h"
@@ -233,7 +235,6 @@ private:
     Scanner scanner_{scanLink_};
     ScanSituation scanSituation() const;     // where the ship is, for the scanner
     Bookmark scanPlace(const ScanResult& r) const;   // the world a result stands for, as a bookmark
-    std::vector<uint32_t> publishRequests_;     // discoveries sent to the server's directory, waiting for its answer
     // The centre of the current system's city (its gate) in system km, when there is one and it is known.
     std::optional<dvec3> citySiteKm() const;
     // A planet jump to a gate world ends looking at its city: the planet whose city to face, or -1.
@@ -267,7 +268,7 @@ private:
     bool bookmarkListOpen() const { return bookmarks_.isOpen() && bookmarkHudShown(); }
     // Who the keys go to now (see game/input_focus.h).
     KeyFocus keyFocus() const {
-        return wx::keyFocus({chatInput_, menu_.isOpen(), dialUi_, builder_.building() && onFoot_, bookmarkListOpen()});
+        return wx::keyFocus({net_.chatOpen(), menu_.isOpen(), dialUi_, builder_.building() && onFoot_, bookmarkListOpen()});
     }
     void removeBookmark(size_t index);
     void setBookmarkPanel(bool open);
@@ -292,7 +293,6 @@ private:
     // server named on its own command line, never the one kept in the settings.
     void connectToServer(bool fromCommandLine = false);
     void disconnectFromServer();
-    std::string serverStatus() const;
     bool inWorld_ = false;                  // false while the title menu is shown and nothing is loaded
     void closeMenu();
     MenuSituation menuSituation() const;    // what the menu needs to know of the game
@@ -312,10 +312,7 @@ private:
     std::string planetDisplayName(const Planet& p) const;
     uint64_t localOwnerId() const;
     void syncCurrentPlanetState();
-    void updateNetwork(double dt);
     void handleChatKey(int key);
-    void submitChat();
-    void addChatLine(const std::string& sender, const std::string& text, bool global);
     void drawMultiplayerOverlay();
     void drawControls();
     void handleInput(double dt);
@@ -515,7 +512,7 @@ private:
     WorldClock clock_;
     PlanetCarrier carrier_;             // how much of its planet's turn the ship takes, and the parked ship on its planet
     CarrySituation carrySituation() const;
-    bool sharedClock() const { return netClient_ && netClient_->state() == net::ConnectionState::Connected; }
+    bool sharedClock() const { return net_.online(); }
     Quat spin(int planet) const { return planets_->spin(planet); }
     std::vector<Quat> spins() const;                 // of every planet of the current system
     void setClock(double clock);                     // moves the clock, and with it what the planets carry
@@ -678,18 +675,26 @@ private:
     ParcelId renderedParcelId_ = 0;
     std::optional<DiscoveryRecord> planetDiscovery_;
 
-    // Multiplayer
-    std::unique_ptr<net::NetClient> netClient_;
-    net::ConnectionState lastNetState_ = net::ConnectionState::Disconnected;
-    double netSendAccum_ = 0.0;
-    bool netSubscribed_ = false;
-    PlanetKey subscribedPlanet_;
-    std::vector<ChatMessage> chatLog_;
-    bool chatInput_ = false;
+    // Multiplayer: the session on a server, its chat and the directory (game/net_session.h), and the
+    // adapter through which it reports to the game.
+    class NetLink final : public NetHost {
+    public:
+        explicit NetLink(Game& game) : game_(game) {}
+        void notify(const std::string& text) override;
+        void learn(const PlanetKey& place) override;
+        void gateEvent(const net::GateEventMsg& event) override;
+        void planetSnapshot(const net::PlanetSnapshotMsg& snapshot) override;
+        void planetDeltas(const std::vector<net::DeltaBroadcastMsg>& deltas) override;
+        void namePlanet(const DiscoveryRecord& discovery) override;
+        void claimParcel(const std::string& title) override;
+
+    private:
+        Game& game_;
+    };
+    NetLink netLink_{*this};
+    NetSession net_{netLink_};
+    NetSituation netSituation() const;       // where the player is, for the session
     bool swallowNextChar_ = false;
-    std::string chatDraft_;
-    bool showDirectory_ = false;
-    std::vector<BeaconRecord> directoryEntries_;
 };
 
 }  // namespace wx

@@ -5,7 +5,7 @@
 namespace wx {
 
 void Game::openMenu(MenuPage page) {
-    chatInput_ = false;
+    net_.closeChat();
     swallowNextChar_ = false;
     if (!menu_.isOpen()) {
         // The game stands still behind the menu, and the cursor is free.
@@ -25,11 +25,11 @@ void Game::closeMenu() {
 MenuSituation Game::menuSituation() const {
     MenuSituation at;
     at.inWorld = inWorld_;
-    at.online = netClient_ != nullptr;
+    at.online = net_.active();
     at.seed = universe_.seed();
     at.time = glfwGetTime();
     if (inWorld_) {
-        at.serverStatus = serverStatus();
+        at.serverStatus = net_.status();
         const bool listed = menu_.page() == MenuPage::Bookmarks;
         for (size_t i : shownBookmarks()) at.bookmarks.push_back({bookmarks_.all()[i].name, listed ? bookmarkWhere(bookmarks_.all()[i]) : std::string()});
     }

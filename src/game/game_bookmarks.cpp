@@ -83,7 +83,7 @@ void Game::BookmarkLink::closeMenu() { game_.closeMenu(); }
 // The list shares the right of the screen with the beacons; it and build mode both want Backspace and
 // the wheel; and it wants the cursor.
 void Game::BookmarkLink::listOpened() {
-    game_.showDirectory_ = false;
+    game_.net_.setDirectoryOpen(false);
     game_.builder_.stopBuilding();           // the list and build mode both want Backspace and the wheel
     if (game_.mouseLook_) game_.setMouseLook(false);
 }

@@ -360,7 +360,9 @@ private:
     double starExposure() const;
     double glowGain() const;
     void saveGame();
-    void addBookmark();                    // the system or planet the ship is at
+    void addBookmark();                    // the system or planet the ship is at, or the world the probes have locked
+    void addBookmarkOf(const Bookmark& b);
+    void targetPlace(const Bookmark& b);   // so that the jump key goes there (see goToBookmark)
     // Whether the player knows where the city of a gate world is: a probe found it, or he went there.
     bool citySiteKnown(int planetIndex) const { return planetIndex >= 0 && planetKnown(planetIndex); }
     // What the pilot knows (game/savegame.h): until a probe locks a system or a world at 100 %, or he
@@ -413,6 +415,8 @@ private:
         int selected = -1;                      // the result the formation was last centred on
     } probes_;
     int scriptedScans_ = 0;                     // scans started by --probes
+    Bookmark scanPlace(const ScanResult& r) const;   // the world a result stands for, as a bookmark
+    std::vector<uint32_t> publishRequests_;     // discoveries sent to the server's directory, waiting for its answer
     ProbeScanner& probeScanner() { return probes_.scale == ScanScale::Galactic ? galacticScanner_ : systemScanner_; }
     void launchProbes();
     void recallProbes(const std::string& why);
@@ -2178,6 +2182,20 @@ void Game::warmUpSite() {
     }
     bloom_->compute(hdrColor_, fbW_, fbH_, 2.0);
     hdrResolved_ = depthResolved_ = false;
+    // The scanner's spheres, drawn over the finished picture: one, so that the first scan does not
+    // wait for the driver either.
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, ldrFbo_);
+        glViewport(0, 0, fbW_, fbH_);
+        ScanView scan;
+        scan.viewProj = viewProjection(basis, kFootFovY, aspect, kNearKm);
+        scan.camera = basis;
+        ScanSphere sphere;
+        sphere.centreKm = basis.fwd * 10.0;
+        sphere.radiusKm = 1.0;
+        scan.spheres.push_back(sphere);
+        scanRenderer_->draw(scan);
+    }
     glDisable(GL_SCISSOR_TEST);
     sunShadows_->off();
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -4057,11 +4075,16 @@ void Game::finishProbeScan() {
     std::vector<ScanResult> results = probeScanner().scan(probes_.f, probes_.scale, sigs);
     int locked = 0;
     std::string lastLocked;
+    std::optional<PlanetKey> firstLocked;
     for (const ScanResult& r : results)
         if (r.lockPct >= 100 && !placeKnown(r.sig.key.galaxy, r.sig.key.star, r.sig.key.planet) &&
             markKnown(r.sig.key.galaxy, r.sig.key.star, r.sig.key.planet)) {
             ++locked;
             lastLocked = signatureName(r.sig) + "  " + scanResultLabel(r, frame_.cell);
+            if (!firstLocked) firstLocked = r.sig.key;
+            // Online, the discovery goes to the public directory; offline it stays the pilot's own.
+            if (netClient_ && netClient_->state() == net::ConnectionState::Connected)
+                if (const uint32_t id = netClient_->publishScan(r.sig.key)) publishRequests_.push_back(id);
         }
     // A signature whose world was already known is shown as locked.
     for (ScanResult& r : results)
@@ -4080,7 +4103,16 @@ void Game::finishProbeScan() {
     if (hadSelection)
         for (size_t i = 0; i < probes_.results.size(); ++i)
             if (probes_.results[i].sig.key == selectedKey) probes_.selected = int(i);
-    if (locked == 1) notify("Locked: " + lastLocked);
+    // What was just locked is chosen and targeted: the jump key goes there, the bookmark key keeps it.
+    if (firstLocked) {
+        for (size_t i = 0; i < probes_.results.size(); ++i)
+            if (probes_.results[i].sig.key == *firstLocked) {
+                probes_.selected = int(i);
+                if (drive_ == Drive::Normal) targetPlace(scanPlace(probes_.results[i]));
+            }
+    }
+    auto key = [&](Action a) { return keyName(settings_.key[int(a)]); };
+    if (locked == 1) notify("Locked: " + lastLocked + "  -  " + key(Action::Jump) + ": jump   " + key(Action::Bookmark) + ": bookmark");
     else if (locked > 1) notify(fmt("%d signatures locked", locked));
     else if (probes_.results.empty()) notify("Scan complete  -  no signature within reach");
     else notify(fmt("Scan complete  -  %zu signature%s, best lock %d %%", probes_.results.size(), probes_.results.size() == 1 ? "" : "s",
@@ -4226,7 +4258,8 @@ void Game::drawScanMarkers() {
         float x, y;
         if (!project(scanToCameraKm(r.estimate, probes_.scale, dvec3()), x, y) || x < 0 || y < 0 || x > fbW_ || y > fbH_) continue;
         const Rgba c = lockColour(r.lockPct);
-        ui.text(x + ui.px(8), y - ui.px(8), signatureName(r.sig) + fmt("  %d %%", r.lockPct), ui::Type::Small, {c.r, c.g, c.b, i == probes_.selected ? 1.0f : 0.75f},
+        // Under the point, so as not to cover the target's own marker over it.
+        ui.text(x + ui.px(8), y + ui.px(8), signatureName(r.sig) + fmt("  %d %%", r.lockPct), ui::Type::Small, {c.r, c.g, c.b, i == probes_.selected ? 1.0f : 0.75f},
                 ui::Align::Left, true);
     }
 }
@@ -4280,7 +4313,10 @@ float Game::drawProbePanel(float x, float y) {
     const float hy = y + height - hintH + ui.px(4);
     ui.hints(x + pad, hy, k(Action::ProbeScan) + ": scan   " + k(Action::ProbeWider) + " " + k(Action::ProbeTighter) + ": radius   " + k(Action::ProbeNext) +
                               ": centre on next");
-    ui.hints(x + pad, hy + lhSmall + ui.px(6), k(Action::ProbeFormation) + ": formation   " + k(Action::Probes) + ": recall");
+    const bool lockedChosen = probes_.selected >= 0 && probes_.selected < int(probes_.results.size()) &&
+                              probes_.results[size_t(probes_.selected)].lockPct >= 100;
+    ui.hints(x + pad, hy + lhSmall + ui.px(6), k(Action::ProbeFormation) + ": formation   " + k(Action::Probes) + ": recall" +
+                                                   (lockedChosen ? "   " + k(Action::Bookmark) + ": bookmark it" : std::string()));
     return y + height;
 }
 
@@ -4312,12 +4348,31 @@ std::optional<Bookmark> Game::placeHere() const {
 }
 
 void Game::addBookmark() {
+    // A world the probes have just locked, when it is the one chosen in their list; else this place.
+    if (probes_.out && !onFoot_ && probes_.selected >= 0 && probes_.selected < int(probes_.results.size()) &&
+        probes_.results[size_t(probes_.selected)].lockPct >= 100) {
+        addBookmarkOf(scanPlace(probes_.results[size_t(probes_.selected)]));
+        return;
+    }
     const std::optional<Bookmark> here = placeHere();
     if (!here) {
         notify("Fly into a star system to bookmark it");
         return;
     }
-    const Bookmark& b = *here;
+    addBookmarkOf(*here);
+}
+
+Bookmark Game::scanPlace(const ScanResult& r) const {
+    Bookmark b;
+    b.name = r.sig.place;
+    b.seed = universe_.seed();
+    b.galaxy = r.sig.key.galaxy;
+    b.star = r.sig.key.star;
+    b.planet = r.sig.key.planet;
+    return b;
+}
+
+void Game::addBookmarkOf(const Bookmark& b) {
     for (const Bookmark& old : bookmarks_)
         if (samePlace(old, b)) {
             notify("Already bookmarked: " + old.name);
@@ -4353,7 +4408,10 @@ std::string Game::bookmarkWhere(const Bookmark& b) const {
 // star elsewhere in this galaxy (then the planet on arrival), or the galaxy it is in.
 void Game::goToBookmark(size_t index) {
     if (index >= bookmarks_.size()) return;
-    const Bookmark b = bookmarks_[index];
+    targetPlace(bookmarks_[index]);
+}
+
+void Game::targetPlace(const Bookmark& b) {
     const std::string jump = keyName(settings_.key[int(Action::Jump)]);
     if (b.seed != universe_.seed()) {
         notify(fmt("%s is in another universe: start New galaxy with seed %llu first", b.name.c_str(), static_cast<unsigned long long>(b.seed)));
@@ -7715,11 +7773,22 @@ void Game::updateNetwork(double dt) {
         if (buildMode_) updateBuildPreview();
     }
     for (const net::ActionResultMsg& r : netClient_->drainActionResults()) {
+        // A discovery someone else published first is no failure: it is in the directory already.
+        if (const auto it = std::find(publishRequests_.begin(), publishRequests_.end(), r.requestId); it != publishRequests_.end()) {
+            publishRequests_.erase(it);
+            if (r.error == ActionError::Ok) notify(r.message);
+            continue;
+        }
         if (r.error != ActionError::Ok) notify("Action failed: " + r.message);
         else if (!r.message.empty()) notify(r.message);
     }
     auto dirs = netClient_->drainDirectory();
-    if (!dirs.empty()) directoryEntries_ = std::move(dirs.back().entries);
+    if (!dirs.empty()) {
+        directoryEntries_ = std::move(dirs.back().entries);
+        // What the directory lists was shared: its worlds are known.
+        for (const BeaconRecord& b : directoryEntries_)
+            if (b.planet.planet >= 0 && universe_.seed() == netClient_->universeSeed()) markKnown(b.planet.galaxy, b.planet.star, b.planet.planet);
+    }
 }
 
 void Game::drawMultiplayerOverlay() {

@@ -81,9 +81,16 @@ jobs:
           cp /ucrt64/bin/opengl32.dll build/
           cache="$(cygpath -u "$RUNNER_TEMP")/wx-cache-é"
           export WORMHOLE_CACHE="$(cygpath -w "$cache")"
+          ./build/wormhole.exe --precompile --assets assets 2> first.log; cat first.log
+          # The textures are always kept; the programs only when the driver offers a binary format
+          # (Mesa on Windows may offer none, and says so).
+          test -n "$(ls -A "$cache")"
+          if grep -q "no binary format" first.log; then
+            echo "the driver keeps no program binaries: only the textures are checked"
+          else
+            test -n "$(ls "$cache/programs")"
+          fi
+          first=$(find "$cache" -type f | wc -l)
           ./build/wormhole.exe --precompile --assets assets
-          test -n "$(ls "$cache/programs")"
-          first=$(ls "$cache/programs" | wc -l)
-          ./build/wormhole.exe --precompile --assets assets
-          test "$(ls "$cache/programs" | wc -l)" -eq "$first"
-          echo "$first programs kept in the cache and read back"
+          test "$(find "$cache" -type f | wc -l)" -eq "$first"
+          echo "$first files kept in the cache and read back"

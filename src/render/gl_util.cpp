@@ -58,6 +58,8 @@ bool binariesSupported() {
     static const bool supported = [] {
         GLint formats = 0;
         glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &formats);
+        if (formats <= 0 && !cacheDirectory().empty())
+            std::fprintf(stderr, "programs: the driver offers no binary format, so they are linked again at each start\n");
         return formats > 0 && !cacheDirectory().empty();
     }();
     return supported;

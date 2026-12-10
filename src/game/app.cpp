@@ -186,9 +186,9 @@ void Game::startWorld() {
     // The world's clock: where asked, and at the pace asked. A picture taken "once everything is
     // loaded" waits an unknown time for it, so the clock stands still for it unless told otherwise:
     // the same command always gives the same light.
-    clock_ = std::max(opt_.clock, 0.0);
-    clockRate_ = opt_.timeScale >= 0 ? opt_.timeScale : (!opt_.screenshot.empty() && opt_.screenshotAt <= 0 && opt_.record.empty() ? 0.0 : kGameSecondsPerSecond);
-    planets_->setClock(clock_);
+    clock_.start(std::max(opt_.clock, 0.0),
+                 opt_.timeScale >= 0 ? opt_.timeScale : (!opt_.screenshot.empty() && opt_.screenshotAt <= 0 && opt_.record.empty() ? 0.0 : kGameSecondsPerSecond));
+    planets_->setClock(clock_.now());
 
     gal_ = startPosition();
     rot_ = quatLookAt(dvec3(-1, 0, 0), dvec3(0, 1, 0));

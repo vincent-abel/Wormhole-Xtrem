@@ -14,9 +14,9 @@ void Game::saveGame() {
     }
     settleParked(nullptr);
     SaveGame s;
-    s.clock = clock_;
-    s.parkedBodyKm = parkedBodyKm_;
-    s.parkedBodyRot = parkedBodyRot_;
+    s.clock = clock_.now();
+    s.parkedBodyKm = carrier_.parkedBodyKm();
+    s.parkedBodyRot = carrier_.parkedBodyRot();
     s.seed = universe_.seed();
     s.galaxy = frame_.cell;
     s.gal = gal_;
@@ -109,10 +109,7 @@ bool Game::applySave(const SaveGame& s, std::string& error) {
     parked_ = {s.parked, s.parkedGalaxy, s.parkedStar, s.parkedPlanet, s.parkedKm, s.parkedRot.normalized()};
     // Where the ship stands on its planet, in the planet's own frame: the save says it, or, for a save
     // made before planets turned, it is where the ship was from the centre of a planet that stood still.
-    parkedSeenKm_ = parked_.posKm;
-    parkedSeenRot_ = parked_.rot;
-    parkedBodyKm_ = s.parkedBodyKm;
-    parkedBodyRot_ = s.parkedBodyRot.normalized();
+    carrier_.loadParked({parked_.posKm, parked_.rot}, s.parkedBodyKm, s.parkedBodyRot.normalized());
     if (s.parked && !s.hasClock) {
         std::optional<dvec3> centre;
         std::shared_ptr<const Galaxy> there = s.parkedGalaxy == s.galaxy ? galaxy : nullptr;
@@ -127,15 +124,14 @@ bool Game::applySave(const SaveGame& s, std::string& error) {
         }
         parked_.valid = centre.has_value();
         if (centre) {
-            parkedBodyKm_ = s.parkedKm - *centre;
-            parkedBodyRot_ = parked_.rot;
+            carrier_.loadParked({parked_.posKm, parked_.rot}, s.parkedKm - *centre, parked_.rot);
         }
     }
     // The clock goes back to what the save read, unless it is the clock of a server.
     const bool ownClock = s.hasClock && !sharedClock();
     if (ownClock) {
-        clock_ = s.clock;
-        planets_->setClock(clock_);
+        clock_.set(s.clock);
+        planets_->setClock(clock_.now());
     }
     if (s.inSystem) {
         const Star& star = cell[s.star.index];
@@ -161,7 +157,7 @@ bool Game::applySave(const SaveGame& s, std::string& error) {
                 const dvec3 rel = sysKm_ - p.posKm;
                 altitudeKm_ = length(rel) - p.radiusKm - planets_->terrain(nearPlanet_)->surfaceHeight(saved[size_t(nearPlanet_)].conjugate().rotate(normalize(rel)));
             }
-            carried_ = -1;
+            carrier_.forget();
             carryWithPlanets(saved);
             lastRot_ = rot_;
             referenceDistanceLy(&nearPlanet_, &altitudeKm_);

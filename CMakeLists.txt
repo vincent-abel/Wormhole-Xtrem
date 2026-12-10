@@ -24,6 +24,8 @@ add_library(wx_core STATIC
   src/galaxy/universe.cpp
   src/galaxy/system.cpp
   src/galaxy/spin.cpp
+  src/game/world_clock.cpp
+  src/game/planet_carry.cpp
   src/galaxy/real_stars.cpp
   src/galaxy/rings.cpp
   src/galaxy/path_stars.cpp
@@ -199,6 +201,9 @@ add_test(NAME path_stars COMMAND test_path_stars)
 add_executable(test_spin tests/test_spin.cpp)
 target_link_libraries(test_spin PRIVATE wx_core)
 add_test(NAME spin COMMAND test_spin)
+add_executable(test_world_clock tests/test_world_clock.cpp)
+target_link_libraries(test_world_clock PRIVATE wx_core)
+add_test(NAME world_clock COMMAND test_world_clock)
 
 add_executable(test_bookmarks tests/test_bookmarks.cpp)
 target_link_libraries(test_bookmarks PRIVATE wx_core)

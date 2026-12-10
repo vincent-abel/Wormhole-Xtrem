@@ -208,8 +208,7 @@ void Game::startJump() {
                 if (drive_ == Drive::Charging) {
                     arriveFacingCity_ = sitePlanet_;
                     // The planet turns during the jump: the way out is above where the city will be then.
-                    const double rate = sharedClock() ? kGameSecondsPerSecond : clockRate_;
-                    const Quat then = planetSpin(p, clock_ + (kChargeSeconds + hyperDuration_) * rate);
+                    const Quat then = planetSpin(p, clock_.ahead(kChargeSeconds + hyperDuration_, sharedClock()));
                     hyperVector_ = (above(siteFrame(then)) - sysKm_) / kLyKm;
                 }
             }

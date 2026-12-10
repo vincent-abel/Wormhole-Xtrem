@@ -45,6 +45,7 @@ const ActionInfo kActions[kActionCount] = {
     {"directory", "Public beacons list", 'L'},
     {"claim_parcel", "Claim a parcel (on foot)", 'P'},
     {"build_mode", "Build mode (on foot)", 'K'},
+    {"dscan", "Directional scanner", 'Y'},
 };
 
 }  // namespace

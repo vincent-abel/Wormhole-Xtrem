@@ -59,6 +59,7 @@
 #include "render/site_renderer.h"
 #include "render/starfield.h"
 #include "render/text.h"
+#include "scan/probes.h"
 #include "ui/hud_style.h"
 #include "world/address.h"
 #include "world/types.h"
@@ -373,6 +374,29 @@ private:
     KnownPlaces known_;
     std::string knownPath_;                // where they are kept; empty: nowhere (scripted runs)
     bool sceneKnowsSites_ = false;         // a scripted scene knows the gate world of every system it enters
+    // The scanner (scan/probes.h). Between the stars it works at the galactic scale, in light-years
+    // round the ship; inside a system at the system scale, in AU from its star.
+    ScanScale scanScale() const { return inSystem_ ? ScanScale::System : ScanScale::Galactic; }
+    dvec3 scanShipPos() const { return inSystem_ ? sysKm_ / kAuKm : gal_; }
+    // The signatures of the gate systems round a point of the galaxy. The cells are worked out a few
+    // a frame and kept, so that opening the scanner never stalls the picture: `missing` counts those
+    // still to do.
+    std::vector<Signature> galacticSignaturesNear(const dvec3& centreLy, double rangeLy, int& missing);
+    std::vector<Signature> systemSignaturesHere() const;   // the worlds of this system, with the civilization shown on them
+    std::vector<Signature> scanSignatures(const dvec3& centre, double range, int& missing);   // at the current scale
+    // What is known of a signature: its best lock (100 once its world is known) and where it was placed.
+    ScanResult scanView(const Signature& sig) const;
+    std::string scanDistance(const dvec3& from, const dvec3& to) const;
+    void updateScanner();
+    float drawScanPanel(float x, float y);    // returns the bottom of what it drew
+    bool dscanOpen_ = false;
+    std::vector<Signature> dscan_;         // what the directional scanner sees, nearest first
+    int dscanMissing_ = 0;                 // cells it has still to look at
+    double dscanAt_ = -1e9;                // when the list was last made
+    std::unordered_map<CellKey, std::optional<Signature>, CellKeyHash> sigCells_;
+    GalaxyCell sigCellsGalaxy_;
+    uint64_t sigCellsSeed_ = 0;
+    ProbeScanner galacticScanner_, systemScanner_;
     // The centre of the current system's city (its gate) in system km, when there is one and it is known.
     std::optional<dvec3> citySiteKm() const;
     // A planet jump to a gate world ends looking at its city: the planet whose city to face, or -1.
@@ -988,6 +1012,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     showHelp_ = opt_.panels.find("help") != std::string::npos;
     showDetails_ = opt_.panels.find("details") != std::string::npos;
     showDirectory_ = opt_.panels.find("directory") != std::string::npos;
+    dscanOpen_ = opt_.panels.find("dscan") != std::string::npos;
     if (showDirectory_) bookmarkPanel_ = false;    // as with the keys: they share the right of the screen
     if (opt_.panels.find("chat") != std::string::npos) {
         ChatMessage nearby, everyone;
@@ -3721,6 +3746,11 @@ void Game::press(Action action) {
         case Action::Save: saveGame(); break;
         case Action::Load: loadGame(); break;
         case Action::Bookmark: addBookmark(); break;
+        case Action::DScan:
+            if (onFoot_ || dialUi_) break;
+            dscanOpen_ = !dscanOpen_;
+            dscanAt_ = -1e9;     // made again at once
+            break;
         case Action::TargetCentre: if (!onFoot_ && !dialUi_) targetGalacticCentre(); break;
         case Action::View: chaseView_ = !chaseView_; break;
         case Action::MouseLook: setMouseLook(!mouseLook_); break;
@@ -3784,6 +3814,150 @@ void Game::noteVisits() {
         (onFoot_ || altitudeKm_ < 2.0 * system_.planets[size_t(nearPlanet_)].radiusKm) && !planetKnown(nearPlanet_))
         markKnown(frame_.cell, system_.id, nearPlanet_);
     if ((sceneKnowsSites_ || tour_ != Tour::Off) && sitePlanet_ >= 0 && !planetKnown(sitePlanet_)) markKnown(frame_.cell, system_.id, sitePlanet_);
+}
+
+// ---- The scanner -------------------------------------------------------------------------------
+
+std::vector<Signature> Game::galacticSignaturesNear(const dvec3& centreLy, double rangeLy, int& missing) {
+    if (!(sigCellsGalaxy_ == frame_.cell) || sigCellsSeed_ != universe_.seed() || sigCells_.size() > 40000) {
+        sigCells_.clear();
+        sigCellsGalaxy_ = frame_.cell;
+        sigCellsSeed_ = universe_.seed();
+    }
+    constexpr int kCellsPerCall = 40;     // about a millisecond
+    int budget = kCellsPerCall;
+    missing = 0;
+    std::vector<Signature> out;
+    const PlanetKey hub = hubPlanetKey();
+    const CellKey lo = Galaxy::cellAt(1, centreLy - dvec3(rangeLy, rangeLy, rangeLy));
+    const CellKey hi = Galaxy::cellAt(1, centreLy + dvec3(rangeLy, rangeLy, rangeLy));
+    for (int z = lo.z; z <= hi.z; ++z)
+        for (int y = lo.y; y <= hi.y; ++y)
+            for (int x = lo.x; x <= hi.x; ++x) {
+                const CellKey cell{1, x, y, z};
+                auto it = sigCells_.find(cell);
+                if (it == sigCells_.end()) {
+                    if (budget <= 0) {
+                        ++missing;
+                        continue;
+                    }
+                    --budget;
+                    Signature sig;
+                    std::optional<Signature> found;
+                    if (systemSignatureOfCell(*galaxy_, frame_.cell, cell, hub, sig)) found = sig;
+                    it = sigCells_.emplace(cell, found).first;
+                }
+                if (it->second && length(it->second->pos - centreLy) <= rangeLy) out.push_back(*it->second);
+            }
+    return out;
+}
+
+std::vector<Signature> Game::systemSignaturesHere() const {
+    std::vector<Signature> out;
+    if (!inSystem_) return out;
+    for (const Planet& p : system_.planets) {
+        Signature sig;
+        if (planetSignature(p, PlanetKey{frame_.cell, system_.id, p.index}, planetCivilization(p.index), sig)) out.push_back(sig);
+    }
+    return out;
+}
+
+std::vector<Signature> Game::scanSignatures(const dvec3& centre, double range, int& missing) {
+    missing = 0;
+    if (scanScale() == ScanScale::Galactic) return galacticSignaturesNear(centre, range, missing);
+    std::vector<Signature> out;
+    for (const Signature& s : systemSignaturesHere())
+        if (length(s.pos - centre) <= range) out.push_back(s);
+    return out;
+}
+
+ScanResult Game::scanView(const Signature& sig) const {
+    ScanResult r;
+    r.sig = sig;
+    r.estimate = sig.pos;
+    if (placeKnown(sig.key.galaxy, sig.key.star, sig.key.planet)) {
+        r.lockPct = 100;
+        return r;
+    }
+    const ProbeScanner& scanner = scanScale() == ScanScale::Galactic ? galacticScanner_ : systemScanner_;
+    int lock = 0;
+    if (scanner.bestOf(sig.key, lock, r.estimate, r.uncertainty)) r.lockPct = lock;
+    return r;
+}
+
+std::string Game::scanDistance(const dvec3& from, const dvec3& to) const {
+    const double d = length(to - from);
+    if (scanScale() == ScanScale::Galactic) return d < 10.0 ? fmt("%.1f ly", d) : fmt("%.0f ly", d);
+    return d < 10.0 ? fmt("%.2f AU", d) : fmt("%.1f AU", d);
+}
+
+// The directional scanner looks again once a second, and every frame while it has cells to look at.
+void Game::updateScanner() {
+    if (!dscanOpen_) return;
+    if (onFoot_ || !inWorld_) {
+        dscanOpen_ = false;
+        return;
+    }
+    if (dscanMissing_ == 0 && time_ - dscanAt_ < 1.0) return;
+    dscanAt_ = time_;
+    const dvec3 ship = scanShipPos();
+    dscan_ = scanSignatures(ship, dscanRange(scanScale()), dscanMissing_);
+    std::sort(dscan_.begin(), dscan_.end(), [&](const Signature& a, const Signature& b) { return length(a.pos - ship) < length(b.pos - ship); });
+}
+
+// The colours of the lock tiers: red, yellow, amber, green.
+static Rgba lockColour(int lockPct) {
+    switch (lockTier(lockPct)) {
+        case LockTier::Red: return {1.00f, 0.38f, 0.32f, 1.0f};
+        case LockTier::Yellow: return {1.00f, 0.92f, 0.36f, 1.0f};
+        case LockTier::Amber: return {1.00f, 0.70f, 0.25f, 1.0f};
+        case LockTier::Green: return {0.42f, 1.00f, 0.55f, 1.0f};
+    }
+    return {1, 1, 1, 1};
+}
+
+// The scanner's panel, on the left under the game's name: what the directional scanner sees round
+// the ship, each signature with what is known of it, coloured by its lock.
+float Game::drawScanPanel(float x, float y) {
+    if (!dscanOpen_ || onFoot_) return y;
+    ui::Canvas& ui = *ui_;
+    using ui::Align;
+    using ui::Tone;
+    using ui::Type;
+    const float lh = ui.lineHeight(), lhSmall = ui.lineHeight(Type::Small), lhLabel = ui.lineHeight(Type::Label);
+    const float pad = ui.px(14), rowH = std::round(lh + ui.px(6)), width = std::round(ui.px(470));
+    const int shown = std::min<int>(int(dscan_.size()), 10);
+    const float headH = std::round(lhLabel + ui.px(18)), hintH = lhSmall + ui.px(14);
+    const float height = std::round(headH + float(std::max(shown, 1)) * rowH + hintH + ui.px(6));
+    const ui::Rect box{x, y, width, height};
+    ui.panel(box, 0.72f);
+    const bool galactic = scanScale() == ScanScale::Galactic;
+    const std::string title = galactic ? "D-SCAN  galactic" : "D-SCAN  " + system_.name;
+    ui.text(x + pad, y + ui.px(10), title, Type::Label, ui.tone(Tone::Accent));
+    const std::string count = dscanMissing_ > 0 ? "scanning..."
+                            : fmt("%zu signature%s%s", dscan_.size(), dscan_.size() == 1 ? "" : "s", galactic ? " within 256 ly" : "");
+    ui.text(x + width - pad, y + ui.px(10), count, Type::Small, ui.tone(Tone::Dim), Align::Right);
+    const dvec3 ship = scanShipPos();
+    float ry = y + headH;
+    if (dscan_.empty())
+        ui.text(x + pad, ry + std::round((rowH - lh) / 2), dscanMissing_ > 0 ? "Listening..." : "No signal", Type::Body, ui.tone(Tone::Dim));
+    for (int i = 0; i < shown; ++i, ry += rowH) {
+        const ScanResult r = scanView(dscan_[size_t(i)]);
+        const float ty = ry + std::round((rowH - lh) / 2);
+        const Rgba colour = r.lockPct > 0 ? lockColour(r.lockPct) : ui.tone(Tone::Text, 0.85f);
+        ui.text(x + pad, ty, signatureName(r.sig), Type::Body, colour);
+        const std::string dist = scanDistance(ship, r.sig.pos);
+        const std::string lock = r.lockPct > 0 ? fmt("%d %%", r.lockPct) : std::string();
+        const float distX = x + width - pad, lockX = distX - ui.px(80);
+        ui.text(distX, ty, dist, Type::Body, ui.tone(Tone::Dim), Align::Right);
+        if (!lock.empty()) ui.text(lockX, ty, lock, Type::Body, colour, Align::Right);
+        const float labelX = x + pad + ui.textWidth("SIG-000  ", Type::Body);
+        const std::string label = r.lockPct >= 25 ? scanResultLabel(r, frame_.cell) : rawSignalText(r.sig);
+        ui.text(labelX, ty, ui.fit(label, lockX - ui.px(60) - labelX, Type::Body), Type::Body, r.lockPct >= 25 ? colour : ui.tone(Tone::Text, 0.85f));
+    }
+    const std::string hint = keyName(settings_.key[int(Action::DScan)]) + ": close";
+    ui.hints(x + pad, y + height - hintH + ui.px(2), hint);
+    return y + height;
 }
 
 // ---- Bookmarks ---------------------------------------------------------------------------------
@@ -5675,7 +5849,8 @@ void Game::drawHud() {
         ui.hints(status.x + pad, status.y + ui.px(9) + lhLabel + ui.px(8), keys);
     }
 
-    // Details panel (F2).
+    // Details panel (F2), and the scanner's under it.
+    ui::Rect scanTop;
     if (showDetails_) {
         std::vector<std::string> details;
         const double starCount = galaxy_->totalStars();
@@ -5696,8 +5871,9 @@ void Game::drawHud() {
                                                                                        : "Disconnected";
             details.push_back(fmt("Server     %s:%u (%s)", opt_.serverHost.c_str(), unsigned(opt_.serverPort), st));
         }
-        ui.infoPanel(status.x, status.y + status.h + ui.px(10), details);
+        scanTop = ui.infoPanel(status.x, status.y + status.h + ui.px(10), details);
     }
+    drawScanPanel(status.x, (showDetails_ ? scanTop.y + scanTop.h : status.y + status.h) + ui.px(10));
 
     // The chat and the beacons list, then the controls over them: F1 is asked for, it goes in front.
     drawMultiplayerOverlay();
@@ -6949,6 +7125,7 @@ int Game::run() {
             handleInput(dt);
             updateShip(dt);
             noteVisits();
+            updateScanner();
             if (opt_.tracePlace) tracePlace();
         }
         if (netClient_) updateNetwork(dt);

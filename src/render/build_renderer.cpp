@@ -330,8 +330,8 @@ void BuildRenderer::draw(const BuildView& view, const PlacementPreview* ghost) {
         glDisable(GL_BLEND);
         drawBuckets(staticData_, staticOffsets_, staticCounts_);
     }
-    if (dressed) models_->drawBlended(sv);
-    if (ghostDressed) ghostModel_->drawGhost(sv, ghost->valid);
+    // The ghost's boxes right after the placed ones, with the program and the textures set above: the
+    // passes of the models bind their own.
     if (ghostTotal > 0) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -340,6 +340,8 @@ void BuildRenderer::draw(const BuildView& view, const PlacementPreview* ghost) {
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
+    if (dressed) models_->drawBlended(sv);
+    if (ghostDressed) ghostModel_->drawGhost(sv, ghost->valid);
     glBindVertexArray(0);
 }
 

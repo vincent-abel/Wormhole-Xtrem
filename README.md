@@ -170,6 +170,10 @@ materials, the photographed skies and the modelled trees are not in it; with Pyt
 Pillow installed, `python tools/fetch_assets.py` and `python tools/fetch_sky.py` run in the unzipped
 folder download and convert the first two, and `python tools/fetch_props.py --blender <path to
 blender.exe>` the trees. Without them the game uses its own materials, sky and trees. Settings and the saved position go to `%APPDATA%\wormhole-xtrem`.
+Every path may hold letters outside ASCII, as for a user named José or a game unzipped into
+`C:\Users\José\Jeux`: the game reads its arguments, the environment and its files as UTF-8 through
+the wide Windows functions (`src/core/paths.h`), and the build on GitHub runs the tests and a start of
+the game under such a folder.
 
 To build on Windows yourself, install [MSYS2](https://www.msys2.org), open its UCRT64 shell and run:
 

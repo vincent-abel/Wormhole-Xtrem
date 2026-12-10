@@ -519,7 +519,7 @@ void Game::newUniverse(uint64_t seed) {
     s.throttle = throttle_;
     s.exposure = 1.0;
     s.chaseView = chaseView_;
-    s.clock = clock_;       // the hour goes on
+    s.clock = clock_.now();       // the hour goes on
     std::string error;
     if (applySave(s, error)) notify(fmt("New galaxy  -  seed %llu", static_cast<unsigned long long>(seed)));
     else notify("No galaxy: " + error);

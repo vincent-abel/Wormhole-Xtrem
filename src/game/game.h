@@ -51,9 +51,11 @@
 #include "game/bookmarks.h"
 #include "game/frame_pacer.h"
 #include "game/input_focus.h"
+#include "game/planet_carry.h"
 #include "game/scanner.h"
 #include "game/scanner_view.h"
 #include "game/settings.h"
+#include "game/world_clock.h"
 #include "net/client.h"
 #include "net/protocol.h"
 #include "planet/civilization.h"
@@ -541,13 +543,9 @@ private:
     // says how far every planet has turned. Positions are kept in the frame of the system, which
     // does not turn, so whatever a planet carries (the pilot on its ground, the ship parked on it,
     // a ship in its low air) is turned with it each time the clock moves: see carryWithPlanets().
-    double clock_ = 0;
-    double clockRate_ = kGameSecondsPerSecond;   // game seconds per second when the clock is the game's own
-    double carried_ = -1;                // share of the nearest planet's turn the ship takes (0..1); negative: not known yet
-    // The parked ship from the centre of its planet, in the planet's own frame, and parked_ as it was
-    // last set from it: a parked_ that differs has been given a new place by the game.
-    dvec3 parkedBodyKm_, parkedSeenKm_;
-    Quat parkedBodyRot_, parkedSeenRot_;
+    WorldClock clock_;
+    PlanetCarrier carrier_;             // how much of its planet's turn the ship takes, and the parked ship on its planet
+    CarrySituation carrySituation() const;
     bool sharedClock() const { return netClient_ && netClient_->state() == net::ConnectionState::Connected; }
     Quat spin(int planet) const { return planets_->spin(planet); }
     std::vector<Quat> spins() const;                 // of every planet of the current system

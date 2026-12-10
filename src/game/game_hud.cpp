@@ -243,7 +243,7 @@ void Game::drawDialUi() {
         const float top = row.y + std::round((row.h - lh - lhSmall) / 2);
         // Whether it is day at that gate is told now: its world turns.
         const KnownGate& known = addressBook_[i];
-        const std::string name = known.name + (sunHeight(known.world, clock_, known.siteDir) > 0.15 ? "  day" : "  night");
+        const std::string name = known.name + (sunHeight(known.world, clock_.now(), known.siteDir) > 0.15 ? "  day" : "  night");
         ui.text(row.x + ui.px(14), top, name, Type::Body, ui.tone(Tone::Text, hot ? 1.0f : 0.88f));
         const float ay = top + lh;
         const std::string code = gateAddressText(addressBook_[i].address);

@@ -501,7 +501,13 @@ void buildEngine(MeshBuilder& m, const double* en, bool fine) {
     };
     m.revolve(f, {{at(2.2), 0.62 * r}, {at(1.95), 0.56 * r}, {at(1.7), 0.60 * r}, {at(1.2), 0.74 * r}, {at(0.6), 0.90 * r}, {at(0.15), 0.985 * r}, {at(0.0), r}},
               kDarkSteel, kBellPart, sides);
-    m.revolve(f, {{at(0.0), 0.955 * r}, {at(0.6), 0.86 * r}, {at(1.2), 0.70 * r}, {at(1.7), 0.56 * r}, {at(1.85), 0.50 * r}, {at(1.85), 0.0}}, kNozzle, kNozzlePart, sides);
+    m.revolve(f, {{at(0.0), 0.955 * r}, {at(0.6), 0.86 * r}, {at(1.2), 0.70 * r}, {at(1.7), 0.56 * r}, {at(1.85), 0.50 * r}}, kNozzle, kNozzlePart, sides);
+    // The injector plate that closes the throat (third extra number 2, second its radius in radii): a
+    // raised ring that carries the rings of injectors (painted), round the plug's foot.
+    m.extraAt = [axis, r](const dvec3& p) {
+        return Extra{float(std::atan2(p.y - axis.y, p.x - axis.x) / (2 * kPi) + 0.5), float(std::hypot(p.x - axis.x, p.y - axis.y) / r), 2.0f, float(r)};
+    };
+    m.revolve(f, {{at(1.85), 0.50 * r}, {at(1.85), 0.47 * r}, {at(1.80), 0.45 * r}, {at(1.80), 0.28 * r}, {at(1.85), 0.26 * r}, {at(1.85), 0.0}}, kNozzle, kNozzlePart, sides);
     // The plug in the throat (third extra number 1): the hottest metal of all.
     m.extraAt = [axis, mouth, r](const dvec3& p) {
         return Extra{float(std::atan2(p.y - axis.y, p.x - axis.x) / (2 * kPi) + 0.5), float(1.0 - (mouth - p.z) / (1.85 * r)), 1.0f, float(r)};
@@ -1233,7 +1239,35 @@ void main() {
         rough = 0.6;
         ao = 0.8;
     }
-    if (inside) { albedo = vec3(0.03); metal = 0.8; rough = 0.5; }
+    if (inside) {
+        // Inside a bell, cold: steel coloured by the heat it has seen, blue and bronze at the throat,
+        // straw further out, plain towards the lip, ribbed by its cooling channels; the plug in the
+        // throat the same, its tip straw; the copper injector plate behind it, with rings of injectors.
+        float along = clamp(vExtra.y, 0.0, 1.0);
+        vec3 tint = mix(vec3(0.15, 0.16, 0.30), vec3(0.34, 0.22, 0.12), smoothstep(0.0, 0.30, along));
+        tint = mix(tint, vec3(0.48, 0.38, 0.20), smoothstep(0.30, 0.60, along));
+        tint = mix(tint, vec3(0.42, 0.42, 0.44), smoothstep(0.70, 1.0, along));
+        float channels = vExtra.x * 120.0;
+        float fine = 1.0 - smoothstep(0.15, 0.4, fwidth(channels));
+        albedo = tint * (0.80 + 0.35 * vnoise(vec2(vExtra.x * 60.0, along * 9.0))) * (1.0 - 0.30 * fine * smoothstep(0.30, 0.48, abs(fract(channels) - 0.5)));
+        relief = 0.0015 * cos(channels * 6.2832) * near * fine;
+        metal = 1.0;
+        rough = 0.36 + 0.15 * grime;
+        if (vExtra.z > 0.5 && vExtra.z < 1.5) {
+            albedo = mix(vec3(0.16, 0.15, 0.24), vec3(0.50, 0.40, 0.22), smoothstep(0.25, 0.68, along)) * (0.85 + 0.3 * vnoise(vec2(vExtra.x * 30.0, along * 5.0)));
+            relief = 0.0;
+        } else if (vExtra.z > 1.5) {
+            float rr = vExtra.y, ring = rr / 0.045, f = fract(ring) - 0.5;
+            float count = max(6.0, floor(6.2832 * (floor(ring) + 0.5)));        // injectors about as far apart as the rings
+            float cellA = fract(vExtra.x * count) - 0.5;
+            float d = length(vec2(cellA * 6.2832 * rr / count, f * 0.045));
+            float holes = (1.0 - smoothstep(0.009, 0.014, d)) * between(0.29, 0.44, rr) * near;
+            albedo = vec3(0.46, 0.26, 0.16) * (0.8 + 0.3 * vnoise(vec2(vExtra.x * 40.0, rr * 30.0))) * (1.0 - 0.85 * holes);
+            albedo = mix(albedo, vec3(0.14, 0.13, 0.22), smoothstep(0.30, 0.10, rr));
+            relief = -0.002 * holes;
+            rough = 0.42;
+        }
+    }
     if (pane > 0.0) {
         // Glass: dark, smooth, a mirror at a glancing angle.
         albedo = mix(albedo, vec3(0.012, 0.018, 0.024), pane);
@@ -1261,6 +1295,8 @@ void main() {
     mat3 toSite = transpose(uSiteAxes);
     vec3 nSite = toSite * n, viewSite = toSite * view, upSite = toSite * uSkyUp;
     vec3 sunLight = uSunColor * cityShadow(toSite * (vRel - uSiteOrigin) * 1000.0 + nSite * 0.15);
+    // Deep in a bell the sun hardly reaches past its walls.
+    if (inside) sunLight *= 0.15 + 0.85 * smoothstep(0.35, 1.0, vExtra.z > 1.5 ? 0.0 : vExtra.y);
     vec3 col = pbrLight(albedo, metal, rough, n, view, uSunDir, sunLight);
     col += pbrAmbient(albedo, metal, rough, nSite, viewSite, ao, upSite, uSkyAbove, uSkyBelow);
     col += albedo * (0.03 + 0.07 * max(dot(n, -uSunDir), 0.0)) * ao;
@@ -1293,7 +1329,12 @@ void main() {
         // Inside an engine bell: the gas is brightest at the throat; the wall glows with it.
         float along = clamp(vExtra.y, 0.0, 1.0);
         float flicker = 0.9 + 0.1 * sin(uTime * 41.0 + vExtra.x * 31.0) * sin(uTime * 27.0);
-        if (vExtra.z > 0.5) {
+        // There is little light in there: what the sky sends in at the mouth, fainter deep inside.
+        col += albedo * (uSkyAbove + uSkyBelow) * 0.30 * (0.35 + 0.65 * along);
+        if (vExtra.z > 1.5) {
+            // The injector plate: a white-blue sheet of fire.
+            col += mix(uEngine, vec3(dot(uEngine, vec3(0.45))), 0.5) * 0.9 * flicker;
+        } else if (vExtra.z > 0.5) {
             // The plug: white-hot at its tip, blue down its sides.
             float tip = smoothstep(0.25, 0.68, along);
             col += mix(uEngine, vec3(dot(uEngine, vec3(0.45))), 0.4 + 0.5 * tip) * (0.35 + 1.1 * tip) * flicker;

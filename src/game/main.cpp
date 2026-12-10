@@ -31,10 +31,11 @@ void usage() {
         "                      on foot through its gate)\n"
         "  --planet TYPE       planet used by the system, orbit, surface and tour scenes:\n"
         "                      lava, barren, desert, terran, ocean, ice, gas, icegiant, ringed, city, nightcity or gate;\n"
-        "                      in the Milky Way also jupiter, saturn, uranus or neptune\n"
+        "                      in the Milky Way also a planet of the Solar System by its name, mercury to neptune\n"
         "  --orbit-view AZ,EL,D  in the orbit scene, look at the planet from AZ degrees round its axis from\n"
         "                      the sun, EL degrees above its equator and D radii from its centre\n"
         "  --star-radii N      in the star scene, the distance to the star's centre, in radii of the star (default 10)\n"
+        "  --star NAME         in the star scene, this famous star of the Milky Way instead of the Sun (e.g. Betelgeuse)\n"
         "  --bh-radii N        in the blackhole and stellarhole scenes, the distance to the hole, in Schwarzschild\n"
         "                      radii (default: where a jump to it ends, 20 for the Milky Way's)\n"
         "  --ship-view E,N     where the ship scene stands, in metres east and north of the ship\n"
@@ -76,7 +77,8 @@ void usage() {
         "  --trace-place       for scripted checks: print every second where the pilot and the parked ship\n"
         "                      stand on the ground of the nearest planet, which turns\n"
         "  --screenshot-at S   with --screenshot: take it after S seconds instead of when loaded\n"
-        "  --screenshot FILE   save a PPM image once loaded, then quit\n"
+        "  --screenshot FILE   save a PPM image once loaded, then quit (the same command always gives\n"
+        "                      the same picture: the world steps a sixtieth of a second a frame)\n"
         "  --hidden            do not show the window (with --screenshot)\n"
         "  --precompile        make the textures and shaders kept in the cache directory, then quit\n"
         "  --mouse X,Y         pretend the cursor is at this pixel (with --screenshot)\n"
@@ -120,6 +122,7 @@ int main(int argc, char** argv) {
         else if (a == "--list-galaxies") listGalaxies = true;
         else if (a == "--planet") opt.planetType = value();
         else if (a == "--orbit-view") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf", &opt.orbitViewAzimuth, &opt.orbitViewElevation, &opt.orbitViewDistance) != 3) { usage(); return 2; } opt.hasOrbitView = true; }
+        else if (a == "--star") opt.starName = value();
         else if (a == "--star-radii") opt.starRadii = std::atof(value().c_str());
         else if (a == "--bh-radii") opt.bhRadii = std::atof(value().c_str());
         else if (a == "--load") opt.load = true;

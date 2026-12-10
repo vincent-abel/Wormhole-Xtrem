@@ -1,6 +1,7 @@
 // Real Milky Way stars: the Solar System, nearby neighbours/exoplanets, and the Yale BSC5 bright star catalog.
 // Pure C++20 (lives in wx_core) and active only when GalaxyParams::isMilkyWay is true.
 #pragma once
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,9 @@ dvec3 galacticFromSol(double lDeg, double bDeg, double distLy);
 
 // Real stars belonging to `cell` in the Milky Way (Sol is always index 0 of kSolCell).
 std::vector<Star> realStarsInCell(const CellKey& cell);
+
+// Galactic position of a named star of the curated list (Sol, the neighbours, the famous giants).
+std::optional<dvec3> realStarPosition(const std::string& name);
 
 // Lookups for real stars in the Milky Way (return false if `id` is procedural).
 bool realStarName(const StarId& id, std::string& outName);

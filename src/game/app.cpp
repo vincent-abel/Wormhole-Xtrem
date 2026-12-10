@@ -1330,21 +1330,21 @@ bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
     const bool wantNight = opt_.planetType == "nightcity";
     const bool wantCity = opt_.planetType == "city" || wantNight, wantGate = opt_.planetType == "gate";
     const bool wantRings = opt_.planetType == "ringed";
-    // A giant of the Solar System, by its name.
-    static const char* const giants[] = {"jupiter", "saturn", "uranus", "neptune"};
-    for (int i = 0; i < 4; ++i)
-        if (opt_.planetType == giants[i] && galaxy_->params().isMilkyWay) {
+    // A planet of the Solar System, by its name.
+    static const char* const solar[] = {"mercury", "venus", "earth", "mars", "jupiter", "saturn", "uranus", "neptune"};
+    for (int i = 0; i < 8; ++i)
+        if (opt_.planetType == solar[i] && galaxy_->params().isMilkyWay) {
             const std::vector<Star> sol = galaxy_->generateCell(kSolCell);
             if (sol.empty()) return false;
             hit = {kSolStarId, sol[0], Galaxy::starPosition(kSolCell, sol[0]), 0.0, 0.0};
-            planetIndex = 4 + i;
+            planetIndex = i;
             return true;
         }
     int wanted = wantCity || wantGate || wantRings ? 100 : -1;
     for (int i = 0; i < 8; ++i)
         if (opt_.planetType == names[i]) wanted = i;
     if (!opt_.planetType.empty() && wanted < 0)
-        throw std::runtime_error("unknown planet type '" + opt_.planetType + "' (expected lava, barren, desert, terran, ocean, ice, gas, icegiant, ringed, city, nightcity, gate, or in the Milky Way jupiter, saturn, uranus or neptune)");
+        throw std::runtime_error("unknown planet type '" + opt_.planetType + "' (expected lava, barren, desert, terran, ocean, ice, gas, icegiant, ringed, city, nightcity, gate, or in the Milky Way a planet of the Solar System by its name, mercury to neptune)");
     const CellKey center = Galaxy::cellAt(1, startPosition());
     // Gates stand only on a world of the first star of a cell, so those are looked for further away.
     const bool site = wantCity || wantGate;
@@ -1632,7 +1632,25 @@ void Game::placeScene(const std::string& scene) {
         int planetIndex = 0;
         const std::vector<Star> cell = galaxy_->params().isMilkyWay ? galaxy_->generateCell(kSolCell) : std::vector<Star>{};
         if (!cell.empty()) hit = {kSolStarId, cell[0], Galaxy::starPosition(kSolCell, cell[0]), 0.0, 0.0};
-        else if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no star found near the starting point for this seed");
+        if (!opt_.starName.empty()) {
+            // A real star of the Milky Way by its name, looked for in the cells of every level at its place.
+            bool found = false;
+            const std::optional<dvec3> at = galaxy_->params().isMilkyWay ? realStarPosition(opt_.starName) : std::nullopt;
+            for (int level = 0; at && level < kLevels && !found; ++level) {
+                const CellKey key = Galaxy::cellAt(level, *at);
+                const std::vector<Star> stars = galaxy_->generateCell(key);
+                for (uint32_t i = 0; i < stars.size() && !found; ++i) {
+                    std::string name;
+                    if (realStarName({key, i}, name) && name == opt_.starName) {
+                        hit = {{key, i}, stars[i], Galaxy::starPosition(key, stars[i]), 0.0, 0.0};
+                        found = true;
+                    }
+                }
+            }
+            if (!found) throw std::runtime_error("no real star named '" + opt_.starName + "' in this galaxy");
+        } else if (cell.empty() && !findDemoSystem(hit, planetIndex)) {
+            throw std::runtime_error("no star found near the starting point for this seed");
+        }
         gal_ = hit.pos;
         enterSystem(hit);
         const dvec3 away = normalize(dvec3(0.75, 0.2, 0.63));
@@ -6613,6 +6631,17 @@ int Game::run() {
     double rateFrom = -1.0;
     uint64_t rateFrames = 0;
     trace::FrameTrace& frameTrace = trace::FrameTrace::get();
+    const bool stepped = !opt_.screenshot.empty() && opt_.screenshotAt <= 0 && opt_.record.empty() && !opt_.precompile;
+    // Renders again until what is in view has loaded (at most two seconds).
+    auto waitForLoads = [&](bool galaxyToo) {
+        for (int wait = 0; wait < 2000; ++wait) {
+            if (stars_->idle() && planets_->idle() && far_->idle() && jobs_->pending() == 0 && !(galaxyToo && loading_)) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            stars_->update(gal_);
+            far_->update(frame_, gal_);
+            render();
+        }
+    };
     {
         std::string log = opt_.frameLog;
         if (const char* env = std::getenv("WORMHOLE_FRAME_LOG"); log.empty() && env && *env) log = env;
@@ -6644,6 +6673,10 @@ int Game::run() {
         double dt = std::min(pacer.step(std::chrono::duration<double>(now - last).count()), 0.1);
         last = now;
         if (!opt_.record.empty()) dt = 1.0 / kRecordFps;   // a recording advances by its own clock
+        // So does a screenshot taken once everything is loaded: each frame waits for what it asked to
+        // load (below) and the world moves on a sixtieth of a second, so the same command always takes
+        // its picture at the same moment of the same world, whatever the speed of the machine.
+        if (stepped) dt = 1.0 / 60.0;
         uiClock_ += dt;
         ui_->begin(fbW_, fbH_, uiClock_);                   // the scale of the interface, for drawing and for clicks
 
@@ -6726,13 +6759,7 @@ int Game::run() {
         if (!opt_.record.empty()) {
             // Let everything in view finish loading before the frame is saved, so the film shows the
             // game as it looks on a machine that keeps up.
-            for (int wait = 0; wait < 2000; ++wait) {
-                if (stars_->idle() && planets_->idle() && far_->idle() && jobs_->pending() == 0) break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                stars_->update(gal_);
-                far_->update(frame_, gal_);
-                render();
-            }
+            waitForLoads(false);
             saveScreenshot(fmt("%s/frame_%05llu.ppm", opt_.record.c_str(), static_cast<unsigned long long>(frameCount_)));
             // The sound of this frame, so the film has its soundtrack.
             const int frames = int(synth_->sampleRate() / kRecordFps);
@@ -6750,6 +6777,10 @@ int Game::run() {
 
         if (!opt_.screenshot.empty()) {
             // Wait until nothing is loading any more, then a few frames for the picture to settle.
+            if (stepped && menu_ == Menu::Closed) {
+                waitForLoads(true);
+                frameTrace.skip();
+            }
             const bool idle = stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0;
             settled = idle ? settled + 1 : 0;
             double elapsed = std::chrono::duration<double>(now - start).count();

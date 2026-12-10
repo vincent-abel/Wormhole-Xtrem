@@ -254,6 +254,12 @@ dvec3 galacticFromSol(double lDeg, double bDeg, double distLy) {
     return kSolGalacticPos + dvec3{-distLy * std::cos(b) * std::cos(l), distLy * std::sin(b), distLy * std::cos(b) * std::sin(l)};
 }
 
+std::optional<dvec3> realStarPosition(const std::string& name) {
+    for (const CuratedStar& c : kCuratedStars)
+        if (name == c.name) return galacticFromSol(c.lDeg, c.bDeg, c.distLy);
+    return std::nullopt;
+}
+
 std::vector<Star> realStarsInCell(const CellKey& cell) {
     const CatalogIndex& idx = catalogIndex();
     std::vector<Star> out;

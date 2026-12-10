@@ -8,7 +8,7 @@ std::string Game::savePath() const { return opt_.saveFile.empty() ? defaultSaveP
 
 // F5: writes where the pilot is, with the seed of the universe, so that F9 or --load brings him back.
 void Game::saveGame() {
-    if (falling_) {
+    if (hole_.falling()) {
         notify("Cannot save while falling into a black hole");
         return;
     }
@@ -81,8 +81,7 @@ bool Game::applySave(const SaveGame& s, std::string& error) {
     drive_ = Drive::Normal;
     hyperGalaxy_.reset();
     hyperForced_ = false;
-    falling_ = danger_ = false;
-    flash_ = 0;
+    hole_.reset();
     if (inSystem_) leaveSystem();
     onFoot_ = false;
     target_.reset();

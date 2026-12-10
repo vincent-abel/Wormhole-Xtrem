@@ -58,6 +58,8 @@ inline double starDiscHalf(double radiusKm, double distKm, double tanHalfFovY) {
 inline double starDiscStop(double discHalf) { return smoothstep(0.03, 0.30, discHalf); }
 // Brightness of the middle of the disc at those two ends, before the tone curve.
 constexpr double kStarPointBrightness = 9.0, kStarDiscBrightness = 1.6;
+// Luminance of the colour of a star's disc seen up close (before kStarDiscBrightness), the same for every star.
+constexpr double kStarDiscLuminance = 0.62;
 
 class Starfield {
 public:

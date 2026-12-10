@@ -18,6 +18,7 @@ constexpr double kBrightStarBudget = 3.0e6;
 constexpr double kMaxDensity = 0.30;                 // stars / ly^3, bounds the streaming cost
 constexpr double kSolarNeighbourhoodDensity = 0.0037;
 constexpr double kNebulaePerBrightStar = 6.0e-5;     // nebulae per level-2 star
+constexpr double kStarColourBoost = 1.4;     // how much further from grey starLightRgb pushes the colour
 
 struct ArmShape {
     double power;      // sharpness of the arms
@@ -489,6 +490,17 @@ void temperatureToRgb(double kelvin, float rgb[3]) {
     rgb[0] = float(saturate(r / 255.0));
     rgb[1] = float(saturate(g / 255.0));
     rgb[2] = float(saturate(b / 255.0));
+}
+
+void starLightRgb(double kelvin, float rgb[3]) {
+    float encoded[3];
+    temperatureToRgb(kelvin, encoded);
+    double c[3];
+    for (int i = 0; i < 3; ++i) c[i] = std::pow(double(encoded[i]), 2.2);
+    const double y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    double top = 1e-6;
+    for (int i = 0; i < 3; ++i) top = std::max(top, c[i] = std::max(y + kStarColourBoost * (c[i] - y), 0.0));
+    for (int i = 0; i < 3; ++i) rgb[i] = float(c[i] / top);
 }
 
 }  // namespace wx

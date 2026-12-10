@@ -510,8 +510,30 @@ static void testRingRocks() {
     CHECK(ringRockFill(dusty, 1.0) < 0.3 * ringRockFill(p.rings, 1.0));
 }
 
+// The colour of a star up close follows its temperature: the Sun a warm white, a red supergiant
+// clearly orange-red, a hot star blue-white, the brightest channel always 1.
+void testStarLightColours() {
+    float sun[3], betelgeuse[3], rigel[3];
+    starLightRgb(5772.0, sun);
+    starLightRgb(3600.0, betelgeuse);
+    starLightRgb(12100.0, rigel);
+    CHECK(sun[0] == 1.0f && sun[1] < 1.0f && sun[2] < sun[1] && sun[2] > 0.6f);
+    CHECK(betelgeuse[0] == 1.0f && betelgeuse[1] < 0.6f && betelgeuse[2] < 0.3f);
+    CHECK(rigel[2] == 1.0f && rigel[0] < 0.6f && rigel[1] > rigel[0]);
+    // A hotter star is never redder.
+    float prev[3];
+    starLightRgb(2000.0, prev);
+    for (double t = 2500.0; t <= 40000.0; t += 500.0) {
+        float c[3];
+        starLightRgb(t, c);
+        CHECK(c[2] / c[0] >= prev[2] / prev[0] - 1e-4f);
+        for (int i = 0; i < 3; ++i) prev[i] = c[i];
+    }
+}
+
 int main() {
     testCellsAreDeterministic();
+    testStarLightColours();
     testNegativeCoordinates();
     testGalaxyShape();
     testStarsAndSystems();

@@ -326,7 +326,7 @@ void main() {
         boil *= 0.35 + 0.65 * lanes;
         // The rising gas is the hottest and the whitest; between the cells it sinks, cooler and deeper
         // in colour, but still glowing: a lane between two cells is darker than a cell, not brown.
-        vec3 gas = mix(uColor * uColor * 0.85, uColor, boil) * (0.50 + 0.70 * boil) + vec3(1.0, 0.93, 0.78) * (boil * boil * boil);
+        vec3 gas = mix(uColor * uColor * 0.85, uColor, boil) * (0.50 + 0.70 * boil) + mix(uColor, vec3(1.0), 0.6) * (boil * boil * boil);
         // Spots in small groups, a dark heart in a paler ring.
         float field = cells(p, 3.0, grain, vec3(0.37) + vec3(time * 0.2)) * 0.7 + cells(p, 15.0, grain, vec3(0.11)) * 0.3;
         float spots = smoothstep(0.655, 0.675, field) * 0.5 + smoothstep(0.678, 0.70, field) * 0.38;
@@ -1275,7 +1275,7 @@ void PlanetRenderer::drawStar(const FrameView& view) {
     const double dist = length(view.camKm);
     if (dist <= radius || radius / dist * view.pixelsPerRadian < 0.7) return;
     float rgb[3];
-    temperatureToRgb(system_.star.temp, rgb);
+    starLightRgb(system_.star.temp, rgb);
     const double stop = starDiscStop(starDiscHalf(radius, dist, view.tanHalfFovY));
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_GREATER);
@@ -1290,13 +1290,15 @@ void PlanetRenderer::drawStar(const FrameView& view) {
     // The near plane is the constant the projection keeps in its last column (see viewProjection).
     setFloat(starProgram_, "uNearRadii", double(view.viewProj.m[14]) / radius);
     setFloat(starProgram_, "uPixel", 1.0 / view.pixelsPerRadian);
-    // The point is nearly white whatever the star. The disc has the colour of its temperature, deepened:
-    // a screen cannot be bright enough to dazzle and show a colour at once, and the black body's own
-    // colours are pale (the Sun's is 1, 0.95, 0.90).
-    const double palest = std::max(double(std::min({rgb[0], rgb[1], rgb[2]})), 0.05);
-    const double deepen = clampd(std::log(0.3) / std::log(std::min(palest, 0.99)), 2.0, 12.0);
+    // The point is nearly white whatever the star. The disc has the colour of its temperature as the eye
+    // takes it, at the same luminance for every star: a screen cannot be bright enough to dazzle and show
+    // a colour at once, and the surface must stay readable, neither a white blank nor a dark smudge. So
+    // the Sun is a warm white, Betelgeuse orange-red and Rigel blue-white, nearly as bright as each
+    // other; the palest a little brighter, or a white star would look grey.
+    const double luminance = std::max(0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2], 0.05);
+    const double wanted = kStarDiscLuminance * (1.0 + 0.3 * std::min({rgb[0], rgb[1], rgb[2]}));
     float color[3];
-    for (int i = 0; i < 3; ++i) color[i] = float(lerp(0.5 + 0.5 * rgb[i], std::pow(double(rgb[i]), deepen), stop));
+    for (int i = 0; i < 3; ++i) color[i] = float(lerp(0.5 + 0.5 * rgb[i], rgb[i] * wanted / luminance, stop));
     glUniform3f(glGetUniformLocation(starProgram_, "uColor"), color[0], color[1], color[2]);
     // A disc of a few pixels is a blinding point, as it always was; one large enough to show its
     // surface is seen as through a dark glass, or it would be a blank white circle.

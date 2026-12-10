@@ -417,7 +417,7 @@ void Starfield::drawGlare(const dvec3& relativeKm, double temp, double light, co
     if (veil <= 0.0) return;
     const double half = reach + discHalf;
     float rgb[3];
-    temperatureToRgb(temp, rgb);
+    starLightRgb(temp, rgb);
     // At the star's own distance: a planet or a mountain in front hides the glare, and so does the
     // star's disc, which is drawn before it and shows through.
     glEnable(GL_DEPTH_TEST);

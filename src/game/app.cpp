@@ -28,6 +28,7 @@
 #include "core/frame_trace.h"
 #include "core/jobs.h"
 #include "galaxy/galaxy.h"
+#include "galaxy/path_stars.h"
 #include "galaxy/real_stars.h"
 #include "galaxy/spin.h"
 #include "galaxy/system.h"
@@ -140,6 +141,12 @@ uniform float uBurst;      // 0..1, the blue-white glare when the ship crosses t
 uniform float uFlash;      // 0..1, the white flash of a wormhole
 uniform float uGate;      // 1 in the tunnel between two gates
 uniform float uRush;      // how far that tunnel has been run through
+uniform vec2 uBend;        // where its far end has swung to, away from the suns met
+uniform int uPathCount;    // the real stars of the way now in sight
+uniform vec4 uPathAt[32];  // each: where it is round the tunnel (xy), its size (z), its brightness (w)
+uniform vec3 uPathTint[32];
+uniform vec4 uBand;        // the galactic plane seen from the tunnel: its normal across the view (xy) and along it (z), and how far below or above the way lies the disk (w)
+uniform float uCrowd;      // 0..1, how few stars there are round the way .. how many
 uniform sampler2D uHeld;   // the last picture before stepping into a gate's surface
 uniform float uHold;       // 0..1, how much of it is still seen
 uniform float uHeldZoom;   // how far it has been run into
@@ -154,21 +161,23 @@ float hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453
 // The stars seen through the walls of a gate's tunnel: they come out of the far end and stream past,
 // in three layers at different speeds. `angle` and `depth` are polar coordinates round the tunnel;
 // a star keeps its place in `q` while `flow` grows, so its depth falls and it comes towards the
-// traveller, like the clouds of the walls.
-vec3 passingStars(float angle, float depth, float flow) {
+// traveller, like the clouds of the walls. `crowd` is how many there are, from the real density of
+// stars round the way.
+vec3 passingStars(float angle, float depth, float flow, float crowd) {
+    float keep = 0.88 - 0.36 * crowd;   // a cell holds a star when its hash is above this
     vec3 sum = vec3(0.0);
     for (int layer = 0; layer < 3; ++layer) {
         float n = 26.0 + 18.0 * float(layer);
         vec2 q = vec2(angle / 6.2831853 * n, log(depth + 1.0) * (5.0 + 2.0 * float(layer)) + flow * (0.9 + 0.5 * float(layer)));
         vec2 cell = floor(q), f = fract(q) - 0.5;
         float h = hash21(cell + float(layer) * 17.0);
-        if (h > 0.70) {
+        if (h > keep) {
             vec2 at = vec2(hash21(cell + 3.1) - 0.5, hash21(cell + 7.7) - 0.5) * 0.6;
             vec2 off = f - at;
             // Drawn out along the flight, and faded out before the edge of its cell so it is not cut.
             float streak = exp(-(off.x * off.x * 240.0 + off.y * off.y * 16.0)) * (1.0 - smoothstep(0.30, 0.5, abs(f.y))) * (1.0 - smoothstep(0.35, 0.5, abs(f.x)));
             vec3 tint = mix(vec3(1.0, 0.82, 0.62), vec3(0.70, 0.85, 1.0), hash21(cell + 11.0));
-            sum += tint * streak * (h - 0.70) * 6.0;
+            sum += tint * streak * (h - keep) / (1.0 - keep) * 1.8;
         }
     }
     return sum;
@@ -204,11 +213,9 @@ void main() {
     if (uPortalMode != 0) {
         // Hyperspace is a tunnel of blue cloud that the ship flies along: its walls come out of the
         // bright mouth far ahead, grow and sweep past the ship, twisting slowly.
-        // A gate's tunnel winds between the stars: its far end swings from side to side, the more so
-        // the deeper, so that the way ahead bends round the suns met on the way.
-        vec2 bend = uGate * vec2(0.26 * sin(uRush * 0.31) + 0.10 * sin(uRush * 0.83 + 1.3),
-                                 0.18 * cos(uRush * 0.27 + 0.4) + 0.08 * sin(uRush * 0.71));
-        vec2 dw = d - bend * (1.0 - smoothstep(0.0, 0.9, r));
+        // A gate's tunnel winds between the stars: its far end swings away from each sun met on the
+        // way as it nears, the more so the deeper, so that the way ahead bends round it.
+        vec2 dw = d - uGate * uBend * (1.0 - smoothstep(0.0, 0.9, r));
         float rw = length(dw) + 1e-4;
         float angle = atan(dw.y, dw.x);
         float depth = 0.30 / rw;
@@ -228,22 +235,17 @@ void main() {
         tunnel += vec3(0.75, 0.90, 1.0) * exp(-rw * rw * 55.0) * 1.3;  // the mouth of the tunnel
         if (uGate > 0.5) {
             // Its walls are hardly more than a veil: through them space rushes past, the galaxy's band
-            // of light across the sky, its stars streaming by and now and then a sun that the tunnel
-            // swerves round, going by on the outside of the bend.
+            // of light across the sky where its plane truly lies, its stars streaming by, and the real
+            // suns that lie near the way, each going by on its own side, on the outside of the bend.
             vec3 space = vec3(0.001, 0.002, 0.006) + vec3(0.008, 0.006, 0.016) * texture(uNoise, vec3(dw * 0.7, uRush * 0.01)).r;
-            vec2 across = vec2(cos(0.6 + uRush * 0.004), sin(0.6 + uRush * 0.004));
-            float off = dot(dw, across);
+            float off = (dot(dw, uBand.xy) + uBand.z) * inversesqrt(1.0 + dot(dw, dw)) + uBand.w;   // the sine of the height above the plane
             float dust = texture(uNoise, vec3(angle * 0.6, log(depth + 1.0) * 1.3 + flow * 0.35, 0.3)).r;
-            space += vec3(0.090, 0.075, 0.056) * exp(-off * off * 14.0) * (0.25 + 1.1 * smoothstep(0.40, 0.70, dust)) * smoothstep(0.0, 0.25, rw);
-            space += passingStars(angle, depth, flow) * 1.5;
-            for (int k = 0; k < 3; ++k) {
-                float phase = fract(uRush * 0.045 + float(k) / 3.0);
-                float side = hash21(vec2(floor(uRush * 0.045 + float(k) / 3.0), float(k))) * 6.2831853;
-                vec2 sunAt = vec2(cos(side), sin(side)) * (0.04 * exp(phase * 4.2));
-                float sunR = 0.006 * exp(phase * 4.0);
-                float dist = length(dw - sunAt);
-                vec3 sunTint = mix(vec3(1.0, 0.75, 0.45), vec3(0.75, 0.85, 1.0), hash21(vec2(side, 2.0)));
-                space += sunTint * (exp(-dist * dist / (sunR * sunR)) * 2.5 + exp(-dist / (sunR * 4.0)) * 0.35) * smoothstep(0.0, 0.15, phase) * (1.0 - smoothstep(0.75, 1.0, phase));
+            space += vec3(0.090, 0.075, 0.056) * exp(-off * off * 20.0) * (0.25 + 1.1 * smoothstep(0.40, 0.70, dust)) * smoothstep(0.0, 0.25, rw);
+            space += passingStars(angle, depth, flow, uCrowd) * 1.5;
+            for (int k = 0; k < uPathCount; ++k) {
+                vec4 at = uPathAt[k];
+                float dist = length(dw - at.xy);
+                space += uPathTint[k] * at.w * (exp(-dist * dist / (at.z * at.z)) * 2.5 + exp(-dist / (at.z * 4.0)) * 0.35);
             }
             float veil = 0.01 + 0.10 * billow * billow + 0.12 * filaments;   // how little cloud hides space
             tunnel = mix(space, tunnel, clamp(veil, 0.0, 1.0));
@@ -783,6 +785,18 @@ private:
     double rippleAge_ = 1e9;            // seconds since something crossed the surface
     float rippleAt_[2] = {0, 0};
     GateWorld gateDest_;
+    // The real stars met on the way to the dialled world: searched a little every frame from the
+    // moment the address is known, so that the search never stalls one, and kept for the tunnel.
+    std::shared_ptr<const Galaxy> pathGalaxy_;    // the search reads it
+    PathStarSearch pathSearch_;
+    bool pathSearching_ = false;
+    std::vector<PathStar> pathStars_;
+    dvec3 pathFrom_, pathTo_;                     // the two ends of the way, galactic light-years
+    dvec3 pathRight_{1, 0, 0}, pathUp_{0, 1, 0}, pathFwd_{0, 0, -1};   // the traveller's view on stepping in
+    void startPathStars();
+    double transitSecondsTo(const GateWorld& dest) const;
+    void setTunnelStars(double inside);   // the stars of the way as seen at that time in the tunnel
+    void stepPathStars();
     // The world being dialled, known from the moment the seven signs are in, so that its gate can be
     // told of each lock on a server; empty when the address leads nowhere.
     std::optional<PlanetKey> dialTarget_;
@@ -3150,7 +3164,116 @@ void Game::startBandTurn() {
     gateTimer_ = 0;
 }
 
+// What the traveller sees of the real way through the veil of a gate's tunnel, `inside` seconds into
+// it. The way is run at an even pace, so that the far side, reached half-way through the time, is
+// also half-way along it. Each star met grows out of the mouth as it nears and sweeps past when the
+// traveller goes by it, on its own side of the way; it is seen as it would be in perspective, with the
+// distance ahead taken as the time left to it, so that it is seen to come even on a way across the
+// galaxy. The far end of the tunnel swings away from a near star, and the galaxy's band lies where the
+// plane of the disk is seen from the way.
+void Game::setTunnelStars(double inside) {
+    constexpr int kMaxShown = 32;   // as many as uPathAt holds
+    static_assert(kPathStarCap <= size_t(kMaxShown));
+    float at[kMaxShown * 4] = {}, tint[kMaxShown * 3] = {};
+    int shown = 0;
+    double bendX = 0, bendY = 0;
+    const double total = std::max(gateTransitSeconds_, 1e-3);
+    const double progress = gateTransit_ > 0 ? clampd(inside / total, 0.0, 1.0) : 0.0;
+    if (gateTransit_ > 0) {
+        for (const PathStar& star : pathStars_) {
+            const double left = star.along * total - inside;   // seconds until the traveller goes by it
+            const double sx = dot(star.offset, pathRight_), sy = dot(star.offset, pathUp_);
+            const double side = std::max(std::hypot(sx, sy), 1e-9);
+            const double near = std::min(side / kPathStarRadiusLy, 1.0);   // 0 on the line .. 1 at the edge
+            // A star close to the line comes out of the mouth later and sweeps past faster.
+            if (left > 0.02) {
+                const double reach = (0.09 + 0.26 * near) / left;   // how far from the centre it is seen
+                const double rise = smoothstep(0.012, 0.06, reach);
+                if (rise > 0 && reach < 2.5 && shown < kMaxShown) {
+                    // Its size grows with its true radius and as it nears; its light with how bright it
+                    // would be at its closest, both held within what stays readable.
+                    const double size = 0.003 + clampd(0.055 * std::pow(std::max(star.radius, 0.01), 0.3), 0.02, 0.12) * reach;
+                    const double light = clampd(1.15 + 0.35 * std::log10(std::max(star.lum, 1e-6) / std::pow(std::max(side, 0.3), 2.0)), 0.45, 2.4);
+                    float rgb[3];
+                    starLightRgb(star.temp, rgb);
+                    at[shown * 4 + 0] = float(sx / side * reach);
+                    at[shown * 4 + 1] = float(sy / side * reach);
+                    at[shown * 4 + 2] = float(std::min(size, 0.4));
+                    at[shown * 4 + 3] = float(light * rise);
+                    for (int c = 0; c < 3; ++c) tint[shown * 3 + c] = rgb[c];
+                    ++shown;
+                }
+            }
+            // The way bends away from it while it nears, most for a bright star close to the line.
+            const double swerve = (1.0 - 0.7 * near) * clampd(0.6 + 0.15 * std::log10(std::max(star.lum, 1e-4)), 0.3, 1.2) *
+                                  std::exp(-std::pow((left - 0.7) / 1.0, 2.0));
+            bendX -= sx / side * swerve * 0.22;
+            bendY -= sy / side * swerve * 0.22;
+        }
+        // A slow wander of its own, so that the way is never quite straight.
+        const double rush = inside * 8.0;
+        bendX += 0.08 * std::sin(rush * 0.31) + 0.04 * std::sin(rush * 0.83 + 1.3);
+        bendY += 0.06 * std::cos(rush * 0.27 + 0.4) + 0.03 * std::sin(rush * 0.71);
+        const double bend = std::hypot(bendX, bendY);
+        if (bend > 0.32) {
+            bendX *= 0.32 / bend;
+            bendY *= 0.32 / bend;
+        }
+    }
+    // The plane of the galaxy (y = 0), seen from the way: its normal in the traveller's frame. Above
+    // the disk its band sinks below the way, the more so the higher.
+    const dvec3 here = pathFrom_ + (pathTo_ - pathFrom_) * progress;
+    const dvec3 normal(0.0, 1.0, 0.0);
+    const double height = pathGalaxy_ ? std::tanh(here.y / (2.0 * pathGalaxy_->params().diskScaleHeight)) * 0.5 : 0.0;
+    glUniform4f(glGetUniformLocation(tonemapProgram_, "uBand"), float(dot(normal, pathRight_)), float(dot(normal, pathUp_)),
+                float(dot(normal, pathFwd_)), float(height));
+    // As many streaking stars as the real crowd round the way: as many as near the Sun at one half.
+    constexpr double kSunNeighbourhood = 0.0037;   // stars per cubic light-year
+    const double crowd = pathGalaxy_ ? clampd(0.5 + 0.18 * std::log2(std::max(pathGalaxy_->density(here), 1e-9) / kSunNeighbourhood), 0.0, 1.0) : 0.5;
+    setFloat(tonemapProgram_, "uCrowd", crowd);
+    glUniform2f(glGetUniformLocation(tonemapProgram_, "uBend"), float(bendX), float(bendY));
+    glUniform1i(glGetUniformLocation(tonemapProgram_, "uPathCount"), shown);
+    glUniform4fv(glGetUniformLocation(tonemapProgram_, "uPathAt"), kMaxShown, at);
+    glUniform3fv(glGetUniformLocation(tonemapProgram_, "uPathTint"), kMaxShown, tint);
+}
+
+// How long the tunnel to a world takes. The longer the way between the two stars, the longer the
+// tunnel: the time grows with the logarithm of the distance, from the 64 light-years between
+// neighbouring cells to the galaxy's diameter.
+double Game::transitSecondsTo(const GateWorld& dest) const {
+    const double ly = length(Galaxy::starPosition(dest.star.cell, dest.starData) - system_.starPos);
+    const double reach = std::log(std::max(ly, 64.0) / 64.0) / std::log(std::max(2.0 * galaxy_->radius(), 128.0) / 64.0);
+    return clampd(kTransitMinSeconds + kTransitSpanSeconds * reach, kTransitMinSeconds, kTransitMaxSeconds);
+}
+
+// The search for the stars of the way to the world just dialled: about two for every second of the
+// tunnel, so that they come one after another rather than in a crowd.
+void Game::startPathStars() {
+    pathGalaxy_ = galaxy_;
+    pathFrom_ = system_.starPos;
+    pathTo_ = Galaxy::starPosition(gateDest_.star.cell, gateDest_.starData);
+    const size_t cap = size_t(clampd(std::round(transitSecondsTo(gateDest_) * 2.0), 6.0, double(kPathStarCap)));
+    pathSearch_ = PathStarSearch(*pathGalaxy_, pathFrom_, pathTo_, kPathStarRadiusLy, cap);
+    pathSearching_ = true;
+    pathStars_.clear();
+}
+
+// A couple of milliseconds of that search, the first cells being those of the beginning of the way.
+void Game::stepPathStars() {
+    if (!pathSearching_) return;
+    // A gate that closes unused, or a tunnel left, needs it no more.
+    if (gateTransit_ <= 0 && (gate_ != GateState::Open || gateIncoming_)) {
+        pathSearching_ = false;
+        return;
+    }
+    if (pathSearch_.done()) return;
+    const auto start = std::chrono::steady_clock::now();
+    while (!pathSearch_.step(1) && std::chrono::steady_clock::now() - start < std::chrono::microseconds(1500)) {}
+    pathStars_ = pathSearch_.result();
+}
+
 void Game::updateGate(double dt) {
+    stepPathStars();
     // In the tunnel between two gates: the far side is reached half-way, and the traveller steps out
     // of it at the end, which sends a ring across the surface.
     if (gateTransit_ > 0) {
@@ -3200,6 +3323,7 @@ void Game::updateGate(double dt) {
                 CellKey cell;
                 gateValid_ = decodeGateAddress(address, cell) && gateWorldOfCell(*galaxy_, cell, gateDest_) && !(gateDest_.star == system_.id);
                 if (gateValid_) {
+                    startPathStars();
                     gate_ = GateState::Open;
                     gateIncoming_ = false;
                     gateClosing_ = false;
@@ -3246,13 +3370,16 @@ void Game::updateGate(double dt) {
 // Walking into the open gate: the traveller is taken into the tunnel that joins the two gates.
 void Game::travelThroughGate() {
     if (gateTransit_ > 0) return;
-    // The longer the way between the two stars, the longer the tunnel: the time grows with the
-    // logarithm of the distance, from the 64 light-years between neighbouring cells to the galaxy's
-    // diameter.
-    const double ly = length(Galaxy::starPosition(gateDest_.star.cell, gateDest_.starData) - system_.starPos);
-    const double reach = std::log(std::max(ly, 64.0) / 64.0) / std::log(std::max(2.0 * galaxy_->radius(), 128.0) / 64.0);
-    gateTransitSeconds_ = clampd(kTransitMinSeconds + kTransitSpanSeconds * reach, kTransitMinSeconds, kTransitMaxSeconds);
+    gateTransitSeconds_ = transitSecondsTo(gateDest_);
     gateTransit_ = gateTransitSeconds_;
+    // The tunnel is seen as the traveller looked on stepping in: straight ahead along the way, the
+    // head kept up.
+    if (!pathSearching_) startPathStars();
+    pathFwd_ = normalize(pathTo_ - pathFrom_);
+    pathRight_ = cross(pathFwd_, viewBasis().up);
+    if (length(pathRight_) < 1e-6) pathRight_ = cross(pathFwd_, dvec3(1, 0, 0));
+    pathRight_ = normalize(pathRight_);
+    pathUp_ = cross(pathRight_, pathFwd_);
     const dvec3 at = toSiteM(sysKm_);
     rippleAge_ = 0;
     rippleAt_[0] = float(at.x);
@@ -7272,6 +7399,7 @@ void Game::render() {
     setFloat(tonemapProgram_, "uHeldZoom", 1.0 + 1.6 * inside * inside);
     setFloat(tonemapProgram_, "uGate", gateTransit_ > 0 ? 1.0 : 0.0);
     setFloat(tonemapProgram_, "uRush", inside * 8.0);
+    setTunnelStars(inside);
     setInt(tonemapProgram_, "uPortalMode", portalMode);
     setFloat(tonemapProgram_, "uPortal", portal);
     setFloat(tonemapProgram_, "uStretch", stretch);

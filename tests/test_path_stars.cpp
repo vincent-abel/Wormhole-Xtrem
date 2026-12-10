@@ -114,6 +114,15 @@ int main() {
         for (int q : quarters) CHECK(q >= 4);
     }
 
+    // Fewer stars kept than sections a long way would have: they still come all along it.
+    {
+        const dvec3 from(-52000.0, 30.0, 9000.0), to(54000.0, -40.0, -7000.0);
+        const std::vector<PathStar> stars = findPathStars(milky, from, to, kPathStarRadiusLy, 8);
+        CHECK(stars.size() == 8);
+        checkWellFormed(milky, from, to, stars);
+        CHECK(!stars.empty() && stars.front().along < 0.2 && stars.back().along > 0.8);
+    }
+
     if (failures == 0) std::printf("path_stars: all checks passed\n");
     return failures == 0 ? 0 : 1;
 }

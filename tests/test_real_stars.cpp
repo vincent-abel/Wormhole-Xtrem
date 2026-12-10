@@ -1,6 +1,7 @@
 // Tests for the Solar System, nearby real neighbours, and Yale BSC5 constellations in the Milky Way.
 #include <cmath>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -77,6 +78,15 @@ void testSolarSystem() {
     const Planet& earth = sys.planets[2];
     CHECK(earth.type == PlanetType::Terran && earth.atmosphere && earth.gate && earth.city);
     CHECK(std::fabs(earth.orbitAu - 1.0) < 1e-6 && std::fabs(earth.radiusKm - 6371.0) < 1e-6);
+
+    // Named stars are found by their name (the `--star` option of the star scene), and only those.
+    {
+        const std::optional<dvec3> betelgeuse = realStarPosition("Betelgeuse");
+        CHECK(betelgeuse && std::fabs(length(*betelgeuse - kSolGalacticPos) - 548.0) < 0.01);
+        const std::optional<dvec3> sol = realStarPosition("Sol");
+        CHECK(sol && length(*sol - kSolGalacticPos) < 1e-9);
+        CHECK(!realStarPosition("Nowhere"));
+    }
 
     // Rings: Saturn's C, B and A rings with the Cassini division, Uranus's dark narrow ones tipped
     // over with the planet, faint ones round Jupiter and Neptune, none round the rocky worlds.

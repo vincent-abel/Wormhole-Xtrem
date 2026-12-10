@@ -1276,21 +1276,21 @@ bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
     const bool wantNight = opt_.planetType == "nightcity";
     const bool wantCity = opt_.planetType == "city" || wantNight, wantGate = opt_.planetType == "gate";
     const bool wantRings = opt_.planetType == "ringed";
-    // A giant of the Solar System, by its name.
-    static const char* const giants[] = {"jupiter", "saturn", "uranus", "neptune"};
-    for (int i = 0; i < 4; ++i)
-        if (opt_.planetType == giants[i] && galaxy_->params().isMilkyWay) {
+    // A planet of the Solar System, by its name.
+    static const char* const solar[] = {"mercury", "venus", "earth", "mars", "jupiter", "saturn", "uranus", "neptune"};
+    for (int i = 0; i < 8; ++i)
+        if (opt_.planetType == solar[i] && galaxy_->params().isMilkyWay) {
             const std::vector<Star> sol = galaxy_->generateCell(kSolCell);
             if (sol.empty()) return false;
             hit = {kSolStarId, sol[0], Galaxy::starPosition(kSolCell, sol[0]), 0.0, 0.0};
-            planetIndex = 4 + i;
+            planetIndex = i;
             return true;
         }
     int wanted = wantCity || wantGate || wantRings ? 100 : -1;
     for (int i = 0; i < 8; ++i)
         if (opt_.planetType == names[i]) wanted = i;
     if (!opt_.planetType.empty() && wanted < 0)
-        throw std::runtime_error("unknown planet type '" + opt_.planetType + "' (expected lava, barren, desert, terran, ocean, ice, gas, icegiant, ringed, city, nightcity, gate, or in the Milky Way jupiter, saturn, uranus or neptune)");
+        throw std::runtime_error("unknown planet type '" + opt_.planetType + "' (expected lava, barren, desert, terran, ocean, ice, gas, icegiant, ringed, city, nightcity, gate, or in the Milky Way a planet of the Solar System by its name, mercury to neptune)");
     const CellKey center = Galaxy::cellAt(1, startPosition());
     // Gates stand only on a world of the first star of a cell, so those are looked for further away.
     const bool site = wantCity || wantGate;
@@ -1578,7 +1578,25 @@ void Game::placeScene(const std::string& scene) {
         int planetIndex = 0;
         const std::vector<Star> cell = galaxy_->params().isMilkyWay ? galaxy_->generateCell(kSolCell) : std::vector<Star>{};
         if (!cell.empty()) hit = {kSolStarId, cell[0], Galaxy::starPosition(kSolCell, cell[0]), 0.0, 0.0};
-        else if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no star found near the starting point for this seed");
+        if (!opt_.starName.empty()) {
+            // A real star of the Milky Way by its name, looked for in the cells of every level at its place.
+            bool found = false;
+            const std::optional<dvec3> at = galaxy_->params().isMilkyWay ? realStarPosition(opt_.starName) : std::nullopt;
+            for (int level = 0; at && level < kLevels && !found; ++level) {
+                const CellKey key = Galaxy::cellAt(level, *at);
+                const std::vector<Star> stars = galaxy_->generateCell(key);
+                for (uint32_t i = 0; i < stars.size() && !found; ++i) {
+                    std::string name;
+                    if (realStarName({key, i}, name) && name == opt_.starName) {
+                        hit = {{key, i}, stars[i], Galaxy::starPosition(key, stars[i]), 0.0, 0.0};
+                        found = true;
+                    }
+                }
+            }
+            if (!found) throw std::runtime_error("no real star named '" + opt_.starName + "' in this galaxy");
+        } else if (cell.empty() && !findDemoSystem(hit, planetIndex)) {
+            throw std::runtime_error("no star found near the starting point for this seed");
+        }
         gal_ = hit.pos;
         enterSystem(hit);
         const dvec3 away = normalize(dvec3(0.75, 0.2, 0.63));

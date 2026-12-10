@@ -21,9 +21,9 @@ double Game::groundRadiusKm(int planet, const dvec3& posKm) const {
             radius += (floor + drop) / 1000.0;
         }
     }
-    if (planet == nearPlanet_ && !activeParcels_.empty()) {
+    if (planet == nearPlanet_ && !builder_.parcels().empty()) {
         const dvec3 relKm = posKm - p.posKm;
-        for (const ActiveParcel& ap : activeParcels_) {
+        for (const ActiveParcel& ap : builder_.parcels()) {
             if (ap.collision.boxCount() == 0) continue;
             const dvec3 m = build::worldKmToParcel(ap.frame, relKm);
             if (std::hypot(m.x, m.z) < double(ap.record.radiusM) + 20.0) {
@@ -72,9 +72,9 @@ void Game::collideShip(const dvec3& beforeKm) {
             }
         }
     }
-    if (nearPlanet_ >= 0 && !activeParcels_.empty()) {
+    if (nearPlanet_ >= 0 && !builder_.parcels().empty()) {
         const dvec3 pCentre = system_.planets[size_t(nearPlanet_)].posKm;
-        for (const ActiveParcel& ap : activeParcels_) {
+        for (const ActiveParcel& ap : builder_.parcels()) {
             if (ap.collision.boxCount() == 0) continue;
             const dvec3 to = build::worldKmToParcel(ap.frame, sysKm_ - pCentre);
             if (std::hypot(to.x, to.z) > double(ap.record.radiusM) + 60.0 || to.y > 600.0) continue;
@@ -397,7 +397,7 @@ void Game::updateShip(double dt) {
             landed_ = solid && altitudeKm_ < kEyeHeightKm * 2.0;
             giantFloor_ = !solid && altitudeKm_ < floor * 1.5;
             // What is built on a gate site or parcel is solid too.
-            if (solid && (nearPlanet_ == sitePlanet_ || !activeParcels_.empty()) && drive_ == Drive::Normal && wasInSystem &&
+            if (solid && (nearPlanet_ == sitePlanet_ || !builder_.parcels().empty()) && drive_ == Drive::Normal && wasInSystem &&
                 (tour_ == Tour::Off || tour_ == Tour::Done))
                 collideShip(before);
         }
@@ -492,14 +492,15 @@ void Game::updateHover() {
         clickPending_ = false;
         return;
     }
-    if (buildMode_ && onFoot_) {
+    if (builder_.building() && onFoot_) {
         hoverStar_.reset();
         hoverGalaxy_.reset();
         hoverNebula_.reset();
         hoverPlanet_ = -1;
-        updateBuildPreview();
+        const BuildSituation at = buildSituation();
+        builder_.updatePreview(at);
         if (clickPending_) {
-            placeBuiltStructure();
+            builder_.place(at);
             clickPending_ = false;
         }
         return;

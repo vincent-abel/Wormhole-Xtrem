@@ -50,6 +50,7 @@
 #include "game/savegame.h"
 #include "game/bookmarks.h"
 #include "game/bookmarks_view.h"
+#include "game/builder.h"
 #include "game/frame_pacer.h"
 #include "game/input_focus.h"
 #include "game/gate_ring.h"
@@ -266,7 +267,7 @@ private:
     bool bookmarkListOpen() const { return bookmarks_.isOpen() && bookmarkHudShown(); }
     // Who the keys go to now (see game/input_focus.h).
     KeyFocus keyFocus() const {
-        return wx::keyFocus({chatInput_, menu_ != Menu::Closed, dialUi_, buildMode_ && onFoot_, bookmarkListOpen()});
+        return wx::keyFocus({chatInput_, menu_ != Menu::Closed, dialUi_, builder_.building() && onFoot_, bookmarkListOpen()});
     }
     void removeBookmark(size_t index);
     void setBookmarkPanel(bool open);
@@ -335,12 +336,6 @@ private:
     std::string planetDisplayName(const Planet& p) const;
     uint64_t localOwnerId() const;
     void syncCurrentPlanetState();
-    void clearParcelState();
-    void rebuildParcelCache();
-    void claimParcelHere(const std::string& title);
-    void updateBuildPreview();
-    void placeBuiltStructure();
-    void removeAimedStructure();
     void updateNetwork(double dt);
     void handleChatKey(int key);
     void submitChat();
@@ -693,30 +688,28 @@ private:
     int hoverPlanet_ = -1;
     uint64_t frameCount_ = 0;
 
-    // Parcel building
-    std::unique_ptr<build::BuildRenderer> buildRenderer_;
-    struct ActiveParcel {
-        ParcelRecord record;
-        build::ParcelFrame bodyFrame;    // in the planet's own frame, which turns
-        build::ParcelFrame frame;        // the same as it stands now, with the axes of the system
-        std::vector<StructureRecord> structures;
-        build::ParcelCollision collision;
+    // Parcel building: the builder (game/builder.h) and what it asks of the game (game_build.cpp).
+    class BuildLink final : public BuildHost {
+    public:
+        explicit BuildLink(Game& game) : game_(game) {}
+        bool online() const override;
+        void requestParcel(const ParcelRecord& candidate) override;
+        void requestPlacement(const PlanetKey& planet, const StructureRecord& structure) override;
+        void requestRemoval(const PlanetKey& planet, StructureId structure) override;
+        std::string keyName(Action action) const override;
+        void notify(const std::string& text) override;
+        void sound(Sound sound) override;
+
+    private:
+        Game& game_;
     };
-    int parcelPlanet_ = -1;
-    std::optional<DiscoveryRecord> planetDiscovery_;
-    std::vector<ParcelRecord> planetParcels_;
-    std::vector<StructureRecord> planetStructures_;
-    std::vector<ActiveParcel> activeParcels_;
-    uint64_t parcelVersion_ = 0, renderedParcelVersion_ = 0;
+    BuildLink buildLink_{*this};
+    Builder builder_{buildLink_};
+    BuildSituation buildSituation() const;   // where the player is, for the builder
+    std::unique_ptr<build::BuildRenderer> buildRenderer_;
+    uint64_t renderedParcelVersion_ = 0;     // what the build renderer was last given
     ParcelId renderedParcelId_ = 0;
-    bool buildMode_ = false;
-    uint16_t buildPrefab_ = 0;
-    uint8_t buildMaterial_ = 0;
-    float buildYaw_ = 0.0f;
-    int activeBuildParcel_ = -1;
-    std::optional<build::PlacementPreview> buildPreview_;
-    ParcelId nextLocalParcelId_ = 100000;
-    StructureId nextLocalStructId_ = 100000;
+    std::optional<DiscoveryRecord> planetDiscovery_;
 
     // Multiplayer
     std::unique_ptr<net::NetClient> netClient_;

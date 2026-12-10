@@ -84,10 +84,7 @@ void Game::BookmarkLink::closeMenu() { game_.closeMenu(); }
 // the wheel; and it wants the cursor.
 void Game::BookmarkLink::listOpened() {
     game_.showDirectory_ = false;
-    if (game_.buildMode_) {
-        game_.buildMode_ = false;
-        game_.buildPreview_.reset();
-    }
+    game_.builder_.stopBuilding();           // the list and build mode both want Backspace and the wheel
     if (game_.mouseLook_) game_.setMouseLook(false);
 }
 

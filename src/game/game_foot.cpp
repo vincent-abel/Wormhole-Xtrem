@@ -35,8 +35,7 @@ void Game::boardShip() {
     rot_ = parked_.rot;
     onFoot_ = false;
     dialUi_ = false;
-    buildMode_ = false;
-    buildPreview_.reset();
+    builder_.stopBuilding();
     synth_->trigger(Sound::Board);
 }
 
@@ -124,8 +123,7 @@ void Game::interact() {
     }
     if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && gate_.state() == GateRing::State::Idle &&
         length(toSiteM(sysKm_) - dvec3(0, kEyeM, -kConsoleDistanceM - 1.2)) < kConsoleRangeM) {
-        buildMode_ = false;
-        buildPreview_.reset();
+        builder_.stopBuilding();
         dialUi_ = true;
         gate_.clearDialled();
         synth_->trigger(Sound::Click);
@@ -139,12 +137,13 @@ std::string Game::footPrompt() const {
     const std::string land = "    " + keyName(settings_.key[int(Action::ClaimParcel)]) + ": claim parcel    " +
                              keyName(settings_.key[int(Action::BuildMode)]) + ": build";
     if (dialUi_) return "Type or click seven symbols    Backspace: erase    " + use + ": close";
-    if (buildMode_) {
-        const auto* pd = build::getPrefab(buildPrefab_);
+    if (builder_.building()) {
+        const auto* pd = build::getPrefab(builder_.prefab());
         const std::string pName = pd ? pd->name : "?";
-        const std::string status = buildPreview_ ? (buildPreview_->valid ? "OK" : buildPreview_->reason) : "Move inside your parcel";
+        const auto& preview = builder_.preview();
+        const std::string status = preview ? (preview->valid ? "OK" : preview->reason) : "Move inside your parcel";
         return fmt("BUILD [%u:%s | %s] (%s)   LMB: place   Backspace: del   Q/R: rot   -/=/Wheel: prefab   M: mat   %s/Esc: exit",
-                   unsigned(buildPrefab_ + 1), pName.c_str(), builtMaterialName(buildMaterial_), status.c_str(),
+                   unsigned(builder_.prefab() + 1), pName.c_str(), builtMaterialName(builder_.material()), status.c_str(),
                    keyName(settings_.key[int(Action::BuildMode)]).c_str());
     }
     // In the tunnel there is nothing to do; out of it, the arrival is told for a few seconds, and a
@@ -212,8 +211,8 @@ void Game::updateOnFoot(double dt) {
             wanted = fromSiteM(m);
         }
     }
-    if (!activeParcels_.empty()) {
-        for (const ActiveParcel& ap : activeParcels_) {
+    if (!builder_.parcels().empty()) {
+        for (const ActiveParcel& ap : builder_.parcels()) {
             if (ap.collision.boxCount() == 0) continue;
             dvec3 m = build::worldKmToParcel(ap.frame, wanted - p.posKm);
             if (std::hypot(m.x, m.z) < double(ap.record.radiusM) + 20.0) {

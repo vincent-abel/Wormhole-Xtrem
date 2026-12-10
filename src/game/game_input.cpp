@@ -69,10 +69,8 @@ void Game::onScroll(GLFWwindow* w, double, double dy) {
         g->bookmarks_.scroll(dy);
         return;
     }
-    if (g->buildMode_ && g->onFoot_ && !g->dialUi_) {
-        const int step = dy > 0 ? 1 : (dy < 0 ? -1 : 0);
-        g->buildPrefab_ = uint16_t((int(g->buildPrefab_) + step + kPrefabCount) % kPrefabCount);
-        if (const auto* pd = build::getPrefab(g->buildPrefab_)) g->buildMaterial_ = pd->defaultMaterial;
+    if (g->builder_.building() && g->onFoot_ && !g->dialUi_) {
+        g->builder_.stepPrefab(dy > 0 ? 1 : (dy < 0 ? -1 : 0));
         return;
     }
     // With Ctrl held the wheel moves the chase camera nearer or further; alone it is the throttle.
@@ -134,7 +132,7 @@ void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
             g->readCursor(w, g->lastX_, g->lastY_);
         }
     } else if (button == GLFW_MOUSE_BUTTON_MIDDLE && action == GLFW_PRESS) {
-        if (g->buildMode_ && g->onFoot_ && !g->dialUi_) g->removeAimedStructure();
+        if (g->builder_.building() && g->onFoot_ && !g->dialUi_) g->builder_.removeAimed(g->buildSituation());
         else g->camRecentre_ = true;
     }
 }
@@ -159,10 +157,8 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
     // Keys that are not the player's to change: Esc, the digits and Backspace.
     if (key == GLFW_KEY_ESCAPE) {
         if (g->dialUi_) g->dialUi_ = false;
-        else if (g->buildMode_) {
-            g->buildMode_ = false;
-            g->buildPreview_.reset();
-        } else g->openMenu(Menu::Main);
+        else if (g->builder_.building()) g->builder_.stopBuilding();
+        else g->openMenu(Menu::Main);
         return;
     }
     // The chat, the beacons list, parcels and building: keys the player can change, which act before
@@ -188,60 +184,24 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         return;
     }
     if (g->onFoot_ && !g->dialUi_ && bound(Action::ClaimParcel)) {
-        g->claimParcelHere("");
+        g->builder_.claim("", g->buildSituation());
         return;
     }
     if (g->onFoot_ && !g->dialUi_ && bound(Action::BuildMode)) {
-        if (g->buildMode_) {
-            g->buildMode_ = false;
-            g->buildPreview_.reset();
-        } else if (g->activeParcels_.empty()) {
-            g->notify("No parcel here - press " + keyName(g->settings_.key[int(Action::ClaimParcel)]) + " to claim a parcel first");
-        } else {
-            g->setBookmarkPanel(false);     // build mode and the list both want Backspace and the wheel
-            g->buildMode_ = true;
-            g->updateBuildPreview();
-            if (g->activeBuildParcel_ < 0) {
-                g->buildMode_ = false;
-                g->buildPreview_.reset();
-                g->notify("Move inside an owned parcel to build (" + keyName(g->settings_.key[int(Action::ClaimParcel)]) + " to claim)");
-            }
-        }
+        // Build mode and the list both want Backspace and the wheel.
+        if (!g->builder_.building() && !g->builder_.parcels().empty()) g->setBookmarkPanel(false);
+        g->builder_.toggleBuilding(g->buildSituation());
         return;
     }
-    if (g->buildMode_ && g->onFoot_ && !g->dialUi_) {
-        if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
-            g->buildPrefab_ = uint16_t(key - GLFW_KEY_1);
-            if (const auto* pd = build::getPrefab(g->buildPrefab_)) g->buildMaterial_ = pd->defaultMaterial;
-            return;
-        }
-        if (key == GLFW_KEY_0) {
-            g->buildPrefab_ = 9;
-            if (const auto* pd = build::getPrefab(g->buildPrefab_)) g->buildMaterial_ = pd->defaultMaterial;
-            return;
-        }
-        if (key == GLFW_KEY_MINUS || key == GLFW_KEY_EQUAL) {
-            const int step = key == GLFW_KEY_EQUAL ? 1 : -1;
-            g->buildPrefab_ = uint16_t((int(g->buildPrefab_) + step + kPrefabCount) % kPrefabCount);
-            if (const auto* pd = build::getPrefab(g->buildPrefab_)) g->buildMaterial_ = pd->defaultMaterial;
-            return;
-        }
-        if (key == GLFW_KEY_Q) {
-            g->buildYaw_ -= float(kPi / 12.0);
-            return;
-        }
-        if (key == GLFW_KEY_R) {
-            g->buildYaw_ += float(kPi / 12.0);
-            return;
-        }
-        if (key == GLFW_KEY_M) {
-            g->buildMaterial_ = uint8_t((g->buildMaterial_ + 1) % kBuiltMaterialCount);
-            return;
-        }
-        if (key == GLFW_KEY_BACKSPACE) {
-            g->removeAimedStructure();
-            return;
-        }
+    if (g->builder_.building() && g->onFoot_ && !g->dialUi_) {
+        Builder& b = g->builder_;
+        if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) return b.selectPrefab(uint16_t(key - GLFW_KEY_1));
+        if (key == GLFW_KEY_0) return b.selectPrefab(9);
+        if (key == GLFW_KEY_MINUS || key == GLFW_KEY_EQUAL) return b.stepPrefab(key == GLFW_KEY_EQUAL ? 1 : -1);
+        if (key == GLFW_KEY_Q) return b.turnPrefab(-1);
+        if (key == GLFW_KEY_R) return b.turnPrefab(1);
+        if (key == GLFW_KEY_M) return b.nextMaterial();
+        if (key == GLFW_KEY_BACKSPACE) return b.removeAimed(g->buildSituation());
     }
     if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9 && !g->onFoot_ && !g->dialUi_) g->targetBody(key - GLFW_KEY_0);
     if (key == GLFW_KEY_BACKSPACE && g->dialUi_) g->gate_.eraseLastSign();

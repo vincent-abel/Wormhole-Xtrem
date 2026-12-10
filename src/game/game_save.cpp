@@ -1,10 +1,8 @@
-// Saving and loading the game.
+// Saving and loading the game: the game hands its pieces to the save (game/save_state.h), and gives
+// what a save puts back to its parts.
 #include "game/game.h"
 
 namespace wx {
-
-// Where positions are saved: the file given with --save-file, or the user's data directory.
-std::string Game::savePath() const { return opt_.saveFile.empty() ? defaultSavePath() : opt_.saveFile; }
 
 // F5: writes where the pilot is, with the seed of the universe, so that F9 or --load brings him back.
 void Game::saveGame() {
@@ -13,33 +11,12 @@ void Game::saveGame() {
         return;
     }
     settleParked(nullptr);
-    SaveGame s;
-    s.clock = clock_.now();
-    s.parkedBodyKm = carrier_.parkedBodyKm();
-    s.parkedBodyRot = carrier_.parkedBodyRot();
-    s.seed = universe_.seed();
-    s.galaxy = frame_.cell;
-    s.gal = gal_;
-    s.rot = rot_;
-    s.inSystem = inSystem_;
-    if (inSystem_) {
-        s.star = system_.id;
-        s.sysKm = sysKm_;
-    }
-    s.onFoot = onFoot_;
-    s.footHeading = footHeading_;
-    s.footPitch = footPitch_;
-    s.parked = parked_.valid;
-    s.parkedGalaxy = parked_.galaxy;
-    s.parkedStar = parked_.system;
-    s.parkedPlanet = parked_.planet;
-    s.parkedKm = parked_.posKm;
-    s.parkedRot = parked_.rot;
-    s.throttle = throttle_;
-    s.exposure = exposureGain_;
-    s.chaseView = chaseView_;
+    const SaveGame s = captureSave({gal_, rot_, throttle_, exposureGain_, chaseView_},
+                                   {universe_.seed(), frame_.cell, inSystem_, system_.id, sysKm_, onFoot_, footHeading_, footPitch_},
+                                   {parked_.valid, parked_.galaxy, parked_.system, parked_.planet, parked_.posKm, parked_.rot, carrier_.parkedBodyKm(), carrier_.parkedBodyRot()},
+                                   {clock_.now()});
     std::string error;
-    if (writeSave(savePath(), s, error)) notify(fmt("Position saved  -  seed %llu", static_cast<unsigned long long>(s.seed)));
+    if (writeSave(savePathFor(opt_.saveFile), s, error)) notify(fmt("Position saved  -  seed %llu", static_cast<unsigned long long>(s.seed)));
     else notify("Not saved: " + error);
 }
 
@@ -49,7 +26,7 @@ void Game::saveGame() {
 void Game::loadGame() {
     SaveGame s;
     std::string error;
-    if (!readSave(savePath(), s, error) || !applySave(s, error)) {
+    if (!readSave(savePathFor(opt_.saveFile), s, error) || !applySave(s, error)) {
         notify("Not loaded: " + error);
         return;
     }
@@ -59,22 +36,8 @@ void Game::loadGame() {
 // Puts the pilot where a save says, in the universe of its seed. Nothing changes, and `error` says
 // why, when the save names a place that does not exist.
 bool Game::applySave(const SaveGame& s, std::string& error) {
-    const Universe universe(s.seed);
-    const std::optional<GalaxyDesc> desc = universe.galaxyAt(s.galaxy);
-    if (!desc) {
-        error = "the saved galaxy does not exist";
-        return false;
-    }
-    const bool sameGalaxy = s.seed == universe_.seed() && s.galaxy == frame_.cell;
-    std::shared_ptr<const Galaxy> galaxy = sameGalaxy ? galaxy_ : std::make_shared<const Galaxy>(desc->params);
-    std::vector<Star> cell;
-    if (s.inSystem) {
-        cell = galaxy->generateCell(s.star.cell);
-        if (s.star.index >= cell.size()) {
-            error = "the saved star does not exist";
-            return false;
-        }
-    }
+    SaveRestore r;
+    if (!restoreSave(s, {universe_.seed(), frame_.cell, galaxy_, sharedClock()}, r, error)) return false;
 
     // Whatever was going on stops.
     tour_ = Tour::Off;
@@ -92,65 +55,42 @@ bool Game::applySave(const SaveGame& s, std::string& error) {
     if (loading_) abandoned_.push_back(std::move(loading_->future));
     loading_.reset();
 
-    if (s.seed != universe_.seed()) {
-        universe_ = universe;
+    if (r.newUniverse) {
+        universe_ = r.universe;
         far_ = std::make_unique<FarGalaxies>(universe_, *jobs_);
     }
-    if (!sameGalaxy) {
-        frame_ = *desc;
-        galaxy_ = galaxy;
+    if (r.newGalaxy) {
+        frame_ = r.galaxy;
+        galaxy_ = r.galaxyModel;
         stars_ = std::make_unique<Starfield>(buildGalaxyData(galaxy_), *jobs_);
     }
-    gal_ = s.gal;
-    rot_ = lastRot_ = s.rot.normalized();
-    throttle_ = clampd(s.throttle, 0.02, 50.0);
-    exposureGain_ = clampd(s.exposure, 0.01, 1000.0);
-    chaseView_ = s.chaseView;
-    parked_ = {s.parked, s.parkedGalaxy, s.parkedStar, s.parkedPlanet, s.parkedKm, s.parkedRot.normalized()};
-    // Where the ship stands on its planet, in the planet's own frame: the save says it, or, for a save
-    // made before planets turned, it is where the ship was from the centre of a planet that stood still.
-    carrier_.loadParked({parked_.posKm, parked_.rot}, s.parkedBodyKm, s.parkedBodyRot.normalized());
-    if (s.parked && !s.hasClock) {
-        std::optional<dvec3> centre;
-        std::shared_ptr<const Galaxy> there = s.parkedGalaxy == s.galaxy ? galaxy : nullptr;
-        if (!there)
-            if (const std::optional<GalaxyDesc> other = universe.galaxyAt(s.parkedGalaxy)) there = std::make_shared<const Galaxy>(other->params);
-        if (there) {
-            const std::vector<Star> stars = there->generateCell(s.parkedStar.cell);
-            if (s.parkedStar.index < stars.size()) {
-                const StarSystem sys = generateSystem(*there, s.parkedStar, stars[s.parkedStar.index]);
-                if (s.parkedPlanet >= 0 && s.parkedPlanet < int(sys.planets.size())) centre = sys.planets[size_t(s.parkedPlanet)].posKm;
-            }
-        }
-        parked_.valid = centre.has_value();
-        if (centre) {
-            carrier_.loadParked({parked_.posKm, parked_.rot}, s.parkedKm - *centre, parked_.rot);
-        }
-    }
-    // The clock goes back to what the save read, unless it is the clock of a server.
-    const bool ownClock = s.hasClock && !sharedClock();
-    if (ownClock) {
-        clock_.set(s.clock);
+    gal_ = r.ship.gal;
+    rot_ = lastRot_ = r.ship.rot;
+    throttle_ = r.ship.throttle;
+    exposureGain_ = r.ship.exposure;
+    chaseView_ = r.ship.chaseView;
+    parked_ = {r.parked.valid, r.parked.galaxy, r.parked.system, r.parked.planet, r.parked.posKm, r.parked.rot};
+    carrier_.loadParked({parked_.posKm, parked_.rot}, r.parked.bodyKm, r.parked.bodyRot);
+    if (r.clock) {
+        clock_.set(*r.clock);
         planets_->setClock(clock_.now());
     }
-    if (s.inSystem) {
-        const Star& star = cell[s.star.index];
-        const dvec3 starPos = Galaxy::starPosition(s.star.cell, star);
-        gal_ = starPos + s.sysKm / kLyKm;
-        enterSystem({s.star, star, starPos, 0.0, 0.0});
-        sysKm_ = s.sysKm;
+    if (r.system) {
+        const SaveRestore::System& sys = *r.system;
+        gal_ = sys.starPos + sys.sysKm / kLyKm;
+        enterSystem({sys.id, sys.star, sys.starPos, 0.0, 0.0});
+        sysKm_ = sys.sysKm;
         gal_ = system_.starPos + sysKm_ / kLyKm;
         referenceDistanceLy(&nearPlanet_, &altitudeKm_);
-        if (s.onFoot && nearPlanet_ >= 0 && isLandable(system_.planets[size_t(nearPlanet_)].type)) {
+        if (sys.onFoot && nearPlanet_ >= 0 && isLandable(system_.planets[size_t(nearPlanet_)].type)) {
             onFoot_ = true;
-            footHeading_ = normalize(s.footHeading);
-            footPitch_ = clampd(s.footPitch, -1.4, 1.4);
+            footHeading_ = sys.footHeading;
+            footPitch_ = sys.footPitch;
         }
-        if (!ownClock) {
+        if (sys.planetsTurned) {
             // The save's positions are those of another reading of the clock (or of planets that
             // stood still): the planets have turned since, and take along what was on them.
-            std::vector<Quat> saved;
-            for (const Planet& p : system_.planets) saved.push_back(s.hasClock ? planetSpin(p, s.clock) : Quat());
+            const std::vector<Quat> saved = sys.spinsAtSave(system_.planets);
             if (nearPlanet_ >= 0) {
                 // How high the pilot was, over the ground as the save had it.
                 const Planet& p = system_.planets[size_t(nearPlanet_)];

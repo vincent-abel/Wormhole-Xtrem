@@ -47,7 +47,7 @@
 #include "render/environment.h"
 #include "render/post_effects.h"
 #include "render/shadow_map.h"
-#include "game/savegame.h"
+#include "game/save_state.h"
 #include "game/black_hole_fall.h"
 #include "game/bookmarks.h"
 #include "game/bookmarks_view.h"
@@ -302,7 +302,6 @@ private:
     void menuPointer();
     void drawMenu();
     void notify(const std::string& text);
-    std::string savePath() const;
     void enterSystem(const StarHit& hit);
     void leaveSystem();
     void startInSolarSystem();

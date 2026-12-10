@@ -33,7 +33,7 @@ void flushNothing(png_structp) {}
 // A PNG of w x h written through libpng's own writer. `rows` holds the samples as the colour type and
 // bit depth want them.
 std::vector<uint8_t> writePng(int w, int h, int colorType, int bitDepth, bool interlaced, const std::vector<std::vector<uint8_t>>& rows,
-                              const std::vector<png_color>& palette = {}, const std::vector<uint8_t>& trns = {}) {
+                              const std::vector<png_color>& palette = {}, const std::vector<uint8_t>& trns = {}, bool srgb = false, int gamma = 0) {
     std::vector<uint8_t> out;
     png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
     png_infop info = png_create_info_struct(png);
@@ -46,6 +46,8 @@ std::vector<uint8_t> writePng(int w, int h, int colorType, int bitDepth, bool in
                  PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
     if (!palette.empty()) png_set_PLTE(png, info, palette.data(), int(palette.size()));
     if (!trns.empty()) png_set_tRNS(png, info, trns.data(), int(trns.size()), nullptr);
+    if (srgb) png_set_sRGB(png, info, PNG_sRGB_INTENT_PERCEPTUAL);
+    if (gamma > 0) png_set_gAMA_fixed(png, info, gamma);
     png_write_info(png, info);
     if (bitDepth == 16) png_set_swap(png);   // our rows hold 16-bit samples little-endian
     std::vector<png_bytep> pointers;
@@ -111,6 +113,15 @@ int main() {
         CHECK(decodeImage(writePng(1, 1, PNG_COLOR_TYPE_RGB, 16, false, rows), "image/png", im, error));
         CHECK(im.width == 1 && pixel(im, 0, 0)[0] >= 0xFE && pixel(im, 0, 0)[1] >= 0x7F && pixel(im, 0, 0)[1] <= 0x80 && pixel(im, 0, 0)[2] == 0);
     }
+    // What a file says of its colour space changes nothing: glTF wants the samples as they are.
+    for (int bits : {8, 16})
+        for (int kind = 0; kind < 4; ++kind) {
+            const std::vector<std::vector<uint8_t>> rows = {std::vector<uint8_t>(size_t(bits / 8) * 4, 0x80)};
+            Image im;
+            std::string error;
+            CHECK(decodeImage(writePng(1, 1, PNG_COLOR_TYPE_RGBA, bits, false, rows, {}, {}, kind == 1, kind == 2 ? 45455 : kind == 3 ? 100000 : 0), "image/png", im, error));
+            for (int k = 0; k < 4; ++k) CHECK(im.width == 1 && pixel(im, 0, 0)[k] == 0x80);
+        }
     // Interlaced (Adam7), 9x9 with a pattern.
     {
         std::vector<std::vector<uint8_t>> rows(9, std::vector<uint8_t>(27));

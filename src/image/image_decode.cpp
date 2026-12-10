@@ -1,12 +1,11 @@
 #include "image/image_decode.h"
 
-#include <algorithm>
+#include <csetjmp>
 #include <cstring>
 
 #include <png.h>
 
 #if WX_HAVE_JPEG
-#include <csetjmp>
 #include <cstdio>
 #include <jpeglib.h>
 #endif
@@ -21,47 +20,81 @@ bool isPng(std::span<const uint8_t> b) {
 }
 bool isJpeg(std::span<const uint8_t> b) { return b.size() >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF; }
 
+// libpng's plain reader, not its simplified one: that one applies the gAMA, sRGB and iCCP chunks, and
+// takes 16-bit files for linear light. A picture of a model holds values (normals, roughness, colour as
+// drawn) that glTF wants read as they are.
+struct PngSource {
+    const uint8_t* data;
+    size_t size, at;
+    char message[128];
+};
+
+extern "C" void wxPngError(png_structp png, png_const_charp what) {
+    PngSource* source = static_cast<PngSource*>(png_get_error_ptr(png));
+    std::strncpy(source->message, what, sizeof source->message - 1);
+    png_longjmp(png, 1);
+}
+extern "C" void wxPngWarning(png_structp, png_const_charp) {}
+extern "C" void wxPngRead(png_structp png, png_bytep to, png_size_t count) {
+    PngSource* source = static_cast<PngSource*>(png_get_io_ptr(png));
+    if (count > source->size - source->at) png_error(png, "the file is cut short");
+    std::memcpy(to, source->data + source->at, count);
+    source->at += count;
+}
+
+// Only plain C objects live in this function, so the longjmp out of libpng skips no destructor. With
+// `pixels` null it stops after the size; otherwise the caller sized them from it (RGBA, 8 bits). Returns
+// 0 on success, 1 on an error, whose message is then in `source`.
+int readPngC(PngSource* source, uint8_t* pixels, png_uint_32* width, png_uint_32* height) {
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, source, wxPngError, wxPngWarning);
+    if (!png) return 1;
+    png_infop info = png_create_info_struct(png);
+    if (!info || setjmp(png_jmpbuf(png))) {
+        png_destroy_read_struct(&png, &info, nullptr);
+        return 1;
+    }
+    png_set_read_fn(png, source, wxPngRead);
+    png_set_benign_errors(png, 1);   // a damaged chunk that the pixels do not need is no reason to refuse
+    png_read_info(png, info);
+    if (!pixels) {
+        *width = png_get_image_width(png, info);
+        *height = png_get_image_height(png, info);
+        png_destroy_read_struct(&png, &info, nullptr);
+        return 0;
+    }
+    png_set_expand(png);             // palettes, less than 8 bits, and tRNS to alpha
+    png_set_scale_16(png);
+    png_set_gray_to_rgb(png);
+    png_set_add_alpha(png, 0xFF, PNG_FILLER_AFTER);
+    const int passes = png_set_interlace_handling(png);
+    png_read_update_info(png, info);
+    if (png_get_rowbytes(png, info) != size_t(*width) * 4) png_error(png, "unexpected layout");
+    for (int pass = 0; pass < passes; ++pass)
+        for (png_uint_32 y = 0; y < *height; ++y) png_read_row(png, pixels + size_t(y) * *width * 4, nullptr);
+    png_read_end(png, nullptr);
+    png_destroy_read_struct(&png, &info, nullptr);
+    return 0;
+}
+
 bool decodePng(std::span<const uint8_t> bytes, Image& out, std::string& error) {
-    png_image image;
-    std::memset(&image, 0, sizeof image);
-    image.version = PNG_IMAGE_VERSION;
-    if (!png_image_begin_read_from_memory(&image, bytes.data(), bytes.size())) {
-        error = std::string("PNG: ") + image.message;
+    PngSource source{bytes.data(), bytes.size(), 0, {}};
+    png_uint_32 width = 0, height = 0;
+    if (readPngC(&source, nullptr, &width, &height) != 0) {
+        error = std::string("PNG: ") + source.message;
         return false;
     }
-    if (image.width < 1 || image.height < 1 || image.width > uint32_t(kImageMaxSide) || image.height > uint32_t(kImageMaxSide)) {
-        png_image_free(&image);
-        error = "PNG: size " + std::to_string(image.width) + "x" + std::to_string(image.height) + " out of 1..16384";
+    if (width < 1 || height < 1 || width > png_uint_32(kImageMaxSide) || height > png_uint_32(kImageMaxSide)) {
+        error = "PNG: size " + std::to_string(width) + "x" + std::to_string(height) + " out of 1..16384";
         return false;
     }
-    // 16-bit files: libpng's simplified reader takes them for linear light and would turn them to sRGB
-    // on the way to 8 bits. A picture of a model holds values (normals, roughness, or sRGB colour as
-    // drawn), so they are read at 16 bits as they are and only shortened.
-    const bool wide = (image.format & PNG_FORMAT_FLAG_LINEAR) != 0;
-    image.format = wide ? PNG_FORMAT_LINEAR_RGB_ALPHA : PNG_FORMAT_RGBA;
-    std::vector<uint8_t> pixels(size_t(image.width) * image.height * 4);
-    std::vector<uint16_t> wideRows;
-    if (wide) wideRows.resize(pixels.size());
-    void* buffer = wide ? static_cast<void*>(wideRows.data()) : static_cast<void*>(pixels.data());
-    if (!png_image_finish_read(&image, nullptr, buffer, 0, nullptr)) {
-        error = std::string("PNG: ") + image.message;
-        png_image_free(&image);
+    std::vector<uint8_t> pixels(size_t(width) * height * 4);
+    source.at = 0;
+    if (readPngC(&source, pixels.data(), &width, &height) != 0) {
+        error = std::string("PNG: ") + source.message;
         return false;
     }
-    if (wide) {
-        // The linear format comes with its colour multiplied by alpha: divide it back out.
-        for (size_t i = 0; i < pixels.size(); i += 4) {
-            const uint32_t a = wideRows[i + 3];
-            for (int k = 0; k < 3; ++k) {
-                uint32_t c = wideRows[i + size_t(k)];
-                if (a != 0 && a != 65535) c = std::min<uint32_t>(65535u, (c * 65535u + a / 2) / a);
-                pixels[i + size_t(k)] = uint8_t((c * 255u + 32767u) / 65535u);
-            }
-            pixels[i + 3] = uint8_t((a * 255u + 32767u) / 65535u);
-        }
-    }
-    out.width = int(image.width);
-    out.height = int(image.height);
+    out.width = int(width);
+    out.height = int(height);
     out.rgba = std::move(pixels);
     return true;
 }

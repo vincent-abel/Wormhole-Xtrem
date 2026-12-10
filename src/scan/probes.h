@@ -127,6 +127,8 @@ public:
     // or reached before, best lock first.
     std::vector<ScanResult> scan(const ProbeFormation& f, ScanScale scale, const std::vector<Signature>& sigs);
     int best(const PlanetKey& key) const;    // 0 when never reached
+    // The best lock of a signature and where that scan placed it; false when never reached.
+    bool bestOf(const PlanetKey& key, int& lock, dvec3& estimate, double& uncertainty) const;
     void reset();
     size_t tracked() const { return best_.size(); }
 

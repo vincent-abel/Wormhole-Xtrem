@@ -13,6 +13,7 @@ enum class Action {
     View, CameraBack, MouseLook, Interact, CallShip,
     Darker, Brighter, Help, Details, Save, Load, Bookmark, BookmarksList,
     Chat, Directory, ClaimParcel, BuildMode,
+    DScan,
     Count
 };
 constexpr int kActionCount = int(Action::Count);

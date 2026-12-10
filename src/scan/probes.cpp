@@ -315,6 +315,15 @@ int ProbeScanner::best(const PlanetKey& key) const {
     return it == best_.end() ? 0 : it->second.lock;
 }
 
+bool ProbeScanner::bestOf(const PlanetKey& key, int& lock, dvec3& estimate, double& uncertainty) const {
+    const auto it = best_.find(key);
+    if (it == best_.end()) return false;
+    lock = it->second.lock;
+    estimate = it->second.estimate;
+    uncertainty = it->second.uncertainty;
+    return true;
+}
+
 void ProbeScanner::reset() { best_.clear(); }
 
 }  // namespace wx

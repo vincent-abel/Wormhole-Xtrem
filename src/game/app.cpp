@@ -6456,6 +6456,17 @@ int Game::run() {
     double rateFrom = -1.0;
     uint64_t rateFrames = 0;
     trace::FrameTrace& frameTrace = trace::FrameTrace::get();
+    const bool stepped = !opt_.screenshot.empty() && opt_.screenshotAt <= 0 && opt_.record.empty() && !opt_.precompile;
+    // Renders again until what is in view has loaded (at most two seconds).
+    auto waitForLoads = [&](bool galaxyToo) {
+        for (int wait = 0; wait < 2000; ++wait) {
+            if (stars_->idle() && planets_->idle() && far_->idle() && jobs_->pending() == 0 && !(galaxyToo && loading_)) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            stars_->update(gal_);
+            far_->update(frame_, gal_);
+            render();
+        }
+    };
     {
         std::string log = opt_.frameLog;
         if (const char* env = std::getenv("WORMHOLE_FRAME_LOG"); log.empty() && env && *env) log = env;
@@ -6487,6 +6498,10 @@ int Game::run() {
         double dt = std::min(pacer.step(std::chrono::duration<double>(now - last).count()), 0.1);
         last = now;
         if (!opt_.record.empty()) dt = 1.0 / kRecordFps;   // a recording advances by its own clock
+        // So does a screenshot taken once everything is loaded: each frame waits for what it asked to
+        // load (below) and the world moves on a sixtieth of a second, so the same command always takes
+        // its picture at the same moment of the same world, whatever the speed of the machine.
+        if (stepped) dt = 1.0 / 60.0;
         uiClock_ += dt;
         ui_->begin(fbW_, fbH_, uiClock_);                   // the scale of the interface, for drawing and for clicks
 
@@ -6569,13 +6584,7 @@ int Game::run() {
         if (!opt_.record.empty()) {
             // Let everything in view finish loading before the frame is saved, so the film shows the
             // game as it looks on a machine that keeps up.
-            for (int wait = 0; wait < 2000; ++wait) {
-                if (stars_->idle() && planets_->idle() && far_->idle() && jobs_->pending() == 0) break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                stars_->update(gal_);
-                far_->update(frame_, gal_);
-                render();
-            }
+            waitForLoads(false);
             saveScreenshot(fmt("%s/frame_%05llu.ppm", opt_.record.c_str(), static_cast<unsigned long long>(frameCount_)));
             // The sound of this frame, so the film has its soundtrack.
             const int frames = int(synth_->sampleRate() / kRecordFps);
@@ -6593,6 +6602,10 @@ int Game::run() {
 
         if (!opt_.screenshot.empty()) {
             // Wait until nothing is loading any more, then a few frames for the picture to settle.
+            if (stepped && menu_ == Menu::Closed) {
+                waitForLoads(true);
+                frameTrace.skip();
+            }
             const bool idle = stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0;
             settled = idle ? settled + 1 : 0;
             double elapsed = std::chrono::duration<double>(now - start).count();

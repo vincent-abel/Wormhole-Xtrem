@@ -221,7 +221,7 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--cockpit` | Start in the cockpit view instead of the chase view. |
 | `--look YAW,PITCH` | For scripted checks: turn the view YAW degrees to the left and PITCH degrees up, as with the left mouse button (for instance `--cockpit --look 40,-25` to see the dashboard). |
 | `--mute` | No music and no sound effects. |
-| `--screenshot FILE` | Save a PPM image once everything is loaded, then quit. Add `--hidden` to do it without showing a window, and `--mouse X,Y` to place the cursor. |
+| `--screenshot FILE` | Save a PPM image once everything is loaded, then quit. Add `--hidden` to do it without showing a window, and `--mouse X,Y` to place the cursor. Without `--screenshot-at`, each frame waits for what it asked to load and the world moves on a sixtieth of a second a frame, so the same command gives the same picture on any machine (the picture is taken 13 frames in, once loaded). |
 | `--precompile` | Prepare the textures and shaders of the cache (see below) without showing a window, then quit. |
 
 ### The cache of textures and shaders

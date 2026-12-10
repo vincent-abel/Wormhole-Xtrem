@@ -486,7 +486,9 @@ private:
     void openMenu(Menu menu);
     void startWorld();                      // builds the galaxy and puts the player in it (from the title menu)
     void showLoading(const std::string& what);   // a frame with only a loading line, while startWorld() works
-    void connectToServer();                 // joins the server named in the menu or on the command line
+    // Joins the server named in the menu or on the command line. A hidden scripted run joins only a
+    // server named on its own command line, never the one kept in the settings.
+    void connectToServer(bool fromCommandLine = false);
     void disconnectFromServer();
     std::string serverStatus() const;
     bool inWorld_ = false;                  // false while the title menu is shown and nothing is loaded
@@ -1149,11 +1151,11 @@ void Game::startWorld() {
         startJump();
     }
     if (opt_.hasJump) startJumpBy(dvec3(opt_.jumpX, opt_.jumpY, opt_.jumpZ) - gal_, fmt("%.0f  %.0f  %.0f", opt_.jumpX, opt_.jumpY, opt_.jumpZ));
-    if (!opt_.serverHost.empty() && !opt_.offline) connectToServer();
+    if (!opt_.serverHost.empty() && !opt_.offline) connectToServer(true);
 }
 
-void Game::connectToServer() {
-    if (opt_.hidden) return;        // scripted runs stay alone
+void Game::connectToServer(bool fromCommandLine) {
+    if (opt_.hidden && !fromCommandLine) return;
     std::string host = settings_.server;
     uint16_t port = 7777;
     const size_t colon = host.rfind(':');

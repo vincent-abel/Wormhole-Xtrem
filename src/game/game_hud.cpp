@@ -410,7 +410,7 @@ void Game::drawHud() {
     const bool cockpit = !chaseView_ && gateTransit_ <= 0;
 
     // Artificial horizon and pitch ladder, close to a planet.
-    if (!cockpit && inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 0.5 && !falling_) {
+    if (!cockpit && inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 0.5 && !hole_.falling()) {
         const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
         const double pitch = std::asin(clampd(dot(basis.fwd, up), -1.0, 1.0));
         const double ux = dot(up, basis.right), uy = dot(up, basis.up);
@@ -493,7 +493,7 @@ void Game::drawHud() {
         std::string state, detail, hint;
         double progress = -1;
         Tone tone = Tone::Accent;
-        if (falling_) { state = "DRIVES OFFLINE"; tone = Tone::Danger; }
+        if (hole_.falling()) { state = "DRIVES OFFLINE"; tone = Tone::Danger; }
         else if (drive_ == Drive::Charging) { state = "HYPERDRIVE CHARGING"; detail = hyperLabel_; progress = driveTime_ / kChargeSeconds; tone = Tone::Warn; }
         else if (drive_ == Drive::Hyper) {
             state = hyperForced_ ? "WORMHOLE" : "HYPERSPACE";
@@ -594,9 +594,9 @@ void Game::drawHud() {
             tone = noticeTone(notice_);
             visible = noticeVisible(time_ - noticeTime_, 4.0);
         } else {
-            if (falling_) { message = "CAPTURED BY THE BLACK HOLE"; tone = Tone::Danger; }
+            if (hole_.falling()) { message = "CAPTURED BY THE BLACK HOLE"; tone = Tone::Danger; }
             else if (drive_ == Drive::Hyper && hyperForced_) message = "WORMHOLE";
-            else if (danger_) {
+            else if (hole_.danger()) {
                 const bool tides = length(sysKm_) < blackHole().tidalRs * blackHoleRadiusKm();
                 message = tides ? "DANGER - TIDAL FORCES - THE HULL IS BEING STRETCHED - FULL THRUST AWAY OR JUMP"
                                 : "DANGER - INNERMOST STABLE ORBIT AHEAD - FULL THRUST AWAY OR JUMP";

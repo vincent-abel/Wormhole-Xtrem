@@ -307,16 +307,16 @@ CockpitInstruments Game::cockpitInstruments() const {
     c.rangeText = formatDistanceKm(rangeKm);
     c.rangeFraction = std::log10(std::max(rangeKm, 1e-3) / 1e-3) / std::log10(kLyKm / 1e-3);
     c.rangeAlert = nearGround && altitudeKm_ < 0.05 && !landed_;
-    if (falling_) c.driveText = "DRIVES OFFLINE";
+    if (hole_.falling()) c.driveText = "DRIVES OFFLINE";
     else if (drive_ == Drive::Charging) { c.driveText = "CHARGING  " + hyperLabel_; c.driveProgress = driveTime_ / kChargeSeconds; }
     else if (drive_ == Drive::Hyper) { c.driveText = std::string(hyperForced_ ? "WORMHOLE  " : "HYPERSPACE  ") + hyperLabel_; c.driveProgress = driveTime_ / hyperDuration_; }
     else c.driveText = "HYPERDRIVE READY";
     // What the bottom panel of the HUD says beside the drive, which the cockpit view does not show.
     const std::string jump = keyName(settings_.key[int(Action::Jump)]);
     if (drive_ == Drive::Hyper && hyperGalaxy_ && !loadReady()) c.driveHint = "GENERATING GALAXY";
-    else if (drive_ == Drive::Normal && !falling_)
+    else if (drive_ == Drive::Normal && !hole_.falling())
         c.driveHint = jump + "  " + (target_ ? std::string("JUMP TO TARGET") : "JUMP " + formatDistanceKm(freeJumpLy_ * kLyKm) + " AHEAD");
-    c.driveBusy = falling_ || drive_ != Drive::Normal;
+    c.driveBusy = hole_.falling() || drive_ != Drive::Normal;
     c.hasTarget = target_.has_value();
     c.targetText = target_ ? "TGT " + target_->name + "  " + formatDistanceKm(length(targetOffsetLy(*target_)) * kLyKm) : "NO TARGET";
     // The horizon is the ground's near a world, the plane of the galaxy elsewhere.
@@ -334,7 +334,7 @@ CockpitInstruments Game::cockpitInstruments() const {
     c.heading = std::atan2(dot(ship.fwd, east), dot(ship.fwd, north));
     c.gearDown = world && altitudeKm_ < 0.05;
     c.landed = landed_;
-    c.warning = falling_ || danger_ || c.rangeAlert;
+    c.warning = hole_.falling() || hole_.danger() || c.rangeAlert;
     return c;
 }
 
@@ -444,7 +444,7 @@ void Game::render() {
     // The player's ship as it is drawn this frame, if it is: in front of the chase camera, round the
     // cockpit, or parked. `always` gives it even when it is not drawn, for the light that falls on it.
     auto shipView = [&](bool always = false) -> std::optional<ShipView> {
-        if (!always && !((!falling_ && !onFoot_) || parkedInSight)) return std::nullopt;
+        if (!always && !((!hole_.falling() && !onFoot_) || parkedInSight)) return std::nullopt;
         ShipView ship;
         ship.cityHeightTex = shadowTex_;
         if (shadowTex_) {
@@ -706,7 +706,7 @@ void Game::render() {
             // which turns hundreds of times a second, no faster than a turn in two seconds.
             v.discTime = time_ * std::min(60.0 * kLightSpeedKmS / rs, 23.0);
             v.fallSpeed = fallSpeed();
-            v.whiteout = falling_ ? flash_ : 0.0;
+            v.whiteout = hole_.falling() ? hole_.flash() : 0.0;
             v.foregroundKm = std::max(length(toStar) - model.discOuter * rs, 0.0);
             v.nearKm = kNearKm;
             blackHole_->apply(hdrColor_, hdrDepth_, v);
@@ -855,7 +855,7 @@ void Game::render() {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, scene);
     setInt(tonemapProgram_, "uHdr", 0);
-    setFloat(tonemapProgram_, "uFlash", falling_ ? 0.0 : flash_);
+    setFloat(tonemapProgram_, "uFlash", hole_.falling() ? 0.0 : hole_.flash());
     setFloat(tonemapProgram_, "uDither", lensing ? 1.0 : 0.0);
     // The passage between normal space and hyperspace. While the drive charges, a window on the tunnel
     // opens ahead; the ship then lunges into it, and the window sweeps over the whole view. At the end
@@ -937,7 +937,7 @@ void Game::render() {
     if (shipsOver) drawShips(true);
     // What the ship's motion throws up: exhaust, shimmer, dust, plasma. Also for a ship flying in by itself.
     const bool shipFlyingIn = parkedInSight && shipArriving_ > 0;
-    if (!inTunnel && ((!onFoot_ && !falling_) || shipFlyingIn)) {
+    if (!inTunnel && ((!onFoot_ && !hole_.falling()) || shipFlyingIn)) {
         EffectsView ev;
         ev.viewProj = viewProj;
         ev.camera = basis;

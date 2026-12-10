@@ -191,7 +191,7 @@ dvec3 Game::targetOffsetLy(const Target& t) const {
 
 // Arms a jump to the target, or straight ahead by the free-jump distance when there is none.
 void Game::startJump() {
-    if (drive_ != Drive::Normal || falling_) return;
+    if (drive_ != Drive::Normal || hole_.falling()) return;
     if (!target_) {
         startJumpBy(basisFromQuat(rot_).fwd * freeJumpLy_, formatDistanceKm(freeJumpLy_ * kLyKm) + " ahead");
         return;
@@ -257,7 +257,7 @@ void Game::startJump() {
 void Game::updateShip(double dt) {
     time_ += dt;
     advanceClock(dt);       // before anything looks at the ground: the planets turn, and carry what stands on them
-    if (!falling_) flash_ = std::max(0.0, flash_ - dt / 1.5);
+    hole_.fade(dt);
     std::erase_if(abandoned_, [](auto& f) { return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
 
     // A ship that wandered into another galaxy without targeting it: load that galaxy, then move in.
@@ -310,7 +310,7 @@ void Game::updateShip(double dt) {
         if (held(Action::Down)) dir -= b.up;      // Ctrl is kept for the camera (Ctrl + wheel)
     }
 
-    const double wanted = drive_ == Drive::Hyper ? 1.0 : (length(dir) > 0 && !falling_ ? 0.8 : 0.0);
+    const double wanted = drive_ == Drive::Hyper ? 1.0 : (length(dir) > 0 && !hole_.falling() ? 0.8 : 0.0);
     thrust_ += (wanted - thrust_) * std::min(1.0, 6.0 * dt);
 
     if (drive_ == Drive::Hyper) {
@@ -338,7 +338,7 @@ void Game::updateShip(double dt) {
             }
             arriveFacingCity_ = -1;
         }
-    } else if (falling_) {
+    } else if (hole_.falling()) {
         // Captured by a black hole: the controls are dead.
     } else if (drive_ == Drive::Charging && length(dir) > 0) {
         drive_ = Drive::Normal;   // touching the controls cancels the jump
@@ -352,7 +352,7 @@ void Game::updateShip(double dt) {
             synth_->trigger(Sound::JumpStart);
         }
     }
-    if (drive_ == Drive::Normal && !falling_) {
+    if (drive_ == Drive::Normal && !hole_.falling()) {
         // Normal engines: the speed follows the distance to the nearest body and never exceeds light.
         // It is kept as a fraction of that distance per second, in the ship's axes, and eases towards
         // what the keys ask for (a quarter of a second to get going, a little more to coast to a stop),
@@ -410,7 +410,7 @@ void Game::updateShip(double dt) {
         if (speedKmS_ > 1e-9) shipVelDir_ = normalize(after - before);
         // Falling into a black hole, the ship passes the observers at rest ever faster, but never as
         // fast as light (the picture's swirl round the hole is not its speed).
-        if (falling_) speedKmS_ = fallSpeed() * kLightSpeedKmS;
+        if (hole_.falling()) speedKmS_ = fallSpeed() * kLightSpeedKmS;
     }
     updateShipLook(dt);
 }

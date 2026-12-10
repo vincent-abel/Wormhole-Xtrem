@@ -249,7 +249,7 @@ void Game::updateAudio() {
 
     if (landed_ && !wasLanded_) synth_->trigger(Sound::Land);
     wasLanded_ = landed_;
-    if (danger_ && time_ - warningTime_ > 2.0) {
+    if (hole_.danger() && time_ - warningTime_ > 2.0) {
         synth_->trigger(Sound::Warning);
         warningTime_ = time_;
     }
@@ -490,7 +490,7 @@ int Game::run() {
             const bool idle = stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0;
             settled = idle ? settled + 1 : 0;
             double elapsed = std::chrono::duration<double>(now - start).count();
-            const bool due = opt_.screenshotAt > 0 ? elapsed >= opt_.screenshotAt : (settled > 12 && drive_ == Drive::Normal && (!falling_ || fallTime_ >= kFallShotSeconds));
+            const bool due = opt_.screenshotAt > 0 ? elapsed >= opt_.screenshotAt : (settled > 12 && drive_ == Drive::Normal && (!hole_.falling() || hole_.fallTime() >= kFallShotSeconds));
             if (rateFrom < 0.0 && opt_.screenshotAt > 0 && elapsed >= 0.5 * opt_.screenshotAt) {
                 rateFrom = elapsed;
                 rateFrames = frameCount_;

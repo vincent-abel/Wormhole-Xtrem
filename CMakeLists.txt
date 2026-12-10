@@ -42,6 +42,7 @@ add_library(wx_core STATIC
   src/game/settings.cpp
   src/game/bookmarks.cpp
   src/game/scanner.cpp
+  src/game/black_hole_fall.cpp
   src/core/paths.cpp
   src/core/disk_cache.cpp
   src/audio/synth.cpp
@@ -126,6 +127,9 @@ enable_testing()
 add_executable(test_black_hole tests/test_black_hole.cpp)
 target_link_libraries(test_black_hole PRIVATE wx_core)
 add_test(NAME black_hole COMMAND test_black_hole)
+add_executable(test_black_hole_fall tests/test_black_hole_fall.cpp)
+target_link_libraries(test_black_hole_fall PRIVATE wx_core)
+add_test(NAME black_hole_fall COMMAND test_black_hole_fall)
 add_executable(test_generation tests/test_generation.cpp)
 target_link_libraries(test_generation PRIVATE wx_core)
 add_test(NAME generation COMMAND test_generation)

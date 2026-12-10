@@ -1,92 +1,47 @@
-// Black holes: the model of the hole near the ship, the fall and the wormhole that ejects it.
+// Black holes: the game's side of the hole near the ship (game/black_hole_fall.h), and the distance
+// that sets the ship's speed.
 #include "game/game.h"
 
 namespace wx {
 
-double Game::blackHoleRadiusKm() const { return system_.star.radius * kSolarRadiusKm; }
+double Game::blackHoleRadiusKm() const { return BlackHoleFall::radiusKm(system_); }
 
-BlackHoleModel Game::holeModel(const StarId& id, double mass) const {
-    const bool central = galaxy_->isCentralBlackHole(id);
-    BlackHoleModel m = blackHoleModel(mass, hashCombine(galaxy_->seed(), CellKeyHash{}(id.cell), uint64_t(id.index)), central,
-                                      central && galaxy_->params().isMilkyWay);
-    if (opt_.bhSpin >= 0.0) {
-        m.spin = opt_.bhSpin;
-        m.discInner = 0.5 * kerrIsco(m.spin);
-    }
-    return m;
+BlackHoleModel Game::holeModel(const StarId& id, double mass) const { return BlackHoleFall::model(*galaxy_, id, mass, opt_.bhSpin); }
+
+dvec3 Game::blackHoleDiskNormal() const { return BlackHoleFall::discNormal(*galaxy_, system_.id); }
+
+double Game::fallSpeed() const { return hole_.fallSpeed(sysKm_, blackHoleRadiusKm()); }
+
+HoleSituation Game::holeSituation() const {
+    HoleSituation at;
+    at.galaxy = galaxy_.get();
+    at.system = inSystem_ ? &system_ : nullptr;
+    at.hyperspace = drive_ == Drive::Hyper;
+    at.spin = opt_.bhSpin;
+    at.sysKm = sysKm_;
+    at.rot = rot_;
+    at.universe = &universe_;
+    at.frame = &frame_;
+    at.galLy = gal_;
+    return at;
 }
 
-dvec3 Game::blackHoleDiskNormal() const {
-    Rng rng(hashCombine(galaxy_->seed(), CellKeyHash{}(system_.id.cell), uint64_t(system_.id.index), 0x4449534Bull));
-    return normalize(dvec3(rng.range(-0.4, 0.4), 1.0, rng.range(-0.4, 0.4)));
-}
-
-// Speed of the falling ship, as a fraction of c, past the observers at rest where it is: dropped from
-// rest at fallStartRs_, beta^2 = (1/r - 1/r0) / (1 - 1/r0) (Schwarzschild radii).
-double Game::fallSpeed() const {
-    if (!falling_) return 0.0;
-    const double d = std::max(length(sysKm_) / blackHoleRadiusKm(), 1.0001), from = std::max(fallStartRs_, d + 1e-6);
-    return std::sqrt(std::max(0.0, (1.0 / d - 1.0 / from) / (1.0 - 1.0 / from)));
-}
-
-// Gravity of the black hole of the current system. Inside its danger radius the ship drifts inwards, at most
-// at half the speed of light, so full thrust still escapes. Inside kCaptureRadius it is lost: it
-// spirals down to the horizon and leaves through a wormhole.
+// The hole pulls the ship, or drops it down to the wormhole, which throws it away with a forced jump.
 void Game::updateBlackHole(double dt) {
-    danger_ = false;
-    if (!inSystem_ || system_.star.cls != StarClass::BlackHole || drive_ == Drive::Hyper) {
-        falling_ = false;
-        return;
-    }
-    const double rs = blackHoleRadiusKm();
-    const double d = length(sysKm_) / rs;
-    if (falling_) {
-        fallTime_ += dt;
-        const double u = std::min(fallTime_ / kFallSeconds, 1.0);
-        const dvec3 turned = Quat::axisAngle(blackHoleDiskNormal(), (0.6 + 5.0 * u * u) * dt).rotate(sysKm_);
-        sysKm_ = normalize(turned) * (rs * (1.02 + (fallStartRs_ - 1.02) * std::pow(1.0 - u, 1.5)));
-        const Basis b = basisFromQuat(rot_);
-        rot_ = quatLookAt(normalize(b.fwd + (normalize(-sysKm_) - b.fwd) * std::min(1.0, 4.0 * dt)), b.up);
-        flash_ = saturate((u - 0.75) / 0.25);
-        if (u >= 1.0) ejectThroughWormhole();
-    } else if (d < kCaptureRadius) {
-        falling_ = true;
-        fallTime_ = 0;
-        fallStartRs_ = d;
+    const HoleStep step = hole_.update(dt, holeSituation());
+    sysKm_ = step.sysKm;
+    rot_ = step.rot;
+    if (step.captured) {
         drive_ = Drive::Normal;
         synth_->trigger(Sound::Capture);
-    } else if (const double danger = blackHole().dangerRs; d < danger) {
-        danger_ = true;
-        double pullKmS = std::min(0.35 * (danger - d) / (danger - kCaptureRadius) * length(sysKm_), 0.5 * kLightSpeedKmS);
-        sysKm_ -= normalize(sysKm_) * (pullKmS * dt);
     }
-}
-
-// The far mouth of a black hole is a pure function of that hole: a stellar one opens elsewhere in the
-// same galaxy, the supermassive one in another galaxy.
-void Game::ejectThroughWormhole() {
-    falling_ = false;
-    flash_ = 1.0;
-    const StarId id = system_.id;
-    Rng rng(hashCombine(universe_.seed(), GalaxyCellHash{}(frame_.cell), CellKeyHash{}(id.cell), uint64_t(id.index), 0x574F524Dull));
-    if (galaxy_->isCentralBlackHole(id)) {
-        for (int attempt = 0; attempt < 1000; ++attempt) {
-            GalaxyCell cell{frame_.cell.x + rng.rangeInt(-8, 8), frame_.cell.y + rng.rangeInt(-8, 8), frame_.cell.z + rng.rangeInt(-8, 8)};
-            if (cell == frame_.cell) continue;
-            auto dest = universe_.galaxyAt(cell);
-            if (!dest) continue;
-            const dvec3 to = galaxyCenter(*dest) - gal_;
-            hyperGalaxy_ = *dest;
-            beginLoad(*dest);
-            rot_ = quatLookAt(to, basisFromQuat(rot_).up);   // come out facing the galaxy
-            startJumpBy(to * (1.0 - 1.3 * dest->params.radius / length(to)), "wormhole to " + dest->name, true);
-            return;
+    if (step.exit) {
+        if (step.exit->galaxy) {
+            hyperGalaxy_ = *step.exit->galaxy;
+            beginLoad(*step.exit->galaxy);
         }
+        startJumpBy(step.exit->jumpLy, step.exit->label, true);
     }
-    const double r = 0.75 * galaxy_->radius() * std::sqrt(rng.uniform()), angle = rng.range(0, 2 * kPi);
-    const dvec3 exit(r * std::cos(angle), galaxy_->params().halfHeight * 0.04 * rng.range(-1, 1), r * std::sin(angle));
-    rot_ = quatLookAt(exit - gal_, basisFromQuat(rot_).up);
-    startJumpBy(exit - gal_, "wormhole", true);
 }
 
 // Distance to the nearest thing the ship could run into. Speed is proportional to it, so the ship

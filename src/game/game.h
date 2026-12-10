@@ -48,6 +48,7 @@
 #include "render/post_effects.h"
 #include "render/shadow_map.h"
 #include "game/savegame.h"
+#include "game/black_hole_fall.h"
 #include "game/bookmarks.h"
 #include "game/frame_pacer.h"
 #include "game/input_focus.h"
@@ -88,11 +89,6 @@ inline constexpr double kChargeSeconds = 1.5;
 // Entering and leaving hyperspace: how long the window takes to sweep over the view, and its radius
 // (in screen heights) when the drive is charged.
 inline constexpr double kEnterSeconds = 0.9, kExitSeconds = 1.1, kWindowOpen = 0.13;
-// Black holes, in Schwarzschild radii: gravity pulls inside the danger radius of the hole (twice its
-// innermost stable orbit, or further out where its tides would tear the ship: see BlackHoleModel), and
-// inside the innermost stable orbit neither the engines nor the hyperdrive can pull the ship out.
-inline constexpr double kCaptureRadius = kIscoRs;
-inline constexpr double kFallSeconds = 5.0;
 // A screenshot taken once loaded while the ship falls (the capture scene) waits this far into the fall:
 // a quarter of the way down, the shadow fills the view inside the ring of the disc, long before the
 // white of the wormhole.
@@ -364,8 +360,9 @@ private:
     BlackHoleModel holeModel(const StarId& id, double mass) const;
     BlackHoleModel blackHole() const { return holeModel(system_.id, system_.star.mass); }
     double fallSpeed() const;
+    // The black hole near the ship (game/black_hole_fall.h): where the ship is for it, and what it does.
+    HoleSituation holeSituation() const;
     void updateBlackHole(double dt);
-    void ejectThroughWormhole();
     std::vector<std::string> galaxyLines(const GalaxyHit& hit);
     std::vector<std::string> nebulaLines(const Nebula& n) const;
     double referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const;
@@ -636,8 +633,8 @@ private:
     static void onChar(GLFWwindow* w, unsigned int codepoint);
 
     // Black hole capture.
-    bool falling_ = false, danger_ = false;
-    double fallTime_ = 0, fallStartRs_ = 0, flash_ = 0, time_ = 0;
+    BlackHoleFall hole_;
+    double time_ = 0;
     bool holeSkyReady_ = false;         // the cube map of the sky round a black hole has all its faces
     double holeSkyTime_ = 0;            // when a face of it was last drawn
 

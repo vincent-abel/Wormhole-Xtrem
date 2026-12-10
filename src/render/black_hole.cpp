@@ -86,9 +86,13 @@ vec3 jetLight(vec3 p, vec3 toCam, float lod) {
     float f = fract(phase);
     float knot = exp(-f * 7.0) + exp(-(1.0 - f) * 30.0);
     knot = 0.3 + 2.4 * knot * (0.25 + 0.75 * strength);
-    // Filaments twisted round the axis.
-    float ang = atan(dot(across, uDiskB), dot(across, uDiskA));
-    vec2 cs = vec2(cos(ang + 1.7 * lz), sin(ang + 1.7 * lz));
+    // Filaments twisted round the axis: the noise is read at the place of `p` across the jet, in its
+    // widths, turned by the twist. Read at its angle round the axis alone, it had no value on the axis
+    // itself, where the spine is brightest, and every ray through the axis saw a seam there.
+    vec2 xy = vec2(dot(across, uDiskA), dot(across, uDiskB));
+    vec2 tw = vec2(cos(1.7 * lz), sin(1.7 * lz));
+    xy = vec2(tw.x * xy.x - tw.y * xy.y, tw.y * xy.x + tw.x * xy.y);
+    vec2 cs = xy / w;
     float fil = noiseAt(vec3(cs * 0.35 + side * 5.0, lz * 1.4 - 0.012 * uDiscTime), lod);
     fil = 0.45 + 1.2 * smoothstep(0.3, 0.75, fil);
     float rise = smoothstep(1.6, 4.5, az) * (1.0 - smoothstep(kJetReach * 0.5, kJetReach, az));
@@ -145,18 +149,25 @@ vec3 jetsStraight(vec3 ro, vec3 rd, float tMax, float jitter) {
 
 // ---- Kerr. M = 1/2 here. The ray is followed from the camera backwards in time, which is to follow it
 // forwards round a hole that turns the other way: the tracer's spin is -uSpin.
+// In Mino's time the way the ray goes round the hole (its direction n from the centre, a unit vector)
+// does not depend on r: n moves on the unit sphere as a point would under the potential -a^2 mu^2 / 2,
+// mu = cos theta = n.z, turning round the axis with angular momentum L. The space dragged round by the
+// hole adds a turn psi round the axis that depends on r alone. n is followed as a vector, which goes
+// over a pole as smoothly as anywhere: in theta and phi a ray that passes close to the axis would turn
+// round it by half a turn in a moment no step can follow.
 const float kM = 0.5;
 struct Kerr {
     float L, Q;          // angular momentum round the axis and Carter's constant, for an energy of 1
-    float Lround;        // L in the turn round the pole; 0 for a ray that goes straight over it
     float nu;            // energy the camera gives it, for an energy of 1 far away
-    vec4 y;              // r, dr/dlambda, mu = cos theta, dmu/dlambda (lambda: Mino's time)
-    float phi;
+    vec2 y;              // r, dr/dlambda (lambda: Mino's time)
+    vec3 n, v;           // direction from the centre, in uDiskA, uDiskB, uDiskN, and dn/dlambda
 };
 float kerrHorizon(float a) { return kM + sqrt(max(kM * kM - a * a, 0.0)); }
-vec3 kerrPos(vec4 y, float phi, float a) {
-    float s = sqrt(max(1.0 - y.z * y.z, 0.0)) * sqrt(y.x * y.x + a * a);
-    return s * (cos(phi) * uDiskA + sin(phi) * uDiskB) + y.x * y.z * uDiskN;
+// x = sqrt(r^2 + a^2) sin theta cos phi, y = ... sin phi, z = r cos theta, phi turned on by psi.
+vec3 kerrPos(float r, vec3 n, float psi, float a) {
+    vec2 cs = vec2(cos(psi), sin(psi));
+    vec2 t = sqrt(r * r + a * a) * vec2(cs.x * n.x - cs.y * n.y, cs.y * n.x + cs.x * n.y);
+    return t.x * uDiskA + t.y * uDiskB + r * n.z * uDiskN;
 }
 // The ray that leaves `ro` along `rd`, as seen by an observer that turns with the space round it.
 Kerr kerrStart(vec3 ro, vec3 rd, float a) {
@@ -165,8 +176,8 @@ Kerr kerrStart(vec3 ro, vec3 rd, float a) {
     vec3 n = vec3(dot(rd, uDiskA), dot(rd, uDiskB), dot(rd, uDiskN));
     float a2 = a * a, rho2 = dot(c, c);
     float r2 = 0.5 * ((rho2 - a2) + sqrt((rho2 - a2) * (rho2 - a2) + 4.0 * a2 * c.z * c.z));
-    float r = sqrt(r2), mu = clamp(c.z / r, -1.0, 1.0), s = max(sqrt(1.0 - mu * mu), 1e-4);
-    float phi = atan(c.y, c.x), ra = sqrt(r2 + a2);
+    float r = sqrt(r2), mu = clamp(c.z / r, -1.0, 1.0), s = sqrt(max(1.0 - mu * mu, 0.0));
+    float phi = c.x == 0.0 && c.y == 0.0 ? 0.0 : atan(c.y, c.x), ra = sqrt(r2 + a2);
     vec3 radial = vec3(cos(phi), sin(phi), 0.0);
     vec3 er = normalize(radial * (r / ra * s) + vec3(0.0, 0.0, mu));
     vec3 et = normalize(radial * (ra * mu) - vec3(0.0, 0.0, r * s));
@@ -175,27 +186,24 @@ Kerr kerrStart(vec3 ro, vec3 rd, float a) {
     float sigma = r2 + a2 * mu * mu, delta = r2 - 2.0 * kM * r + a2;
     float A = (r2 + a2) * (r2 + a2) - a2 * delta * s * s;
     float alpha = sqrt(max(sigma * delta / A, 1e-8)), omega = 2.0 * kM * a * r / A;
-    float lt = np * sqrt(A / sigma) * s;
-    k.nu = 1.0 / (alpha + omega * lt);
-    k.L = k.nu * lt;
+    float ls = np * sqrt(A / sigma);     // L / sin theta, for an energy of 1 at the camera
+    k.nu = 1.0 / (alpha + omega * ls * s);
+    k.L = k.nu * ls * s;
     float ptheta = k.nu * nt * sqrt(sigma);
-    k.Q = ptheta * ptheta + mu * mu * (k.L * k.L / (s * s) - a2);
-    k.y = vec4(r, k.nu * nr * sqrt(max(sigma * delta, 0.0)), mu, -s * ptheta);
-    k.phi = phi;
-    // A ray that goes over a pole turns there by half a turn in a moment no step can follow: its
-    // L / (1 - mu^2) is left out, and phi is turned by pi where mu turns back at the pole instead.
-    k.Lround = abs(k.L) < 1e-2 * sqrt(max(k.Q + k.L * k.L, 0.0)) ? 0.0 : k.L;
+    k.Q = ptheta * ptheta + mu * mu * (k.nu * k.nu * ls * ls - a2);
+    k.y = vec2(r, k.nu * nr * sqrt(max(sigma * delta, 0.0)));
+    k.n = vec3(s * radial.xy, mu);
+    k.v = ptheta * vec3(mu * radial.xy, -s) + k.nu * ls * ep;
     return k;
 }
-// d/dlambda of (r, r', mu, mu') and of phi.
-vec4 kerrDeriv(vec4 y, float a, float L, float K, float C) {
-    float r = y.x, mu = y.z;
-    return vec4(y.y, 2.0 * r * (r * r + a * a - a * L) - (r - kM) * K, y.w, -C * mu - 2.0 * a * a * mu * mu * mu);
+// d/dlambda of r, r' and psi.
+vec3 kerrRadial(vec2 y, float a, float L, float K) {
+    float r = y.x, P = r * r + a * a - a * L;
+    return vec3(y.y, 2.0 * r * P - (r - kM) * K, a * P / (r * r - 2.0 * kM * r + a * a) - a);
 }
-float kerrPhiRate(vec4 y, float a, float L, float Lround) {
-    float r = y.x;
-    return a * (r * r + a * a - a * L) / (r * r - 2.0 * kM * r + a * a) - a + Lround / max(1.0 - y.z * y.z, 1e-6);
-}
+// n'' = -(Q + L^2 + 2 a^2 mu^2) n + a^2 mu z: mu'' = -(Q + L^2 - a^2) mu - 2 a^2 mu^3, and round the
+// axis n turns with n.x n.y' - n.y n.x' = L.
+vec3 kerrTurn(vec3 n, float a, float B2) { return vec3(0.0, 0.0, a * a * n.z) - (B2 + 2.0 * a * a * n.z * n.z) * n; }
 // Received over emitted frequency of the light of the gas at radius r of the disc, on its prograde
 // circular orbit of angular velocity sqrt(M) / (r^1.5 + a sqrt(M)), for a ray of energy 1 at infinity
 // whose angular momentum, followed backwards, is L; the camera gives it nu.
@@ -221,46 +229,49 @@ Ray traceKerr(Ray R, vec3 ro, vec3 rd, float step, bool jets, float jitter) {
     float a = -uSpin;
     Kerr k = kerrStart(ro, rd, a);
     R.nu = k.nu;
-    float b = sqrt(max(k.Q + k.L * k.L, 0.0));
+    float B2 = max(k.Q + k.L * k.L, 0.0), b = sqrt(B2);
     float horizon = kerrHorizon(a);
     // Once on its way out this far, what is left of the bending is that of the weak field (see kerr.h).
     float escape = max(20.0 * b, 2.0 * length(ro));
-    float K = k.Q + (k.L - a) * (k.L - a), C = k.Q + k.L * k.L - a * a;
-    vec4 y = k.y;
-    float phi = k.phi, swept = 0.0;
+    float K = k.Q + (k.L - a) * (k.L - a);
+    vec2 y = k.y;
+    vec3 n = k.n, v = k.v;
+    float psi = 0.0, swept = 0.0;
     vec3 p = ro;
     bool escaped = false;
     for (int i = 0; i < 600; ++i) {
         // About `step` radians of the orbit, twice that of the logarithm of r far out where the ray is
-        // nearly straight, and `step` of its turn round a pole it passes near.
-        float dl = step / max(max(b, 0.5 * y.x), abs(k.Lround) / max(1.0 - y.z * y.z, 1e-6));
-        vec4 k1 = kerrDeriv(y, a, k.L, K, C);
-        float f1 = kerrPhiRate(y, a, k.L, k.Lround);
-        vec4 y2 = y + 0.5 * dl * k1;
-        vec4 k2 = kerrDeriv(y2, a, k.L, K, C);
-        float f2 = kerrPhiRate(y2, a, k.L, k.Lround);
-        vec4 y3 = y + 0.5 * dl * k2;
-        vec4 k3 = kerrDeriv(y3, a, k.L, K, C);
-        float f3 = kerrPhiRate(y3, a, k.L, k.Lround);
-        vec4 y4 = y + dl * k3;
-        vec4 k4 = kerrDeriv(y4, a, k.L, K, C);
-        float f4 = kerrPhiRate(y4, a, k.L, k.Lround);
-        vec4 yn = y + dl / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
-        float phin = phi + dl / 6.0 * (f1 + 2.0 * f2 + 2.0 * f3 + f4);
+        // nearly straight.
+        float dl = step / max(b, 0.5 * y.x);
+        vec3 k1 = kerrRadial(y, a, k.L, K);
+        vec3 k2 = kerrRadial(y + 0.5 * dl * k1.xy, a, k.L, K);
+        vec3 k3 = kerrRadial(y + 0.5 * dl * k2.xy, a, k.L, K);
+        vec3 k4 = kerrRadial(y + dl * k3.xy, a, k.L, K);
+        vec3 dr = dl / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+        vec2 yn = y + dr.xy;
+        float psin = psi + dr.z;
+        vec3 a1 = kerrTurn(n, a, B2);
+        vec3 v2 = v + 0.5 * dl * a1, a2 = kerrTurn(n + 0.5 * dl * v, a, B2);
+        vec3 v3 = v + 0.5 * dl * a2, a3 = kerrTurn(n + 0.5 * dl * v2, a, B2);
+        vec3 v4 = v + dl * a3, a4 = kerrTurn(n + dl * v3, a, B2);
+        vec3 nn = n + dl / 6.0 * (v + 2.0 * v2 + 2.0 * v3 + v4);
+        vec3 vn = v + dl / 6.0 * (a1 + 2.0 * a2 + 2.0 * a3 + a4);
+        // Kept on the sphere, its speed along it.
+        nn = normalize(nn);
+        vn -= nn * dot(vn, nn);
         // Away from its turning points, r' is set back on the radial potential: the second-order form
         // would otherwise drift into a turn the ray does not take.
         float P = yn.x * yn.x + a * a - a * k.L, w = yn.x * yn.x + a * a;
         float Rr = P * P - (yn.x * yn.x - 2.0 * kM * yn.x + a * a) * K;
         if (Rr > 0.0025 * w * w) yn.y = sign(yn.y) * sqrt(Rr);
-        if (k.Lround == 0.0 && y.w * yn.w < 0.0 && abs(yn.z) > 0.9) phin += kPi;
-        vec3 pn = kerrPos(yn, phin, a);
+        vec3 pn = kerrPos(yn.x, nn, psin, a);
         // The plane of the disc is the equator, mu = 0.
-        if (y.z * yn.z <= 0.0 && y.z != yn.z && R.hits < 3) {
-            float t = y.z / (y.z - yn.z), t2 = t * t, t3 = t2 * t;
+        if (n.z * nn.z <= 0.0 && n.z != nn.z && R.hits < 3) {
+            float t = n.z / (n.z - nn.z), t2 = t * t, t3 = t2 * t;
             float rx = (2.0 * t3 - 3.0 * t2 + 1.0) * y.x + (t3 - 2.0 * t2 + t) * dl * y.y + (-2.0 * t3 + 3.0 * t2) * yn.x + (t3 - t2) * dl * yn.y;
             if (rx > uDiscIn * 0.92 && rx < uDiscOut && rx > horizon) {
-                float px = mix(phi, phin, t);
-                R.pos[R.hits] = rx * (cos(px) * uDiskA + sin(px) * uDiskB);
+                vec3 nx = vec3(normalize(mix(n.xy, nn.xy, t)), 0.0);
+                R.pos[R.hits] = kerrPos(rx, nx, mix(psi, psin, t), a);
                 R.g[R.hits] = kerrDiscShift(rx, k.nu, k.L);
                 R.hits++;
             }
@@ -269,7 +280,9 @@ Ray traceKerr(Ray R, vec3 ro, vec3 rd, float step, bool jets, float jitter) {
         float len = length(seg);
         if (jets && len > 0.0) R.jet[min(R.hits, 1)] += jetLight(mix(p, pn, jitter), -seg / len, 0.0) * len;
         y = yn;
-        phi = phin;
+        n = nn;
+        v = vn;
+        psi = psin;
         p = pn;
         swept += dl * b;
         if (y.x < horizon * 1.01) { R.lost = true; return R; }

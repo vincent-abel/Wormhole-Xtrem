@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <new>
+#include <stdexcept>
 
 #include "core/json.h"
 #include "core/paths.h"
@@ -505,7 +507,7 @@ private:
     bool readMeshes(std::string& error) {
         const Json* meshes = doc_.find("meshes");
         if (!meshes) return true;
-        size_t vertices = 0;
+        size_t vertices = 0, indexCount = 0;
         for (size_t mi = 0; mi < meshes->size(); ++mi) {
             const Json& m = (*meshes)[mi];
             const std::string meshName = "mesh " + std::to_string(mi) + (m.find("name") ? " '" + std::string(m.find("name")->string("")) + "'" : "");
@@ -542,6 +544,11 @@ private:
                     warn(where + ": attributes of different lengths; skipped");
                     continue;
                 }
+                // Before anything is allocated: an accessor without data may claim any length.
+                const size_t drawn = attrList[6] ? attrList[6]->count : pos->count;
+                const size_t made = attrList[1] && attrList[1]->comps == 3 ? pos->count : std::max(pos->count, drawn);   // flat normals: three a triangle
+                if (made > kGltfMaxVertices - vertices) return fail(error, "more than 4M vertices");
+                if (drawn > kGltfMaxIndices - indexCount) return fail(error, "more than 8M triangles");
                 GltfPrimitive prim;
                 floats(*pos, 3, prim.pos);
                 bool finite = true;
@@ -587,7 +594,7 @@ private:
                 prim.material = material >= 0 && size_t(material) < out_.materials.size() ? int(material) : -1;
                 if (prim.nrm.empty()) flatNormals(prim);
                 vertices += prim.vertexCount();
-                if (vertices > kGltfMaxVertices) return fail(error, "more than 4M vertices");
+                indexCount += prim.idx.size();
                 prims.push_back(std::move(prim));
             }
             out_.meshes.push_back(std::move(prims));
@@ -692,6 +699,7 @@ private:
         }
         // World matrices, from every parentless node down (a cycle would leave a node unvisited).
         std::vector<int> stack;
+        std::vector<int> depth(count, 1);
         std::vector<uint8_t> seen(count, 0);
         for (size_t i = 0; i < count; ++i)
             if (out_.nodes[i].parent < 0) {
@@ -705,11 +713,21 @@ private:
             seen[size_t(i)] = 1;
             for (int c : out_.nodes[size_t(i)].children) {
                 matMultiply(out_.nodes[size_t(i)].world, out_.nodes[size_t(c)].local, out_.nodes[size_t(c)].world);
+                // What is made of the tree walks it by recursion.
+                depth[size_t(c)] = depth[size_t(i)] + 1;
+                if (depth[size_t(c)] > kGltfMaxDepth) return fail(error, "objects nested more than " + std::to_string(kGltfMaxDepth) + " deep");
                 stack.push_back(c);
             }
         }
         for (size_t i = 0; i < count; ++i)
             if (!seen[i]) return fail(error, "the node tree has a cycle");
+        // Every object gets its own copy of its mesh.
+        size_t placed = 0;
+        for (const GltfNode& n : out_.nodes) {
+            if (n.mesh < 0) continue;
+            for (const GltfPrimitive& p : out_.meshes[size_t(n.mesh)]) placed += p.vertexCount();
+            if (placed > kGltfMaxVertices) return fail(error, "more than 4M vertices, counting a mesh for each object that uses it");
+        }
         return true;
     }
 
@@ -724,6 +742,21 @@ private:
     std::vector<Texture> textures_;
 };
 
+// Reads `bytes` into `out`; whatever goes wrong, `out` is left empty and no exception comes out.
+bool readBytes(std::span<const uint8_t> bytes, const std::string& folder, bool haveFolder, GltfFile& out, std::string& error, std::vector<std::string>& warnings) {
+    bool ok = false;
+    try {
+        Reader reader(out, warnings);
+        ok = reader.fromBytes(bytes, folder, haveFolder, error);
+    } catch (const std::bad_alloc&) {
+        error = "not enough memory to read it";
+    } catch (const std::length_error&) {
+        error = "not enough memory to read it";
+    }
+    if (!ok) out = GltfFile();
+    return ok;
+}
+
 }  // namespace
 
 bool readGltf(const std::string& path, GltfFile& out, std::string& error, std::vector<std::string>& warnings) {
@@ -734,23 +767,12 @@ bool readGltf(const std::string& path, GltfFile& out, std::string& error, std::v
         error = readError;
         return false;
     }
-    const std::string folder = utf8Path(fsPath(path).parent_path());
-    Reader reader(out, warnings);
-    if (!reader.fromBytes(bytes, folder, true, error)) {
-        out = GltfFile();
-        return false;
-    }
-    return true;
+    return readBytes(bytes, utf8Path(fsPath(path).parent_path()), true, out, error, warnings);
 }
 
 bool readGltfMemory(std::span<const uint8_t> bytes, GltfFile& out, std::string& error, std::vector<std::string>& warnings) {
     out = GltfFile();
-    Reader reader(out, warnings);
-    if (!reader.fromBytes(bytes, std::string(), false, error)) {
-        out = GltfFile();
-        return false;
-    }
-    return true;
+    return readBytes(bytes, std::string(), false, out, error, warnings);
 }
 
 }  // namespace wx::model

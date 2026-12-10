@@ -203,6 +203,30 @@ int main() {
     CHECK(refused(glb(json(R"(,"extensionsRequired":["KHR_draco_mesh_compression"])", good), b.bytes), "KHR_draco_mesh_compression"));
     CHECK(refused({'{', '"', 'a'}, "JSON line 1"));
     {
+        // Small files that would fill the memory or the stack.
+        auto text = [](const std::string& s) { return std::vector<uint8_t>(s.begin(), s.end()); };
+        auto claims = [&](const std::string& count, const std::string& attributes, const std::string& more, size_t objects) {
+            std::string s = R"({"asset":{"version":"2.0"},"accessors":[{"componentType":5126,"type":"VEC3","count":)" + count +
+                            R"(},{"componentType":5125,"type":"SCALAR","count":100000000}],"meshes":[{"primitives":[{"attributes":{)" + attributes + "}" + more + "}]}],\"nodes\":[";
+            for (size_t i = 0; i < objects; ++i) s += std::string(i ? "," : "") + R"({"mesh":0})";
+            return text(s + "]}");
+        };
+        CHECK(refused(claims("268435456", R"("POSITION":0)", "", 1), "more than 4M vertices"));
+        CHECK(refused(claims("3", R"("POSITION":0)", R"(,"indices":1)", 1), "more than 4M vertices"));                  // flat normals
+        CHECK(refused(claims("3", R"("POSITION":0,"NORMAL":0)", R"(,"indices":1)", 1), "more than 8M triangles"));
+        CHECK(refused(claims("300000", R"("POSITION":0,"NORMAL":0)", "", 20), "for each object"));
+        auto chain = [&](int deep) {
+            std::string s = R"({"asset":{"version":"2.0"},"nodes":[)";
+            for (int i = 0; i + 1 < deep; ++i) s += R"({"name":"n","children":[)" + std::to_string(i + 1) + "]},";
+            return text(s + R"({"name":"n"}]})");
+        };
+        CHECK(refused(chain(20000), "deep") && refused(chain(257), "nested more than 256 deep"));
+        GltfFile f;
+        std::string error;
+        std::vector<std::string> warnings;
+        CHECK(readGltfMemory(chain(256), f, error, warnings) && f.nodes.size() == 256);
+    }
+    {
         // Buffers by URI: data: works, absolute paths and paths leaving the folder do not.
         const std::string head = R"({"asset":{"version":"2.0"},"nodes":[],"buffers":[{"byteLength":4,"uri":")";
         auto text = [](const std::string& s) { return std::vector<uint8_t>(s.begin(), s.end()); };

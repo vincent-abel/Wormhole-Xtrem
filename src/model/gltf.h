@@ -48,7 +48,9 @@ struct GltfFile {
     std::string generator;
 };
 
-constexpr size_t kGltfMaxVertices = size_t(4) << 20;   // per file
+constexpr size_t kGltfMaxVertices = size_t(4) << 20;   // per file, a mesh used by several objects counted for each
+constexpr size_t kGltfMaxIndices = kGltfMaxVertices * 6;
+constexpr int kGltfMaxDepth = 256;                     // objects inside one another
 
 bool readGltf(const std::string& utf8Path, GltfFile& out, std::string& error, std::vector<std::string>& warnings);
 // A .glb (or the JSON of a .gltf whose buffers are all data: URIs) held in memory.

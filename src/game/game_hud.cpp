@@ -565,12 +565,12 @@ void Game::drawHud() {
             details.push_back("Nearest    " + galaxy_->starName(nearestStar_->id) + "  " + formatDistanceKm(nearestStar_->distance * kLyKm));
         details.push_back("Speed      " + formatSpeedKmS(speedKmS_) + fmt("   (throttle x%.2f)", throttle_));
         details.push_back(fmt("Loaded     %zu stars around the ship", stars_->loadedStars()));
-        if (netClient_) {
-            const char* st = netClient_->state() == net::ConnectionState::Connected    ? "Connected"
-                           : netClient_->state() == net::ConnectionState::Connecting   ? "Connecting"
-                           : netClient_->state() == net::ConnectionState::Handshaking  ? "Handshaking"
-                           : netClient_->state() == net::ConnectionState::Failed       ? "Failed"
-                                                                                       : "Disconnected";
+        if (net_.active()) {
+            const char* st = net_.state() == net::ConnectionState::Connected    ? "Connected"
+                           : net_.state() == net::ConnectionState::Connecting   ? "Connecting"
+                           : net_.state() == net::ConnectionState::Handshaking  ? "Handshaking"
+                           : net_.state() == net::ConnectionState::Failed       ? "Failed"
+                                                                                 : "Disconnected";
             details.push_back(fmt("Server     %s:%u (%s)", opt_.serverHost.c_str(), unsigned(opt_.serverPort), st));
         }
         scanTop = ui.infoPanel(status.x, status.y + status.h + ui.px(10), details);

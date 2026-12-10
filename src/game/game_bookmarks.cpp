@@ -172,7 +172,7 @@ void Game::setBookmarkPanel(bool open) {
     if (open && (!inWorld_ || !bookmarkHudShown())) return;
     bookmarkPanel_ = open;
     if (!open) return;
-    showDirectory_ = false;                  // they share the right of the screen
+    net_.setDirectoryOpen(false);            // they share the right of the screen
     if (buildMode_) {                        // the list and build mode both want Backspace and the wheel
         buildMode_ = false;
         buildPreview_.reset();

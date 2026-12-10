@@ -65,8 +65,8 @@ void Game::dialSymbol(int symbol) {
 }
 
 void Game::sendGateEvent(net::GateEventKind kind) {
-    if (!dialTarget_ || !netClient_ || netClient_->state() != net::ConnectionState::Connected) return;
-    netClient_->sendGateEvent({PlanetKey{frame_.cell, system_.id, sitePlanet_}, *dialTarget_, kind, uint8_t(locks_)});
+    if (!dialTarget_ || !net_.online()) return;
+    net_.sendGateEvent({PlanetKey{frame_.cell, system_.id, sitePlanet_}, *dialTarget_, kind, uint8_t(locks_)});
 }
 
 // A call coming in to the gate of this system: its locks close one by one as the far side's do, then

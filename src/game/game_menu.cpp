@@ -6,7 +6,7 @@ namespace wx {
 // ---- The menu (Esc) ----------------------------------------------------------------------------
 
 void Game::openMenu(Menu menu) {
-    chatInput_ = false;
+    net_.closeChat();
     swallowNextChar_ = false;
     if (menu_ == Menu::Closed) {
         // The game stands still behind the menu, and the cursor is free.
@@ -147,7 +147,7 @@ std::vector<Game::MenuRow> Game::menuRows() const {
                 return {{"Play", "", RowKind::Button, 0}, {"Multiplayer", settings_.server, RowKind::Button, 0},
                         {"Load the saved position", "", RowKind::Button, 0}, {"New galaxy from a seed", "", RowKind::Button, 0},
                         {"Tutorial", "", RowKind::Button, 0}, {"Audio", "", RowKind::Button, 0}, {"Key bindings", "", RowKind::Button, 0}, {"Quit", "", RowKind::Button, 0}};
-            return {{"Resume", "", RowKind::Button, 0}, {"Multiplayer", serverStatus(), RowKind::Button, 0},
+            return {{"Resume", "", RowKind::Button, 0}, {"Multiplayer", net_.status(), RowKind::Button, 0},
                     {"Bookmarks", shownBookmarks().empty() ? std::string() : std::to_string(shownBookmarks().size()), RowKind::Button, 0},
                     {"Tutorial", "", RowKind::Button, 0}, {"Audio", "", RowKind::Button, 0}, {"Key bindings", "", RowKind::Button, 0},
                     {"Save the position", keyName(settings_.key[int(Action::Save)]), RowKind::Button, 0},
@@ -156,10 +156,10 @@ std::vector<Game::MenuRow> Game::menuRows() const {
         case Menu::Multiplayer: {
             const bool blink = std::fmod(glfwGetTime(), 1.0) < 0.5;
             auto field = [&](const std::string& text, int row) { return text + (menuItem_ == row && blink ? "_" : " "); };
-            const bool online = netClient_ != nullptr;
+            const bool online = net_.active();
             return {{"Server (address:port)", field(serverText_, 0), RowKind::Text, 0},
                     {"Your name", field(nameText_, 1), RowKind::Text, 0},
-                    {online ? "Reconnect" : "Connect", inWorld_ ? serverStatus() : "", RowKind::Button, 0},
+                    {online ? "Reconnect" : "Connect", inWorld_ ? net_.status() : "", RowKind::Button, 0},
                     {"Disconnect", "", RowKind::Button, 0},
                     {"Back", "", RowKind::Button, 0}};
         }

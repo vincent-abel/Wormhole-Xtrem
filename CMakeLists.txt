@@ -56,7 +56,8 @@ endif()
 add_library(wx_net STATIC
   src/net/socket_os.cpp
   src/net/transport.cpp
-  src/net/client.cpp)
+  src/net/client.cpp
+  src/game/net_session.cpp)
 target_link_libraries(wx_net PUBLIC wx_core Threads::Threads)
 if(WIN32)
   target_link_libraries(wx_net PUBLIC ws2_32)
@@ -115,6 +116,7 @@ if(WX_BUILD_GAME)
     src/game/game_world.cpp
     src/game/post_shaders.cpp
     src/game/scanner_view.cpp
+    src/game/net_session_view.cpp
     src/game/main.cpp)
   target_link_libraries(wormhole PRIVATE wx_net PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads ${CMAKE_DL_LIBS})
   if(WIN32)
@@ -211,4 +213,7 @@ if(WX_BUILD_SERVER)
   add_executable(test_net tests/test_net.cpp)
   target_link_libraries(test_net PRIVATE wx_server)
   add_test(NAME net COMMAND test_net)
+  add_executable(test_net_session tests/test_net_session.cpp)
+  target_link_libraries(test_net_session PRIVATE wx_server)
+  add_test(NAME net_session COMMAND test_net_session)
 endif()

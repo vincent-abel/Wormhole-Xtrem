@@ -180,8 +180,7 @@ void Game::leaveSystem() {
     falling_ = danger_ = false;
     clearParcelState();
     parcelPlanet_ = -1;
-    netSubscribed_ = false;
-    subscribedPlanet_ = {};
+    net_.resubscribe();
 }
 
 void Game::startInSolarSystem() {
@@ -208,7 +207,7 @@ PlanetKey Game::currentPlanetKey() const {
 }
 
 PlanetKey Game::hubPlanetKey() const {
-    if (netClient_ && netClient_->state() == net::ConnectionState::Connected) return netClient_->hubPlanet();
+    if (net_.online()) return net_.hubPlanet();
     if (galaxy_->params().isMilkyWay && frame_.cell == GalaxyCell{0, 0, 0}) return kEarthPlanetKey;
     return {};
 }
@@ -252,7 +251,7 @@ void Game::advanceClock(double dt) {
     } else {
         carried_ = -1;
     }
-    setClock(sharedClock() ? netClient_->worldClock() : clock_ + dt * clockRate_);
+    setClock(sharedClock() ? net_.worldClock() : clock_ + dt * clockRate_);
 }
 
 void Game::setClock(double clock) {

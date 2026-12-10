@@ -18,10 +18,8 @@ void Game::onChar(GLFWwindow* w, unsigned int codepoint) {
         if (codepoint < 128 && fits && field.size() < 40) field += char(codepoint);
         return;
     }
-    if (g->chatInput_) {
-        if (g->menu_ == Menu::Closed && codepoint >= 32 && codepoint <= 126 && g->chatDraft_.size() < kMaxChatLen) {
-            g->chatDraft_ += char(codepoint);
-        }
+    if (g->net_.chatOpen()) {
+        if (g->menu_ == Menu::Closed) g->net_.type(codepoint);
         return;
     }
     if (!g->dialUi_ || codepoint > 127) return;
@@ -64,7 +62,7 @@ void Game::readCursor(GLFWwindow* w, double& x, double& y) {
 void Game::onScroll(GLFWwindow* w, double, double dy) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
     ++g->inputEvents_;
-    if (g->menu_ != Menu::Closed || g->chatInput_) return;
+    if (g->menu_ != Menu::Closed || g->net_.chatOpen()) return;
     if (g->bookmarkListOpen() && g->overBookmarkHud(g->cursorX_, g->cursorY_)) {   // the wheel scrolls the list
         g->bookmarkScroll_ = std::max(0, g->bookmarkScroll_ - (dy > 0 ? 1 : (dy < 0 ? -1 : 0)));
         return;
@@ -104,7 +102,7 @@ Quat Game::viewRotation() const {
 void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
     ++g->inputEvents_;
-    if (g->chatInput_) return;
+    if (g->net_.chatOpen()) return;
     if (g->menu_ != Menu::Closed) {
         if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) {
             g->menuPointer();
@@ -142,7 +140,7 @@ void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
 void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
     ++g->inputEvents_;
-    if (g->chatInput_) {
+    if (g->net_.chatOpen()) {
         if (action == GLFW_PRESS || action == GLFW_REPEAT) g->handleChatKey(key);
         return;
     }
@@ -169,8 +167,7 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
     // the others and take the key for themselves. Enter always opens the chat as well.
     auto bound = [&](Action a) { return key == g->settings_.key[int(a)]; };
     if (!g->dialUi_ && (bound(Action::Chat) || key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)) {
-        g->chatInput_ = true;
-        g->chatDraft_.clear();
+        g->net_.openChat();
         g->swallowNextChar_ = key != GLFW_KEY_ENTER && key != GLFW_KEY_KP_ENTER;   // the key's own letter is not typed
         if (g->mouseLook_) g->setMouseLook(false);
         return;
@@ -180,11 +177,8 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         return;
     }
     if (!g->dialUi_ && bound(Action::Directory)) {
-        g->showDirectory_ = !g->showDirectory_;
-        if (g->showDirectory_) g->setBookmarkPanel(false);   // they share the right of the screen
-        if (g->showDirectory_ && g->netClient_ && g->netClient_->state() == net::ConnectionState::Connected) {
-            g->netClient_->requestDirectory(24);
-        }
+        g->net_.setDirectoryOpen(!g->net_.directoryOpen());
+        if (g->net_.directoryOpen()) g->setBookmarkPanel(false);   // they share the right of the screen
         return;
     }
     if (g->onFoot_ && !g->dialUi_ && bound(Action::ClaimParcel)) {
@@ -307,7 +301,7 @@ void Game::press(Action action) {
 
 void Game::handleInput(double dt) {
     double x = winCursorX_, y = winCursorY_;
-    if (chatInput_) {
+    if (net_.chatOpen()) {
         lastX_ = x;
         lastY_ = y;
         return;

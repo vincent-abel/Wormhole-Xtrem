@@ -4,8 +4,8 @@
 namespace wx {
 
 uint64_t Game::localOwnerId() const {
-    if (netClient_ && netClient_->state() == net::ConnectionState::Connected && netClient_->localPlayerId() != 0) {
-        return netClient_->localPlayerId();
+    if (net_.online() && net_.localPlayerId() != 0) {
+        return net_.localPlayerId();
     }
     return 1;
 }
@@ -15,7 +15,7 @@ void Game::syncCurrentPlanetState() {
     if (cur == parcelPlanet_) return;
     clearParcelState();
     parcelPlanet_ = cur;
-    netSubscribed_ = false;
+    net_.resubscribe();
 }
 
 void Game::clearParcelState() {
@@ -99,8 +99,8 @@ void Game::claimParcelHere(const std::string& title) {
         notify("Cannot claim parcel: " + reason);
         return;
     }
-    if (netClient_ && netClient_->state() == net::ConnectionState::Connected) {
-        netClient_->claimParcel(cand.planet, cand.title, cand.anchorDir, cand.anchorHeightKm, cand.radiusM, cand.flags);
+    if (net_.online()) {
+        net_.claimParcel(cand.planet, cand.title, cand.anchorDir, cand.anchorHeightKm, cand.radiusM, cand.flags);
         notify("Claiming parcel: " + cand.title);
     } else {
         cand.id = nextLocalParcelId_++;
@@ -145,8 +145,8 @@ void Game::placeBuiltStructure() {
         notify("Cannot place: " + buildPreview_->reason);
         return;
     }
-    if (netClient_ && netClient_->state() == net::ConnectionState::Connected) {
-        netClient_->placeStructure(currentPlanetKey(), buildPreview_->candidate);
+    if (net_.online()) {
+        net_.placeStructure(currentPlanetKey(), buildPreview_->candidate);
     } else {
         StructureRecord s = buildPreview_->candidate;
         s.id = nextLocalStructId_++;
@@ -175,8 +175,8 @@ void Game::removeAimedStructure() {
     }
     (void)hitT;
     (void)hitN;
-    if (netClient_ && netClient_->state() == net::ConnectionState::Connected) {
-        netClient_->removeStructure(currentPlanetKey(), hitId);
+    if (net_.online()) {
+        net_.removeStructure(currentPlanetKey(), hitId);
         synth_->trigger(Sound::Click);
     } else {
         const uint64_t owner = localOwnerId();

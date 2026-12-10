@@ -9,6 +9,10 @@
 #include "core/math.h"
 #include "planet/site.h"
 
+namespace wx::model {
+struct SiteDressing;
+}
+
 namespace wx {
 
 // A box standing on the ground, up to `top`: one tier of a building.
@@ -37,8 +41,10 @@ struct BodyBall {
 class SiteCollision {
 public:
     SiteCollision() = default;
-    // `trees`: the plaza and the avenue of this city are planted (green worlds only).
-    explicit SiteCollision(const Site& site, bool trees = false);
+    // `trees`: the plaza and the avenue of this city are planted (green worlds only). A building that
+    // `dressing` draws from a model is solid where its model is (its boxes from the ground up) instead
+    // of its tiers; a null or empty dressing changes nothing.
+    explicit SiteCollision(const Site& site, bool trees = false, const model::SiteDressing* dressing = nullptr);
 
     // Height of what carries a walker whose feet are at `feetY` over (x, z): the ground, a step of
     // the gate's platform, or a roof that he is on or above. A roof more than a step above his feet

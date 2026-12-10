@@ -6,6 +6,7 @@
 
 #include "core/hash.h"
 #include "core/math.h"
+#include "model/site_dressing.h"
 #include "planet/collision.h"
 
 namespace wx {
@@ -315,7 +316,7 @@ void sciFiBuilding(Maker& m, const Building& b, bool ruins, bool near) {
 }
 
 // Glazed skybridges between neighbouring towers: a deck, glass, a roof, a braced truss on each side.
-void sciFiSkybridges(std::vector<ArchPart>& out, const Site& site) {
+void sciFiSkybridges(std::vector<ArchPart>& out, const Site& site, const model::SiteDressing* dressing) {
     std::unordered_map<uint64_t, const Building*> lots;
     auto key = [](int gx, int gz) { return (uint64_t(uint32_t(gx)) << 32) | uint64_t(uint32_t(gz)); };
     for (const Building& b : site.buildings) lots[key(int(std::lround(b.x / kLotM)), int(std::lround(b.z / kLotM)))] = &b;
@@ -329,6 +330,8 @@ void sciFiSkybridges(std::vector<ArchPart>& out, const Site& site) {
         return 0.0f;
     };
     const Rgb deck{0.72f, 0.78f, 0.86f}, glass{0.75f, 0.92f, 1.0f}, white{0.92f, 0.95f, 0.99f}, steel{0.80f, 0.85f, 0.92f};
+    // A tower drawn from a model has no skybridge: its walls are not where the bridge would meet them.
+    auto dressed = [&](const Building& b) { return dressing && dressing->of(size_t(&b - site.buildings.data())); };
     for (const Building& a : site.buildings) {
         if (a.height < 40.0f) continue;
         const int gx = int(std::lround(a.x / kLotM)), gz = int(std::lround(a.z / kLotM));
@@ -336,7 +339,7 @@ void sciFiSkybridges(std::vector<ArchPart>& out, const Site& site) {
             const auto it = lots.find(key(gx + (dir == 0 ? 1 : 0), gz + (dir == 1 ? 1 : 0)));
             if (it == lots.end()) continue;
             const Building& o = *it->second;
-            if (o.height < 40.0f) continue;
+            if (o.height < 40.0f || dressed(a) || dressed(o)) continue;
             // Not across the open boulevard to the south.
             if (dir == 0 && (a.x < 0.0f) != (o.x < 0.0f) && a.z < 0.0f && a.z > -420.0f) continue;
             Rng rng(hashCombine(uint64_t(a.seed), uint64_t(o.seed), 0x425249444745ull));
@@ -853,12 +856,13 @@ void plazaFurniture(std::vector<ArchPart>& out, const Site& site, [[maybe_unused
 
 }  // namespace
 
-std::vector<ArchPart> cityParts(const Site& site) {
+std::vector<ArchPart> cityParts(const Site& site, const model::SiteDressing* dressing) {
     std::vector<ArchPart> parts;
     if (!site.city) return parts;
     parts.reserve(site.buildings.size() * 40);
     const bool ruins = site.state == SettlementState::Ruins;
     for (size_t i = 0; i < site.buildings.size(); ++i) {
+        if (dressing && dressing->of(i)) continue;
         const Building& b = site.buildings[i];
         Maker m(parts, int(i), float(b.seed % 4096) / 4096.0f);
         const bool near = std::hypot(b.x, b.z) < kNearM;
@@ -870,7 +874,7 @@ std::vector<ArchPart> cityParts(const Site& site) {
         case CivilizationEra::None: sciFiBuilding(m, b, ruins, near); break;
         }
     }
-    if ((site.era == CivilizationEra::SciFi || site.era == CivilizationEra::None) && !ruins) sciFiSkybridges(parts, site);
+    if ((site.era == CivilizationEra::SciFi || site.era == CivilizationEra::None) && !ruins) sciFiSkybridges(parts, site, dressing);
     if (hasFormalPlaza(site)) plazaFurniture(parts, site, true);
     return parts;
 }

@@ -5,6 +5,7 @@
 // folder with an accent into another path: every file the game opens goes through these helpers, which
 // use the wide functions there. Elsewhere they are the plain functions.
 #pragma once
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -23,6 +24,9 @@ std::string environment(const char* name);
 bool setEnvironment(const char* name, const std::string& value);
 // std::fopen for a UTF-8 path.
 std::FILE* openFile(const std::string& path, const char* mode);
+// Reads a whole file into `out`. False when it cannot be opened or read, or holds more than `maxBytes`;
+// `error` then says why.
+bool readWholeFile(const std::string& path, std::vector<uint8_t>& out, std::string& error, size_t maxBytes = size_t(1) << 30);
 // The program's arguments in UTF-8, argv[0] first. On Windows they are read again from the wide command
 // line, since argv holds them in the local code page; elsewhere they are argv as it is.
 std::vector<std::string> utf8Arguments(int argc, char** argv);

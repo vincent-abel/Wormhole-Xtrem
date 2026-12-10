@@ -60,6 +60,36 @@ std::FILE* openFile(const std::string& path, const char* mode) {
 #endif
 }
 
+bool readWholeFile(const std::string& path, std::vector<uint8_t>& out, std::string& error, size_t maxBytes) {
+    out.clear();
+    std::FILE* f = openFile(path, "rb");
+    if (!f) {
+        error = "cannot open";
+        return false;
+    }
+    uint8_t chunk[65536];
+    bool ok = true;
+    for (;;) {
+        const size_t n = std::fread(chunk, 1, sizeof chunk, f);
+        if (out.size() + n > maxBytes) {
+            error = "file too large";
+            ok = false;
+            break;
+        }
+        out.insert(out.end(), chunk, chunk + n);
+        if (n < sizeof chunk) {
+            if (std::ferror(f)) {
+                error = "read error";
+                ok = false;
+            }
+            break;
+        }
+    }
+    std::fclose(f);
+    if (!ok) out.clear();
+    return ok;
+}
+
 std::vector<std::string> utf8Arguments(int argc, char** argv) {
     std::vector<std::string> out;
 #ifdef _WIN32

@@ -483,8 +483,19 @@ uniform int uFace;
 ivec2 size;
 vec3 load(ivec2 q) { return texelFetch(uRaw, ivec3(clamp(q, ivec2(0), size - 1), uFace), 0).rgb; }
 float lum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
-// Half the width of the sprite of a star whose brightest texel is `peak`.
-int spriteRadius(float peak) { return clamp(int(ceil(0.5 * (1.4 + 1.15 * log(1.0 + peak)))), 1, 4); }
+// Half the width, in whole texels, of the sprite of a star whose brightest texel is `peak`. The
+// starfield draws a star of intensity I (see kStarVs there) as a sprite 1.4 + 1.15 ln(1 + I) pixels
+// wide, at most 9, whose middle is 1.35 times its brightness, I below 1 and 1 + 0.8 ln I above: the
+// intensity is found again from the peak, and from it the width. Taking the peak itself for the
+// intensity made the sprite of a bright star look half as wide as it is, and its outer glow stayed in
+// the sky without stars as a faint halo.
+const int kMaxSpriteRadius = 5;
+int spriteRadius(vec3 peak) {
+    float b = min(max(max(peak.r, peak.g), peak.b) / 1.35, 12.0);
+    float intensity = b < 1.0 ? b : exp((b - 1.0) / 0.8);
+    float width = clamp(1.4 + 1.15 * log(1.0 + intensity), 1.5, 9.0);
+    return clamp(int(ceil(0.5 * width)), 1, kMaxSpriteRadius);
+}
 vec3 ring(ivec2 p, int r) {
     vec3 m = vec3(1e9);
     for (int i = -r; i <= r; ++i) {
@@ -510,7 +521,7 @@ void main() {
             if (l > lp || (l == lp && (y > 0 || (y == 0 && x > 0)))) return;
         }
     }
-    int r = spriteRadius(lp);
+    int r = spriteRadius(load(p));
     vec3 bg = ring(p, r + 1);
     float lb = lum(bg);
     if (lp - lb < max(1.5 * lb, 2e-5)) return;
@@ -542,22 +553,32 @@ void main() {
     if (oStar.x == 0u && (oStar.y & 0xFFFFu) == 0u) oStar = uvec2(0u);
 })";
 
-// The same face without its stars: over the sprite of each, the light is brought down to that of its ring.
+// The same face without its stars: over the sprite of each, the light is brought down to what lies
+// round it, drawn across from the ring of texels just outside the sprite, row by row and column by
+// column (the lesser of the two, should another star sit on the ring). A flat fill at the darkest light
+// of the ring showed, over the glow of the galaxy, as a dark square round every bright star.
 const char* kDiffuseFs = R"(
 uniform usampler2DArray uStars;
 out vec4 oCol;
+vec3 fill(ivec2 q, ivec2 d, int r) {
+    int k = r + 1;
+    float t = 0.5 + 0.5 * float(d.x) / float(k), u = 0.5 + 0.5 * float(d.y) / float(k);
+    vec3 across = mix(load(q + ivec2(-k, d.y)), load(q + ivec2(k, d.y)), t);
+    vec3 down = mix(load(q + ivec2(d.x, -k)), load(q + ivec2(d.x, k)), u);
+    return min(across, down);
+}
 void main() {
     size = textureSize(uRaw, 0).xy;
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec3 c = load(p);
-    for (int y = -4; y <= 4; ++y) {
-        for (int x = -4; x <= 4; ++x) {
+    for (int y = -kMaxSpriteRadius; y <= kMaxSpriteRadius; ++y) {
+        for (int x = -kMaxSpriteRadius; x <= kMaxSpriteRadius; ++x) {
             ivec2 q = p + ivec2(x, y);
             if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
             uvec2 v = texelFetch(uStars, ivec3(q, uFace), 0).xy;
             if (v.x == 0u && (v.y & 0xFFFFu) == 0u) continue;
-            int r = spriteRadius(lum(load(q)));
-            if (max(abs(x), abs(y)) <= r) c = min(c, ring(q, r + 1));
+            int r = spriteRadius(load(q));
+            if (max(abs(x), abs(y)) <= r) c = min(c, fill(q, -ivec2(x, y), r));
         }
     }
     oCol = vec4(c, 1.0);

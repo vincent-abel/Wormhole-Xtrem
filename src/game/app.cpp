@@ -5935,10 +5935,10 @@ void Game::render() {
     const bool lensing = hole && (einsteinAngle(holeDistRs) * pixelsPerRadian > 0.4 || blackHole().discOuter / holeDistRs * pixelsPerRadian > 1.0);
     if (lensing && (!holeSkyReady_ || time_ - holeSkyTime_ > 0.25)) {
         holeSkyTime_ = time_;
-        blackHole_->updateSky(BlackHoleRenderer::skySizeFor(pixelsPerRadian), !holeSkyReady_, [&](const Basis& face, const Mat4& vp, double ppr, int size) {
+        blackHole_->updateSky(BlackHoleRenderer::skySizeFor(pixelsPerRadian), !holeSkyReady_, [&](const Basis& face, const Mat4& vp, double tanHalfFace, double ppr, int size) {
             far_->draw(frame_, gal_, vp, ppr, eye_);
             stars_->draw(gal_, vp, exposure, ppr, &system_.id, glowGain());
-            nebulaRenderer_->draw(stars_->nebulae(), gal_, face, 1.0, 1.0, ppr, size, size, 0.45 * eye_);
+            nebulaRenderer_->draw(stars_->nebulae(), gal_, face, tanHalfFace, 1.0, ppr, size, size, 0.45 * eye_);
         });
     }
     holeSkyReady_ = lensing;

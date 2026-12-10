@@ -290,11 +290,24 @@ std::vector<ScanResult> ProbeScanner::scan(const ProbeFormation& f, ScanScale sc
         int hits = 0;
         const int lock = scanLock(f, scale, s, &hits);
         auto it = best_.find(s.key);
-        if (lock > 0 && (it == best_.end() || lock > it->second.lock)) {
-            Best b;
-            b.lock = lock;
-            scanEstimate(s, scale, lock, radius, b.estimate, b.uncertainty);
-            it = best_.insert_or_assign(s.key, b).first;
+        if (lock > 0) {
+            // The lock is the best so far; the place is that of the scan that placed it most surely,
+            // which may be a tighter scan with a lower lock.
+            dvec3 estimate;
+            double uncertainty = 0;
+            scanEstimate(s, scale, lock, radius, estimate, uncertainty);
+            if (it == best_.end()) it = best_.emplace(s.key, Best{lock, hits, estimate, uncertainty}).first;
+            else {
+                it->second.lock = std::max(it->second.lock, lock);
+                if (uncertainty < it->second.uncertainty) {
+                    it->second.estimate = estimate;
+                    it->second.uncertainty = uncertainty;
+                }
+            }
+            if (it->second.lock >= 100) {
+                it->second.estimate = s.pos;
+                it->second.uncertainty = 0;
+            }
         }
         if (it == best_.end()) continue;
         it->second.hits = hits;

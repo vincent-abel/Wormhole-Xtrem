@@ -46,6 +46,12 @@ const ActionInfo kActions[kActionCount] = {
     {"claim_parcel", "Claim a parcel (on foot)", 'P'},
     {"build_mode", "Build mode (on foot)", 'K'},
     {"dscan", "Directional scanner", 'Y'},
+    {"probes", "Launch / recall the probes", 'U'},
+    {"probe_scan", "Scan with the probes", 'I'},
+    {"probe_wider", "Probes: wider radius", ','},
+    {"probe_tighter", "Probes: tighter radius", '.'},
+    {"probe_next", "Probes: centre on the next signature", '/'},
+    {"probe_formation", "Probes: Tetra 4 / Pinpoint 8", 'Z'},
 };
 
 }  // namespace

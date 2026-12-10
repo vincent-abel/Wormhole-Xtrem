@@ -109,6 +109,14 @@ float Synth::oneShot(Voice& v, bool& alive) {
             const float thump = t > 1.2 ? float(std::sin(kTau * (58.0 * hit - 30.0 * hit * hit))) * float(std::exp(-hit / 0.12)) * 0.45f : 0.0f;
             return drawn + air + thump;
         }
+        case Sound::Ping: {
+            // The probes' ping: a clear sonar note, then its fainter echo coming back.
+            alive = t < 1.6;
+            const float note = sine(1480) * decay(0.22) * 0.20f;
+            const double back = std::max(t - 0.55, 0.0);
+            const float echo = t > 0.55 ? float(std::sin(kTau * 1480.0 * back)) * float(std::exp(-back / 0.30)) * 0.07f : 0.0f;
+            return note + echo;
+        }
         case Sound::GateFail:
             alive = t < 0.7;
             return (t < 0.3 ? sine(220) : sine(155)) * (0.5f + 0.5f * float(std::sin(kTau * 38.0 * t))) * float(saturate((0.7 - t) * 5.0)) * 0.22f;

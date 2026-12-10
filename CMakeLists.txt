@@ -83,6 +83,7 @@ if(WX_BUILD_GAME)
     src/render/plaza_life_renderer.cpp
     src/render/prop_models.cpp
     src/render/effects_renderer.cpp
+    src/render/scan_renderer.cpp
     src/render/arch_meshes.cpp
     src/render/build_renderer.cpp
     src/render/shadow_map.cpp

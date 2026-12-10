@@ -120,7 +120,8 @@ std::string signatureName(const Signature& sig);
 // What the directional scanner says of a signature it sees: "Strong EM emission", "Biosphere + Thermal".
 std::string rawSignalText(const Signature& sig);
 
-// Keeps the best lock of every signature of a scale between scans, until reset.
+// Keeps the best lock of every signature of a scale between scans, until reset, with the surest
+// place a scan gave it (that of the scan with the smallest sphere of uncertainty).
 class ProbeScanner {
 public:
     // Runs one scan of the formation over the signatures and returns the results of those it reached

@@ -25,7 +25,7 @@ struct AudioState {
     float master = 1;      // level of the whole (the player's setting)
 };
 
-enum class Sound { Click, Target, JumpStart, JumpEnd, Land, Step, Board, GateLock, GateOpen, GateFail, GateTravel, Capture, Warning, GateClose };
+enum class Sound { Click, Target, JumpStart, JumpEnd, Land, Step, Board, GateLock, GateOpen, GateFail, GateTravel, Capture, Warning, GateClose, Ping };
 
 class Synth {
 public:

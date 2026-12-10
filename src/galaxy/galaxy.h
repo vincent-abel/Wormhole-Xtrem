@@ -177,5 +177,9 @@ const char* galaxyTypeName(GalaxyType t);
 const char* nebulaTypeName(NebulaType t);
 // sRGB-ish colour (0..1) of a black body at the given temperature.
 void temperatureToRgb(double kelvin, float rgb[3]);
+// Linear colour (brightest channel 1) of a star of that temperature as the eye takes it up close: the
+// black body's own linear colour, pushed a little further from grey as a glowing body seen against the
+// black of space looks. The Sun is a warm white, a red supergiant orange-red, a hot star blue-white.
+void starLightRgb(double kelvin, float rgb[3]);
 
 }  // namespace wx

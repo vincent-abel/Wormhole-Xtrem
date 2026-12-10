@@ -65,21 +65,30 @@ vec3 skyColor(vec3 point) {
 }
 )";
 
+// Number of sizes of relief the terrain shader can add below what the mesh holds, doubling from 2 m.
+constexpr int kDetailOctaves = 24;
+constexpr double kDetailBaseKm = 0.002;
+
 const char* kTerrainVs = R"(#version 450 core
-layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(location=2) in vec4 aCol; layout(location=3) in vec4 aMat;
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(location=2) in vec4 aCol; layout(location=3) in vec2 aHeight; layout(location=4) in float aParentSlope;
 uniform mat4 uViewProj;
 uniform vec3 uOffset;
-out vec3 vRel; out vec3 vLocal; out vec3 vNormal; out vec4 vCol; out vec4 vMat;
+uniform float uMorph;        // 1 / the distance at which the chunk's parent would be drawn in its place
+out vec3 vRel; out vec3 vLocal; out vec3 vNormal; out vec4 vCol; out float vHeight, vSlope;
 void main() {
     vRel = aPos + uOffset;
     vLocal = aPos;
-    vMat = aMat;
     vNormal = aNormal;
     vCol = aCol;
+    // The heights of the colours go from the parent's, where the chunk has just replaced it, to its own
+    // where it splits in turn; so they meet those of the neighbours of another level along the border.
+    float own = clamp(2.0 - 2.0 * length(vRel) * uMorph, 0.0, 1.0);
+    vHeight = mix(aHeight.y, aHeight.x, own);
+    vSlope = mix(aParentSlope, aCol.a, own);
     gl_Position = uViewProj * vec4(vRel, 1.0);
 })";
 const char* kTerrainFsHead = R"(#version 450 core
-in vec3 vRel; in vec3 vLocal; in vec3 vNormal; in vec4 vCol; in vec4 vMat;
+in vec3 vRel; in vec3 vLocal; in vec3 vNormal; in vec4 vCol; in float vHeight, vSlope;
 uniform vec3 uSunColor;
 uniform float uEmissive;
 uniform sampler3D uNoise;
@@ -97,6 +106,19 @@ uniform vec3 uAxis;          // the planet's north pole
 // profile, colour and optical depth from the inner edge to the outer one.
 uniform float uRingInner, uRingOuter;
 uniform sampler1D uRingProfile;
+// The layers of the surface that follow its height and latitude (Terrain::SurfaceLayers).
+uniform int uSea, uMottledSea, uShoreMaterial, uRockColored;
+uniform vec3 uShallow, uDeep, uShore, uRock, uSnow, uTint;
+uniform float uDeepKm, uSeaIce, uShoreKm, uPolarSnow;
+uniform vec3 uRockSlope;     // steepness where the rock starts and is full, and its share there
+uniform vec2 uRockHeight, uFlats;
+uniform vec3 uSnowLine;      // snow line at the equator, its fall towards the poles, width
+// The relief smaller than the mesh holds: sizes of 2 m, 4 m, 8 m... of the noise, each placed like
+// uTile*, with a height growing with their size as the planet's own small relief does.
+uniform vec3 uDetailTile[24];
+uniform float uDetailKm;     // height of the features one kilometre across
+uniform float uMeshSpacing;  // distance between the mesh's vertices, per km of distance to the camera
+uniform float uPixelSize;    // size of a pixel, per km of distance
 out vec4 oCol;
 const vec3 kTileKm = vec3(0.016, 0.45, 14.0);
 float noise(vec3 p) { return texture(uNoise, p).r - 0.5; }
@@ -112,6 +134,27 @@ vec3 groundBump(vec3 p, vec3 w, float layer) {
 }
 )";
 const char* kTerrainFsBody = R"(
+const float kDetailBaseKm = 0.002;
+// Relief finer than the heights of the vertices hold (features down to about four times their spacing):
+// the sizes from there down to the pixel. Each size is fixed on the ground and fades in and out with the
+// distance only, so nothing moves or jumps when the mesh around it is refined. One read of the noise
+// holds three octaves, so the sizes go by fours; the mipmaps fade the finest ones under a pixel.
+float heightDetail(float dist) {
+    float top = 4.0 * dist * uMeshSpacing, pixel = dist * uPixelSize;
+    int first = (int(floor(log2(top / kDetailBaseKm))) - 6) & ~1;
+    float sum = 0.0;
+    for (int i = 0; i < 10; i += 2) {
+        int o = clamp(first + i, 0, 23);
+        float size = kDetailBaseKm * exp2(float(o));
+        float w = (1.0 - smoothstep(-2.0, 2.0, log2(size / top))) * smoothstep(0.0, 2.0, log2(size / pixel));
+        if (first + i != o) w = 0.0;
+        float n = noise(vLocal * (0.25 / size) + uDetailTile[o]) * 1.4;
+        sum += n * w * uDetailKm * pow(size, 0.69);
+    }
+    return sum;
+}
+// How much of a pixel, whose heights spread over `fw`, lies above a ramp from lo to hi.
+float above(float h, float lo, float hi, float fw) { return smoothstep(lo - fw * 0.5, hi + fw * 0.5, h); }
 // Share of the sunlight that reaches a point (km from the planet centre) through the rings.
 float ringShadow(vec3 p) {
     if (uRingOuter <= 0.0) return 1.0;
@@ -123,78 +166,114 @@ float ringShadow(vec3 p) {
     if (pn * sn >= 0.0 || abs(sn) < 1e-4 || u <= 0.0 || u >= 1.0) return 1.0;
     return exp(-tau / abs(sn));
 }
+// Light of the sky, which keeps the shadows from going black.
+vec3 ambientLight(vec3 point, vec3 n, vec3 dir) {
+    vec3 ambient = vec3(0.015);
+    if (uAtmStrength > 0.0 && uGiant == 0) ambient += skyColor(point) * uAtmStrength * 0.20 * (0.65 + 0.35 * max(dot(n, dir), 0.0));
+    return ambient;
+}
+// The ground: its colour and materials, then the sun with the sheen each ground has (dull for grass and
+// dust, brighter for snow and wet sand).
+vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, float fw, float lat, float fine, float blotch, vec3 sunColor) {
+    float slope = vSlope;
+    vec3 albedo = vCol.rgb;
+    // The shore is a band only so high: from far, a pixel spans much more and shows little of it.
+    float shore = uShoreKm > 0.0 ? (1.0 - above(h, 0.0, uShoreKm, fw)) * min(uShoreKm / fw, 1.0) : 0.0;
+    float rockSteep = smoothstep(uRockSlope.x, uRockSlope.y, slope);
+    float rockHigh = uRockHeight.y > 0.0 ? above(h, uRockHeight.x, uRockHeight.y, fw) : 0.0;
+    float line = uSnowLine.x - lat * lat * uSnowLine.y + fine * 0.3;
+    float snow = uSnowLine.z > 0.0 ? above(h, line, line + uSnowLine.z, fw) * (1.0 - smoothstep(0.6, 0.9, slope)) : 0.0;
+    float latFw = max(fwidth(lat), 1e-5);
+    snow = max(snow, above(lat + fine * 0.03, uPolarSnow - 0.004, uPolarSnow + 0.004, latFw));
+    albedo = mix(albedo, uShore * uTint, shore);
+    if (uRockColored == 1) albedo = mix(albedo, uRock * uTint, max(rockSteep, rockHigh));
+    albedo = mix(albedo, uSnow * uTint, snow);
+    float flats = uFlats.y > 0.0 ? smoothstep(uFlats.x, uFlats.y, blotch + 0.5) : 0.0;
+    float rock = max(rockSteep * uRockSlope.z, rockHigh) * (1.0 - snow);
+    float alt = max(uShoreMaterial == 1 ? shore : 0.0, flats) * (1.0 - snow) * (1.0 - rock);
+    vec4 mat = vec4(max(1.0 - snow - rock - alt, 0.0), rock, alt, snow);
+
+    // The two materials with the largest share here are textured at two sizes (8 m and 56 m per
+    // repetition), the finer one near the camera; where they meet, the higher one wins.
+    vec3 p0 = vLocal / kTileKm.x + uTile0, p1 = vLocal / kTileKm.y + uTile1, p2 = vLocal / kTileKm.z + uTile2;
+    int first = 0, second = 1;
+    if (mat[1] > mat[0]) { first = 1; second = 0; }
+    for (int i = 2; i < 4; ++i) {
+        if (mat[i] > mat[first]) { second = first; first = i; }
+        else if (mat[i] > mat[second]) second = i;
+    }
+    float layerA = float(uLayers[first]), layerB = float(uLayers[second]);
+    vec3 w = pow(abs(n), vec3(4.0));
+    w /= w.x + w.y + w.z;
+    float far = smoothstep(0.012, 0.09, dist);
+    vec3 fineP = p0 * 2.0, midP = p1 * 8.0;
+    vec4 a = mix(groundColor(fineP, w, layerA), groundColor(midP, w, layerA), far);
+    vec4 b = mix(groundColor(fineP, w, layerB), groundColor(midP, w, layerB), far);
+    float share = mat[second] / max(mat[first] + mat[second], 1e-4);
+    float blend = clamp((share - 0.5) * 3.0 + (b.a - a.a) * 1.2 + 0.5, 0.0, 1.0) * smoothstep(0.0, 0.02, mat[second]);
+    vec4 ground = mix(a, b, blend);
+    vec3 bump = mix(mix(groundBump(fineP, w, layerA), groundBump(midP, w, layerA), far),
+                    mix(groundBump(fineP, w, layerB), groundBump(midP, w, layerB), far), blend);
+    // Larger features than the textures hold: patches, and the planet-wide markings seen from orbit.
+    float mid = noise(p1) + noise(p1.zxy * 3.0 + 0.57);
+    float coarse = noise(p2) + noise(p2.yzx * 2.0 + 0.13);
+    float macro = noise(dir * 6.0 + uSeed) + 0.6 * noise(dir * 19.0 + uSeed.yzx) + 0.4 * noise(dir * 61.0 + uSeed.zxy);
+    albedo *= ground.rgb * 2.0 * clamp(1.0 + 0.40 * mid + 0.45 * coarse + 0.55 * macro, 0.4, 1.7);
+    n = normalize(n + (bump - n * dot(bump, n)) * (1.0 - smoothstep(1.0, 6.0, dist)));
+    // Roughness of the six grounds: grass, rock, sand, snow, regolith, basalt; the hollows are duller.
+    const float kRough[6] = float[6](0.92, 0.74, 0.68, 0.50, 0.88, 0.58);
+    float rough = clamp(mix(kRough[uLayers[first]], kRough[uLayers[second]], blend) + 0.25 * (0.5 - ground.a), 0.3, 1.0);
+    return pbrLight(albedo, 0.0, rough, n, -view, uSunDir, sunColor) + albedo * ambientLight(point, n, dir);
+}
+// The sea, flat with small moving waves; frozen near the poles of a cold enough world; lava glows on
+// its own, brighter where it churns.
+vec3 shadeSea(float dist, vec3 view, vec3 point, vec3 dir, float h, float fw, float lat, float fine, float blotch, vec3 sunColor) {
+    vec3 p0 = vLocal / kTileKm.x + uTile0, p1 = vLocal / kTileKm.y + uTile1;
+    vec3 drift = vec3(uTime * 0.06, uTime * 0.02, uTime * 0.045);
+    vec3 wave = vec3(noise(p0 + drift), noise(p0.yzx * 2.0 - drift), noise(p0.zxy * 3.0 + drift.yzx));
+    wave += vec3(noise(p1 * 4.0 + drift * 0.3), noise(p1.yzx * 5.0 - drift * 0.3), noise(p1.zxy * 6.0 + drift * 0.2));
+    vec3 n = normalize(dir + (wave - dir * dot(wave, dir)) * 0.22);
+    float depth = uMottledSea == 1 ? clamp((fine + 0.5) * 0.8 + (blotch + 0.5) * 0.4, 0.0, 1.0) : clamp(-h / uDeepKm, 0.0, 1.0);
+    vec3 albedo = mix(uShallow, uDeep, depth);
+    float latFw = max(fwidth(lat), 1e-5);
+    float ice = above(lat + fine * 0.03, uSeaIce - 0.004, uSeaIce + 0.004, latFw);
+    albedo = mix(albedo, vec3(0.85, 0.90, 0.95), ice);
+    vec3 col = albedo * max(dot(n, uSunDir), 0.0) * sunColor + albedo * ambientLight(point, n, dir);
+    vec3 half_ = normalize(uSunDir - view);
+    col += sunColor * pow(max(dot(n, half_), 0.0), 120.0) * 1.2 * (1.0 - uEmissive) * (1.0 - ice);
+    col += albedo * uEmissive * (1.3 + 1.2 * noise(p1 + vec3(uTime * 0.01)));
+    return col;
+}
 void main() {
     vec3 n = normalize(vNormal);
     float dist = length(vRel);
     vec3 view = vRel / dist;
-    vec3 albedo = vCol.rgb;
-    float rough = 0.85;
     vec3 point = uPlanetUp * uCamR + vRel;          // relative to the planet centre
     vec3 dir = normalize(point);
-    bool liquid = vCol.a > 0.5;
 
+    // Near the camera, the shadows of what stands on the ground (buildings, trees, the ship).
+    float sunFade;
+    float sunShare = sunShadowAt(uSpin * (vRel + vNormal * 0.0002), sunFade);
+    vec3 sunColor = uSunColor * (sunShare < 0.0 ? 1.0 : mix(sunShare, 1.0, sunFade)) * ringShadow(point);
+    vec3 col;
     if (uGiant == 1) {
         // Gas: turbulent bands along the latitude.
         float turbulence = noise(dir * 1.3 + uSeed) + 0.5 * noise(dir * 3.7 + uSeed.zxy) + 0.25 * noise(dir * 9.1 + uSeed.yzx);
         float north = dot(dir, uAxis);
         float bands = sin(north * 70.0 + turbulence * 9.0) * 0.5 + sin(north * 23.0 + turbulence * 5.0) * 0.5;
-        albedo *= 0.86 + 0.16 * bands + 0.35 * turbulence;
-    } else if (!liquid) {
-        // Ground. The two materials with the largest share here are textured at two sizes (8 m and
-        // 56 m per repetition), the finer one near the camera; where they meet, the higher one wins.
-        vec3 p0 = vLocal / kTileKm.x + uTile0, p1 = vLocal / kTileKm.y + uTile1, p2 = vLocal / kTileKm.z + uTile2;
-        int first = 0, second = 1;
-        if (vMat[1] > vMat[0]) { first = 1; second = 0; }
-        for (int i = 2; i < 4; ++i) {
-            if (vMat[i] > vMat[first]) { second = first; first = i; }
-            else if (vMat[i] > vMat[second]) second = i;
-        }
-        float layerA = float(uLayers[first]), layerB = float(uLayers[second]);
-        vec3 w = pow(abs(n), vec3(4.0));
-        w /= w.x + w.y + w.z;
-        float far = smoothstep(0.012, 0.09, dist);
-        vec3 fineP = p0 * 2.0, midP = p1 * 8.0;
-        vec4 a = mix(groundColor(fineP, w, layerA), groundColor(midP, w, layerA), far);
-        vec4 b = mix(groundColor(fineP, w, layerB), groundColor(midP, w, layerB), far);
-        float share = vMat[second] / max(vMat[first] + vMat[second], 1e-4);
-        float blend = clamp((share - 0.5) * 3.0 + (b.a - a.a) * 1.2 + 0.5, 0.0, 1.0) * step(0.004, vMat[second]);
-        vec4 ground = mix(a, b, blend);
-        vec3 bump = mix(mix(groundBump(fineP, w, layerA), groundBump(midP, w, layerA), far),
-                        mix(groundBump(fineP, w, layerB), groundBump(midP, w, layerB), far), blend);
-        // Larger features than the textures hold: patches, and the planet-wide markings seen from orbit.
-        float mid = noise(p1) + noise(p1.zxy * 3.0 + 0.57);
-        float coarse = noise(p2) + noise(p2.yzx * 2.0 + 0.13);
-        float macro = noise(dir * 6.0 + uSeed) + 0.6 * noise(dir * 19.0 + uSeed.yzx) + 0.4 * noise(dir * 61.0 + uSeed.zxy);
-        albedo *= ground.rgb * 2.0 * clamp(1.0 + 0.40 * mid + 0.45 * coarse + 0.55 * macro, 0.4, 1.7);
-        n = normalize(n + (bump - n * dot(bump, n)) * (1.0 - smoothstep(1.0, 6.0, dist)));
-        // Roughness of the six grounds: grass, rock, sand, snow, regolith, basalt; the hollows are duller.
-        const float kRough[6] = float[6](0.92, 0.74, 0.68, 0.50, 0.88, 0.58);
-        rough = clamp(mix(kRough[uLayers[first]], kRough[uLayers[second]], blend) + 0.25 * (0.5 - ground.a), 0.3, 1.0);
+        vec3 albedo = vCol.rgb * (0.86 + 0.16 * bands + 0.35 * turbulence);
+        col = albedo * max(dot(n, uSunDir), 0.0) * sunColor + albedo * ambientLight(point, n, dir);
     } else {
-        // Liquid: small moving waves.
-        vec3 p0 = vLocal / kTileKm.x + uTile0, p1 = vLocal / kTileKm.y + uTile1;
-        vec3 drift = vec3(uTime * 0.06, uTime * 0.02, uTime * 0.045);
-        vec3 wave = vec3(noise(p0 + drift), noise(p0.yzx * 2.0 - drift), noise(p0.zxy * 3.0 + drift.yzx));
-        wave += vec3(noise(p1 * 4.0 + drift * 0.3), noise(p1.yzx * 5.0 - drift * 0.3), noise(p1.zxy * 6.0 + drift * 0.2));
-        n = normalize(n + (wave - n * dot(wave, n)) * 0.22);
-    }
-
-    // The sun, with the sheen each ground has (dull for grass and dust, brighter for snow and wet
-    // sand), and under an atmosphere the light of the sky, which keeps the shadows from going black.
-    vec3 ambient = vec3(0.015);
-    if (uAtmStrength > 0.0 && uGiant == 0) ambient += skyColor(point) * uAtmStrength * 0.20 * (0.65 + 0.35 * max(dot(n, dir), 0.0));
-    // Near the camera, the shadows of what stands on the ground (buildings, trees, the ship).
-    float sunFade;
-    float sunShare = sunShadowAt(uSpin * (vRel + vNormal * 0.0002), sunFade);
-    vec3 sunColor = uSunColor * (sunShare < 0.0 ? 1.0 : mix(sunShare, 1.0, sunFade)) * ringShadow(point);
-    vec3 col = liquid || uGiant == 1 ? albedo * max(dot(n, uSunDir), 0.0) * sunColor
-                                     : pbrLight(albedo, 0.0, rough, n, -view, uSunDir, sunColor);
-    col += albedo * ambient;
-    if (liquid) {
-        vec3 h = normalize(uSunDir - view);
-        col += sunColor * pow(max(dot(n, h), 0.0), 120.0) * 1.2 * (1.0 - uEmissive);
-        // Lava glows on its own, brighter where it churns.
-        col += vCol.rgb * uEmissive * (1.3 + 1.2 * noise(vLocal / kTileKm.y + uTile1 + vec3(uTime * 0.01)));
+        // The height here, read between the vertices with the relief they are too far apart to hold;
+        // where it crosses the sea level within the pixel, the sea and the shore share it.
+        float h = vHeight + heightDetail(dist);
+        float fw = max(fwidth(h), 1e-6);
+        float lat = abs(dot(dir, uAxis));
+        float fine = noise(dir * 75.0 + uSeed.yzx), blotch = noise(dir * 2.25 + uSeed);
+        float sea = uSea == 1 ? 1.0 - smoothstep(-fw * 0.5, fw * 0.5, h) : 0.0;
+        col = vec3(0.0);
+        if (sea < 1.0) col = shadeLand(n, dist, view, point, dir, h, fw, lat, fine, blotch, sunColor);
+        if (sea > 0.0) col = mix(col, shadeSea(dist, view, point, dir, h, fw, lat, fine, blotch, sunColor), sea);
     }
     if (uClouds > 0.0) {
         // Clouds, seen from above them; they thin out as the ship goes down through their layer.
@@ -849,11 +928,13 @@ void PlanetRenderer::collectResults() {
             glEnableVertexAttribArray(0);
             glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, px)));
             glEnableVertexAttribArray(1);
-            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, nx)));
+            glVertexAttribPointer(1, 4, GL_INT_2_10_10_10_REV, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, normal)));
             glEnableVertexAttribArray(2);
             glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, r)));
             glEnableVertexAttribArray(3);
-            glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, m0)));
+            glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, height)));
+            glEnableVertexAttribArray(4);
+            glVertexAttribPointer(4, 1, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, parentSlope)));
             glBindVertexArray(0);
         }
         if (auto it = chunks_.find(r.key); it != chunks_.end()) recycle(it->second);
@@ -1072,7 +1153,35 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
     setFloat(terrainProgram_, "uTime", view.time);
     setFloat(terrainProgram_, "uClouds", clouds);
     glUniform3f(glGetUniformLocation(terrainProgram_, "uSeed"), seed[0], seed[1], seed[2]);
+    {
+        const Terrain::SurfaceLayers l = terrain.layers();
+        auto rgb = [&](const char* name, const float c[3]) { glUniform3fv(glGetUniformLocation(terrainProgram_, name), 1, c); };
+        setInt(terrainProgram_, "uSea", l.sea ? 1 : 0);
+        setInt(terrainProgram_, "uMottledSea", l.mottledSea ? 1 : 0);
+        setInt(terrainProgram_, "uShoreMaterial", l.shoreIsMaterial ? 1 : 0);
+        setInt(terrainProgram_, "uRockColored", l.rockColored ? 1 : 0);
+        rgb("uShallow", l.shallow);
+        rgb("uDeep", l.deep);
+        rgb("uShore", l.shore);
+        rgb("uRock", l.rock);
+        rgb("uSnow", l.snow);
+        rgb("uTint", l.tint);
+        setFloat(terrainProgram_, "uDeepKm", l.deepKm);
+        setFloat(terrainProgram_, "uSeaIce", l.seaIceLatitude);
+        setFloat(terrainProgram_, "uShoreKm", l.shoreKm);
+        setFloat(terrainProgram_, "uPolarSnow", l.polarSnowLatitude);
+        glUniform3f(glGetUniformLocation(terrainProgram_, "uRockSlope"), l.rockSlope[0], l.rockSlope[1], l.rockSlopeShare);
+        glUniform2fv(glGetUniformLocation(terrainProgram_, "uRockHeight"), 1, l.rockHeightKm);
+        glUniform2fv(glGetUniformLocation(terrainProgram_, "uFlats"), 1, l.flatsNoise);
+        glUniform3f(glGetUniformLocation(terrainProgram_, "uSnowLine"), l.snowLineKm, l.snowLineLatitude, l.snowWidthKm);
+        setFloat(terrainProgram_, "uDetailKm", l.detailKm);
+        // A chunk is split when nearer than kSplitFactor of its bounding radii (about 0.83 of its edge),
+        // so the spacing of the vertices seen at a distance d lies between d / 212 and d / 425.
+        setFloat(terrainProgram_, "uMeshSpacing", 1.0 / (kSplitFactor * 0.83 * kChunkQuads * std::sqrt(2.0)));
+        setFloat(terrainProgram_, "uPixelSize", 1.0 / view.pixelsPerRadian);
+    }
     const GLint offsetLoc = glGetUniformLocation(terrainProgram_, "uOffset");
+    const GLint detailLoc = glGetUniformLocation(terrainProgram_, "uDetailTile");
     const GLint tileLoc[3] = {glGetUniformLocation(terrainProgram_, "uTile0"), glGetUniformLocation(terrainProgram_, "uTile1"),
                               glGetUniformLocation(terrainProgram_, "uTile2")};
     const double tileKm[3] = {0.016, 0.45, 14.0};
@@ -1083,6 +1192,16 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
             auto frac = [&](double v) { return float(v / tileKm[t] - std::floor(v / tileKm[t])); };
             glUniform3f(tileLoc[t], frac(c->center.x), frac(c->center.y), frac(c->center.z));
         }
+        setFloat(terrainProgram_, "uMorph", 1.0 / (2.0 * kSplitFactor * c->radius));
+        float detail[kDetailOctaves * 3];
+        for (int o = 0; o < kDetailOctaves; ++o) {
+            const double scale = 0.25 / (kDetailBaseKm * std::ldexp(1.0, o));
+            for (int a = 0; a < 3; ++a) {
+                const double v = (a == 0 ? c->center.x : a == 1 ? c->center.y : c->center.z) * scale;
+                detail[o * 3 + a] = float(v - std::floor(v));
+            }
+        }
+        glUniform3fv(detailLoc, kDetailOctaves, detail);
         glBindVertexArray(c->vao);
         glDrawElements(GL_TRIANGLES, chunkIndexCount_, GL_UNSIGNED_INT, nullptr);
     }

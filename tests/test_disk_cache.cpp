@@ -1,9 +1,12 @@
 // An entry of the cache on disk must come back exactly as written, and be refused when its key
-// differs, when it is damaged or cut short, or when the cache is off.
+// differs, when it is damaged or cut short, or when the cache is off. Paths are UTF-8 (a user name
+// with an accent on Windows), and several writers and readers of one entry never see half of it.
+#include <atomic>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core/disk_cache.h"
@@ -18,6 +21,12 @@ static int failures = 0;
             ++failures;                                                          \
         }                                                                        \
     } while (0)
+
+// A path as the game passes it: UTF-8.
+static std::string utf8(const std::filesystem::path& p) {
+    const std::u8string s = p.u8string();
+    return std::string(s.begin(), s.end());
+}
 
 int main() {
     namespace fs = std::filesystem;
@@ -90,6 +99,53 @@ int main() {
     CHECK(first != none && first == CacheKey("f").addFile(source).value());
     { std::ofstream(source) << "abcd"; }
     CHECK(CacheKey("f").addFile(source).value() != first);
+
+    // A directory whose name is not ASCII (a Windows user named José): written and read back,
+    // and found on disk under that very name.
+    {
+        const fs::path accented = dir / fs::path(u8"caché-ü-ж");
+        CHECK(writeCacheFile(utf8(accented / "a.bin"), key, blobs));
+        CHECK(fs::exists(accented / "a.bin"));
+        CHECK(readCacheFile(utf8(accented / "a.bin"), key, read) && read == blobs);
+        const uint64_t dated = CacheKey("f").addFile(utf8(accented / "a.bin")).value();
+        CHECK(dated != CacheKey("f").addFile(utf8(accented / "missing.bin")).value());
+    }
+
+    // Writers and readers of the same entry at once (threads here, programs as well): every read
+    // finds a whole entry or none, every write but the odd one held up by a reader succeeds, and
+    // no temporary file is left.
+    {
+        const std::string shared = utf8(dir / "shared" / "e.bin");
+        std::vector<std::vector<std::vector<uint8_t>>> versions;
+        for (int v = 0; v < 4; ++v) versions.push_back({std::vector<uint8_t>(20000 + size_t(v) * 1000, uint8_t(v + 1)), {uint8_t(v)}});
+        CHECK(writeCacheFile(shared, key, versions[0]));
+        std::atomic<int> torn{0}, writes{0}, failedWrites{0};
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 4; ++t)
+            threads.emplace_back([&, t] {
+                for (int i = 0; i < 60; ++i) {
+                    if ((i + t) % 2 == 0) {
+                        ++writes;
+                        if (!writeCacheFile(shared, key, versions[size_t((i + t) % 4)])) ++failedWrites;
+                    } else {
+                        std::vector<std::vector<uint8_t>> got;
+                        if (readCacheFile(shared, key, got)) {
+                            bool known = false;
+                            for (const auto& v : versions) known = known || got == v;
+                            if (!known) ++torn;
+                        }
+                    }
+                }
+            });
+        for (std::thread& t : threads) t.join();
+        CHECK(torn == 0);
+        CHECK(failedWrites * 10 <= writes);
+        CHECK(readCacheFile(shared, key, read));
+        int left = 0;
+        for (const auto& e : fs::directory_iterator(dir / "shared")) left += e.is_regular_file() ? 1 : 0;
+        CHECK(left == 1);
+        std::printf("disk cache: %d of %d concurrent writes held up\n", failedWrites.load(), writes.load());
+    }
 
     // The cache turned off: nothing is written or read.
     setCacheDirectory("");

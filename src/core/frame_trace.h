@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "core/paths.h"
+
 namespace wx::trace {
 
 class FrameTrace {
@@ -23,7 +25,7 @@ public:
     }
     bool open(const std::string& path) {
         if (file_) std::fclose(file_);
-        file_ = std::fopen(path.c_str(), "w");
+        file_ = openFile(path, "w");
         if (file_) std::fputs("# frame wall_ms work_ms parts...\n", file_);
         last_ = Clock::now();
         return file_ != nullptr;

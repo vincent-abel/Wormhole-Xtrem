@@ -112,6 +112,8 @@ bool WorldStore::open(const std::string& dbPath, uint64_t seed, std::string& err
     universe_ = std::make_unique<Universe>(seed_);
     planetCache_.clear();
 
+    // The path is UTF-8, which is what sqlite3_open takes on every system (on Windows it opens it
+    // through the wide functions itself).
     if (sqlite3_open(dbPath.c_str(), &db_) != SQLITE_OK) {
         error = db_ ? sqlite3_errmsg(db_) : "sqlite3_open failed";
         close();

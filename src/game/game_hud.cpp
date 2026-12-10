@@ -206,7 +206,7 @@ void Game::drawDialUi() {
     const float slotW = l.slot - ui.px(6), slotH = ui.px(66), slotY = l.y - ui.px(88);
     for (int i = 0; i < kGateLength; ++i) {
         const float sx = l.x + float(i) * l.slot;
-        const bool filled = i < int(dialled_.size()), next = i == int(dialled_.size());
+        const bool filled = i < int(gate_.dialled().size()), next = i == int(gate_.dialled().size());
         const float pulse = next ? 0.35f + 0.25f * float(std::sin(uiClock_ * 4.0)) : 0.0f;
         const Corners corners{ui.px(2), ui.px(7)};
         if (filled) t.boxGlow(sx, slotY, slotW, slotH, corners, ui.px(10), ui.tone(Tone::Accent, 0.16f));
@@ -215,8 +215,8 @@ void Game::drawDialUi() {
         t.boxOutline(sx, slotY, slotW, slotH, corners, 1.0f, ui.tone(Tone::Accent, filled ? 0.80f : 0.18f + pulse));
         if (filled) {
             const float g = std::round(slotW * 0.56f);
-            drawGlyph(dialled_[size_t(i)], sx + std::round((slotW - g) / 2), slotY + ui.px(8), g, ui.tone(Tone::Text));
-            ui.text(sx + slotW / 2, slotY + slotH - lhSmall - ui.px(3), std::string(1, gateSymbolChar(dialled_[size_t(i)])), Type::Small,
+            drawGlyph(gate_.dialled()[size_t(i)], sx + std::round((slotW - g) / 2), slotY + ui.px(8), g, ui.tone(Tone::Text));
+            ui.text(sx + slotW / 2, slotY + slotH - lhSmall - ui.px(3), std::string(1, gateSymbolChar(gate_.dialled()[size_t(i)])), Type::Small,
                     ui.tone(Tone::Accent), ui::Align::Centre);
         } else {
             ui.text(sx + slotW / 2, slotY + std::round((slotH - lhSmall) / 2), std::to_string(i + 1), Type::Small, ui.tone(Tone::Dim, 0.45f),
@@ -273,7 +273,7 @@ bool Game::dialUiClick() {
     for (size_t i = 0; i < addressBook_.size(); ++i) {
         const ui::Rect row{l.bookX, l.bookY + float(i) * l.bookRow, l.bookW, l.bookH};
         if (row.contains(cursorX_, cursorY_)) {
-            dialled_.clear();
+            gate_.clearDialled();
             for (uint8_t symbol : addressBook_[i].address.symbol) dialSymbol(symbol);
             return true;
         }
@@ -308,7 +308,7 @@ void Game::drawHud() {
             ui.tag(box.x + keyW, box.y, name, detail, tone);
         };
         // The two arcs of the flight instruments, with their marks, keep their room (see below).
-        if (!onFoot_ && (chaseView_ || gateTransit_ > 0)) {
+        if (!onFoot_ && (chaseView_ || gate_.transit() > 0)) {
             const float W = float(fbW_), H = float(fbH_), radius = std::round(std::min(H * 0.37f, W * 0.30f));
             const float inner = radius * std::cos(0.5f) - ui.px(12), outer = radius + ui.px(110);
             const float top = H / 2 - radius * std::sin(0.5f) - ui.px(52), bottom = H / 2 + radius * std::sin(0.5f) + ui.px(64);
@@ -363,7 +363,7 @@ void Game::drawHud() {
         ui.notice(cx, H * 0.16f, gateMessage_, noticeTone(gateMessage_), noticeVisible(time_ - gateMessageTime_, 4.0));
         // A marker over the parked ship.
         float x, y;
-        if (shipIsHere() && gateTransit_ <= 0 && project(parked_.posKm - sysKm_, x, y) && x > 0 && x < W && y > 0 && y < H) {
+        if (shipIsHere() && gate_.transit() <= 0 && project(parked_.posKm - sysKm_, x, y) && x > 0 && x < W && y > 0 && y < H) {
             const std::string distance = formatDistanceKm(length(parked_.posKm - sysKm_));
             const float size = ui.px(16), w = size + ui.px(7) + ui.tagWidth("ship", distance), left = std::round(x - w / 2), top = y - ui.px(60);
             ui.icon(Icon::Ship, left + size / 2 + 1, top + lh / 2 + 1, size, {0.0f, 0.012f, 0.03f, 0.5f});
@@ -407,7 +407,7 @@ void Game::drawHud() {
 
     // In the cockpit view the dashboard's screens show the speed, the throttle, the range, the horizon,
     // the drive and the target (cockpitInstruments): the HUD does not draw them a second time.
-    const bool cockpit = !chaseView_ && gateTransit_ <= 0;
+    const bool cockpit = !chaseView_ && gate_.transit() <= 0;
 
     // Artificial horizon and pitch ladder, close to a planet.
     if (!cockpit && inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 0.5 && !falling_) {

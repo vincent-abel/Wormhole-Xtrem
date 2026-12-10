@@ -523,24 +523,24 @@ void Game::render() {
                 for (int i = 0; i < 3; ++i) sv.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
                 sv.time = time_;
                 // The surface is there a quarter of a second after the last lock; it fades as it tears up.
-                sv.gateOpen = gateClosing_ ? gateOpen_ : (gate_ == GateState::Open ? saturate(gateAge_ / 0.25) : 0.0);
-                sv.gateClosing = gateClosing_ ? 1.0 - gateOpen_ : 0.0;
-                sv.gateAge = gateAge_;
-                sv.rippleAge = rippleAge_;
-                sv.rippleAt[0] = rippleAt_[0];
-                sv.rippleAt[1] = rippleAt_[1];
-                sv.bandTurn = bandTurn_;
-                for (int i = 0; i < kGateLength; ++i) sv.lockMove[i] = lockMove_[size_t(i)];
+                sv.gateOpen = gate_.closing() ? gate_.open() : (gate_.state() == GateRing::State::Open ? saturate(gate_.age() / 0.25) : 0.0);
+                sv.gateClosing = gate_.closing() ? 1.0 - gate_.open() : 0.0;
+                sv.gateAge = gate_.age();
+                sv.rippleAge = gate_.rippleAge();
+                sv.rippleAt[0] = gate_.rippleAt()[0];
+                sv.rippleAt[1] = gate_.rippleAt()[1];
+                sv.bandTurn = gate_.bandTurn();
+                for (int i = 0; i < kGateLength; ++i) sv.lockMove[i] = gate_.lockMove()[size_t(i)];
                 // Keys stay down from the moment they are pressed until the gate closes.
-                const std::vector<uint8_t>& pressed = gate_ == GateState::Idle ? dialled_ : shownAddress_;
+                const std::vector<uint8_t>& pressed = gate_.state() == GateRing::State::Idle ? gate_.dialled() : gate_.shownAddress();
                 for (int i = 0; i < kGateLength; ++i) sv.keys[i] = i < int(pressed.size()) ? int(pressed[size_t(i)]) : -1;
-                sv.dome = gate_ == GateState::Open ? 1.0 : gate_ == GateState::Dialling ? 0.5 : 0.05 * double(dialled_.size());
-                sv.locks = locks_;
+                sv.dome = gate_.state() == GateRing::State::Open ? 1.0 : gate_.state() == GateRing::State::Dialling ? 0.5 : 0.05 * double(gate_.dialled().size());
+                sv.locks = gate_.locks();
                 sv.planetRadiusM = (p.radiusKm + planets_->terrain(sitePlanet_)->siteHeightKm()) * 1000.0;
-                sv.dial = gate_ == GateState::Dialling ? 1.0 : 0.0;
-                sv.lockFlash = lockFlash_;
+                sv.dial = gate_.state() == GateRing::State::Dialling ? 1.0 : 0.0;
+                sv.lockFlash = gate_.lockFlash();
                 // The signs of the address light up one after the other, each with its lamp.
-                for (int i = 0; i < kGateLength; ++i) sv.dialled[i] = i < locks_ && i < int(shownAddress_.size()) ? int(shownAddress_[size_t(i)]) : -1;
+                for (int i = 0; i < kGateLength; ++i) sv.dialled[i] = i < gate_.locks() && i < int(gate_.shownAddress().size()) ? int(gate_.shownAddress()[size_t(i)]) : -1;
                 const float lawn[3][3] = {{0.16f, 0.30f, 0.10f}, {0.50f, 0.39f, 0.26f}, {0.72f, 0.76f, 0.80f}};
                 const int ground = p.type == PlanetType::Desert ? 1 : (p.type == PlanetType::Ice ? 2 : 0);
                 for (int i = 0; i < 3; ++i) sv.lawn[i] = lawn[ground][i];
@@ -752,7 +752,7 @@ void Game::render() {
     // are drawn over the finished picture instead. In the tunnel between two gates nothing of the world
     // left behind is drawn: the ship parked by the gate, the other players' ships and their exhaust
     // would seem to follow the traveller into it.
-    const bool inTunnel = gateTransit_ > 0;
+    const bool inTunnel = gate_.transit() > 0;
     const bool shipsOver = lensing || drive_ != Drive::Normal || lastDrive_ == Drive::Hyper || time_ - hyperExitTime_ < 1.5;
     auto drawShips = [&](bool over) {
         if (inTunnel) return;
@@ -897,27 +897,27 @@ void Game::render() {
     // The surface that filled the view on stepping in is kept on screen at first, rushes past and
     // melts into its light, which thins out on the tunnel; the glare of the way out fades on the far
     // world after the last step, rather than stop with the tunnel.
-    const double inside = gateTransit_ > 0 ? gateTransitSeconds_ - gateTransit_ : 0.0;   // seconds in the tunnel
+    const double inside = gate_.transit() > 0 ? gate_.transitSeconds() - gate_.transit() : 0.0;   // seconds in the tunnel
     double hold = 0.0;
-    if (gateTransit_ > 0) {
+    if (gate_.transit() > 0) {
         portalMode = 1;
         portal = 3.0;
         if (inside < kTransitEnterSeconds) {
             hold = heldFbo_ ? 1.0 - smoothstep(0.08, 0.42, inside) : 0.0;
             burst = std::max(burst, 0.85 * smoothstep(0.0, 0.20, inside) * (1.0 - smoothstep(0.20, kTransitEnterSeconds, inside)));
-        } else if (gateTransit_ < kTransitExitSeconds) {
+        } else if (gate_.transit() < kTransitExitSeconds) {
             portalMode = 2;
-            portal = 0.012 * std::pow(3.0 / 0.012, 1.0 - gateTransit_ / kTransitExitSeconds);
+            portal = 0.012 * std::pow(3.0 / 0.012, 1.0 - gate_.transit() / kTransitExitSeconds);
         }
     }
-    const double outFor = gateTransit_ > 0 ? -gateTransit_ : time_ - gateExitTime_;   // seconds since the last step out
+    const double outFor = gate_.transit() > 0 ? -gate_.transit() : time_ - gate_.exitTime();   // seconds since the last step out
     if (outFor < 1.5) burst = std::max(burst, 0.5 * std::exp(-std::pow((outFor + 0.225) / 0.45, 2.0)));
     glActiveTexture(GL_TEXTURE5);
     glBindTexture(GL_TEXTURE_2D, heldColor_);
     setInt(tonemapProgram_, "uHeld", 5);
     setFloat(tonemapProgram_, "uHold", hold);
     setFloat(tonemapProgram_, "uHeldZoom", 1.0 + 1.6 * inside * inside);
-    setFloat(tonemapProgram_, "uGate", gateTransit_ > 0 ? 1.0 : 0.0);
+    setFloat(tonemapProgram_, "uGate", gate_.transit() > 0 ? 1.0 : 0.0);
     setFloat(tonemapProgram_, "uRush", inside * 8.0);
     setTunnelStars(inside);
     setInt(tonemapProgram_, "uPortalMode", portalMode);
@@ -933,7 +933,7 @@ void Game::render() {
     glBindVertexArray(emptyVao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     // Before the walker steps into the open gate, the picture is kept for the first instants of the tunnel.
-    if (onFoot_ && gate_ == GateState::Open && !gateIncoming_ && gateTransit_ <= 0 && nearPlanet_ == sitePlanet_) keepGateView();
+    if (onFoot_ && gate_.state() == GateRing::State::Open && !gate_.incoming() && gate_.transit() <= 0 && nearPlanet_ == sitePlanet_) keepGateView();
     if (shipsOver) drawShips(true);
     // What the ship's motion throws up: exhaust, shimmer, dust, plasma. Also for a ship flying in by itself.
     const bool shipFlyingIn = parkedInSight && shipArriving_ > 0;

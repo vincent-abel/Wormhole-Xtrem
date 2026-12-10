@@ -116,6 +116,7 @@ constexpr double kGateBoreM = 3.95;           // radius of the opening, which th
 constexpr double kGateCentreHeightM = 5.25;   // of the ring's centre above the ground: the opening starts just above the platform
 constexpr double kConsoleDistanceM = 16.0;    // the dialling console stands this far south of the gate
 constexpr double kGatePlatformM = 1.2;        // height of the platform's top step, on which the ring stands
+constexpr double kGateSettleSeconds = 3.2;    // after the surface forms, when it is at rest and can be crossed
 
 // Height of what one walks on at a point of the site, above the levelled ground: the three round
 // steps of the gate's platform.

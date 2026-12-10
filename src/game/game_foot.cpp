@@ -122,12 +122,12 @@ void Game::interact() {
         dialUi_ = false;
         return;
     }
-    if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && gate_ == GateState::Idle &&
+    if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && gate_.state() == GateRing::State::Idle &&
         length(toSiteM(sysKm_) - dvec3(0, kEyeM, -kConsoleDistanceM - 1.2)) < kConsoleRangeM) {
         buildMode_ = false;
         buildPreview_.reset();
         dialUi_ = true;
-        dialled_.clear();
+        gate_.clearDialled();
         synth_->trigger(Sound::Click);
         return;
     }
@@ -149,10 +149,10 @@ std::string Game::footPrompt() const {
     }
     // In the tunnel there is nothing to do; out of it, the arrival is told for a few seconds, and a
     // gate opened from the far side for someone else has nothing to say to the walker.
-    if (gateTransit_ > 0) return "";
-    if (gate_ == GateState::Open && gateIncoming_ && time_ - gateExitTime_ < kArrivedNoticeSeconds) return "You have arrived";
-    if (gate_ == GateState::Open && !gateIncoming_) return "The gate is open - walk through it";
-    if (gate_ == GateState::Dialling) return "Dialling...";
+    if (gate_.transit() > 0) return "";
+    if (gate_.state() == GateRing::State::Open && gate_.incoming() && time_ - gate_.exitTime() < kArrivedNoticeSeconds) return "You have arrived";
+    if (gate_.state() == GateRing::State::Open && !gate_.incoming()) return "The gate is open - walk through it";
+    if (gate_.state() == GateRing::State::Dialling) return "Dialling...";
     if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && length(toSiteM(sysKm_) - dvec3(0, kEyeM, -kConsoleDistanceM - 1.2)) < kConsoleRangeM)
         return use + ": use the dialling console" + land;
     if (shipIsHere() && length(parked_.posKm - sysKm_) * 1000.0 < kBoardRangeM)
@@ -264,14 +264,14 @@ void Game::updateOnFoot(double dt) {
 
     // Walking into the open gate. A gate that receives a call only lets travellers out: its surface
     // stops whoever walks into it.
-    if (gate_ == GateState::Open && gateOpen_ > 0.3 && nearPlanet_ == sitePlanet_ && gateTransit_ <= 0) {
+    if (gate_.state() == GateRing::State::Open && gate_.open() > 0.3 && nearPlanet_ == sitePlanet_ && gate_.transit() <= 0) {
         const dvec3 was = toSiteM(before), now = toSiteM(sysKm_);
         // The surface is entered a little before the eye reaches it: closer, the near plane, whose
         // corners lie up to 0.7 m from the eye, would cut it and show the plaza behind the ring.
         const bool crossed = (was.z < 0) != (now.z < 0) || std::fabs(now.z) < 0.8;
         if (crossed && std::hypot(now.x, now.y - kGateCentreHeightM) < 3.9) {
-            if (!gateIncoming_ && gateOpen_ > 0.9) travelThroughGate();
-            else if (gateIncoming_) {
+            if (!gate_.incoming() && gate_.open() > 0.9) travelThroughGate();
+            else if (gate_.incoming()) {
                 sysKm_ = before;
                 if (time_ - gateMessageTime_ > 3.0) {
                     gateMessage_ = "This gate only receives: dial out from its console";

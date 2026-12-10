@@ -16,10 +16,7 @@ void Game::enterSystem(const StarHit& hit) {
     sitePlanet_ = -1;
     for (const Planet& p : system_.planets)
         if (p.gate) sitePlanet_ = p.index;
-    gate_ = GateState::Idle;
-    gateOpen_ = 0;
-    locks_ = 0;
-    dialled_.clear();
+    gate_.reset();
     dialUi_ = false;
     if (sitePlanet_ >= 0) {
         const CivilizationProfile civ = planetCivilization(sitePlanet_);

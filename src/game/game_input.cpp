@@ -244,7 +244,7 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         }
     }
     if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9 && !g->onFoot_ && !g->dialUi_) g->targetBody(key - GLFW_KEY_0);
-    if (key == GLFW_KEY_BACKSPACE && g->dialUi_ && !g->dialled_.empty()) g->dialled_.pop_back();
+    if (key == GLFW_KEY_BACKSPACE && g->dialUi_) g->gate_.eraseLastSign();
     // A key may be bound to several actions (E rolls the ship in flight and opens its door on the ground).
     for (int i = 0; i < kActionCount; ++i)
         if (g->settings_.key[i] == key) g->press(Action(i));

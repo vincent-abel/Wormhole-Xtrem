@@ -51,6 +51,8 @@
 #include "game/bookmarks.h"
 #include "game/frame_pacer.h"
 #include "game/input_focus.h"
+#include "game/gate_ring.h"
+#include "game/gate_tunnel.h"
 #include "game/scanner.h"
 #include "game/scanner_view.h"
 #include "game/settings.h"
@@ -111,16 +113,6 @@ inline constexpr double kDescentSeconds = 24.0;
 // On foot.
 inline constexpr double kEyeM = 1.7, kWalkMS = 5.0, kRunMS = 11.0;
 inline constexpr double kBoardRangeM = 16.0, kConsoleRangeM = 4.5;
-// Gate: seconds between two lock lamps, and how long an opened gate stays open.
-inline constexpr double kGateOpenSeconds = 38.0;
-// A lock: the band turns for 1.1 to 2.0 s according to the way to go, then the jaws take 0.8 s to
-// close.
-inline constexpr double kClampSeconds = 0.8;
-// Crossing a gate takes from 3 s in its tunnel, to a neighbouring cell, to 13 s across the galaxy;
-// the far side is reached half-way. The light of the surface fades in the first seconds, and the
-// window on the far world opens in the last ones.
-inline constexpr double kTransitMinSeconds = 3.0, kTransitSpanSeconds = 10.0, kTransitMaxSeconds = 15.0;
-inline constexpr double kTransitEnterSeconds = 0.55, kTransitExitSeconds = 1.1;
 // How long "You have arrived" stays at the bottom once out of the gate.
 inline constexpr double kArrivedNoticeSeconds = 4.0;
 
@@ -571,46 +563,27 @@ private:
     void updateOnFoot(double dt);
     std::string footPrompt() const;
 
-    // The gate and its dialling console.
-    enum class GateState { Idle, Dialling, Open };
-    GateState gate_ = GateState::Idle;
-    bool dialUi_ = false;
-    std::vector<uint8_t> dialled_;      // symbols entered so far
-    std::vector<uint8_t> shownAddress_; // address whose signs are lit on the ring
-    double lockFlash_ = 0;              // 1 when a lamp has just locked, fading to 0
-    int locks_ = 0;
-    double gateTimer_ = 0, gateOpen_ = 0, gateHold_ = 0;      // gateOpen_: 0 closed .. 1 settled, can be crossed
-    double bandTurn_ = 0, bandFrom_ = 0, bandTravel_ = 0;     // the band of signs, in turns
-    double turnSeconds_ = 1, bandSpeed_ = 0;
-    bool clamping_ = false;             // dialling: the band has stopped and the lock is closing on its sign
-    std::array<float, kGateLength> lockMove_{};   // each lock: 0 released .. 1 clamped
-    double gateAge_ = 1e9;              // seconds since the surface formed
-    bool gateClosing_ = false;          // the surface is tearing up
-    double gateTransit_ = 0;            // seconds left in the tunnel between two gates
-    double gateExitTime_ = -1e9;        // when the traveller last stepped out of a gate
-    double gateTransitSeconds_ = kTransitMinSeconds;   // how long that tunnel takes, by the distance crossed
-    double rippleAge_ = 1e9;            // seconds since something crossed the surface
-    float rippleAt_[2] = {0, 0};
-    GateWorld gateDest_;
-    // The real stars met on the way to the dialled world: searched a little every frame from the
-    // moment the address is known, so that the search never stalls one, and kept for the tunnel.
-    std::shared_ptr<const Galaxy> pathGalaxy_;    // the search reads it
-    PathStarSearch pathSearch_;
-    bool pathSearching_ = false;
-    std::vector<PathStar> pathStars_;
-    dvec3 pathFrom_, pathTo_;                     // the two ends of the way, galactic light-years
-    dvec3 pathRight_{1, 0, 0}, pathUp_{0, 1, 0}, pathFwd_{0, 0, -1};   // the traveller's view on stepping in
-    void startPathStars();
-    double transitSecondsTo(const GateWorld& dest) const;
+    // The gate of the current system (game/gate_ring.h), the tunnel between two gates
+    // (game/gate_tunnel.h), and what the ring tells the game (game_gate.cpp).
+    class GateLink final : public GateHost {
+    public:
+        explicit GateLink(Game& game) : game_(game) {}
+        void sound(Sound sound) override;
+        void sendEvent(const PlanetKey& to, net::GateEventKind kind, int locks) override;
+        void message(const std::string& text) override;
+        void opened(const GateWorld& dest) override;
+        void arrive(const GateWorld& dest) override;
+
+    private:
+        Game& game_;
+    };
+    GateLink gateLink_{*this};
+    GateRing gate_{gateLink_};
+    GateTunnel tunnel_;
+    GateSituation gateSituation() const;
+    bool dialUi_ = false;               // the console is open
     void setTunnelStars(double inside);   // the stars of the way as seen at that time in the tunnel
-    void stepPathStars();
-    // The world being dialled, known from the moment the seven signs are in, so that its gate can be
-    // told of each lock on a server; empty when the address leads nowhere.
-    std::optional<PlanetKey> dialTarget_;
-    void sendGateEvent(net::GateEventKind kind);      // to the dialled gate, through the server
     void receiveGateEvent(const net::GateEventMsg& event);
-    bool gateValid_ = false;
-    bool gateIncoming_ = false;         // the open gate is the one just arrived through: it cannot be entered
     std::string gateMessage_;
     double gateMessageTime_ = -100;
     struct KnownGate {
@@ -623,10 +596,9 @@ private:
     GateAddress tourAddress_;           // address the demonstration dials
     std::vector<KnownGate> addressBook_;
     void dialSymbol(int symbol);
-    void startBandTurn();
     void updateGate(double dt);
     void travelThroughGate();
-    void arriveThroughGate();
+    void arriveThroughGate(GateWorld dest);   // a copy: the ring it comes from is reset on the way
     void buildAddressBook();
     void warmUpSite();
     bool siteWarm_ = false;           // the sites' programs have met the driver in every state they are drawn in

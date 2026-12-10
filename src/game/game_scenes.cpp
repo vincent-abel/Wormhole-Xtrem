@@ -161,7 +161,7 @@ void Game::updateTour(double dt) {
                 // The address is composed once the eyes are on the ring.
                 if (tourLookAtGate(dt) && tourTime_ > 1.0 && tourDestination(tourAddress_)) {
                     dialUi_ = true;
-                    dialled_.clear();
+                    gate_.clearDialled();
                     tour_ = Tour::FootDial;
                     tourTime_ = 0;
                 }
@@ -179,7 +179,7 @@ void Game::updateTour(double dt) {
             tourLookAtGate(dt);
             // One symbol every half second, as a player would.
             if (tourTime_ > 0.5 && dialUi_) {
-                dialSymbol(tourAddress_.symbol[dialled_.size()]);
+                dialSymbol(tourAddress_.symbol[gate_.dialled().size()]);
                 tourTime_ = 0;
             }
             if (!dialUi_) { tour_ = Tour::FootWait; tourTime_ = 0; }
@@ -187,7 +187,7 @@ void Game::updateTour(double dt) {
         case Tour::FootWait:
             tourLookAtGate(dt);
             // The eruption is watched from the console, then the pool for a moment once it is at rest.
-            if (gate_ == GateState::Open && gateOpen_ > 0.95 && gateAge_ > 5.0) {
+            if (gate_.state() == GateRing::State::Open && gate_.open() > 0.95 && gate_.age() > 5.0) {
                 tourStar_.id = system_.id;      // remembered, to notice the arrival on another world
                 tour_ = Tour::FootThrough;
                 tourTime_ = 0;

@@ -42,6 +42,8 @@ add_library(wx_core STATIC
   src/game/settings.cpp
   src/game/bookmarks.cpp
   src/game/scanner.cpp
+  src/game/gate_ring.cpp
+  src/game/gate_tunnel.cpp
   src/core/paths.cpp
   src/core/disk_cache.cpp
   src/audio/synth.cpp
@@ -165,6 +167,9 @@ add_test(NAME probes COMMAND test_probes)
 add_executable(test_scanner tests/test_scanner.cpp)
 target_link_libraries(test_scanner PRIVATE wx_core)
 add_test(NAME scanner COMMAND test_scanner)
+add_executable(test_gate tests/test_gate.cpp)
+target_link_libraries(test_gate PRIVATE wx_core)
+add_test(NAME gate COMMAND test_gate)
 
 add_executable(test_build tests/test_build.cpp)
 target_link_libraries(test_build PRIVATE wx_core)

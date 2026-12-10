@@ -178,7 +178,7 @@ std::vector<Game::MenuRow> Game::menuRows() const {
         }
         case Menu::Bookmarks: {
             std::vector<MenuRow> rows;
-            for (size_t i : shownBookmarks()) rows.push_back({bookmarks_[i].name, bookmarkWhere(bookmarks_[i]), RowKind::Button, 0});
+            for (size_t i : shownBookmarks()) rows.push_back({bookmarks_.all()[i].name, bookmarkWhere(bookmarks_.all()[i]), RowKind::Button, 0});
             rows.push_back({"Bookmark this place", keyName(settings_.key[int(Action::Bookmark)]), RowKind::Button, 0});
             rows.push_back({"Back", "", RowKind::Button, 0});
             return rows;

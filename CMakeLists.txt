@@ -116,6 +116,7 @@ if(WX_BUILD_GAME)
     src/game/game_scenes.cpp
     src/game/game_world.cpp
     src/game/post_shaders.cpp
+    src/game/bookmarks_view.cpp
     src/game/scanner_view.cpp
     src/game/main.cpp)
   target_link_libraries(wormhole PRIVATE wx_net PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads ${CMAKE_DL_LIBS})

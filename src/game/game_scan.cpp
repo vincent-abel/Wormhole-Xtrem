@@ -10,9 +10,7 @@ bool Game::placeKnown(const GalaxyCell& galaxy, const StarId& star, int planet) 
     const uint64_t seed = universe_.seed();
     if (planet < 0 ? known_.knowsSystem(seed, galaxy, star) : known_.knowsPlanet(seed, galaxy, star, planet)) return true;
     // A bookmark was taken there, or shared: its place is known.
-    for (const Bookmark& b : bookmarks_)
-        if (b.seed == seed && b.galaxy == galaxy && b.star == star && (planet < 0 || b.planet == planet)) return true;
-    return false;
+    return bookmarks_.marks(seed, galaxy, star, planet);
 }
 
 bool Game::markKnown(const GalaxyCell& galaxy, const StarId& star, int planet) {

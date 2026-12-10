@@ -40,18 +40,7 @@ void Game::enterSystem(const StarHit& hit) {
     }
     carried_ = -1;
     settleParked(nullptr);      // a ship left here earlier stands where its planet has taken it since
-    if (pendingBookmark_ && pendingBookmark_->star == system_.id) {
-        const Bookmark b = *pendingBookmark_;
-        pendingBookmark_.reset();
-        if (b.planet >= 0 && b.planet < int(system_.planets.size())) {
-            Target t;
-            t.kind = Target::Kind::Planet;
-            t.planetIndex = b.planet;
-            t.name = system_.planets[size_t(b.planet)].name;
-            target_ = t;
-            notify("Bookmark: " + b.name + " targeted  -  " + keyName(settings_.key[int(Action::Jump)]) + " to jump there");
-        }
-    }
+    bookmarks_.enteredSystem(bookmarkSituation());   // a bookmarked planet of it may become the target
 }
 
 // The driver finishes compiling a program only when it first draws with it, for each state it draws

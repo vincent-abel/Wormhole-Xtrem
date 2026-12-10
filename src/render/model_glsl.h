@@ -185,9 +185,9 @@ void main() {
     if (m.coat.x > 0.0) {
         // A clear lacquer over it, smooth where the layer below is not: it takes its share of the light first.
         float coatRough = clamp(m.coat.y, 0.04, 1.0);
-        // Smooth, it is taken for glazing, and mirrors the sky as much as the windows of the city do.
+        // Smooth, it is taken for coated glazing, and mirrors the sky as much as the towers of the scifi cities do.
         float glazing = 1.0 - smoothstep(0.08, 0.25, coatRough);
-        float f = m.coat.x * (mix(0.04, 0.14, glazing) + 0.86 * pow(1.0 - max(dot(N, toEye), 0.0), mix(5.0, 3.6, glazing)));
+        float f = m.coat.x * (mix(0.04, 0.46, glazing) + mix(0.96, 0.54, glazing) * pow(1.0 - max(dot(N, toEye), 0.0), mix(5.0, 3.6, glazing)));
         vec3 gloss = pbrLight(vec3(0.0), 0.0, coatRough, N, toEye, uSunSite, sun) * m.coat.x
                    + pbrSky(reflect(-toEye, N), vec3(0.0, 1.0, 0.0), mix(skyAbove(), uSky, glazing), skyBelow(), coatRough) * f * ao;
         col = col * (1.0 - f) + gloss;

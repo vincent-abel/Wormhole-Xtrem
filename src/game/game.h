@@ -51,6 +51,8 @@
 #include "game/bookmarks.h"
 #include "game/frame_pacer.h"
 #include "game/input_focus.h"
+#include "game/menu.h"
+#include "game/menu_view.h"
 #include "game/scanner.h"
 #include "game/scanner_view.h"
 #include "game/settings.h"
@@ -263,7 +265,7 @@ private:
     bool bookmarkListOpen() const { return bookmarkPanel_ && bookmarkHudShown(); }
     // Who the keys go to now (see game/input_focus.h).
     KeyFocus keyFocus() const {
-        return wx::keyFocus({chatInput_, menu_ != Menu::Closed, dialUi_, buildMode_ && onFoot_, bookmarkListOpen()});
+        return wx::keyFocus({chatInput_, menu_.isOpen(), dialUi_, buildMode_ && onFoot_, bookmarkListOpen()});
     }
     int bookmarkItem_ = 0;                  // the row the keyboard is on; the last one adds this place
     int bookmarkScroll_ = 0;                // the first bookmark shown when they do not all fit
@@ -283,18 +285,9 @@ private:
     double fovY() const { return onFoot_ ? kFootFovY : kFovY; }
     bool held(Action action) const;
     void press(Action action);
-    // The menu opened with Esc.
-    enum class Menu { Closed, Main, Audio, Keys, NewGalaxy, Multiplayer, Tutorial, Bookmarks };
-    enum class RowKind { Button, Slider, Key, Text };
-    struct MenuRow {
-        std::string label, value;
-        RowKind kind;
-        double fraction;      // of a slider
-    };
-    struct MenuBox {
-        float x, y, w, h;
-    };
-    void openMenu(Menu menu);
+    // The menu opened with Esc (game/menu.h), which edits settings_ and keeps them in their file.
+    Menu menu_{settings_};
+    void openMenu(MenuPage page);
     void startWorld();                      // builds the galaxy and puts the player in it (from the title menu)
     void showLoading(const std::string& what);   // a frame with only a loading line, while startWorld() works
     // Joins the server named in the menu or on the command line. A hidden scripted run joins only a
@@ -303,24 +296,9 @@ private:
     void disconnectFromServer();
     std::string serverStatus() const;
     bool inWorld_ = false;                  // false while the title menu is shown and nothing is loaded
-    std::string serverText_, nameText_;     // the Multiplayer page's fields while they are typed
     void closeMenu();
-    void storeSettings();
-    std::vector<MenuRow> menuRows() const;
-    // The other actions on the same key as `action`, by their labels ("" when it has its key alone).
-    std::string sharedWith(int action) const;
-    struct TutorialPage {
-        std::string heading;
-        std::vector<std::string> lines;
-    };
-    std::vector<TutorialPage> tutorialPages() const;
-    MenuBox menuBox(int row, int count) const;
-    // The long lists (the keys, many bookmarks) are drawn in two columns.
-    bool twoColumns(int count) const { return menu_ == Menu::Keys || (menu_ == Menu::Bookmarks && count > 10); }
-    float tutorialBodyHeight() const;   // the room the tutorial's text takes above its rows
-    int menuRowAt(double x, double y) const;
-    void setVolume(int row, double value);
-    void menuActivate(int row);
+    MenuSituation menuSituation() const;    // what the menu needs to know of the game
+    void carryOut(const MenuResult& result);   // what the menu asks the game to do
     void menuKey(int key);
     void menuClick();
     void menuPointer();
@@ -672,8 +650,7 @@ private:
     double tourClearKm_ = 0;            // height the demonstration's glide keeps, to pass over the roofs
     double fallMS_ = 0;                 // speed at which the walker is falling, metres per second
     bool shipTouching_ = false;         // the ship is against a building, the platform or the ring
-    Settings settings_;                 // sound levels and keys
-    std::string settingsPath_;          // where they are kept; empty: nowhere (scripted runs)
+    Settings settings_;                 // sound levels and keys, edited and stored by the menu
     std::vector<Bookmark> bookmarks_;   // places the player bookmarked, in every universe, in the order taken
     // The ones of the universe being played, the only ones shown: indices into bookmarks_.
     std::vector<size_t> shownBookmarks() const { return bookmarksOfUniverse(bookmarks_, universe_.seed()); }
@@ -681,11 +658,6 @@ private:
     // A bookmarked planet whose star was targeted from elsewhere: on arrival in that system, the
     // planet becomes the target.
     std::optional<Bookmark> pendingBookmark_;
-    Menu menu_ = Menu::Closed;
-    int menuItem_ = 0;                  // the row the keyboard is on
-    int tutorialPage_ = 0;              // the page of the tutorial last read
-    int rebind_ = -1;                   // the action whose new key is awaited, in the key bindings
-    std::string seedText_;              // the seed being typed for a new galaxy
     std::string notice_;                // a short message shown for a few seconds (position saved, loaded)
     double noticeTime_ = -1e9;
     // Camera. The view can be turned away from the ship's attitude: the ship flies along rot_, the

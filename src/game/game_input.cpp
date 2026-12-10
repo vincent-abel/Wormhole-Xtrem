@@ -10,16 +10,9 @@ void Game::onChar(GLFWwindow* w, unsigned int codepoint) {
         g->swallowNextChar_ = false;
         return;
     }
-    if (g->menu_ == Menu::Multiplayer && g->menuItem_ <= 1) {
-        // The address takes letters, digits, dots, colons and dashes; the name no spaces.
-        std::string& field = g->menuItem_ == 0 ? g->serverText_ : g->nameText_;
-        const bool fits = g->menuItem_ == 0 ? (std::isalnum(int(codepoint)) || codepoint == '.' || codepoint == ':' || codepoint == '-')
-                                            : (codepoint > 32 && codepoint <= 126);
-        if (codepoint < 128 && fits && field.size() < 40) field += char(codepoint);
-        return;
-    }
+    if (g->menu_.character(codepoint)) return;     // a field of the menu being typed in
     if (g->chatInput_) {
-        if (g->menu_ == Menu::Closed && codepoint >= 32 && codepoint <= 126 && g->chatDraft_.size() < kMaxChatLen) {
+        if (!g->menu_.isOpen() && codepoint >= 32 && codepoint <= 126 && g->chatDraft_.size() < kMaxChatLen) {
             g->chatDraft_ += char(codepoint);
         }
         return;
@@ -28,7 +21,7 @@ void Game::onChar(GLFWwindow* w, unsigned int codepoint) {
     const int symbol = gateSymbolFromChar(char(codepoint));
     // The key that closes the console (see interact) is not a symbol; every other letter and digit is.
     const int closes = g->settings_.key[int(Action::Interact)];
-    if (g->menu_ == Menu::Closed && symbol >= 0 && std::toupper(int(codepoint)) != closes) g->dialSymbol(symbol);
+    if (!g->menu_.isOpen() && symbol >= 0 && std::toupper(int(codepoint)) != closes) g->dialSymbol(symbol);
 }
 
 void Game::onCursorPos(GLFWwindow* w, double x, double y) {
@@ -64,7 +57,7 @@ void Game::readCursor(GLFWwindow* w, double& x, double& y) {
 void Game::onScroll(GLFWwindow* w, double, double dy) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
     ++g->inputEvents_;
-    if (g->menu_ != Menu::Closed || g->chatInput_) return;
+    if (g->menu_.isOpen() || g->chatInput_) return;
     if (g->bookmarkListOpen() && g->overBookmarkHud(g->cursorX_, g->cursorY_)) {   // the wheel scrolls the list
         g->bookmarkScroll_ = std::max(0, g->bookmarkScroll_ - (dy > 0 ? 1 : (dy < 0 ? -1 : 0)));
         return;
@@ -105,7 +98,7 @@ void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
     ++g->inputEvents_;
     if (g->chatInput_) return;
-    if (g->menu_ != Menu::Closed) {
+    if (g->menu_.isOpen()) {
         if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) {
             g->menuPointer();
             g->menuClick();
@@ -147,7 +140,7 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         return;
     }
     if (action != GLFW_PRESS) return;
-    if (g->menu_ != Menu::Closed) {
+    if (g->menu_.isOpen()) {
         g->menuKey(key);
         return;
     }
@@ -162,7 +155,7 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         else if (g->buildMode_) {
             g->buildMode_ = false;
             g->buildPreview_.reset();
-        } else g->openMenu(Menu::Main);
+        } else g->openMenu(MenuPage::Main);
         return;
     }
     // The chat, the beacons list, parcels and building: keys the player can change, which act before

@@ -74,12 +74,9 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     synth_ = std::make_unique<Synth>(opt_.seed);
     if (!opt_.hidden && !opt_.mute) audio_ = std::make_unique<AudioOutput>(*synth_);
     // The player's settings; scripted runs keep the defaults unless a file is named.
-    settingsPath_ = !opt_.settingsFile.empty() ? opt_.settingsFile : (opt_.hidden ? std::string() : defaultSettingsPath());
-    if (!settingsPath_.empty()) {
-        std::string error;
-        readSettings(settingsPath_, settings_, error);
-        if (wantedSamples() != samples_) createTargets(fbW_, fbH_);
-    }
+    const std::string settingsPath = !opt_.settingsFile.empty() ? opt_.settingsFile : (opt_.hidden ? std::string() : defaultSettingsPath());
+    menu_.keepSettingsIn(settingsPath);
+    if (!settingsPath.empty() && wantedSamples() != samples_) createTargets(fbW_, fbH_);
     bookmarksPath_ = !opt_.bookmarksFile.empty() ? opt_.bookmarksFile : (opt_.hidden ? std::string() : defaultBookmarksPath());
     if (!bookmarksPath_.empty()) {
         std::string error;
@@ -96,20 +93,19 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
         if (opt_.playerName != "Pilot" || settings_.playerName.empty()) settings_.playerName = opt_.playerName;
     }
     if (asked) startWorld();
-    else openMenu(Menu::Main);
-    if (opt_.menu == "main") openMenu(Menu::Main);
-    else if (opt_.menu == "audio") openMenu(Menu::Audio);
-    else if (opt_.menu == "keys") openMenu(Menu::Keys);
-    else if (opt_.menu == "galaxy") openMenu(Menu::NewGalaxy);
-    else if (opt_.menu == "multiplayer") openMenu(Menu::Multiplayer);
-    else if (opt_.menu == "bookmarks") openMenu(Menu::Bookmarks);
+    else openMenu(MenuPage::Main);
+    if (opt_.menu == "main") openMenu(MenuPage::Main);
+    else if (opt_.menu == "audio") openMenu(MenuPage::Audio);
+    else if (opt_.menu == "keys") openMenu(MenuPage::Keys);
+    else if (opt_.menu == "galaxy") openMenu(MenuPage::NewGalaxy);
+    else if (opt_.menu == "multiplayer") openMenu(MenuPage::Multiplayer);
+    else if (opt_.menu == "bookmarks") openMenu(MenuPage::Bookmarks);
     else if (opt_.menu == "hud-bookmarks") setBookmarkPanel(true);
     else if (opt_.menu.rfind("tutorial", 0) == 0) {
         // "tutorial" opens its first page, "tutorial:N" its page N.
         const size_t colon = opt_.menu.find(':');
-        const int pages = int(tutorialPages().size());
-        if (colon != std::string::npos) tutorialPage_ = std::clamp(std::atoi(opt_.menu.c_str() + colon + 1) - 1, 0, pages - 1);
-        openMenu(Menu::Tutorial);
+        if (colon != std::string::npos) menu_.setTutorialPage(std::atoi(opt_.menu.c_str() + colon + 1) - 1);
+        openMenu(MenuPage::Tutorial);
     } else if (!opt_.menu.empty() && opt_.menu != "title")
         throw std::runtime_error("unknown menu '" + opt_.menu + "' (expected title, main, audio, keys, galaxy, multiplayer, bookmarks, hud-bookmarks or tutorial[:page])");
     // For scripted checks: panels that a key would open, shown from the start.
@@ -409,7 +405,7 @@ int Game::run() {
             continue;
         }
 
-        if (menu_ != Menu::Closed) {
+        if (menu_.isOpen()) {
             menuPointer();      // the game stands still behind the menu
         } else {
             WX_TRACE("update");
@@ -436,7 +432,7 @@ int Game::run() {
             WX_TRACE("audio");
             updateAudio();
         }
-        if (menu_ == Menu::Closed && backdropFbo_) releaseBackdrop();
+        if (!menu_.isOpen() && backdropFbo_) releaseBackdrop();
         if (backdropKept_ && (backdropInputs_ != inputEvents_ || backdropCursorX_ != cursorX_ || backdropCursorY_ != cursorY_)) {
             backdropKept_ = false;      // the menu was used: the world is drawn again until it settles
             settledFrames_ = 0;
@@ -483,7 +479,7 @@ int Game::run() {
 
         if (!opt_.screenshot.empty()) {
             // Wait until nothing is loading any more, then a few frames for the picture to settle.
-            if (stepped && menu_ == Menu::Closed) {
+            if (stepped && !menu_.isOpen()) {
                 waitForLoads(true);
                 frameTrace.skip();
             }

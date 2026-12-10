@@ -205,7 +205,7 @@ void Game::updateTour(double dt) {
             }
             break;
         case Tour::ToStar:
-            if (drive_ == Drive::Normal && inSystem_) { tour_ = Tour::AtStar; tourTime_ = 0; }
+            if (hyperdrive_.phase() == Drive::Normal && inSystem_) { tour_ = Tour::AtStar; tourTime_ = 0; }
             break;
         case Tour::AtStar:
             if (tourTime_ > 2.5) {
@@ -219,7 +219,7 @@ void Game::updateTour(double dt) {
             }
             break;
         case Tour::ToPlanet:
-            if (drive_ == Drive::Normal) { tour_ = Tour::AtPlanet; tourTime_ = 0; }
+            if (hyperdrive_.phase() == Drive::Normal) { tour_ = Tour::AtPlanet; tourTime_ = 0; }
             break;
         case Tour::AtPlanet:
             if (tourTime_ > 2.0) {

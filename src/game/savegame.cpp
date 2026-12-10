@@ -240,9 +240,13 @@ namespace {
 constexpr const char* kKnownHeader = "wormhole-xtrem known 1";
 }
 
-std::string defaultKnownPath() {
-    return utf8Path(fsPath(defaultSavePath()).parent_path() / "known.txt");
+std::string besideSavePath(const std::string& name) {
+    const std::string save = defaultSavePath();
+    const size_t cut = save.find_last_of("/\\");
+    return (cut == std::string::npos ? std::string() : save.substr(0, cut + 1)) + name;
 }
+
+std::string defaultKnownPath() { return besideSavePath("known.txt"); }
 
 bool writeKnownPlaces(const std::string& path, const KnownPlaces& known, std::string& error) {
     std::error_code ec;

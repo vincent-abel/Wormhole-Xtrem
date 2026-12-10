@@ -54,6 +54,7 @@
 #include "game/bookmarks_view.h"
 #include "game/builder.h"
 #include "game/frame_pacer.h"
+#include "game/hyperdrive.h"
 #include "game/input_focus.h"
 #include "game/gate_ring.h"
 #include "game/gate_tunnel.h"
@@ -97,10 +98,8 @@ inline constexpr double kEyeHeightKm = 0.0018;
 inline constexpr double kLightSpeedKmS = 299792.458;
 inline constexpr double kHoverPixels = 14.0;
 inline constexpr double kLightSpeedLyS = kLightSpeedKmS / kLyKm;
-inline constexpr double kChargeSeconds = 1.5;
-// Entering and leaving hyperspace: how long the window takes to sweep over the view, and its radius
-// (in screen heights) when the drive is charged.
-inline constexpr double kEnterSeconds = 0.9, kExitSeconds = 1.1, kWindowOpen = 0.13;
+// The radius (in screen heights) of the window on the tunnel when the drive is charged.
+inline constexpr double kWindowOpen = 0.13;
 // A screenshot taken once loaded while the ship falls (the capture scene) waits this far into the fall:
 // a quarter of the way down, the shadow fills the view inside the ring of the disc, long before the
 // white of the wormhole.
@@ -239,8 +238,24 @@ private:
     Bookmark scanPlace(const ScanResult& r) const;   // the world a result stands for, as a bookmark
     // The centre of the current system's city (its gate) in system km, when there is one and it is known.
     std::optional<dvec3> citySiteKm() const;
-    // A planet jump to a gate world ends looking at its city: the planet whose city to face, or -1.
-    int arriveFacingCity_ = -1;
+    // The hyperdrive (game/hyperdrive.h) and what it asks of the game (game_drive.cpp).
+    class DriveLink final : public DriveHost {
+    public:
+        explicit DriveLink(Game& game) : game_(game) {}
+        void loadGalaxy(const GalaxyDesc& desc) override;
+        bool enterGalaxy() override;
+        void move(const dvec3& ly) override;
+        void turn(const Quat& rot) override;
+        void arrived(int facingCity) override;
+        void sound(Sound sound) override;
+
+    private:
+        Game& game_;
+    };
+    DriveLink driveLink_{*this};
+    Hyperdrive hyperdrive_{driveLink_};
+    DriveSituation driveSituation(bool steering) const;     // the ship, for the hyperdrive
+    JumpAim jumpAim(const Target& t) const;                  // where a jump to the target goes
     // The bookmarks (game/bookmarks.h) and what they ask of the game (game_bookmarks.cpp).
     class BookmarkLink final : public BookmarkHost {
     public:
@@ -320,7 +335,7 @@ private:
     void updateShip(double dt);
     void moveBy(const dvec3& ly);
     void startJump();
-    void startJumpBy(const dvec3& vectorLy, const std::string& label, bool forced = false);
+    void startJumpBy(const dvec3& vectorLy, const std::string& label, bool forced = false, const std::optional<GalaxyDesc>& galaxy = {});
     void beginLoad(const GalaxyDesc& desc);
     bool loadReady() const;
     void switchGalaxy();
@@ -443,7 +458,6 @@ private:
         std::future<std::shared_ptr<const GalaxyData>> future;
     };
     std::optional<HomeGalaxy> homeGalaxy_;
-    std::optional<GalaxyDesc> hyperGalaxy_;     // destination galaxy of the jump, until the frame is switched
     std::unordered_map<GalaxyCell, double, GalaxyCellHash> starCounts_;
 
     // Ship
@@ -460,17 +474,9 @@ private:
     double speedKmS_ = 0;
     std::optional<StarHit> nearestStar_;
     std::optional<Target> target_;
-    // Hyperdrive. Normal engines never exceed the speed of light; a jump moves the ship along a
-    // fixed vector, slowly at both ends and enormously fast in the middle.
-    enum class Drive { Normal, Charging, Hyper };
-    Drive drive_ = Drive::Normal;
-    double driveTime_ = 0, hyperDuration_ = 0, hyperDone_ = 0;
+    // Normal engines never exceed the speed of light; the hyperdrive (hyperdrive_) jumps.
     Drive lastDrive_ = Drive::Normal;   // drive state at the last frame drawn
     double hyperExitTime_ = -1e9;       // when the ship last dropped out of hyperspace
-    dvec3 hyperVector_;                 // light-years, from the ship's position when the jump was armed
-    std::string hyperLabel_;
-    double freeJumpLy_ = 100.0;
-    bool hyperForced_ = false;          // a wormhole: cannot be aborted
 
     // Demonstration flight (scene "tour"): jump to a star, jump to one of its planets, go down and land.
     enum class Tour { Off, Start, ToStar, AtStar, ToPlanet, AtPlanet, Descent, Landed, Done, FootStart, FootToConsole, FootDial, FootWait, FootThrough, FootArrived };

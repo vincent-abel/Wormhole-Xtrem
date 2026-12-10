@@ -26,9 +26,7 @@ std::vector<size_t> bookmarksOfUniverse(const std::vector<Bookmark>& bookmarks, 
     return found;
 }
 
-std::string defaultBookmarksPath() {
-    return utf8Path(fsPath(defaultSavePath()).parent_path() / "bookmarks.txt");
-}
+std::string defaultBookmarksPath() { return besideSavePath("bookmarks.txt"); }
 
 bool writeBookmarks(const std::string& path, const std::vector<Bookmark>& bookmarks, std::string& error) {
     std::error_code ec;

@@ -47,7 +47,7 @@ BookmarkSituation Game::bookmarkSituation() const {
     if (const ScanResult* locked = scanner_.lockedChoice()) at.probeLock = scanPlace(*locked);
     at.inWorld = inWorld_;
     at.onFoot = onFoot_;
-    at.normalSpace = drive_ == Drive::Normal;
+    at.normalSpace = hyperdrive_.phase() == Drive::Normal;
     at.hudShown = bookmarkHudShown();
     return at;
 }

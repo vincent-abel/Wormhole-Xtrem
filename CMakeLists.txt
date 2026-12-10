@@ -46,6 +46,7 @@ add_library(wx_core STATIC
   src/game/gate_tunnel.cpp
   src/game/builder.cpp
   src/game/black_hole_fall.cpp
+  src/game/menu.cpp
   src/core/paths.cpp
   src/core/disk_cache.cpp
   src/audio/synth.cpp
@@ -120,6 +121,7 @@ if(WX_BUILD_GAME)
     src/game/post_shaders.cpp
     src/game/bookmarks_view.cpp
     src/game/scanner_view.cpp
+    src/game/menu_view.cpp
     src/game/main.cpp)
   target_link_libraries(wormhole PRIVATE wx_net PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads ${CMAKE_DL_LIBS})
   if(WIN32)
@@ -176,6 +178,9 @@ add_test(NAME scanner COMMAND test_scanner)
 add_executable(test_gate tests/test_gate.cpp)
 target_link_libraries(test_gate PRIVATE wx_core)
 add_test(NAME gate COMMAND test_gate)
+add_executable(test_menu tests/test_menu.cpp)
+target_link_libraries(test_menu PRIVATE wx_core)
+add_test(NAME menu COMMAND test_menu)
 
 add_executable(test_build tests/test_build.cpp)
 target_link_libraries(test_build PRIVATE wx_core)

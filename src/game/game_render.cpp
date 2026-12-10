@@ -98,7 +98,7 @@ bool Game::worldSettled() const {
     return stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0;
 }
 
-bool Game::canKeepBackdrop() const { return menu_ != Menu::Closed && !netClient_ && worldSettled(); }
+bool Game::canKeepBackdrop() const { return menu_.isOpen() && !netClient_ && worldSettled(); }
 
 // Copies the finished picture of the world, before the menu is drawn over it, sample for sample.
 void Game::keepBackdrop() {
@@ -1012,7 +1012,7 @@ void Game::render() {
         WX_TRACE("hud");
         drawHud();
     }
-    if (menu_ != Menu::Closed) {
+    if (menu_.isOpen()) {
         // A few frames after the last load, as some passes use what the frame before them drew.
         settledFrames_ = canKeepBackdrop() ? settledFrames_ + 1 : 0;
         if (settledFrames_ >= 12) keepBackdrop();

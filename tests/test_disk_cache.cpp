@@ -32,7 +32,7 @@ int main() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / "wormhole-xtrem-test-cache";
     fs::remove_all(dir);
-    setCacheDirectory((dir / "user").string());
+    setCacheDirectory(utf8(dir / "user"));
 
     std::vector<std::vector<uint8_t>> blobs = {{}, {1, 2, 3}, std::vector<uint8_t>(100003)};
     for (size_t i = 0; i < blobs[2].size(); ++i) blobs[2][i] = uint8_t(i * 7 + 3);
@@ -86,18 +86,19 @@ int main() {
     CHECK(!readCacheEntry("deep/entry.bin", key, read));
 
     // A read-only directory is read after the user's, and never written.
-    CHECK(writeCacheFile((dir / "shipped" / "s.bin").string(), key, blobs));
-    addCacheReadDirectory((dir / "shipped").string());
+    CHECK(writeCacheFile(utf8(dir / "shipped" / "s.bin"), key, blobs));
+    addCacheReadDirectory(utf8(dir / "shipped"));
     CHECK(readCacheEntry("s.bin", key, read) && read == blobs);
     CHECK(!fs::exists(dir / "user" / "s.bin"));
 
     // The key of a file follows its size and date.
-    const std::string source = (dir / "source.txt").string();
+    const fs::path sourcePath = dir / "source.txt";
+    const std::string source = utf8(sourcePath);
     const uint64_t none = CacheKey("f").addFile(source).value();
-    { std::ofstream(source) << "abc"; }
+    { std::ofstream(sourcePath) << "abc"; }
     const uint64_t first = CacheKey("f").addFile(source).value();
     CHECK(first != none && first == CacheKey("f").addFile(source).value());
-    { std::ofstream(source) << "abcd"; }
+    { std::ofstream(sourcePath) << "abcd"; }
     CHECK(CacheKey("f").addFile(source).value() != first);
 
     // A directory whose name is not ASCII (a Windows user named José): written and read back,

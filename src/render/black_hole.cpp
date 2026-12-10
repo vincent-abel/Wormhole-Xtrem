@@ -544,6 +544,7 @@ BlackHoleRenderer::~BlackHoleRenderer() {
     glDeleteTextures(1, &skyDiffuse_);
     glDeleteTextures(1, &stars_);
     glDeleteFramebuffers(1, &starFbo_);
+    glDeleteTextures(12, faceViews_);
     glDeleteRenderbuffers(1, &skyDepth_);
     glDeleteFramebuffers(1, &skyFbo_);
 }
@@ -562,6 +563,7 @@ void BlackHoleRenderer::updateSky(int size, bool all, const SkyPainter& paint) {
         glDeleteTextures(1, &skyView_);
         glDeleteTextures(1, &skyDiffuse_);
         glDeleteTextures(1, &stars_);
+        glDeleteTextures(12, faceViews_);
         glDeleteRenderbuffers(1, &skyDepth_);
         if (!skyFbo_) glGenFramebuffers(1, &skyFbo_);
         if (!starFbo_) glGenFramebuffers(1, &starFbo_);
@@ -586,6 +588,11 @@ void BlackHoleRenderer::updateSky(int size, bool all, const SkyPainter& paint) {
         glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RG32UI, size, size, 6);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glGenTextures(12, faceViews_);
+        for (int f = 0; f < 6; ++f) {
+            glTextureView(faceViews_[f], GL_TEXTURE_2D, sky_, GL_R11F_G11F_B10F, 0, GLuint(levels), GLuint(f), 1);
+            glTextureView(faceViews_[6 + f], GL_TEXTURE_2D, skyDiffuse_, GL_R11F_G11F_B10F, 0, GLuint(levels), GLuint(f), 1);
+        }
         glGenRenderbuffers(1, &skyDepth_);
         glBindRenderbuffer(GL_RENDERBUFFER, skyDepth_);
         glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT32F, size, size);
@@ -609,11 +616,14 @@ void BlackHoleRenderer::updateSky(int size, bool all, const SkyPainter& paint) {
         glBindFramebuffer(GL_FRAMEBUFFER, skyFbo_);
         glViewport(0, 0, size, size);
     }
-    if (!all) nextFace_ = (nextFace_ + 1) % 6;
-    glBindTexture(GL_TEXTURE_CUBE_MAP, sky_);
-    glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, skyDiffuse_);
-    glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+    if (all) {
+        glGenerateTextureMipmap(sky_);
+        glGenerateTextureMipmap(skyDiffuse_);
+    } else {
+        glGenerateTextureMipmap(faceViews_[nextFace_]);
+        glGenerateTextureMipmap(faceViews_[6 + nextFace_]);
+        nextFace_ = (nextFace_ + 1) % 6;
+    }
 }
 
 void BlackHoleRenderer::extractStars(int face) {

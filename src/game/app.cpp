@@ -700,8 +700,7 @@ private:
     bool falling_ = false, danger_ = false;
     double fallTime_ = 0, fallStartRs_ = 0, flash_ = 0, time_ = 0;
     bool holeSkyReady_ = false;         // the cube map of the sky round a black hole has all its faces
-    int holeSkyFaces_ = 0;              // faces of it left to draw again
-    double holeSkyTime_ = 0;            // when it was last begun
+    double holeSkyTime_ = 0;            // when a face of it was last drawn
 
     // Input
     bool looking_ = false, showHelp_ = false, showDetails_ = false;
@@ -5770,22 +5769,14 @@ void Game::render() {
     hdrResolved_ = depthResolved_ = false;
     // A black hole bends the light of the whole sky, also of what is off the screen: the background is
     // drawn all round the camera into a cube map. The far sky hardly changes: after the first picture,
-    // the six faces are drawn again one a frame every second and a half (they cost as much as the rest
-    // of the frame), for the stars that have come in and the eye that has adapted since.
+    // one face is drawn again every quarter of a second, so each is fresh every second and a half (for
+    // the stars that have come in and the eye that has adapted since) and the cost of a face, a
+    // millisecond or two, is spread out instead of coming in a burst of six frames.
     const bool hole = inSystem_ && system_.star.cls == StarClass::BlackHole;
     const double holeDistRs = hole ? length(sysKm_) / blackHoleRadiusKm() : 0.0;
     const bool lensing = hole && (einsteinAngle(holeDistRs) * pixelsPerRadian > 0.4 || blackHole().discOuter / holeDistRs * pixelsPerRadian > 1.0);
-    if (lensing && holeSkyReady_ && holeSkyFaces_ == 0 && time_ - holeSkyTime_ > 1.5) {
-        holeSkyFaces_ = 6;
+    if (lensing && (!holeSkyReady_ || time_ - holeSkyTime_ > 0.25)) {
         holeSkyTime_ = time_;
-    }
-    if (lensing && (!holeSkyReady_ || holeSkyFaces_ > 0)) {
-        if (!holeSkyReady_) {
-            holeSkyFaces_ = 0;
-            holeSkyTime_ = time_;
-        } else {
-            --holeSkyFaces_;
-        }
         blackHole_->updateSky(BlackHoleRenderer::skySizeFor(pixelsPerRadian), !holeSkyReady_, [&](const Basis& face, const Mat4& vp, double ppr, int size) {
             far_->draw(frame_, gal_, vp, ppr, eye_);
             stars_->draw(gal_, vp, exposure, ppr, &system_.id, glowGain());

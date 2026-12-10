@@ -39,7 +39,7 @@ public:
     // Draws the background (whatever `paint` draws, with the face's axes, view-projection, pixels per
     // radian and size) into the cube map that the lensing samples, and takes its stars out of it to be
     // drawn as points. All six faces when `all` or when the size changes, otherwise the next face in
-    // turn: the far sky hardly moves. Leaves the cube's framebuffer bound; the caller binds its own again.
+    // turn (and only its mipmaps): the far sky hardly moves. Leaves the cube's framebuffer bound; the caller binds its own again.
     using SkyPainter = std::function<void(const Basis& face, const Mat4& viewProj, double pixelsPerRadian, int size)>;
     void updateSky(int size, bool all, const SkyPainter& paint);
 
@@ -60,6 +60,7 @@ private:
     GLuint skyDiffuse_ = 0;    // the sky without its stars
     GLuint stars_ = 0;         // the stars, one texel each, six layers
     GLuint starFbo_ = 0;
+    GLuint faceViews_[12] = {};   // each face of the sky and of the sky without stars, to make its mipmaps alone
     int skySize_ = 0, nextFace_ = 0;
 };
 

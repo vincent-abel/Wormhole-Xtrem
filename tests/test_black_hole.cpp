@@ -153,12 +153,36 @@ int main() {
     // Without spin every plane is the same: a ray that goes over a pole (exactly, or nearly) leaves in
     // the direction of the same ray in the plane of the equator, turned the same way.
     for (double t : {0.06, 0.1, 0.3}) {
-        dvec3 flat, over;
-        const bool flatIn = kerrCaptured(kerrStart(0.0, 1.0, {100.0, 0.0, 0.0}, {-std::cos(t), std::sin(t), 0.0}), 0.05, &flat);
-        for (double off : {0.0, 1e-6, 1e-3}) {
+        for (double off : {0.0, 1e-6, 1e-3, 1e-2, 3e-2}) {
+            const double side = std::hypot(off, std::sin(t));
+            dvec3 flat, over;
+            const bool flatIn = kerrCaptured(kerrStart(0.0, 1.0, {100.0, 0.0, 0.0}, normalize(dvec3{-std::cos(t), side, 0.0})), 0.05, &flat);
             const bool overIn = kerrCaptured(kerrStart(0.0, 1.0, {100.0, 0.0, 0.0}, normalize(dvec3{-std::cos(t), off, std::sin(t)})), 0.05, &over);
             CHECK(!flatIn && !overIn);
-            CHECK(std::abs(over.x - flat.x) < 2e-3 && std::abs(over.z - flat.y) < 2e-3);
+            CHECK(length(over - dvec3{flat.x, flat.y * off / side, flat.y * std::sin(t) / side}) < 2e-3);
+        }
+    }
+
+    // A ray that goes close over a pole passes it at a distance from the axis that grows with its
+    // angular momentum round it, smoothly from naught, with or without spin: where it crosses the plane
+    // x = 0 beyond the hole, its y is in proportion to how far its start was turned off the plane x z.
+    for (double a : {0.0, 0.9}) {
+        double ratio = 0.0;
+        for (double off : {1e-5, 1e-4, 1e-3, 3e-3, 1e-2, 3e-2}) {
+            KerrRay k = kerrStart(a, 1.0, {100.0, 0.0, 0.0}, normalize(dvec3{-std::cos(0.3), off, std::sin(0.3)}));
+            dvec3 p = kerrCartesian(k);
+            double y = 0.0;
+            for (int i = 0; i < 20000 && k.r < 400.0; ++i) {
+                kerrStep(k, kerrStepSize(k, 0.05));
+                const dvec3 q = kerrCartesian(k);
+                if (p.x > 0.0 && q.x <= 0.0) {
+                    y = p.y + (q.y - p.y) * p.x / (p.x - q.x);
+                    break;
+                }
+                p = q;
+            }
+            if (ratio == 0.0) ratio = y / off;
+            CHECK(y > 0.0 && near(y / off, ratio, 0.02));
         }
     }
 

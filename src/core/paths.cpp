@@ -44,6 +44,14 @@ std::string environment(const char* name) {
 #endif
 }
 
+bool setEnvironment(const char* name, const std::string& value) {
+#ifdef _WIN32
+    return _wputenv_s(fsPath(name).c_str(), fsPath(value).c_str()) == 0;
+#else
+    return setenv(name, value.c_str(), 1) == 0;
+#endif
+}
+
 std::FILE* openFile(const std::string& path, const char* mode) {
 #ifdef _WIN32
     return _wfopen(fsPath(path).c_str(), fsPath(mode).c_str());

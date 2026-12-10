@@ -4,6 +4,7 @@
 #include <fstream>
 #include <sstream>
 
+#include "core/paths.h"
 #include "game/savegame.h"
 
 namespace wx {
@@ -24,14 +25,14 @@ std::vector<size_t> bookmarksOfUniverse(const std::vector<Bookmark>& bookmarks, 
 }
 
 std::string defaultBookmarksPath() {
-    return (std::filesystem::path(defaultSavePath()).parent_path() / "bookmarks.txt").string();
+    return utf8Path(fsPath(defaultSavePath()).parent_path() / "bookmarks.txt");
 }
 
 bool writeBookmarks(const std::string& path, const std::vector<Bookmark>& bookmarks, std::string& error) {
     std::error_code ec;
-    const std::filesystem::path file(path);
+    const std::filesystem::path file = fsPath(path);
     if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
-    std::ofstream out(path, std::ios::trunc);
+    std::ofstream out(fsPath(path), std::ios::trunc);
     if (!out) {
         error = "cannot write " + path;
         return false;
@@ -52,7 +53,7 @@ bool writeBookmarks(const std::string& path, const std::vector<Bookmark>& bookma
 }
 
 bool readBookmarks(const std::string& path, std::vector<Bookmark>& bookmarks, std::string& error) {
-    std::ifstream in(path);
+    std::ifstream in(fsPath(path));
     if (!in) {
         error = "no bookmarks in " + path;
         return false;

@@ -5,6 +5,8 @@
 #include <fstream>
 #include <sstream>
 
+#include "core/paths.h"
+
 namespace wx {
 
 namespace {
@@ -112,19 +114,19 @@ std::string keyName(int key) {
 std::string defaultSettingsPath() {
     std::string base;
 #ifdef _WIN32
-    if (const char* appData = std::getenv("APPDATA"); appData && *appData) return std::string(appData) + "/wormhole-xtrem/settings.txt";
+    if (const std::string appData = environment("APPDATA"); !appData.empty()) return appData + "/wormhole-xtrem/settings.txt";
 #endif
-    if (const char* config = std::getenv("XDG_CONFIG_HOME"); config && *config) base = config;
-    else if (const char* home = std::getenv("HOME"); home && *home) base = std::string(home) + "/.config";
+    if (const std::string config = environment("XDG_CONFIG_HOME"); !config.empty()) base = config;
+    else if (const std::string home = environment("HOME"); !home.empty()) base = home + "/.config";
     else base = ".";
     return base + "/wormhole-xtrem/settings.txt";
 }
 
 bool writeSettings(const std::string& path, const Settings& s, std::string& error) {
     std::error_code ec;
-    const std::filesystem::path file(path);
+    const std::filesystem::path file = fsPath(path);
     if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
-    std::ofstream out(path, std::ios::trunc);
+    std::ofstream out(fsPath(path), std::ios::trunc);
     if (!out) {
         error = "cannot write " + path;
         return false;
@@ -149,7 +151,7 @@ bool writeSettings(const std::string& path, const Settings& s, std::string& erro
 }
 
 bool readSettings(const std::string& path, Settings& s, std::string& error) {
-    std::ifstream in(path);
+    std::ifstream in(fsPath(path));
     if (!in) {
         error = "no settings at " + path;
         return false;

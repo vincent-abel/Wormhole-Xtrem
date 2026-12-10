@@ -19,6 +19,8 @@ std::filesystem::path fsPath(const std::string& utf8);
 std::string utf8Path(const std::filesystem::path& path);
 // An environment variable, in UTF-8; empty when unset.
 std::string environment(const char* name);
+// Sets an environment variable to a UTF-8 value (for tests and tools). False if it could not.
+bool setEnvironment(const char* name, const std::string& value);
 // std::fopen for a UTF-8 path.
 std::FILE* openFile(const std::string& path, const char* mode);
 // The program's arguments in UTF-8, argv[0] first. On Windows they are read again from the wide command

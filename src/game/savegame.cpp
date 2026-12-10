@@ -12,6 +12,8 @@
 #include <sstream>
 #include <vector>
 
+#include "core/paths.h"
+
 namespace wx {
 
 namespace {
@@ -70,19 +72,19 @@ bool readIntegers(const std::string& text, size_t count, std::vector<long long>&
 std::string defaultSavePath() {
     std::string base;
 #ifdef _WIN32
-    if (const char* appData = std::getenv("APPDATA"); appData && *appData) return std::string(appData) + "/wormhole-xtrem/position.txt";
+    if (const std::string appData = environment("APPDATA"); !appData.empty()) return appData + "/wormhole-xtrem/position.txt";
 #endif
-    if (const char* data = std::getenv("XDG_DATA_HOME"); data && *data) base = data;
-    else if (const char* home = std::getenv("HOME"); home && *home) base = std::string(home) + "/.local/share";
+    if (const std::string data = environment("XDG_DATA_HOME"); !data.empty()) base = data;
+    else if (const std::string home = environment("HOME"); !home.empty()) base = home + "/.local/share";
     else base = ".";
     return base + "/wormhole-xtrem/position.txt";
 }
 
 bool writeSave(const std::string& path, const SaveGame& s, std::string& error) {
     std::error_code ec;
-    const std::filesystem::path file(path);
+    const std::filesystem::path file = fsPath(path);
     if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
-    std::ofstream out(path, std::ios::trunc);
+    std::ofstream out(fsPath(path), std::ios::trunc);
     if (!out) {
         error = "cannot write " + path;
         return false;
@@ -115,7 +117,7 @@ bool writeSave(const std::string& path, const SaveGame& s, std::string& error) {
 }
 
 bool readSave(const std::string& path, SaveGame& save, std::string& error) {
-    std::ifstream in(path);
+    std::ifstream in(fsPath(path));
     if (!in) {
         error = "no saved position at " + path;
         return false;
@@ -239,14 +241,14 @@ constexpr const char* kKnownHeader = "wormhole-xtrem known 1";
 }
 
 std::string defaultKnownPath() {
-    return (std::filesystem::path(defaultSavePath()).parent_path() / "known.txt").string();
+    return utf8Path(fsPath(defaultSavePath()).parent_path() / "known.txt");
 }
 
 bool writeKnownPlaces(const std::string& path, const KnownPlaces& known, std::string& error) {
     std::error_code ec;
-    const std::filesystem::path file(path);
+    const std::filesystem::path file = fsPath(path);
     if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
-    std::ofstream out(path, std::ios::trunc);
+    std::ofstream out(fsPath(path), std::ios::trunc);
     if (!out) {
         error = "cannot write " + path;
         return false;
@@ -265,7 +267,7 @@ bool writeKnownPlaces(const std::string& path, const KnownPlaces& known, std::st
 }
 
 bool readKnownPlaces(const std::string& path, KnownPlaces& known, std::string& error) {
-    std::ifstream in(path);
+    std::ifstream in(fsPath(path));
     if (!in) {
         error = "nothing known yet in " + path;
         return false;

@@ -5,6 +5,7 @@
 #include <fstream>
 #include <string>
 
+#include "core/paths.h"
 #include "game/savegame.h"
 
 using namespace wx;
@@ -22,9 +23,9 @@ static bool same(const dvec3& a, const dvec3& b) { return a.x == b.x && a.y == b
 static bool same(const Quat& a, const Quat& b) { return a.w == b.w && a.x == b.x && a.y == b.y && a.z == b.z; }
 
 int main() {
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "wormhole-xtrem-test-save";
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / fsPath("wormhole-xtrem-test-save-José-ж");
     std::filesystem::remove_all(dir);
-    const std::string path = (dir / "deep" / "position.txt").string();
+    const std::string path = utf8Path(dir / "deep" / "position.txt");
 
     SaveGame s;
     s.seed = 18446744073709551557ull;                 // uses all 64 bits
@@ -71,17 +72,17 @@ int main() {
     // that is not a rotation. A refused file leaves the caller's save untouched.
     SaveGame untouched;
     untouched.seed = 7;
-    CHECK(!readSave((dir / "absent.txt").string(), untouched, error) && !error.empty());
-    const std::string bad = (dir / "bad.txt").string();
+    CHECK(!readSave(utf8Path(dir / "absent.txt"), untouched, error) && !error.empty());
+    const std::string bad = utf8Path(dir / "bad.txt");
     auto rewrite = [&](const std::string& from, const std::string& to) {
-        std::ifstream in(path);
+        std::ifstream in(fsPath(path));
         std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         const size_t at = text.find(from);
         CHECK(at != std::string::npos);
         if (at != std::string::npos) text.replace(at, from.size(), to);
-        std::ofstream(bad, std::ios::trunc) << text;
+        std::ofstream(fsPath(bad), std::ios::trunc) << text;
     };
-    std::ofstream(bad, std::ios::trunc) << "hello\nseed 1\n";
+    std::ofstream(fsPath(bad), std::ios::trunc) << "hello\nseed 1\n";
     CHECK(!readSave(bad, untouched, error));
     rewrite("position ", "nowhere ");
     CHECK(!readSave(bad, untouched, error) && error.find("position") != std::string::npos);
@@ -98,7 +99,7 @@ int main() {
     // A save of the format before planets turned is still read: it has no clock, which the reader
     // says, so that its positions are taken as those of planets that stand still.
     {
-        std::ifstream in(path);
+        std::ifstream in(fsPath(path));
         std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         auto dropLine = [&](const std::string& key) {
             const size_t at = text.find("\n" + key + " ");
@@ -111,8 +112,8 @@ int main() {
         dropLine("clock");
         dropLine("ship_on_planet_km");
         dropLine("ship_on_planet_attitude");
-        const std::string old = (dir / "old.txt").string();
-        std::ofstream(old, std::ios::trunc) << text;
+        const std::string old = utf8Path(dir / "old.txt");
+        std::ofstream(fsPath(old), std::ios::trunc) << text;
         SaveGame before;
         CHECK(readSave(old, before, error));
         CHECK(!before.hasClock && before.clock == 0.0);
@@ -130,6 +131,27 @@ int main() {
         CHECK(fresh.hasClock && fresh.clock == 0.0);
     }
 
+    // The default files under a home whose name is not ASCII, as for a Windows user named José: the
+    // position and the known places beside it keep the name, through the directories made on the way.
+    {
+        const std::string home = utf8Path(dir / fsPath("José"));
+#ifdef _WIN32
+        CHECK(setEnvironment("APPDATA", home));
+#else
+        CHECK(setEnvironment("XDG_DATA_HOME", home));
+#endif
+        CHECK(defaultSavePath() == home + "/wormhole-xtrem/position.txt");
+        CHECK(writeSave(defaultSavePath(), s, error));
+        CHECK(std::filesystem::is_regular_file(dir / fsPath("José") / "wormhole-xtrem" / "position.txt"));
+        SaveGame again;
+        CHECK(readSave(defaultSavePath(), again, error) && again.seed == s.seed);
+        CHECK(defaultKnownPath() == home + "/wormhole-xtrem/known.txt");
+        KnownPlaces known, back;
+        CHECK(known.add({42, {0, 0, 0}, {{1, 406, 0, 0}, 0}, 2}));
+        CHECK(writeKnownPlaces(defaultKnownPath(), known, error));
+        CHECK(readKnownPlaces(defaultKnownPath(), back, error) && back.places() == known.places());
+    }
+
     // The default place is under the user's data directory.
 #ifdef _WIN32
     _putenv_s("APPDATA", "C:/Users/user/AppData/Roaming");
@@ -144,7 +166,7 @@ int main() {
 
     // What the pilot found survives a restart: written, read back the same, damage refused.
     {
-        const std::string knownPath = (dir / "deep" / "known.txt").string();
+        const std::string knownPath = utf8Path(dir / "deep" / "known.txt");
         KnownPlaces known;
         CHECK(known.add({42, {0, 0, 0}, {{1, 406, 0, 0}, 0}, 2}));
         CHECK(!known.add({42, {0, 0, 0}, {{1, 406, 0, 0}, 0}, 2}));          // already known
@@ -162,12 +184,12 @@ int main() {
         CHECK(back.knowsSystem(18446744073709551557ull, {-3, 9007199254740993ll, 2}, {{1, -2048, 7, 2047}, 4000000000u}));
         CHECK(back.knowsPlanet(42, {0, 0, 0}, {{1, 406, 0, 0}, 0}, 2));
         // A damaged line leaves what was known as it was.
-        std::ofstream(knownPath, std::ios::app) << "known 42 0 0 zero\n";
+        std::ofstream(fsPath(knownPath), std::ios::app) << "known 42 0 0 zero\n";
         KnownPlaces kept = back;
         CHECK(!readKnownPlaces(knownPath, kept, error));
         CHECK(kept.places() == back.places());
-        CHECK(!readKnownPlaces((dir / "missing.txt").string(), kept, error));
-        std::ofstream(knownPath, std::ios::trunc) << "something else\n";
+        CHECK(!readKnownPlaces(utf8Path(dir / "missing.txt"), kept, error));
+        std::ofstream(fsPath(knownPath), std::ios::trunc) << "something else\n";
         CHECK(!readKnownPlaces(knownPath, kept, error));
     }
 

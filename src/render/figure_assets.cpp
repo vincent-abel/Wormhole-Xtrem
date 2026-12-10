@@ -16,10 +16,12 @@
 #include <iterator>
 #include <system_error>
 
+#include "core/paths.h"
+
 namespace wx {
 
 bool readWholeFile(const std::string& path, std::vector<uint8_t>& out) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    std::ifstream in(fsPath(path), std::ios::binary | std::ios::ate);
     if (!in) return false;
     const std::streamoff size = in.tellg();
     if (size < 0) return false;
@@ -235,13 +237,13 @@ std::string findAssetsDirectory(const std::string& given) {
     namespace fs = std::filesystem;
     std::error_code ec;
     auto there = [&](const fs::path& p) { return fs::is_directory(p, ec); };
-    if (!given.empty()) return there(given) ? given : std::string();
-    if (const char* env = std::getenv("WORMHOLE_ASSETS"); env && *env) return there(env) ? std::string(env) : std::string();
+    if (!given.empty()) return there(fsPath(given)) ? given : std::string();
+    if (const std::string env = environment("WORMHOLE_ASSETS"); !env.empty()) return there(fsPath(env)) ? env : std::string();
     const fs::path program = programPath(ec);
     if (!ec && program.has_parent_path()) {
         const fs::path beside = program.parent_path() / "assets", above = program.parent_path().parent_path() / "assets";
-        if (there(beside)) return beside.string();
-        if (there(above)) return above.string();
+        if (there(beside)) return utf8Path(beside);
+        if (there(above)) return utf8Path(above);
     }
     return there("assets") ? std::string("assets") : std::string();
 }

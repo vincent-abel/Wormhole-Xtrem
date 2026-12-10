@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "core/paths.h"
 #include "game/bookmarks.h"
 
 using namespace wx;
@@ -20,9 +21,9 @@ static int failures = 0;
     } while (0)
 
 int main() {
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "wormhole-xtrem-test-bookmarks";
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / fsPath("wormhole-xtrem-test-bookmarks-José-ж");
     std::filesystem::remove_all(dir);
-    const std::string path = (dir / "deep" / "bookmarks.txt").string();
+    const std::string path = utf8Path(dir / "deep" / "bookmarks.txt");
 
     Bookmark star;
     star.name = "Steirria-776";
@@ -59,20 +60,35 @@ int main() {
 
     // Missing or damaged files are refused and leave the list alone.
     std::vector<Bookmark> kept = {star};
-    CHECK(!readBookmarks((dir / "absent.txt").string(), kept, error) && kept.size() == 1);
+    CHECK(!readBookmarks(utf8Path(dir / "absent.txt"), kept, error) && kept.size() == 1);
     {
-        std::ofstream out(path, std::ios::trunc);
+        std::ofstream out(fsPath(path), std::ios::trunc);
         out << "wormhole-xtrem bookmarks 1\nbookmark 1 2 3\n";
     }
     CHECK(!readBookmarks(path, kept, error) && kept.size() == 1);
     {
-        std::ofstream out(path, std::ios::trunc);
+        std::ofstream out(fsPath(path), std::ios::trunc);
         out << "something else\n";
     }
     CHECK(!readBookmarks(path, kept, error) && kept.size() == 1);
 
     // The list is kept beside the saved position.
     CHECK(std::filesystem::path(defaultBookmarksPath()).filename() == "bookmarks.txt");
+
+    // The default list under a home whose name is not ASCII, as for a Windows user named José.
+    {
+        const std::string home = utf8Path(dir / fsPath("José"));
+#ifdef _WIN32
+        CHECK(setEnvironment("APPDATA", home));
+#else
+        CHECK(setEnvironment("XDG_DATA_HOME", home));
+#endif
+        CHECK(defaultBookmarksPath() == home + "/wormhole-xtrem/bookmarks.txt");
+        CHECK(writeBookmarks(defaultBookmarksPath(), {star}, error));
+        CHECK(std::filesystem::is_regular_file(dir / fsPath("José") / "wormhole-xtrem" / "bookmarks.txt"));
+        std::vector<Bookmark> again;
+        CHECK(readBookmarks(defaultBookmarksPath(), again, error) && again.size() == 1 && again[0].name == star.name);
+    }
 
     std::filesystem::remove_all(dir);
     if (failures == 0) std::printf("bookmarks: all checks passed\n");

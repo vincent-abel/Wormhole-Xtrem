@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 
+#include "core/paths.h"
 #include "game/settings.h"
 
 using namespace wx;
@@ -21,9 +22,9 @@ static int failures = 0;
     } while (0)
 
 int main() {
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "wormhole-xtrem-test-settings";
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / fsPath("wormhole-xtrem-test-settings-José-ж");
     std::filesystem::remove_all(dir);
-    const std::string path = (dir / "deep" / "settings.txt").string();
+    const std::string path = utf8Path(dir / "deep" / "settings.txt");
 
     // Defaults: full volume, every action has a key and a name of its own.
     Settings d;
@@ -63,7 +64,7 @@ int main() {
     CHECK(r.server == "example.com:7778" && r.playerName == "Nova");
 
     // A file that says little, and some nonsense: the rest keeps its defaults, levels stay in range.
-    std::ofstream(path, std::ios::trunc) << "wormhole-xtrem settings 1\nvolume_music 7\nkey_jump 75\nkey_bookmarks_list 77\nkey_nothing 80\nkey_back 5\ngarbage\nkey_left x\n";
+    std::ofstream(fsPath(path), std::ios::trunc) << "wormhole-xtrem settings 1\nvolume_music 7\nkey_jump 75\nkey_bookmarks_list 77\nkey_nothing 80\nkey_back 5\ngarbage\nkey_left x\n";
     Settings p;
     CHECK(readSettings(path, p, error));
     CHECK(p.music == 1.0f && p.master == 1.0f);
@@ -72,7 +73,23 @@ int main() {
     // No file: refused, and the settings are left alone.
     Settings untouched;
     untouched.master = 0.3f;
-    CHECK(!readSettings((dir / "absent.txt").string(), untouched, error) && untouched.master == 0.3f);
+    CHECK(!readSettings(utf8Path(dir / "absent.txt"), untouched, error) && untouched.master == 0.3f);
+
+    // The default file under a home whose name is not ASCII, as for a Windows user named José: the
+    // environment, the directories made on the way and the file all keep the name.
+    {
+        const std::string home = utf8Path(dir / fsPath("José"));
+#ifdef _WIN32
+        CHECK(setEnvironment("APPDATA", home));
+#else
+        CHECK(setEnvironment("XDG_CONFIG_HOME", home));
+#endif
+        CHECK(defaultSettingsPath() == home + "/wormhole-xtrem/settings.txt");
+        CHECK(writeSettings(defaultSettingsPath(), s, error));
+        CHECK(std::filesystem::is_regular_file(dir / fsPath("José") / "wormhole-xtrem" / "settings.txt"));
+        Settings again;
+        CHECK(readSettings(defaultSettingsPath(), again, error) && again.playerName == "Nova" && again.master == 0.5f);
+    }
 
 #ifdef _WIN32
     _putenv_s("APPDATA", "C:/Users/user/AppData/Roaming");

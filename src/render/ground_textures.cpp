@@ -12,6 +12,7 @@
 #include "core/disk_cache.h"
 #include "core/hash.h"
 #include "core/math.h"
+#include "core/paths.h"
 #include "render/figure_assets.h"
 #include "render/texture_synth.h"
 
@@ -381,7 +382,7 @@ const PhotoCatalogue& photoCatalogue() {
         const std::string assets = findAssetsDirectory("");
         if (assets.empty()) return c;
         c.directory = assets + "/materials";
-        std::ifstream in(c.directory + "/materials.txt");
+        std::ifstream in(fsPath(c.directory + "/materials.txt"));
         std::string line;
         while (std::getline(in, line)) {
             if (line.empty() || line[0] == '#') continue;

@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "core/paths.h"
 #include "render/figure_assets.h"
 #include "render/figure_mesh.h"
 #include "render/figure_pose.h"
@@ -125,7 +126,7 @@ int main() {
     // A cast written by hand reads back; a level that repeats the one before is a copy of it; a file cut
     // short is refused.
     {
-        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "wx_test_figures";
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / fsPath("wx_test_figures-José-ж");
         std::filesystem::create_directories(dir);
         std::vector<uint8_t> file = {'W', 'X', 'F', 'G', 1, 0, 0, 0, 1, 0, 0, 0,          // one picture
                                      0, 2, 51, 102, 255, 5, 0, 'a', '.', 'q', 'o', 'i',  // small, hair, its colour, its name
@@ -146,11 +147,11 @@ int main() {
         put(0xFFFFFFFFu);
         mesh();
         mesh();
-        const std::string path = (dir / "figures.wxf").string();
-        std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(file.data()), std::streamsize(file.size()));
+        const std::string path = utf8Path(dir / "figures.wxf");
+        std::ofstream(fsPath(path), std::ios::binary).write(reinterpret_cast<const char*>(file.data()), std::streamsize(file.size()));
         FigureCast cast;
         std::string error;
-        CHECK(loadFigureCast(dir.string(), cast, error));
+        CHECK(loadFigureCast(utf8Path(dir), cast, error));
         CHECK(cast.textures.size() == 1 && cast.textures[0].file == "a.qoi" && !cast.textures[0].large && cast.textures[0].dye == FigureDye::Hair);
         CHECK(cast.models.size() == 1 && cast.models[0].woman && cast.models[0].darkHair && cast.models[0].age > 0.99);
         if (cast.models.size() == 1) {
@@ -162,10 +163,10 @@ int main() {
                 CHECK(std::fabs(v.weight - 0.5f) < 0.01f && int(v.material) == kFigureTextured && v.u == 0.0f && v.v == 1.0f);
             }
         }
-        std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(file.data()), std::streamsize(file.size() - 7));
-        CHECK(!loadFigureCast(dir.string(), cast, error) && !error.empty());
+        std::ofstream(fsPath(path), std::ios::binary).write(reinterpret_cast<const char*>(file.data()), std::streamsize(file.size() - 7));
+        CHECK(!loadFigureCast(utf8Path(dir), cast, error) && !error.empty());
         std::filesystem::remove_all(dir);
-        CHECK(!loadFigureCast(dir.string(), cast, error));
+        CHECK(!loadFigureCast(utf8Path(dir), cast, error));
     }
 
     // The cast that comes with the game: every figure is sound at every level, stands on the ground in

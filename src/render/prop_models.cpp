@@ -5,6 +5,7 @@
 #include <sstream>
 
 #include "render/figure_assets.h"
+#include "core/paths.h"
 
 namespace wx {
 
@@ -80,7 +81,7 @@ bool loadPropModel(const std::string& path, PropModel& out, std::string& error) 
 }
 
 bool loadPropSet(const std::string& directory, std::vector<PropModel>& out, std::string& error) {
-    std::ifstream list(directory + "/props.txt");
+    std::ifstream list(fsPath(directory + "/props.txt"));
     if (!list) {
         error = "no " + directory + "/props.txt";
         return false;

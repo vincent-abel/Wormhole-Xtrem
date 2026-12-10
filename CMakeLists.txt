@@ -39,6 +39,7 @@ add_library(wx_core STATIC
   src/build/parcel.cpp
   src/build/placement.cpp
   src/game/savegame.cpp
+  src/game/save_state.cpp
   src/game/settings.cpp
   src/game/bookmarks.cpp
   src/game/scanner.cpp
@@ -138,6 +139,9 @@ add_test(NAME collision COMMAND test_collision)
 add_executable(test_savegame tests/test_savegame.cpp)
 target_link_libraries(test_savegame PRIVATE wx_core)
 add_test(NAME savegame COMMAND test_savegame)
+add_executable(test_save_state tests/test_save_state.cpp)
+target_link_libraries(test_save_state PRIVATE wx_core)
+add_test(NAME save_state COMMAND test_save_state)
 add_executable(test_disk_cache tests/test_disk_cache.cpp)
 target_link_libraries(test_disk_cache PRIVATE wx_core Threads::Threads)
 add_test(NAME disk_cache COMMAND test_disk_cache)

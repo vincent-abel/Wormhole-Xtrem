@@ -327,7 +327,7 @@ private:
     void createTargets(int w, int h);
     void placeScene(const std::string& scene);
     bool findDemoSystem(StarHit& hit, int& planetIndex) const;
-    bool findStellarHole(StarHit& hit) const;
+    bool findStellarHole(StarHit& hit, bool activeOnly = false) const;
     static int gateWorldAppeal(const Planet& p);
     bool tourDestination(GateAddress& out) const;
     dvec3 landingDirection(int planetIndex) const;
@@ -1302,8 +1302,9 @@ int Game::gateWorldAppeal(const Planet& p) {
 
 // Finds, near the default starting point, a star with the planet the scenes need: the type asked with
 // --planet, or else a landable planet with an atmosphere (a terran one if possible).
-// The stellar black hole nearest to the starting point, for the stellarhole scene.
-bool Game::findStellarHole(StarHit& hit) const {
+// The stellar black hole nearest to the starting point, for the stellarhole scene; with `activeOnly`,
+// the nearest one that blows jets, for the activehole scene.
+bool Game::findStellarHole(StarHit& hit, bool activeOnly) const {
     const dvec3 from = startPosition();
     const CellKey center = Galaxy::cellAt(2, from);
     double best = 1e300;
@@ -1314,7 +1315,9 @@ bool Game::findStellarHole(StarHit& hit) const {
                 const std::vector<Star> cell = galaxy_->generateCell(key);
                 for (uint32_t i = 0; i < cell.size(); ++i) {
                     const StarId id{key, i};
-                    if (galaxy_->isCentralBlackHole(id) || galaxy_->describe(id, cell[i]).cls != StarClass::BlackHole) continue;
+                    if (galaxy_->isCentralBlackHole(id)) continue;
+                    const StarInfo info = galaxy_->describe(id, cell[i]);
+                    if (info.cls != StarClass::BlackHole || (activeOnly && !holeModel(id, info.mass).jets)) continue;
                     const dvec3 pos = Galaxy::starPosition(key, cell[i]);
                     if (length(pos - from) < best) {
                         best = length(pos - from);
@@ -1604,10 +1607,17 @@ void Game::placeScene(const std::string& scene) {
         rot_ = quatLookAt(best->pos - gal_, dvec3(0, 1, 0));
         return;
     }
-    if (scene == "blackhole" || scene == "capture" || scene == "stellarhole") {
+    if (scene == "blackhole" || scene == "capture" || scene == "stellarhole" || scene == "activehole") {
         StarHit hit{};
-        if (scene == "stellarhole") {
-            if (!findStellarHole(hit)) throw std::runtime_error("no stellar black hole found near the starting point for this seed");
+        const StarId centre{{kLevels - 1, 0, 0, 0}, 0};
+        Star centreStar{};
+        // activehole: the galaxy's central hole if it is active, else the nearest active stellar hole.
+        const bool activeCentre = scene == "activehole" && galaxy_->isCentralBlackHole(centre) && stars_->find(centre, centreStar) &&
+                                  holeModel(centre, galaxy_->describe(centre, centreStar).mass).jets;
+        if (scene == "stellarhole" || (scene == "activehole" && !activeCentre)) {
+            if (!findStellarHole(hit, scene == "activehole"))
+                throw std::runtime_error(scene == "activehole" ? "no active black hole found near the starting point for this seed"
+                                                               : "no stellar black hole found near the starting point for this seed");
         } else {
             hit.id = {{kLevels - 1, 0, 0, 0}, 0};
             if (!galaxy_->isCentralBlackHole(hit.id) || !stars_->find(hit.id, hit.star)) throw std::runtime_error("this galaxy has no central black hole");
@@ -1822,7 +1832,7 @@ void Game::placeScene(const std::string& scene) {
     // The scenes on foot need a world with a gate and a city, and the tour ends on one.
     if ((footScene || scene == "tour") && opt_.planetType.empty()) opt_.planetType = "city";
     if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour" && !footScene)
-        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, star, orbit, surface, tour, city, gate, gatetour, ship, portrait, outpost, outpost-night, nebula, blackhole, stellarhole, capture or intergalactic)");
+        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, star, orbit, surface, tour, city, gate, gatetour, ship, portrait, outpost, outpost-night, nebula, blackhole, stellarhole, activehole, capture or intergalactic)");
     StarHit hit;
     int planetIndex = 0;
     if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no suitable planet found near the starting point for this seed");

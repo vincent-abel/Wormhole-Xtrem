@@ -97,6 +97,22 @@ if(WX_BUILD_GAME)
     src/render/environment.cpp
     src/audio/output.cpp
     src/game/app.cpp
+    src/game/game_blackhole.cpp
+    src/game/game_bookmarks.cpp
+    src/game/game_build.cpp
+    src/game/game_flight.cpp
+    src/game/game_foot.cpp
+    src/game/game_gate.cpp
+    src/game/game_hud.cpp
+    src/game/game_input.cpp
+    src/game/game_menu.cpp
+    src/game/game_net.cpp
+    src/game/game_render.cpp
+    src/game/game_save.cpp
+    src/game/game_scan.cpp
+    src/game/game_scenes.cpp
+    src/game/game_world.cpp
+    src/game/post_shaders.cpp
     src/game/main.cpp)
   target_link_libraries(wormhole PRIVATE wx_net PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads ${CMAKE_DL_LIBS})
   if(WIN32)

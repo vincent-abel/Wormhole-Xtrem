@@ -32,9 +32,8 @@ std::optional<Bookmark> Game::placeHere() const {
 
 void Game::addBookmark() {
     // A world the probes have just locked, when it is the one chosen in their list; else this place.
-    if (probes_.out && !onFoot_ && probes_.selected >= 0 && probes_.selected < int(probes_.results.size()) &&
-        probes_.results[size_t(probes_.selected)].lockPct >= 100) {
-        addBookmarkOf(scanPlace(probes_.results[size_t(probes_.selected)]));
+    if (const ScanResult* locked = scanner_.lockedChoice(); locked && !onFoot_) {
+        addBookmarkOf(scanPlace(*locked));
         return;
     }
     const std::optional<Bookmark> here = placeHere();

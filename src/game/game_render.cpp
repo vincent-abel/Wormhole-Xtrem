@@ -973,7 +973,16 @@ void Game::render() {
         effects_->draw(ev);
     }
     // The scanner's spheres, over the picture and under the cockpit.
-    if (!inTunnel && !onFoot_) drawScanSpheres(viewProj, basis, cameraOffsetKm);
+    if (!inTunnel && !onFoot_) {
+        ScanView view;
+        view.viewProj = viewProj;
+        view.camera = basis;
+        addScanSpheres(scanner_, scanSituation(), cameraOffsetKm, view.spheres);
+        if (!view.spheres.empty()) {
+            WX_TRACE("scan-spheres");
+            scanRenderer_->draw(view);
+        }
+    }
     // Cockpit view: the room round the pilot, over everything that is outside it.
     if (!chaseView_ && !onFoot_ && !inTunnel) {
         cockpit_->drawInstruments(*text_, cockpitInstruments());

@@ -41,6 +41,7 @@ add_library(wx_core STATIC
   src/game/savegame.cpp
   src/game/settings.cpp
   src/game/bookmarks.cpp
+  src/game/scanner.cpp
   src/core/paths.cpp
   src/core/disk_cache.cpp
   src/audio/synth.cpp
@@ -113,6 +114,7 @@ if(WX_BUILD_GAME)
     src/game/game_scenes.cpp
     src/game/game_world.cpp
     src/game/post_shaders.cpp
+    src/game/scanner_view.cpp
     src/game/main.cpp)
   target_link_libraries(wormhole PRIVATE wx_net PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads ${CMAKE_DL_LIBS})
   if(WIN32)
@@ -160,6 +162,9 @@ add_test(NAME address COMMAND test_address)
 add_executable(test_probes tests/test_probes.cpp)
 target_link_libraries(test_probes PRIVATE wx_core)
 add_test(NAME probes COMMAND test_probes)
+add_executable(test_scanner tests/test_scanner.cpp)
+target_link_libraries(test_scanner PRIVATE wx_core)
+add_test(NAME scanner COMMAND test_scanner)
 
 add_executable(test_build tests/test_build.cpp)
 target_link_libraries(test_build PRIVATE wx_core)

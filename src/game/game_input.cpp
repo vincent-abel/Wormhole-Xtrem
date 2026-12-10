@@ -262,19 +262,17 @@ void Game::press(Action action) {
         case Action::Bookmark: addBookmark(); break;
         case Action::DScan:
             if (onFoot_ || dialUi_) break;
-            dscanOpen_ = !dscanOpen_;
-            dscanAt_ = -1e9;     // made again at once
+            scanner_.toggleDScan();
             break;
         case Action::Probes:
             if (onFoot_ || dialUi_) break;
-            if (probes_.out) recallProbes("Probes recalled");
-            else launchProbes();
+            scanner_.toggleProbes(scanSituation());
             break;
-        case Action::ProbeScan: if (!onFoot_ && !dialUi_) startProbeScan(); break;
-        case Action::ProbeWider: if (!onFoot_ && !dialUi_) changeProbeRadius(-1); break;
-        case Action::ProbeTighter: if (!onFoot_ && !dialUi_) changeProbeRadius(1); break;
-        case Action::ProbeNext: if (!onFoot_ && !dialUi_) centreOnNextResult(); break;
-        case Action::ProbeFormation: if (!onFoot_ && !dialUi_) toggleFormation(); break;
+        case Action::ProbeScan: if (!onFoot_ && !dialUi_) scanner_.startScan(); break;
+        case Action::ProbeWider: if (!onFoot_ && !dialUi_) scanner_.changeRadius(-1); break;
+        case Action::ProbeTighter: if (!onFoot_ && !dialUi_) scanner_.changeRadius(1); break;
+        case Action::ProbeNext: if (!onFoot_ && !dialUi_) scanner_.centreOnNext(); break;
+        case Action::ProbeFormation: if (!onFoot_ && !dialUi_) scanner_.toggleFormation(); break;
         case Action::TargetCentre: if (!onFoot_ && !dialUi_) targetGalacticCentre(); break;
         case Action::View: chaseView_ = !chaseView_; break;
         case Action::MouseLook: setMouseLook(!mouseLook_); break;

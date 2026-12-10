@@ -116,7 +116,8 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     showHelp_ = opt_.panels.find("help") != std::string::npos;
     showDetails_ = opt_.panels.find("details") != std::string::npos;
     showDirectory_ = opt_.panels.find("directory") != std::string::npos;
-    dscanOpen_ = opt_.panels.find("dscan") != std::string::npos;
+    if (opt_.panels.find("dscan") != std::string::npos) scanner_.toggleDScan();
+    scanner_.script(opt_.probeScans, opt_.probeStep);
     if (showDirectory_) bookmarkPanel_ = false;    // as with the keys: they share the right of the screen
     if (opt_.panels.find("chat") != std::string::npos) {
         ChatMessage nearby, everyone;
@@ -415,8 +416,7 @@ int Game::run() {
             handleInput(dt);
             updateShip(dt);
             noteVisits();
-            updateScanner();
-            updateProbes(dt);
+            scanner_.update(dt, scanSituation());
             if (opt_.tracePlace) tracePlace();
         }
         if (netClient_) updateNetwork(dt);

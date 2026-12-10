@@ -25,6 +25,7 @@
 #include "build/placement.h"
 #include "build/prefabs.h"
 #include "core/disk_cache.h"
+#include "core/format.h"
 #include "core/hash.h"
 #include "core/frame_trace.h"
 #include "core/jobs.h"
@@ -50,6 +51,8 @@
 #include "game/bookmarks.h"
 #include "game/frame_pacer.h"
 #include "game/input_focus.h"
+#include "game/scanner.h"
+#include "game/scanner_view.h"
 #include "game/settings.h"
 #include "net/client.h"
 #include "net/protocol.h"
@@ -121,14 +124,6 @@ inline constexpr double kTransitEnterSeconds = 0.55, kTransitExitSeconds = 1.1;
 // How long "You have arrived" stays at the bottom once out of the gate.
 inline constexpr double kArrivedNoticeSeconds = 4.0;
 
-inline std::string fmt(const char* format, ...) {
-    char buf[512];
-    va_list args;
-    va_start(args, format);
-    std::vsnprintf(buf, sizeof buf, format, args);
-    va_end(args);
-    return buf;
-}
 
 inline std::string formatDistanceKm(double km) {
     if (km < 1.0) return fmt("%.1f m", km * 1000.0);
@@ -225,59 +220,27 @@ private:
     KnownPlaces known_;
     std::string knownPath_;                // where they are kept; empty: nowhere (scripted runs)
     bool sceneKnowsSites_ = false;         // a scripted scene knows the gate world of every system it enters
-    // The scanner (scan/probes.h). Between the stars it works at the galactic scale, in light-years
-    // round the ship; inside a system at the system scale, in AU from its star.
-    ScanScale scanScale() const { return inSystem_ ? ScanScale::System : ScanScale::Galactic; }
-    dvec3 scanShipPos() const { return inSystem_ ? sysKm_ / kAuKm : gal_; }
-    // The signatures of the gate systems round a point of the galaxy. The cells are worked out a few
-    // a frame and kept, so that opening the scanner never stalls the picture: `missing` counts those
-    // still to do.
-    std::vector<Signature> galacticSignaturesNear(const dvec3& centreLy, double rangeLy, int& missing);
-    std::vector<Signature> systemSignaturesHere() const;   // the worlds of this system, with the civilization shown on them
-    std::vector<Signature> scanSignatures(const dvec3& centre, double range, int& missing);   // at the current scale
-    // What is known of a signature: its best lock (100 once its world is known) and where it was placed.
-    ScanResult scanView(const Signature& sig) const;
-    std::string scanDistance(const dvec3& from, const dvec3& to) const;
-    void updateScanner();
-    float drawScanPanel(float x, float y);    // returns the bottom of what it drew
-    bool dscanOpen_ = false;
-    std::vector<Signature> dscan_;         // what the directional scanner sees, nearest first
-    int dscanMissing_ = 0;                 // cells it has still to look at
-    double dscanAt_ = -1e9;                // when the list was last made
-    std::unordered_map<CellKey, std::optional<Signature>, CellKeyHash> sigCells_;
-    GalaxyCell sigCellsGalaxy_;
-    uint64_t sigCellsSeed_ = 0;
-    ProbeScanner galacticScanner_, systemScanner_;
-    // The probes: a formation launched from the ship, which stays at the scale (and, inside a system,
-    // in the system) it was launched in. A scan takes the formation's cooldown; its results come at the end.
-    struct Probes {
-        bool out = false;
-        ScanScale scale = ScanScale::Galactic;
-        ProbeFormation f;
-        Formation kind = Formation::Tetra4;     // the one the next launch takes
-        StarId system;                          // the system scale: the system they were launched in
-        double scanLeft = 0;                    // seconds until the scan under way ends (0: none)
-        double scanLength = 1;
-        bool waiting = false;                   // the scan has ended, the signatures are still being worked out
-        std::vector<ScanResult> results;        // of the last scan, best lock first
-        int selected = -1;                      // the result the formation was last centred on
-    } probes_;
-    int scriptedScans_ = 0;                     // scans started by --probes
+    // The scanner (game/scanner.h) and what it asks of the game (game_scan.cpp).
+    class ScanLink final : public ScanHost {
+    public:
+        explicit ScanLink(Game& game) : game_(game) {}
+        bool knows(const PlanetKey& place) const override;
+        bool learn(const PlanetKey& place) override;
+        void discovered(const PlanetKey& place) override;
+        void lockedFirst(const ScanResult& result) override;
+        CivilizationProfile civilization(int planetIndex) const override;
+        std::string keyName(Action action) const override;
+        void notify(const std::string& text) override;
+        void sound(Sound sound) override;
+
+    private:
+        Game& game_;
+    };
+    ScanLink scanLink_{*this};
+    Scanner scanner_{scanLink_};
+    ScanSituation scanSituation() const;     // where the ship is, for the scanner
     Bookmark scanPlace(const ScanResult& r) const;   // the world a result stands for, as a bookmark
     std::vector<uint32_t> publishRequests_;     // discoveries sent to the server's directory, waiting for its answer
-    ProbeScanner& probeScanner() { return probes_.scale == ScanScale::Galactic ? galacticScanner_ : systemScanner_; }
-    void launchProbes();
-    void recallProbes(const std::string& why);
-    void startProbeScan();
-    void finishProbeScan();
-    void updateProbes(double dt);
-    void centreOnNextResult();
-    void changeProbeRadius(int delta);
-    void toggleFormation();
-    dvec3 scanToCameraKm(const dvec3& p, ScanScale scale, const dvec3& cameraOffsetKm) const;   // a point of a scale, from the camera
-    float drawProbePanel(float x, float y);
-    void drawScanSpheres(const Mat4& viewProj, const Basis& basis, const dvec3& cameraOffsetKm);
-    void drawScanMarkers();
     // The centre of the current system's city (its gate) in system km, when there is one and it is known.
     std::optional<dvec3> citySiteKm() const;
     // A planet jump to a gate world ends looking at its city: the planet whose city to face, or -1.

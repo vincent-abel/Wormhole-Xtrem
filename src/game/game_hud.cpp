@@ -575,9 +575,10 @@ void Game::drawHud() {
         }
         scanTop = ui.infoPanel(status.x, status.y + status.h + ui.px(10), details);
     }
-    const float scanBottom = drawScanPanel(status.x, (showDetails_ ? scanTop.y + scanTop.h : status.y + status.h) + ui.px(10));
-    drawProbePanel(status.x, scanBottom + ui.px(10));
-    drawScanMarkers();
+    const ScanSituation scanAt = scanSituation();
+    const float scanBottom = drawDScanPanel(ui, scanner_, scanAt, settings_, status.x, (showDetails_ ? scanTop.y + scanTop.h : status.y + status.h) + ui.px(10));
+    drawProbePanel(ui, scanner_, scanAt, settings_, status.x, scanBottom + ui.px(10));
+    drawScanMarkers(ui, scanner_, scanAt, [this](const dvec3& p, float& x, float& y) { return project(p, x, y); }, float(fbW_), float(fbH_));
 
     // The chat and the beacons list, then the controls over them: F1 is asked for, it goes in front.
     drawMultiplayerOverlay();

@@ -1396,18 +1396,25 @@ vec3 gas(vec3 q) {
     float n1 = texture(uNoise, vec3(q.xy * 0.22, z * 0.09 - uTime * (1.6 + 1.6 * uThrust)) + uSeed).r;
     float n2 = texture(uNoise, vec3(q.xy * 0.60 + 0.3, z * 0.25 - uTime * (4.0 + 4.0 * uThrust)) + uSeed).r;
     float churn = (n1 - 0.5) * 1.4 + (n2 - 0.5) * 0.7;
-    // The core: white-hot where it leaves the throat, blue at its edge. In air it is longer and
-    // swells and narrows in cells; where it narrows a bright disc stands, fainter cell after cell.
+    // The core: white-hot where it leaves the throat, blue at its edge. It swells and narrows in
+    // cells, most in air; where it narrows a bright disc stands, fainter cell after cell, and where
+    // it swells its edge shines as a ring. Seen from behind, the discs and rings stacked one behind
+    // the other show how far the jet reaches.
     float cell = 1.25 + 0.85 * uThrust;
     float k = z / cell - 0.6, index = floor(k + 0.5), dz = (k - index) * cell;
-    float order = uAir * smoothstep(0.30, 0.85, uThrust);
+    float order = mix(0.55, 1.0, uAir) * smoothstep(0.30, 0.85, uThrust);
     float lc = (0.9 + 3.2 * uThrust) * (1.0 + 0.6 * uAir);
     float rc = mix(0.56, 0.44, uAir) * (1.0 + 0.10 * z / (lc + 1.0)) * (1.0 + 0.16 * order * cos(6.2832 * (k + 0.5)));
     float core = exp(-2.2 * rho * rho / (rc * rc)) * exp(-pow(z / lc, 1.5)) * (1.0 - 0.55 * order * (0.5 + 0.5 * cos(6.2832 * (k + 0.5))));
-    float disc = order * step(-0.5, index) * exp(-0.45 * max(index, 0.0)) * exp(-dz * dz / 0.030 - rho * rho / (0.28 * rc * rc)) * fade;
+    float disc = order * step(-0.5, index) * exp(-0.30 * max(index, 0.0)) * exp(-dz * dz / 0.035 - rho * rho / (0.28 * rc * rc)) * fade;
+    float swell = pow(0.5 - 0.5 * cos(6.2832 * k), 2.0) * step(0.0, k);
+    float edge = rho - 1.05 * rc;
+    float ring = order * swell * exp(-0.40 * max(index, 0.0)) * exp(-edge * edge / (0.012 + 0.004 * z)) * fade;
+    // The hot gas at the mouth itself: a bright disc filling the nozzle's exit.
+    float mouth = exp(-z * z / 0.30) * exp(-rho * rho / 0.55) * smoothstep(0.0, 0.25, uThrust + uHyper);
     // Round the core, a sheath of thinner gas that churns: wide in vacuum, close to the jet in air.
     float rs = 0.72 + mix(0.30, 0.07, uAir) * z;
-    float sheath = exp(-1.5 * rho * rho / (rs * rs)) / (rs * rs) * exp(-z / (0.50 * uBox.y)) * clamp(1.0 + 1.1 * churn, 0.0, 2.2) * fade;
+    float sheath = exp(-1.5 * rho * rho / (rs * rs)) / (rs * rs) * exp(-z / (0.40 * uBox.y)) * clamp(1.0 + 1.1 * churn, 0.0, 2.2) * fade;
     // A faint glow round it all, the light the gas throws into the air.
     float halo = exp(-0.5 * rho * rho / (rs * rs + 1.0)) * exp(-z / (0.25 * uBox.y)) * fade;
     vec3 white = vec3(1.0, 0.98, 0.95);
@@ -1418,7 +1425,8 @@ vec3 gas(vec3 q) {
     vec3 sheathCol = mix(blue, tail, smoothstep(0.08, 0.6, u + 0.12 * churn));
     // Nothing reaches the walls of the box.
     float kept = (1.0 - smoothstep(0.55 * uBox.x, 0.97 * uBox.x, rho)) * (1.0 - smoothstep(0.85, 1.0, u));
-    return (coreCol * core * 3.4 + vec3(1.0, 0.92, 0.78) * disc * 8.0 + sheathCol * sheath * 1.0 + sheathCol * halo * 0.06 * uHalo) * kept;
+    return (coreCol * core * 3.4 + vec3(1.0, 0.92, 0.78) * disc * mix(4.0, 6.0, uAir) + mix(blue, white, 0.25) * ring * 1.1 + white * mouth * 2.0 + sheathCol * sheath * 0.55 +
+            sheathCol * halo * 0.04 * uHalo) * kept;
 }
 void main() {
     float thick = (uDepth.y - uDepth.x) / uDepth.z, depth = dot(vRel, uCamFwd);
@@ -1485,7 +1493,7 @@ void main() {
     float core = 0.85 * exp(-r2 * 26.0), halo = 0.22 * exp(-r2 * 4.0) * (1.0 - r2) * (1.0 - r2);
     if (uOverPicture < 0.5) {
         // Into the HDR picture: a hot core that the bloom spreads, and the halo where it does not.
-        vec3 col = vColor * (core * 2.4 + halo * 0.55 * uHalo) + vec3(core * core) * 1.2 * max(vColor.r, max(vColor.g, vColor.b));
+        vec3 col = vColor * (core * 1.6 + halo * 0.25 * uHalo) + vec3(core * core) * 0.6 * max(vColor.r, max(vColor.g, vColor.b));
         oCol = vec4(col, 1.0);
         return;
     }
@@ -1691,7 +1699,13 @@ void ShipRenderer::draw(const ShipView& shown) {
         setVec3(program, "uSunDir", view.sunDir);
         glUniform3f(glGetUniformLocation(program, "uSunColor"), view.sunColor[0], view.sunColor[1], view.sunColor[2]);
         if (view.hyperspace && view.enginesOn) glUniform3f(glGetUniformLocation(program, "uEngine"), 3.0f, 3.5f, 5.0f);
-        else glUniform3f(glGetUniformLocation(program, "uEngine"), float(0.5 * burn), float(1.1 * burn), float(2.6 * burn));
+        else {
+            // Idling, only a faint warm glow deep in the throat; the blue fire comes with the push.
+            const double push = view.enginesOn ? smoothstep(0.0, 0.25, view.thrust) : 0.0;
+            const double idle = view.enginesOn ? 0.02 * (1.0 - push) : 0.0;
+            glUniform3f(glGetUniformLocation(program, "uEngine"), float(0.5 * burn * push + 0.9 * idle), float(1.1 * burn * push + 0.35 * idle),
+                        float(2.6 * burn * push + 0.10 * idle));
+        }
         setFloat(program, "uTime", std::fmod(view.time, 3600.0));
         setFloat(program, "uHeat", view.heat);
         setFloat(program, "uOverPicture", view.overPicture ? 1.0 : 0.0);
@@ -1733,7 +1747,7 @@ void ShipRenderer::draw(const ShipView& shown) {
         if (view.overPicture) glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR);
         else glBlendFunc(GL_ONE, GL_ONE);
         glDepthMask(GL_FALSE);
-        if (burn > 0.0) drawFlames(view, axes, burn);
+        if (burn > 0.0 && (view.hyperspace || view.thrust > 0.0)) drawFlames(view, axes, burn);
         drawLamps(view, axes, burn);
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
@@ -1805,7 +1819,7 @@ void ShipRenderer::drawFlames(const ShipView& view, const float* shipAxes, doubl
         glUniform2f(glGetUniformLocation(p, "uBox"), float(wide), float(length));
         // Each flame flickers on its own, a little.
         const double flicker = 0.93 + 0.05 * std::sin(time * 43.0 + e * 1.7) * std::sin(time * 29.0 + e) + 0.02 * std::sin(time * 11.0 + e * 2.3);
-        setFloat(p, "uPower", (0.30 + 0.90 * burn) * flicker);
+        setFloat(p, "uPower", (0.30 + 0.90 * burn) * flicker * (view.hyperspace ? 1.0 : smoothstep(0.0, 0.15, view.thrust)));
         setFloat(p, "uSeed", 0.37 * e);
         glDrawArraysInstanced(GL_TRIANGLES, 0, 6, sheets);
     }
@@ -1821,7 +1835,8 @@ void ShipRenderer::drawLamps(const ShipView& view, const float* shipAxes, double
     setFloat(p, "uGear", view.gear);
     setFloat(p, "uOverPicture", view.overPicture ? 1.0 : 0.0);
     setFloat(p, "uHalo", view.overPicture ? 1.0 : 1.0 - 0.8 * saturate(view.bloom));
-    setFloat(p, "uBurn", burn <= 0.0 ? 0.0 : 0.10 + 0.75 * burn);
+    // The engines' glare comes with their push: none while they idle.
+    setFloat(p, "uBurn", 0.85 * smoothstep(0.10, 0.70, burn));
     const double sky = std::max(view.skyAbove[0], std::max(view.skyAbove[1], view.skyAbove[2]));
     setFloat(p, "uDay", smoothstep(0.04, 0.35, sky));
     if (view.hyperspace) glUniform3f(glGetUniformLocation(p, "uEngine"), 0.7f, 0.85f, 1.0f);

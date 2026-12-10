@@ -328,16 +328,29 @@ vec3 pointStars(vec3 d, vec3 jx, vec3 jy, float weight) {
     ivec2 c0 = ivec2(floor(st * n));
     const float sigma2 = 0.5 * 0.5;
     vec3 sum = vec3(0.0);
+    // A neighbour beyond the edge of the face is the texel of the next face in that direction; near a
+    // corner two of them can be the same texel, which is counted once.
+    ivec3 seen[9];
+    int nSeen = 0;
     for (int dy = -1; dy <= 1; ++dy) {
         for (int dx = -1; dx <= 1; ++dx) {
             ivec2 q = c0 + ivec2(dx, dy);
-            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(int(n))))) continue;
-            uvec2 v = texelFetch(uStars, ivec3(q, face), 0).xy;
+            int f = face;
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(int(n))))) {
+                vec2 st2;
+                cubeCoord(cubeDir(face, (vec2(q) + 0.5) / n), f, st2);
+                q = clamp(ivec2(floor(st2 * n)), ivec2(0), ivec2(int(n) - 1));
+            }
+            bool again = false;
+            for (int i = 0; i < nSeen; ++i) again = again || seen[i] == ivec3(q, f);
+            if (again) continue;
+            seen[nSeen++] = ivec3(q, f);
+            uvec2 v = texelFetch(uStars, ivec3(q, f), 0).xy;
             if (v.x == 0u && (v.y & 0xFFFFu) == 0u) continue;
             vec3 flux = vec3(unpackHalf2x16(v.x), unpackHalf2x16(v.y).x);
             vec2 off = (vec2(float((v.y >> 16) & 0xFFu), float(v.y >> 24)) - 128.0) / 127.0;
             vec2 sq = (vec2(q) + 0.5 + off) / n;
-            vec3 del = cubeDir(face, sq) - d;
+            vec3 del = cubeDir(f, sq) - d;
             del -= d * dot(del, d);
             vec2 r = vec2(dot(jx, del), dot(jy, del));
             vec2 px = vec2(cc * r.x - bb * r.y, a * r.y - bb * r.x) / det;   // in pixels
@@ -477,11 +490,13 @@ vec3 cubeDir(int face, vec2 st) {
 // of texels just outside its sprite, colour by colour; the sprite of a brighter star is wider, as the
 // starfield draws it). Its light above that is summed inside the ring, and its place is where that
 // light is centred, within a texel. Both passes share these lines.
+// The face is drawn with a margin of kSkyMargin texels of the neighbouring faces round it (the same
+// pixels, the view only wider), so a star that lies on the edge of a face is seen whole: it is taken by
+// the one face its brightest texel falls in, with all its light, and taken out of both.
 const char* kExtractGlsl = R"(#version 450 core
-uniform sampler2DArray uRaw;
-uniform int uFace;
+uniform sampler2D uRaw;                  // the face with its margin
 ivec2 size;
-vec3 load(ivec2 q) { return texelFetch(uRaw, ivec3(clamp(q, ivec2(0), size - 1), uFace), 0).rgb; }
+vec3 load(ivec2 q) { return texelFetch(uRaw, clamp(q, ivec2(0), size - 1), 0).rgb; }
 float lum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 // Half the width, in whole texels, of the sprite of a star whose brightest texel is `peak`. The
 // starfield draws a star of intensity I (see kStarVs there) as a sprite 1.4 + 1.15 ln(1 + I) pixels
@@ -510,7 +525,7 @@ vec3 ring(ivec2 p, int r) {
 const char* kStarFs = R"(
 out uvec2 oStar;
 void main() {
-    size = textureSize(uRaw, 0).xy;
+    size = textureSize(uRaw, 0);
     ivec2 p = ivec2(gl_FragCoord.xy);
     oStar = uvec2(0u);
     float lp = lum(load(p));
@@ -558,7 +573,8 @@ void main() {
 // column (the lesser of the two, should another star sit on the ring). A flat fill at the darkest light
 // of the ring showed, over the glow of the galaxy, as a dark square round every bright star.
 const char* kDiffuseFs = R"(
-uniform usampler2DArray uStars;
+uniform usampler2D uStars;               // the stars of the face and of its margin
+uniform int uMargin;
 out vec4 oCol;
 vec3 fill(ivec2 q, ivec2 d, int r) {
     int k = r + 1;
@@ -568,14 +584,14 @@ vec3 fill(ivec2 q, ivec2 d, int r) {
     return min(across, down);
 }
 void main() {
-    size = textureSize(uRaw, 0).xy;
-    ivec2 p = ivec2(gl_FragCoord.xy);
+    size = textureSize(uRaw, 0);
+    ivec2 p = ivec2(gl_FragCoord.xy) + uMargin;
     vec3 c = load(p);
     for (int y = -kMaxSpriteRadius; y <= kMaxSpriteRadius; ++y) {
         for (int x = -kMaxSpriteRadius; x <= kMaxSpriteRadius; ++x) {
             ivec2 q = p + ivec2(x, y);
             if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
-            uvec2 v = texelFetch(uStars, ivec3(q, uFace), 0).xy;
+            uvec2 v = texelFetch(uStars, q, 0).xy;
             if (v.x == 0u && (v.y & 0xFFFFu) == 0u) continue;
             int r = spriteRadius(load(q));
             if (max(abs(x), abs(y)) <= r) c = min(c, fill(q, -ivec2(x, y), r));
@@ -583,6 +599,10 @@ void main() {
     }
     oCol = vec4(c, 1.0);
 })";
+
+// Texels of the neighbouring faces drawn round a face: enough for the widest sprite of a star beyond
+// the edge (kMaxSpriteRadius) and the ring round it, by which it is found and taken out.
+constexpr int kSkyMargin = 16;
 
 // The axes of the six faces of a cube map, in the order of GL_TEXTURE_CUBE_MAP_POSITIVE_X + i: looking
 // along the face's axis with the face's "up", the picture lands the right way in the texture.
@@ -614,7 +634,8 @@ BlackHoleRenderer::~BlackHoleRenderer() {
     glDeleteProgram(diffuseProgram_);
     glDeleteTextures(1, &noise_);
     glDeleteTextures(1, &sky_);
-    glDeleteTextures(1, &skyView_);
+    glDeleteTextures(1, &raw_);
+    glDeleteTextures(1, &rawStars_);
     glDeleteTextures(1, &skyDiffuse_);
     glDeleteTextures(1, &stars_);
     glDeleteFramebuffers(1, &starFbo_);
@@ -634,7 +655,8 @@ int BlackHoleRenderer::skySizeFor(double pixelsPerRadian) {
 void BlackHoleRenderer::updateSky(int size, bool all, const SkyPainter& paint) {
     if (size != skySize_) {
         glDeleteTextures(1, &sky_);
-        glDeleteTextures(1, &skyView_);
+        glDeleteTextures(1, &raw_);
+        glDeleteTextures(1, &rawStars_);
         glDeleteTextures(1, &skyDiffuse_);
         glDeleteTextures(1, &stars_);
         glDeleteTextures(12, faceViews_);
@@ -650,8 +672,15 @@ void BlackHoleRenderer::updateSky(int size, bool all, const SkyPainter& paint) {
         glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-        glGenTextures(1, &skyView_);
-        glTextureView(skyView_, GL_TEXTURE_2D_ARRAY, sky_, GL_R11F_G11F_B10F, 0, 1, 0, 6);
+        const int padded = size + 2 * kSkyMargin;
+        glCreateTextures(GL_TEXTURE_2D, 1, &raw_);
+        glTextureStorage2D(raw_, 1, GL_R11F_G11F_B10F, padded, padded);
+        glCreateTextures(GL_TEXTURE_2D, 1, &rawStars_);
+        glTextureStorage2D(rawStars_, 1, GL_RG32UI, padded, padded);
+        for (GLuint t : {raw_, rawStars_}) {
+            glTextureParameteri(t, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTextureParameteri(t, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        }
         glGenTextures(1, &skyDiffuse_);
         glBindTexture(GL_TEXTURE_CUBE_MAP, skyDiffuse_);
         glTexStorage2D(GL_TEXTURE_CUBE_MAP, levels, GL_R11F_G11F_B10F, size, size);
@@ -669,26 +698,30 @@ void BlackHoleRenderer::updateSky(int size, bool all, const SkyPainter& paint) {
         }
         glGenRenderbuffers(1, &skyDepth_);
         glBindRenderbuffer(GL_RENDERBUFFER, skyDepth_);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT32F, size, size);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT32F, size + 2 * kSkyMargin, size + 2 * kSkyMargin);
         skySize_ = size;
         all = true;
     }
     glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
     glBindFramebuffer(GL_FRAMEBUFFER, skyFbo_);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, skyDepth_);
-    glViewport(0, 0, size, size);
+    // The face and its margin, at the same pixels: the tangent reaches past 1 by the margin.
+    const int padded = size + 2 * kSkyMargin;
+    const double tanHalf = double(padded) / size;
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, raw_, 0);
+    glViewport(0, 0, padded, padded);
     const double ppr = size * 0.5;   // at the middle of a face
     for (int n = 0; n < (all ? 6 : 1); ++n) {
         const int face = all ? n : nextFace_;
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GLenum(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face), sky_, 0);
         glDepthMask(GL_TRUE);
         glClearColor(0, 0, 0, 1);
         glClearDepth(0.0);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        paint(kFaces[face], viewProjection(kFaces[face], kPi * 0.5, 1.0, 0.0005), ppr, size);
+        paint(kFaces[face], viewProjection(kFaces[face], 2.0 * std::atan(tanHalf), 1.0, 0.0005), tanHalf, ppr, padded);
+        glCopyImageSubData(raw_, GL_TEXTURE_2D, 0, kSkyMargin, kSkyMargin, 0, sky_, GL_TEXTURE_CUBE_MAP, 0, 0, 0, face, size, size, 1);
         extractStars(face);
         glBindFramebuffer(GL_FRAMEBUFFER, skyFbo_);
-        glViewport(0, 0, size, size);
+        glViewport(0, 0, padded, padded);
     }
     if (all) {
         glGenerateTextureMipmap(sky_);
@@ -706,25 +739,27 @@ void BlackHoleRenderer::extractStars(int face) {
     glDisable(GL_BLEND);
     glDepthMask(GL_FALSE);
     glBindFramebuffer(GL_FRAMEBUFFER, starFbo_);
-    glViewport(0, 0, skySize_, skySize_);
+    const int padded = skySize_ + 2 * kSkyMargin;
     glBindVertexArray(vao_);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, skyView_);
+    glBindTexture(GL_TEXTURE_2D, raw_);
     glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, stars_);
+    glBindTexture(GL_TEXTURE_2D, rawStars_);
     glActiveTexture(GL_TEXTURE0);
-    // The stars of the face...
-    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, stars_, 0, face);
+    // The stars of the face and of its margin; those of the face proper are kept...
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rawStars_, 0);
+    glViewport(0, 0, padded, padded);
     glUseProgram(starProgram_);
     setInt(starProgram_, "uRaw", 0);
-    setInt(starProgram_, "uFace", face);
     glDrawArrays(GL_TRIANGLES, 0, 3);
-    // ...then the face without them.
+    glCopyImageSubData(rawStars_, GL_TEXTURE_2D, 0, kSkyMargin, kSkyMargin, 0, stars_, GL_TEXTURE_2D_ARRAY, 0, 0, 0, face, skySize_, skySize_, 1);
+    // ...then the face without them, nor those of the margin that reach into it.
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GLenum(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face), skyDiffuse_, 0);
+    glViewport(0, 0, skySize_, skySize_);
     glUseProgram(diffuseProgram_);
     setInt(diffuseProgram_, "uRaw", 0);
     setInt(diffuseProgram_, "uStars", 1);
-    setInt(diffuseProgram_, "uFace", face);
+    setInt(diffuseProgram_, "uMargin", kSkyMargin);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
     glDepthMask(GL_TRUE);

@@ -36,11 +36,12 @@ public:
     BlackHoleRenderer(const BlackHoleRenderer&) = delete;
     BlackHoleRenderer& operator=(const BlackHoleRenderer&) = delete;
 
-    // Draws the background (whatever `paint` draws, with the face's axes, view-projection, pixels per
-    // radian and size) into the cube map that the lensing samples, and takes its stars out of it to be
-    // drawn as points. All six faces when `all` or when the size changes, otherwise the next face in
+    // Draws the background (whatever `paint` draws, with the face's axes, view-projection, tangent of
+    // its half angle, pixels per radian and size in pixels) into the cube map that the lensing samples,
+    // and takes its stars out of it to be drawn as points. Each face is drawn a little wider than the
+    // face, so that the stars on its edges are seen whole. All six faces when `all` or when the size changes, otherwise the next face in
     // turn (and only its mipmaps): the far sky hardly moves. Leaves the cube's framebuffer bound; the caller binds its own again.
-    using SkyPainter = std::function<void(const Basis& face, const Mat4& viewProj, double pixelsPerRadian, int size)>;
+    using SkyPainter = std::function<void(const Basis& face, const Mat4& viewProj, double tanHalf, double pixelsPerRadian, int size)>;
     void updateSky(int size, bool all, const SkyPainter& paint);
 
     // Reads the scene (colour and reversed depth, single-sampled) and draws the lensed result into the
@@ -56,7 +57,8 @@ private:
     GLuint program_ = 0, vao_ = 0, noise_ = 0;
     GLuint starProgram_ = 0, diffuseProgram_ = 0;
     GLuint sky_ = 0, skyFbo_ = 0, skyDepth_ = 0;
-    GLuint skyView_ = 0;       // level 0 of the sky as an array of six faces, to read texel by texel
+    GLuint raw_ = 0;           // the face being drawn, with a margin of its neighbours round it
+    GLuint rawStars_ = 0;      // the stars found in it, margin included
     GLuint skyDiffuse_ = 0;    // the sky without its stars
     GLuint stars_ = 0;         // the stars, one texel each, six layers
     GLuint starFbo_ = 0;

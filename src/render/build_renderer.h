@@ -3,11 +3,13 @@
 #include <epoxy/gl.h>
 
 #include <array>
+#include <memory>
 #include <vector>
 
 #include "build/placement.h"
 #include "core/math.h"
 #include "render/arch_meshes.h"
+#include "render/model_renderer.h"
 #include "world/types.h"
 
 namespace wx::build {
@@ -25,7 +27,9 @@ struct BuildView {
 
 class BuildRenderer {
 public:
-    BuildRenderer();
+    // `models`: the models on the card, or null. A piece that one of them dresses (model/build_dress.h)
+    // is drawn from it, the others from their boxes.
+    explicit BuildRenderer(const std::shared_ptr<ModelGpu>& models = nullptr);
     ~BuildRenderer();
     BuildRenderer(const BuildRenderer&) = delete;
     BuildRenderer& operator=(const BuildRenderer&) = delete;
@@ -49,6 +53,8 @@ private:
     std::array<GLsizei, kArchShapeCount> staticOffsets_{};
     std::array<GLsizei, kArchShapeCount> staticCounts_{};
     GLsizei staticTotal_ = 0;
+    std::shared_ptr<ModelGpu> gpu_;
+    std::unique_ptr<ModelRenderer> models_, ghostModel_;   // absent without models
 };
 
 }  // namespace wx::build

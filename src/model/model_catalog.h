@@ -68,8 +68,8 @@ struct ModelCatalog {
 };
 
 // Reads every .glb, .gltf and .wxprefab under modelsDir (any depth, links followed, folders starting
-// with '.' or '_' skipped), then the extra files (given on the command line). A missing folder gives an
-// empty catalogue without a word.
+// with '.' or '_' skipped), after the extra files (given on the command line), whose models win over
+// those of the same name in the folder. A missing folder gives an empty catalogue without a word.
 ModelCatalog loadModelCatalog(const std::string& modelsDir, const std::vector<std::string>& extraFiles = {});
 // Turns a read file's objects into models and prefabs, appended to `into` (materials, pictures and
 // samplers too). `origin` names the file in messages. Call finishCatalog once every file is in.

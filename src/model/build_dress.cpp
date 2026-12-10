@@ -31,4 +31,24 @@ int buildPrefabFor(const ModelCatalog& cat, uint16_t prefabId, uint64_t seed) {
     return best;
 }
 
+bool dressStructure(const ModelCatalog& cat, const StructureRecord& s, ModelInstance& out) {
+    const uint64_t seed = structureSeed(s);
+    const int pi = buildPrefabFor(cat, s.prefabId, seed);
+    if (pi < 0) return false;
+    const Prefab& p = cat.prefabs[size_t(pi)];
+    const Choice choice = chooseInstance(p, cat, hashCombine(seed, nameHash(p.name)));
+    Composed composed;
+    if (!composePrefab(p, cat, choice, composed) || composed.placed.empty()) return false;
+    out = ModelInstance();
+    out.placed = std::move(composed.placed);
+    out.tint = s.colorRgba;
+    out.builtLayer = s.material;
+    // As build::structureBoxes turns and scales the boxes: x towards z.
+    const float k = std::clamp(s.scale, 0.25f, 4.0f) * choice.extraScale;
+    const float c = float(std::cos(double(s.yaw))) * k, sn = float(std::sin(double(s.yaw))) * k;
+    const float m[12] = {c, 0, -sn, s.x, 0, k, 0, s.y, sn, 0, c, s.z};
+    std::copy(m, m + 12, out.xform);
+    return true;
+}
+
 }  // namespace wx::model

@@ -173,8 +173,9 @@ void Game::startWorld() {
     effects_ = std::make_unique<EffectsRenderer>();
     scanRenderer_ = std::make_unique<ScanRenderer>();
     showLoading("Loading the cities");
-    siteRenderer_ = std::make_unique<SiteRenderer>(findAssetsDirectory(opt_.assetsDir));
-    buildRenderer_ = std::make_unique<build::BuildRenderer>();
+    loadModels();
+    siteRenderer_ = std::make_unique<SiteRenderer>(findAssetsDirectory(opt_.assetsDir), modelGpu_);
+    buildRenderer_ = std::make_unique<build::BuildRenderer>(modelGpu_);
     environment_ = std::make_unique<Environment>(findAssetsDirectory(opt_.assetsDir));
     warmUpSite();
 
@@ -208,6 +209,20 @@ void Game::startWorld() {
     }
     if (opt_.hasJump) startJumpBy(dvec3(opt_.jumpX, opt_.jumpY, opt_.jumpZ) - gal_, fmt("%.0f  %.0f  %.0f", opt_.jumpX, opt_.jumpY, opt_.jumpZ));
     if (!opt_.serverHost.empty() && !opt_.offline) connectToServer(true);
+}
+
+// The models and prefabs of the assets, and the file named on the command line. Without any, the game
+// is the one of its built-in shapes.
+void Game::loadModels() {
+    WX_TRACE("models-load");
+    const std::string assets = opt_.noModels ? std::string() : findAssetsDirectory(opt_.assetsDir);
+    models_ = model::loadModelCatalog(assets.empty() ? std::string() : assets + "/models",
+                                      opt_.modelFile.empty() ? std::vector<std::string>{} : std::vector<std::string>{opt_.modelFile});
+    for (const std::string& w : models_.warnings) std::fprintf(stderr, "%s\n", w.c_str());
+    if (models_.models.empty()) return;
+    std::fprintf(stderr, "models: %zu models, %zu prefabs, fingerprint %016llx\n", models_.models.size(), models_.prefabs.size(),
+                 static_cast<unsigned long long>(models_.fingerprint));
+    modelGpu_ = std::make_shared<ModelGpu>(models_, opt_.modelTextureSize);
 }
 
 // Tells the synthesiser what the ship is doing.
@@ -309,7 +324,7 @@ int Game::run() {
     // Renders again until what is in view has loaded (at most two seconds).
     auto waitForLoads = [&](bool galaxyToo) {
         for (int wait = 0; wait < 2000; ++wait) {
-            if (stars_->idle() && planets_->idle() && far_->idle() && jobs_->pending() == 0 && !(galaxyToo && loading_)) break;
+            if (stars_->idle() && planets_->idle() && far_->idle() && jobs_->pending() == 0 && modelsReady() && !(galaxyToo && loading_)) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             stars_->update(gal_);
             far_->update(frame_, gal_);
@@ -474,7 +489,7 @@ int Game::run() {
                 waitForLoads(true);
                 frameTrace.skip();
             }
-            const bool idle = stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0;
+            const bool idle = stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0 && modelsReady();
             settled = idle ? settled + 1 : 0;
             double elapsed = std::chrono::duration<double>(now - start).count();
             const bool due = opt_.screenshotAt > 0 ? elapsed >= opt_.screenshotAt : (settled > 12 && drive_ == Drive::Normal && (!hole_.falling() || hole_.fallTime() >= kFallShotSeconds));

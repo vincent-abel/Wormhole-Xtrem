@@ -778,14 +778,20 @@ void finishCatalog(ModelCatalog& cat) {
 ModelCatalog loadModelCatalog(const std::string& modelsDir, const std::vector<std::string>& extraFiles) {
     ModelCatalog cat;
     std::vector<std::pair<std::string, std::string>> files;   // relative name, full path
+    std::vector<std::pair<std::string, std::string>> all;     // the extra files first: asked for by name, theirs win
+    for (const std::string& extra : extraFiles) all.emplace_back(extra, extra);
     std::error_code ec;
     if (!modelsDir.empty() && std::filesystem::is_directory(fsPath(modelsDir), ec)) {
         std::set<std::string> visited;
         scanFolder(fsPath(modelsDir), "", 0, visited, files, cat.warnings);
         std::sort(files.begin(), files.end());
     }
-    for (const std::string& extra : extraFiles) files.emplace_back(extra, extra);
-    for (const auto& [rel, full] : files) {
+    for (const auto& file : files) {
+        bool given = false;     // also found in the folder: read once
+        for (const std::string& extra : extraFiles) given = given || std::filesystem::equivalent(fsPath(extra), fsPath(file.second), ec);
+        if (!given) all.push_back(file);
+    }
+    for (const auto& [rel, full] : all) {
         const std::string ext = lower(utf8Path(fsPath(full).extension()));
         if (ext == ".wxprefab") {
             std::vector<uint8_t> bytes;

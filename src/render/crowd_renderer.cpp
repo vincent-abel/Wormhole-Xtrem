@@ -701,9 +701,9 @@ CrowdRenderer::~CrowdRenderer() {
     glDeleteProgram(screenProgram_);
 }
 
-void CrowdRenderer::setSite(const Site& site) {
+void CrowdRenderer::setSite(const Site& site, const model::SiteDressing& dressing) {
     site_ = site;
-    traffic_->setSite(site);
+    traffic_->setSite(site, dressing);
     life_->setSite(site);
 }
 

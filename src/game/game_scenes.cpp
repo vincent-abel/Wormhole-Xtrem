@@ -296,6 +296,25 @@ dvec3 Game::galaxyCenter(const GalaxyDesc& other) const {
     return frame_.rot.conjugate().rotate(Universe::separation(frame_, other));
 }
 
+// The `model` scene: an empty plaza with the model or the prefab asked for, and the eye where the
+// preview's camera is (game/model_preview.h).
+void Game::placeModelScene() {
+    const std::string& target = opt_.modelFile.empty() ? opt_.prefab : opt_.modelFile;
+    if (target.empty()) throw std::runtime_error("the model scene needs --model FILE or --prefab NAME");
+    ModelPreview preview(models_, target);
+    if (!preview.valid()) throw std::runtime_error(preview.error());
+    if (PreviewCamera asked; parsePreviewCamera(opt_.modelCamera, asked)) preview.setCamera(asked);
+    useSite(preview.site(), preview.dressing(), false);
+    const PreviewCamera camera = preview.camera();
+    const SiteFrame f = siteFrame();
+    const double yaw = double(camera.yaw) * kPi / 180.0;
+    sysKm_ = fromSiteM({camera.x, camera.y, camera.z});
+    footHeading_ = normalize(f.north * std::cos(yaw) + f.east * std::sin(yaw));
+    footPitch_ = clampd(double(camera.pitch) * kPi / 180.0, -1.5, 1.5);
+    previewFovY_ = double(camera.fovDeg) * kPi / 180.0;
+    eyeHeld_ = true;
+}
+
 void Game::placeScene(const std::string& scene) {
     const double radius = galaxy_->radius();
     if (scene == "far") {
@@ -540,11 +559,11 @@ void Game::placeScene(const std::string& scene) {
         altitudeKm_ = kEyeM / 1000.0;
         return;
     }
-    const bool footScene = scene == "city" || scene == "gate" || scene == "gatetour" || scene == "ship" || scene == "portrait";
+    const bool footScene = scene == "city" || scene == "gate" || scene == "gatetour" || scene == "ship" || scene == "portrait" || scene == "model";
     // The scenes on foot need a world with a gate and a city, and the tour ends on one.
     if ((footScene || scene == "tour") && opt_.planetType.empty()) opt_.planetType = "city";
     if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour" && !footScene)
-        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, star, orbit, surface, tour, city, gate, gatetour, ship, portrait, outpost, outpost-night, nebula, blackhole, stellarhole, activehole, capture or intergalactic)");
+        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, star, orbit, surface, tour, city, gate, gatetour, ship, portrait, outpost, outpost-night, nebula, blackhole, stellarhole, activehole, capture, intergalactic or model)");
     StarHit hit;
     int planetIndex = 0;
     if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no suitable planet found near the starting point for this seed");
@@ -568,8 +587,10 @@ void Game::placeScene(const std::string& scene) {
             // stands 30 degrees up, off to the left of the view and a little ahead, and every tower,
             // tree and passer-by throws a long shadow across the plaza towards the camera.
             const SiteFrame g = siteFrame();
-            const dvec3 view = normalize(g.north * 0.9 + g.east * 0.35), right = normalize(cross(view, g.up));
-            const double azimuth = 1.2, elevation = 0.52;
+            // A model is shown in the light of late morning instead, the sun behind the camera's right shoulder.
+            const bool model = scene == "model";
+            const dvec3 view = normalize(model ? g.north : g.north * 0.9 + g.east * 0.35), right = normalize(cross(view, g.up));
+            const double azimuth = model ? 2.35 : 1.2, elevation = model ? 0.80 : 0.52;
             const dvec3 sun = normalize(g.up * std::sin(elevation) + (view * std::cos(azimuth) + right * std::sin(azimuth)) * std::cos(elevation));
             Planet& p = system_.planets[size_t(sitePlanet_)];
             p.posKm = -sun * length(p.posKm);
@@ -596,6 +617,8 @@ void Game::placeScene(const std::string& scene) {
             sysKm_ = fromSiteM({portrait_.x, kEyeM, portrait_.z}) + (facing * far + along * across) / 1000.0;
             footHeading_ = -facing;
             footPitch_ = who >= 0 ? std::atan2((who >= 2 ? 1.57 : 1.69) - kEyeM, far) : -0.04;
+        } else if (scene == "model") {
+            placeModelScene();
         } else if (scene == "ship") {
             // In front of the parked ship, a little to one side.
             sysKm_ = fromSiteM({46.0 + opt_.shipViewEast, kEyeM, -30.0 + opt_.shipViewNorth});

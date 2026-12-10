@@ -14,7 +14,7 @@ struct Options {
     double lookYaw = 0, lookPitch = 0;   // for scripted checks: the view turned this far from the bow, degrees to the left and up
     bool hidden = false;          // no visible window (for screenshots)
     bool precompile = false;      // make the textures and shaders of the cache on disk, then quit
-    std::string scene;            // optional starting point: far, disk, system, star, orbit, surface, tour, city, gate, gatetour, nebula, blackhole, stellarhole, activehole, capture, intergalactic
+    std::string scene;            // optional starting point: far, disk, system, star, orbit, surface, tour, city, gate, gatetour, nebula, blackhole, stellarhole, activehole, capture, intergalactic, model
     bool hasGateView = false;     // stand at a chosen point of a gate site: metres east and north of the gate, then the
     double gateViewEast = 0, gateViewNorth = -27, gateViewYaw = 0, gateViewPitch = 0;   // direction looked at, in degrees
     double shipViewEast = 26.0, shipViewNorth = 24.0;   // where the "ship" scene stands, in metres from the ship
@@ -35,6 +35,11 @@ struct Options {
     int portraitFirst = 0;        // and which figure of the cast is the first of the row
     std::string era;              // on the world of the gate, this era instead of its own: prehistoric, medieval, industrial or scifi
     std::string state;            // and this state: wild, ruins, outpost or metropolis
+    std::string modelFile;        // the `model` scene: this model file, loaded besides those of the assets
+    std::string prefab;           // the `model` scene: this prefab (or model) of the library instead
+    std::string modelCamera;      // the `model` scene: "x,y,z,yaw,pitch,fov" of the camera (metres of the site, degrees); empty: framed
+    int modelTextureSize = 2048;  // larger pictures of the models are halved until they fit
+    bool noModels = false;        // leave the models of the assets out: everything in its built-in shapes
     std::string assetsDir;        // where the game's files are; empty: $WORMHOLE_ASSETS, or `assets` near the program
     double flyMS = 0;             // for scripted checks: fly straight ahead at this speed, in metres per second
     double starRadii = 10.0;      // the `star` scene: distance to the centre of the star, in radii of that star

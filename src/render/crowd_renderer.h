@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "model/site_dressing.h"
 #include "render/figure_mesh.h"
 #include "render/site_common.h"
 
@@ -25,7 +26,8 @@ public:
     CrowdRenderer(const CrowdRenderer&) = delete;
     CrowdRenderer& operator=(const CrowdRenderer&) = delete;
 
-    void setSite(const Site& site);
+    // `dressing`: the buildings drawn from models, for the aircars that land on roofs.
+    void setSite(const Site& site, const model::SiteDressing& dressing = {});
     // Expects the depth test set up by the caller (see SiteRenderer::draw).
     void draw(const SiteView& view);
 

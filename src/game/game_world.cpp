@@ -13,6 +13,8 @@ void Game::enterSystem(const StarHit& hit) {
         planets_->setSystem(&system_);
     }
     if (target_ && target_->kind == Target::Kind::Planet) target_.reset();
+    previewFovY_ = 0;
+    eyeHeld_ = false;
     sitePlanet_ = -1;
     for (const Planet& p : system_.planets)
         if (p.gate) sitePlanet_ = p.index;
@@ -20,19 +22,15 @@ void Game::enterSystem(const StarHit& hit) {
     dialUi_ = false;
     if (sitePlanet_ >= 0) {
         const CivilizationProfile civ = planetCivilization(sitePlanet_);
+        Site site;
+        model::SiteDressing dressing;
         {
             WX_TRACE("site-generate");
-            site_ = generateSite(system_.planets[size_t(sitePlanet_)], &civ);
+            site = generateSite(system_.planets[size_t(sitePlanet_)], &civ);
+            dressing = model::dressSite(site, models_);
         }
         const PlanetType kind = system_.planets[size_t(sitePlanet_)].type;
-        {
-            WX_TRACE("site-collision");
-            solid_ = SiteCollision(site_, kind == PlanetType::Terran || kind == PlanetType::Ocean);
-        }
-        {
-            WX_TRACE("site-upload");
-            siteRenderer_->setSite(site_);
-        }
+        useSite(std::move(site), std::move(dressing), kind == PlanetType::Terran || kind == PlanetType::Ocean);
         {
             WX_TRACE("address-book");
             buildAddressBook();
@@ -41,6 +39,19 @@ void Game::enterSystem(const StarHit& hit) {
     carrier_.forget();
     settleParked(nullptr);      // a ship left here earlier stands where its planet has taken it since
     bookmarks_.enteredSystem(bookmarkSituation());   // a bookmarked planet of it may become the target
+}
+
+void Game::useSite(Site site, model::SiteDressing dressing, bool trees) {
+    site_ = std::move(site);
+    dressing_ = std::move(dressing);
+    {
+        WX_TRACE("site-collision");
+        solid_ = SiteCollision(site_, trees, &dressing_);
+    }
+    {
+        WX_TRACE("site-upload");
+        siteRenderer_->setSite(site_, dressing_);
+    }
 }
 
 // The driver finishes compiling a program only when it first draws with it, for each state it draws
@@ -61,7 +72,8 @@ void Game::warmUpSite() {
     p.radiusKm = 6000.0;
     p.atmosphere = p.gate = p.city = true;
     const CivilizationProfile civ = civilizationProfile(p, CivilizationEra::SciFi, SettlementState::Metropolis);
-    siteRenderer_->setSite(generateSite(p, &civ));
+    const Site city = generateSite(p, &civ);
+    siteRenderer_->setSite(city, model::dressSite(city, models_));
     // The site's own axes (east, up, north) taken as the world's, the camera on the plaza.
     const dvec3 east(1, 0, 0), up(0, 1, 0), north(0, 0, -1), camM(-26.0, kEyeM, -64.0);
     Basis basis;

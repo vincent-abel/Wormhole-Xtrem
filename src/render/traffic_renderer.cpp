@@ -344,7 +344,7 @@ TrafficRenderer::~TrafficRenderer() {
     glDeleteProgram(program_);
 }
 
-void TrafficRenderer::setSite(const Site& site) {
+void TrafficRenderer::setSite(const Site& site, const model::SiteDressing& dressing) {
     routes_.clear();
     clock_.clear();
     pace_.clear();
@@ -379,15 +379,31 @@ void TrafficRenderer::setSite(const Site& site) {
         routes_.push_back(std::move(route));
     }
     // Taxis between the flat roofs of low buildings.
-    std::vector<const Building*> roofs;
-    for (const Building& b : site.buildings)
-        if (b.height < 60.0f && std::min(b.halfW, b.halfD) >= 15.0f && std::hypot(double(b.x), double(b.z)) < reach) roofs.push_back(&b);
+    struct Roof {
+        float x, z, height;
+    };
+    std::vector<Roof> roofs;
+    for (size_t i = 0; i < site.buildings.size(); ++i) {
+        const Building& b = site.buildings[i];
+        if (std::hypot(double(b.x), double(b.z)) >= reach) continue;
+        if (const model::DressedBuilding* d = dressing.of(i)) {
+            for (const model::Socket& k : d->composed.sockets) {
+                if (k.name != "pad") continue;
+                const float p[3] = {k.x, k.y, k.z};
+                float at[3];
+                model::dressedPoint(*d, p, at);
+                if (at[1] < 60.0f) roofs.push_back({at[0], at[2], at[1]});
+                break;
+            }
+        } else if (b.height < 60.0f && std::min(b.halfW, b.halfD) >= 15.0f) {
+            roofs.push_back({b.x, b.z, b.height});
+        }
+    }
     std::vector<bool> taken(roofs.size(), false);       // a roof is the pad of one taxi only
     for (int i = 0; i < kTaxis && roofs.size() >= 2; ++i) {
         Rng rng(hashCombine(site.seed, uint64_t(i), 0x54415849ull));
         const size_t ia = size_t(rng.rangeInt(0, int(roofs.size()) - 1)), ib = size_t(rng.rangeInt(0, int(roofs.size()) - 1));
-        const Building& a = *roofs[ia];
-        const Building& b = *roofs[ib];
+        const Roof &a = roofs[ia], &b = roofs[ib];
         const double span = std::hypot(double(a.x - b.x), double(a.z - b.z));
         if (span < 150.0 || span > 520.0 || taken[ia] || taken[ib]) continue;
         taken[ia] = taken[ib] = true;
@@ -396,7 +412,7 @@ void TrafficRenderer::setSite(const Site& site) {
         std::vector<Leg> legs;
         // One way: up from the roof, along the row of the first building to a street, along that street
         // and then the one that passes the second building, over its roof, and down.
-        auto trip = [&](const Building& from, const Building& to) {
+        auto trip = [&](const Roof& from, const Roof& to) {
             const dvec3 start(from.x, from.height, from.z), end(to.x, to.height, to.z);
             auto axisNear = [](double v, double other) {
                 const double lot = std::round(v / kBlockM) * kBlockM, lo = lot - kBlockM / 2, hi = lot + kBlockM / 2;

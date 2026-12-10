@@ -70,6 +70,7 @@ add_library(wx_core STATIC
   src/model/site_dressing.cpp
   src/model/build_catalog.cpp
   src/model/build_dress.cpp
+  src/model/draw_list.cpp
   ${CMAKE_BINARY_DIR}/generated/build_catalog_data.cpp
   src/game/model_preview.cpp
   src/audio/synth.cpp
@@ -149,6 +150,8 @@ if(WX_BUILD_GAME)
     src/render/shadow_map.cpp
     src/render/post_effects.cpp
     src/render/environment.cpp
+    src/render/model_gpu.cpp
+    src/render/model_renderer.cpp
     src/audio/output.cpp
     src/game/app.cpp
     src/game/game_blackhole.cpp
@@ -292,6 +295,9 @@ add_test(NAME site_dressing COMMAND test_site_dressing)
 add_executable(test_model_preview tests/test_model_preview.cpp)
 target_link_libraries(test_model_preview PRIVATE wx_core)
 add_test(NAME model_preview COMMAND test_model_preview)
+add_executable(test_draw_list tests/test_draw_list.cpp)
+target_link_libraries(test_draw_list PRIVATE wx_core)
+add_test(NAME draw_list COMMAND test_draw_list)
 
 add_executable(test_era_cities tests/test_era_cities.cpp)
 target_link_libraries(test_era_cities PRIVATE wx_core)

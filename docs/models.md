@@ -3,10 +3,6 @@
 How to make a building in Blender and have the game use it: as a building of the cities, as the look
 of a construction piece, or in the preview.
 
-> Status: the reading, the choices, the collisions and the checker are in place. The drawing in the
-> game (sections 8 and the city itself) comes with the renderer of models; until then
-> `wx_model_check` tells exactly what the game will use.
-
 ## 1. Quick start
 
 1. In Blender, model the building in metres, standing on the ground at the world origin, its front
@@ -131,6 +127,10 @@ game was built with libjpeg.
 - `tint_<name>`: the base colour is multiplied by the building's tint (see `tint` above).
 - `built_<name>`: takes the material the player chose (construction pieces).
 
+A smooth clearcoat (roughness under 0.1) is taken for glazing, and mirrors the sky as the windows of
+the city do: give it to opaque glass facades. Windows do not light up at night by themselves; what
+must glow at night needs an emission of its own.
+
 Limits: reflections show the sky, not the other buildings; the clearcoat is an approximation; glass
 is drawn with its alpha (transmission and volume are not read).
 
@@ -150,7 +150,7 @@ A file that cannot be used is refused with the reason, and the rest of the folde
 
 ## 8. Preview
 
-With the renderer, a model or a prefab alone on the plaza, 120 m north of the gate, its front to the
+A model or a prefab alone on the plaza, 120 m north of the gate, its front to the
 camera:
 
 ```bash
@@ -161,6 +161,12 @@ camera:
 `--model-camera x,y,z,yaw,pitch,fov` is the camera in the site's metres (x east, y up, z north) and
 degrees (yaw from north towards east). For a capture without a window or sound:
 `--hidden --mute --size 640x360 --screenshot out.ppm`.
+
+The camera stays where it was put until you walk. The model shown this way is not solid.
+
+Two more options, for the preview and the game alike: `--no-models` ignores `assets/models`, as if it
+were empty, and `--model-texture-size <pixels>` limits the side of the models' pictures (2048 by
+default) when memory is short.
 
 ## 9. The checker
 

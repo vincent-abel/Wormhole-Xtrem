@@ -5,6 +5,7 @@
 #pragma once
 #include <cstdint>
 
+#include "model/draw_list.h"
 #include "model/model_catalog.h"
 #include "world/types.h"
 
@@ -15,5 +16,8 @@ namespace wx::model {
 uint64_t structureSeed(const StructureRecord& s);
 // The catalogue prefab that dresses a piece with this seed, or -1 (draw its boxes).
 int buildPrefabFor(const ModelCatalog& cat, uint16_t prefabId, uint64_t seed);
+// The piece as its model shows it, where the structure stands (turned and scaled as its boxes are), in
+// the colour and the material the player chose. False when no model dresses it: its boxes are drawn.
+bool dressStructure(const ModelCatalog& cat, const StructureRecord& s, ModelInstance& out);
 
 }  // namespace wx::model

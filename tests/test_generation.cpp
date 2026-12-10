@@ -480,6 +480,36 @@ static void testRings() {
     CHECK(styles[int(RingStyle::Icy)] > 0 && styles[int(RingStyle::Dusty)] > 0 && styles[int(RingStyle::Narrow)] > 0);
 }
 
+// The rocks drawn when flying through rings: from centimetres to tens of metres, only near the ring
+// plane and within the ring, fuller where the ring is denser, fewer in a dusty ring.
+static void testRingRocks() {
+    Planet p;
+    p.type = PlanetType::GasGiant;
+    p.radiusKm = 58232.0;
+    p.axis = tiltedAxis(0.47, 1.0);
+    p.rings.style = RingStyle::Saturn;
+    p.rings.innerRadii = 1.239;
+    p.rings.outerRadii = 2.269;
+    p.rings.forward = 0.1;
+    const dvec3 axis = planetAxis(p);
+    const dvec3 inPlane = normalize(cross(axis, dvec3(1, 0, 0)));
+    const RingPlace place = ringPlace(p, inPlane * (1.8 * p.radiusKm) + axis * 0.3);
+    CHECK(std::fabs(place.radiusRadii - 1.8) < 1e-9 && std::fabs(place.heightKm - 0.3) < 1e-9);
+    CHECK(nearRingRocks(p, place));
+    CHECK(!nearRingRocks(p, ringPlace(p, inPlane * (1.8 * p.radiusKm) + axis * 10.0)));     // 10 km above
+    CHECK(!nearRingRocks(p, ringPlace(p, inPlane * (3.0 * p.radiusKm))));                  // outside the rings
+    CHECK(ringRockTier(0).minSizeM <= 0.01 && ringRockTier(kRingRockTiers - 1).maxSizeM >= 20.0);
+    for (int t = 0; t < kRingRockTiers; ++t) {
+        const RingRockTier& tier = ringRockTier(t);
+        CHECK(tier.minSizeM < tier.maxSizeM && tier.rangeM <= tier.cellM * tier.grid / 2);   // the grid reaches as far as the rocks show
+        if (t > 0) CHECK(std::fabs(tier.minSizeM - ringRockTier(t - 1).maxSizeM) < 1e-9);
+    }
+    CHECK(ringRockFill(p.rings, 0.0) == 0.0 && ringRockFill(p.rings, 0.2) < ringRockFill(p.rings, 2.0) && ringRockFill(p.rings, 50.0) <= 1.0);
+    PlanetRings dusty = p.rings;
+    dusty.forward = 0.9;
+    CHECK(ringRockFill(dusty, 1.0) < 0.3 * ringRockFill(p.rings, 1.0));
+}
+
 int main() {
     testCellsAreDeterministic();
     testNegativeCoordinates();
@@ -492,6 +522,7 @@ int main() {
     testNebulaeAndBlackHoles();
     testGateNetwork();
     testRings();
+    testRingRocks();
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;

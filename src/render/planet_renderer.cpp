@@ -3,11 +3,13 @@
 #include "render/pbr_glsl.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <iterator>
 #include <string>
+#include <unordered_map>
 
 #include "core/frame_trace.h"
 #include "core/hash.h"
@@ -402,6 +404,7 @@ in vec2 vLocal; in vec3 vRel;
 uniform sampler1D uProfile;       // colour, and optical depth in alpha, from the inner edge to the outer one
 uniform vec3 uU, uV, uNormal, uSunDir, uSunColor;
 uniform float uRadius, uInner, uOuter, uForward;
+uniform float uClearM;            // round a camera among the rocks, the sheet gives way to them within this distance
 uniform uint uSeed;
 out vec4 oCol;
 float hash1(uint x) {
@@ -429,6 +432,7 @@ void main() {
                  + vnoise(km / 37.0) * 0.35 * (1.0 - smoothstep(0.25, 0.8, px / 37.0))
                  + vnoise(km / 5.0) * 0.25 * (1.0 - smoothstep(0.25, 0.8, px / 5.0));
     float tau = prof.a * max(1.0 + detail, 0.0);
+    if (uClearM > 0.0) tau *= smoothstep(0.3 * uClearM, uClearM, length(vRel) * 1000.0);
 
     // Single scattering in a thin slab of particles: lit from one face, seen from either.
     vec3 toCam = normalize(-vRel);
@@ -450,6 +454,153 @@ void main() {
     vec3 col = prof.rgb * (uSunColor * (0.55 * phase * scattered * lit) + vec3(0.004) * alpha);
     oCol = vec4(col, alpha);     // premultiplied: the light scattered, and how much of the background is hidden
 })";
+
+// A ringed planet too small to show its disc: a point with its rings round it, drawn as one sprite.
+// The rings are worked out per pixel from the projected axes of their plane (pixels per planet radius),
+// at least as large as the point stands for the planet, so a far Saturn is a little ringed point.
+const char* kRingDotVs = R"(#version 450 core
+uniform mat4 uViewProj;
+uniform vec3 uPos;
+uniform float uSize;
+void main() {
+    gl_Position = uViewProj * vec4(uPos, 1.0);
+    gl_PointSize = uSize;
+})";
+const char* kRingDotFs = R"(#version 450 core
+uniform sampler1D uProfile;
+uniform mat2 uToPlane;            // screen pixels (x right, y up) to ring-plane coordinates in planet radii
+uniform vec2 uDepth;              // how far behind the planet's centre a point of the plane is, per radius along each axis
+uniform float uSize, uDisc, uInner, uOuter, uMu, uLight, uThin;
+uniform vec3 uColor;              // the point's own colour
+out vec4 oCol;
+void main() {
+    vec2 centre = (gl_PointCoord - 0.5) * uSize;
+    centre.y = -centre.y;
+    vec3 sum = vec3(0.0);
+    for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i) {
+            vec2 q = centre + (vec2(i, j) - 1.5) * 0.25;
+            float d2 = dot(q, q) / (uDisc * uDisc);
+            vec3 planet = d2 < 1.0 ? uColor * (1.0 - d2) : vec3(0.0);
+            vec2 ab = uToPlane * q;
+            float r = length(ab), u = (r - uInner) / (uOuter - uInner);
+            vec3 ring = vec3(0.0);
+            float alpha = 0.0;
+            if (u > 0.0 && u < 1.0) {
+                vec4 prof = textureLod(uProfile, u, 3.0);
+                alpha = 1.0 - exp(-prof.a / uMu);
+                ring = prof.rgb * (alpha * uLight * uThin);
+            }
+            // The half of the rings behind the planet is hidden by it.
+            bool behind = dot(ab, uDepth) > 0.0;
+            sum += d2 < 1.0 ? (behind ? planet : mix(planet, ring, alpha)) : ring;
+        }
+    oCol = vec4(sum / 16.0, 1.0);
+})";
+
+// The rocks of the rings round a ship flying through them, made in the vertex shader from the number of
+// the instance: a cell of a grid that follows the camera in the plane of the rings, and a place in it.
+// A place holds a rock with a chance that grows with the optical depth of the ring there; its spot,
+// height in the layer, size, shape and turn come from a hash of the cell, the place and the ring.
+const char* kRockVs = R"(#version 450 core
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+uniform mat4 uViewProj;           // positions in km from the camera
+uniform vec3 uU, uV, uN;          // the plane of the rings and its normal
+uniform ivec2 uCamCell;           // the camera's cell along uU and uV
+uniform vec2 uCamFrac;            // and where it is in that cell, metres
+uniform vec2 uCamPlane;           // the camera's place in the plane, metres from the axis
+uniform vec3 uCamRel;             // the camera from the planet's centre, metres
+uniform float uCamHeight, uCell, uMinSize, uMaxSize, uRange, uSlab, uRadiusM, uInner, uOuter, uFill, uForward;
+uniform int uGrid, uPerCell;
+uniform uint uSeed;
+uniform vec3 uSunDir;
+uniform sampler1D uProfile;
+out vec3 vNormal; out vec3 vColor; out float vLit;
+uint hash(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return x;
+}
+float unit(inout uint h) { h = hash(h + 0x9e3779b9u); return float(h) * (1.0 / 4294967295.0); }
+vec3 turn(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+void main() {
+    int place = gl_InstanceID % uPerCell, c = gl_InstanceID / uPerCell;
+    ivec2 g = ivec2(c % uGrid, c / uGrid) - uGrid / 2;
+    ivec2 cell = uCamCell + g;
+    uint h = hash(uint(cell.x) * 0x8da6b343u ^ hash(uint(cell.y) * 0xd8163841u ^ hash(uint(place) + uSeed)));
+    vec2 local = (vec2(g) + vec2(unit(h), unit(h))) * uCell - uCamFrac;      // metres from the camera, in the plane
+    float r = length(uCamPlane + local) / uRadiusM;
+    float u = (r - uInner) / (uOuter - uInner);
+    float tau = u > 0.0 && u < 1.0 ? textureLod(uProfile, u, 0.0).a : 0.0;
+    float fill = (1.0 - exp(-1.5 * tau)) * (1.0 - 0.85 * uForward) * uFill;
+    float height = ((unit(h) + unit(h) + unit(h)) / 1.5 - 1.0) * uSlab - uCamHeight;
+    float size = uMinSize * pow(uMaxSize / uMinSize, pow(unit(h), 2.2));
+    float dist = length(vec3(local, height));
+    size *= 1.0 - smoothstep(0.55 * uRange, uRange, dist);
+    if (unit(h) >= fill || size <= 0.0) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);      // no rock in this place: outside the view
+        return;
+    }
+    vec4 q = normalize(vec4(unit(h), unit(h), unit(h), unit(h)) * 2.0 - 1.0);
+    vec3 stretch = vec3(0.55 + 0.6 * unit(h), 0.45 + 0.4 * unit(h), 0.6 + 0.6 * unit(h));
+    vec3 body = turn(q, aPos * stretch) * size;
+    vec3 n = turn(q, normalize(aNormal / stretch));
+    // The rock's own x, y, z go to uU, uN, -uV: a turn, not a mirror, so its faces keep their winding.
+    vec3 rel = uU * (local.x + body.x) + uV * (local.y - body.z) + uN * (height + body.y);
+    vNormal = uU * n.x - uV * n.z + uN * n.y;
+    vec4 prof = textureLod(uProfile, clamp(u, 0.0, 1.0), 2.0);
+    vColor = prof.rgb * (0.75 + 0.5 * unit(h));
+    // In the planet's shadow?
+    vec3 p = uCamRel + rel;
+    float along = dot(p, uSunDir);
+    vLit = along < 0.0 ? smoothstep(0.99, 1.01, length(p - uSunDir * along) / uRadiusM) : 1.0;
+    gl_Position = uViewProj * vec4(rel * 0.001, 1.0);
+})";
+const char* kRockFs = R"(#version 450 core
+in vec3 vNormal; in vec3 vColor; in float vLit;
+uniform vec3 uSunDir, uSunColor, uPlanetLight;
+out vec4 oCol;
+void main() {
+    vec3 n = normalize(vNormal);
+    float sun = max(dot(n, uSunDir), 0.0) * vLit;
+    // The light of the planet and of the ring around fills the shadowed sides a little.
+    vec3 col = vColor * (uSunColor * (0.9 * sun) + uPlanetLight);
+    oCol = vec4(col, 1.0);
+})";
+
+// A lumpy rock: an icosahedron split once, its corners pushed in and out, with flat faces.
+std::vector<float> rockMesh() {
+    const double t = (1.0 + std::sqrt(5.0)) / 2.0;
+    std::vector<dvec3> v = {{-1, t, 0}, {1, t, 0}, {-1, -t, 0}, {1, -t, 0}, {0, -1, t}, {0, 1, t},
+                            {0, -1, -t}, {0, 1, -t}, {t, 0, -1}, {t, 0, 1}, {-t, 0, -1}, {-t, 0, 1}};
+    std::vector<std::array<int, 3>> f = {{0, 11, 5}, {0, 5, 1}, {0, 1, 7}, {0, 7, 10}, {0, 10, 11}, {1, 5, 9}, {5, 11, 4},
+                                         {11, 10, 2}, {10, 7, 6}, {7, 1, 8}, {3, 9, 4}, {3, 4, 2}, {3, 2, 6}, {3, 6, 8},
+                                         {3, 8, 9}, {4, 9, 5}, {2, 4, 11}, {6, 2, 10}, {8, 6, 7}, {9, 8, 1}};
+    for (dvec3& p : v) p = normalize(p);
+    std::vector<std::array<int, 3>> split;
+    std::unordered_map<uint64_t, int> middle;
+    auto mid = [&](int a, int b) {
+        const uint64_t key = uint64_t(std::min(a, b)) << 32 | uint64_t(std::max(a, b));
+        if (auto it = middle.find(key); it != middle.end()) return it->second;
+        v.push_back(normalize(v[size_t(a)] + v[size_t(b)]));
+        return middle[key] = int(v.size()) - 1;
+    };
+    for (const auto& tri : f) {
+        const int ab = mid(tri[0], tri[1]), bc = mid(tri[1], tri[2]), ca = mid(tri[2], tri[0]);
+        split.push_back({tri[0], ab, ca});
+        split.push_back({tri[1], bc, ab});
+        split.push_back({tri[2], ca, bc});
+        split.push_back({ab, bc, ca});
+    }
+    for (size_t i = 0; i < v.size(); ++i) v[i] = v[i] * (0.78 + 0.34 * double(mix64(0x524F434Bull + i) >> 11) * (1.0 / 9007199254740992.0));
+    std::vector<float> out;
+    for (const auto& tri : split) {
+        const dvec3 a = v[size_t(tri[0])], b = v[size_t(tri[1])], c = v[size_t(tri[2])];
+        const dvec3 n = normalize(cross(b - a, c - a));
+        for (const dvec3& p : {a, b, c}) out.insert(out.end(), {float(p.x * 0.5), float(p.y * 0.5), float(p.z * 0.5), float(n.x), float(n.y), float(n.z)});
+    }
+    return out;
+}
 
 struct Atmosphere {
     float color[3];
@@ -488,6 +639,8 @@ PlanetRenderer::PlanetRenderer(JobSystem& jobs) : jobs_(jobs) {
     starProgram_ = makeProgram("star", kSkyVs, kStarFs);
     dotProgram_ = makeProgram("dot", kDotVs, kDotFs);
     ringProgram_ = makeProgram("ring", kRingVs, kRingFs);
+    ringDotProgram_ = makeProgram("ring dot", kRingDotVs, kRingDotFs);
+    rockProgram_ = makeProgram("ring rocks", kRockVs, kRockFs);
     noise_ = makeNoiseTexture3D();
     ground_ = makeGroundTextures();
 
@@ -513,6 +666,19 @@ PlanetRenderer::PlanetRenderer(JobSystem& jobs) : jobs_(jobs) {
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
     }
+    {
+        const std::vector<float> rock = rockMesh();
+        rockVertexCount_ = GLsizei(rock.size() / 6);
+        glGenVertexArrays(1, &rockVao_);
+        glGenBuffers(1, &rockVbo_);
+        glBindVertexArray(rockVao_);
+        glBindBuffer(GL_ARRAY_BUFFER, rockVbo_);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(rock.size() * sizeof(float)), rock.data(), GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), nullptr);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), reinterpret_cast<void*>(3 * sizeof(float)));
+    }
     glBindVertexArray(0);
 }
 
@@ -532,6 +698,10 @@ PlanetRenderer::~PlanetRenderer() {
     glDeleteProgram(starProgram_);
     glDeleteProgram(dotProgram_);
     glDeleteProgram(ringProgram_);
+    glDeleteProgram(ringDotProgram_);
+    glDeleteProgram(rockProgram_);
+    glDeleteBuffers(1, &rockVbo_);
+    glDeleteVertexArrays(1, &rockVao_);
     glDeleteBuffers(1, &ringVbo_);
     glDeleteVertexArrays(1, &ringVao_);
     clearRingTextures();
@@ -763,6 +933,10 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
     if (pixels < 1.5) {
         float rgb[3];
         planetDotColor(planet.type, rgb);
+        if (planet.rings.present() && ringTex_[size_t(index)]) {
+            drawRingDot(index, systemView, rgb);
+            return;
+        }
         glDisable(GL_DEPTH_TEST);
         glEnable(GL_BLEND);
         glBlendFunc(GL_ONE, GL_ONE);
@@ -915,6 +1089,141 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
     glBindVertexArray(0);
 }
 
+void PlanetRenderer::drawRingDot(int index, const FrameView& view, const float rgb[3]) {
+    const Planet& planet = system_.planets[size_t(index)];
+    const dvec3 center = planet.posKm - view.camKm;
+    const double dist = length(center);
+    // Pixels per planet radius: the true ones, or as many as the point stands for, if more.
+    constexpr double kDotRadiusPx = 1.75;
+    const double perRadius = std::max(planet.radiusKm / dist * view.pixelsPerRadian, kDotRadiusPx);
+    const dvec3 axis = planetAxis(planet);
+    const dvec3 u = normalize(cross(axis, std::fabs(axis.x) < 0.9 ? dvec3(1, 0, 0) : dvec3(0, 0, 1)));
+    const dvec3 v = cross(axis, u);
+    // Seen from this far the projection is a parallel one: the plane's two axes on the screen.
+    const dvec3 toCam = -center / dist;
+    const dvec3 right = view.basis.right, up = view.basis.up;
+    // A = the screen (pixels) of a point (a, b) of the plane, in planet radii.
+    double a11 = dot(u, right) * perRadius, a12 = dot(v, right) * perRadius;
+    double a21 = dot(u, up) * perRadius, a22 = dot(v, up) * perRadius;
+    // Seen edge on, the ellipse would vanish: its small axis is kept to a pixel, along the screen
+    // direction it lies in (that of the pole), and its light is dimmed instead.
+    double thin = 1.0;
+    {
+        constexpr double kMinMinor = 0.6;          // pixels per radius
+        double nx = dot(axis, right), ny = dot(axis, up);
+        const double nl = std::hypot(nx, ny);
+        const double wx = dot(u, toCam), wy = dot(v, toCam), wl = std::hypot(wx, wy);
+        if (nl > 1e-9 && wl > 1e-9) {
+            nx /= nl;
+            ny /= nl;
+            // How far the plane's direction towards the camera reaches along the pole's direction on screen.
+            const double minor = (nx * (a11 * wx + a12 * wy) + ny * (a21 * wx + a22 * wy)) / wl;
+            if (std::fabs(minor) < kMinMinor) {
+                const double add = (minor < 0.0 ? -1.0 : 1.0) * (kMinMinor - std::fabs(minor)) / wl;
+                a11 += nx * add * wx;
+                a12 += nx * add * wy;
+                a21 += ny * add * wx;
+                a22 += ny * add * wy;
+                thin = 0.35 + 0.65 * std::fabs(minor) / kMinMinor;
+            }
+        }
+    }
+    const double det = a11 * a22 - a12 * a21;
+    if (std::fabs(det) < 1e-12) return;
+    // Its inverse: screen to plane (GLSL matrices are given by columns).
+    const float toPlane[4] = {float(a22 / det), float(-a21 / det), float(-a12 / det), float(a11 / det)};
+    const double outerPx = planet.rings.outerRadii * std::max(std::hypot(a11, a21), std::hypot(a12, a22));
+    const double size = 2.0 * std::ceil(outerPx + 1.5);
+    // The rings lit on the side the camera sees, or through them from the dark side (fine dust the most).
+    const double cn = dot(toCam, axis), sn = dot(normalize(-planet.posKm), axis);
+    const double light = (cn * sn > 0.0 ? 0.8 : 0.8 * (0.25 + 0.55 * planet.rings.forward)) * std::fabs(sn) / std::max(std::fabs(sn), 0.05);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glUseProgram(ringDotProgram_);
+    setMat4(ringDotProgram_, "uViewProj", view.viewProj);
+    setVec3(ringDotProgram_, "uPos", center);
+    setFloat(ringDotProgram_, "uSize", size);
+    setFloat(ringDotProgram_, "uDisc", kDotRadiusPx);
+    setFloat(ringDotProgram_, "uInner", planet.rings.innerRadii);
+    setFloat(ringDotProgram_, "uOuter", planet.rings.outerRadii);
+    setFloat(ringDotProgram_, "uMu", std::max(std::fabs(cn), 0.02));
+    setFloat(ringDotProgram_, "uLight", light);
+    setFloat(ringDotProgram_, "uThin", thin);
+    glUniformMatrix2fv(glGetUniformLocation(ringDotProgram_, "uToPlane"), 1, GL_FALSE, toPlane);
+    glUniform2f(glGetUniformLocation(ringDotProgram_, "uDepth"), float(-dot(u, toCam)), float(-dot(v, toCam)));
+    glUniform3f(glGetUniformLocation(ringDotProgram_, "uColor"), rgb[0] * 0.7f, rgb[1] * 0.7f, rgb[2] * 0.7f);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_1D, ringTex_[size_t(index)]);
+    setInt(ringDotProgram_, "uProfile", 0);
+    glBindVertexArray(emptyVao_);
+    glDrawArrays(GL_POINTS, 0, 1);
+    glBindVertexArray(0);
+}
+
+void PlanetRenderer::drawRingRocks(int index, const FrameView& view) {
+    const Planet& planet = system_.planets[size_t(index)];
+    if (!planet.rings.present() || !ringTex_[size_t(index)]) return;
+    const dvec3 camRel = view.camKm - planet.posKm;          // the camera from the planet's centre, km
+    const RingPlace place = ringPlace(planet, camRel);
+    if (!nearRingRocks(planet, place)) return;
+    const dvec3 axis = planetAxis(planet);
+    const dvec3 u = normalize(cross(axis, std::fabs(axis.x) < 0.9 ? dvec3(1, 0, 0) : dvec3(0, 0, 1)));
+    const dvec3 v = cross(axis, u);
+    const double camU = dot(camRel, u) * 1000.0, camV = dot(camRel, v) * 1000.0;   // metres in the plane
+    const dvec3 sunDir = normalize(-planet.posKm);
+    float sunRgb[3];
+    temperatureToRgb(system_.star.temp, sunRgb);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_GREATER);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    glUseProgram(rockProgram_);
+    setMat4(rockProgram_, "uViewProj", view.viewProj);
+    setVec3(rockProgram_, "uU", u);
+    setVec3(rockProgram_, "uV", v);
+    setVec3(rockProgram_, "uN", axis);
+    glUniform2f(glGetUniformLocation(rockProgram_, "uCamPlane"), float(camU), float(camV));
+    setVec3(rockProgram_, "uCamRel", camRel * 1000.0);
+    setFloat(rockProgram_, "uCamHeight", place.heightKm * 1000.0);
+    setFloat(rockProgram_, "uSlab", ringSlabHalfM(planet.rings));
+    setFloat(rockProgram_, "uRadiusM", planet.radiusKm * 1000.0);
+    setFloat(rockProgram_, "uInner", planet.rings.innerRadii);
+    setFloat(rockProgram_, "uOuter", planet.rings.outerRadii);
+    setFloat(rockProgram_, "uForward", planet.rings.forward);
+    setFloat(rockProgram_, "uFill", 1.0);
+    setVec3(rockProgram_, "uSunDir", sunDir);
+    glUniform3f(glGetUniformLocation(rockProgram_, "uSunColor"), 0.6f + 0.4f * sunRgb[0], 0.6f + 0.4f * sunRgb[1], 0.6f + 0.4f * sunRgb[2]);
+    // The planet's day side and the ring around light the shadowed faces a little.
+    const double planetLit = 0.5 + 0.5 * dot(normalize(camRel), sunDir);
+    const float fillLight = float(0.025 + 0.05 * planetLit);
+    glUniform3f(glGetUniformLocation(rockProgram_, "uPlanetLight"), fillLight, fillLight * 0.95f, fillLight * 0.9f);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_1D, ringTex_[size_t(index)]);
+    setInt(rockProgram_, "uProfile", 0);
+    glBindVertexArray(rockVao_);
+    for (int t = 0; t < kRingRockTiers; ++t) {
+        const RingRockTier& tier = ringRockTier(t);
+        const double cu = std::floor(camU / tier.cellM), cv = std::floor(camV / tier.cellM);
+        glUniform2i(glGetUniformLocation(rockProgram_, "uCamCell"), GLint(cu), GLint(cv));
+        glUniform2f(glGetUniformLocation(rockProgram_, "uCamFrac"), float(camU - cu * tier.cellM), float(camV - cv * tier.cellM));
+        setFloat(rockProgram_, "uCell", tier.cellM);
+        setFloat(rockProgram_, "uMinSize", tier.minSizeM);
+        setFloat(rockProgram_, "uMaxSize", tier.maxSizeM);
+        setFloat(rockProgram_, "uRange", tier.rangeM);
+        setInt(rockProgram_, "uGrid", tier.grid);
+        setInt(rockProgram_, "uPerCell", tier.perCell);
+        glUniform1ui(glGetUniformLocation(rockProgram_, "uSeed"), GLuint(hashCombine(planet.rings.seed ^ planet.seed, uint64_t(t))));
+        // Only the tiers whose rocks can reach the camera's height.
+        if (std::fabs(place.heightKm * 1000.0) > tier.rangeM + ringSlabHalfM(planet.rings) + tier.maxSizeM) continue;
+        glDrawArraysInstanced(GL_TRIANGLES, 0, rockVertexCount_, tier.grid * tier.grid * tier.perCell);
+    }
+    glBindVertexArray(0);
+    glDisable(GL_CULL_FACE);
+}
+
 // The rings of a planet, after every opaque body is drawn: they hide what lies behind them in
 // proportion to their optical depth, and add the sunlight their particles scatter.
 void PlanetRenderer::drawRings(int index, const FrameView& view) {
@@ -947,6 +1256,9 @@ void PlanetRenderer::drawRings(int index, const FrameView& view) {
     setFloat(ringProgram_, "uEdge", 1.0 / std::cos(kPi / kRingSegments));
     setFloat(ringProgram_, "uForward", planet.rings.forward);
     glUniform1ui(glGetUniformLocation(ringProgram_, "uSeed"), GLuint(planet.rings.seed ^ planet.seed));
+    // Among the rocks (drawRingRocks), the sheet that stands for them from afar gives way to them.
+    const bool amongRocks = nearRingRocks(planet, ringPlace(planet, view.camKm - planet.posKm));
+    setFloat(ringProgram_, "uClearM", amongRocks ? 0.8 * ringRockTier(kRingRockTiers - 1).rangeM : 0.0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_1D, ringTex_[size_t(index)]);
     setInt(ringProgram_, "uProfile", 0);
@@ -1038,6 +1350,10 @@ void PlanetRenderer::draw(const FrameView& view) {
     {
         WX_TRACE("planet-star");
         drawStar(view);
+    }
+    {
+        WX_TRACE("ring-rocks");
+        for (int index : order) drawRingRocks(index, view);
     }
     {
         WX_TRACE("planet-rings");

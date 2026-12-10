@@ -31,6 +31,7 @@ add_library(wx_core STATIC
   src/planet/collision.cpp
   src/planet/civilization.cpp
   src/world/address.cpp
+  src/scan/probes.cpp
   src/world/arch_mesh.cpp
   src/planet/city_parts.cpp
   src/build/prefabs.cpp
@@ -132,6 +133,10 @@ add_test(NAME props COMMAND test_props)
 add_executable(test_address tests/test_address.cpp)
 target_link_libraries(test_address PRIVATE wx_core)
 add_test(NAME address COMMAND test_address)
+
+add_executable(test_probes tests/test_probes.cpp)
+target_link_libraries(test_probes PRIVATE wx_core)
+add_test(NAME probes COMMAND test_probes)
 
 add_executable(test_build tests/test_build.cpp)
 target_link_libraries(test_build PRIVATE wx_core)

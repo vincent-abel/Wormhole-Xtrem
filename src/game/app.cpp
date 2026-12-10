@@ -80,11 +80,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
         readSettings(settingsPath_, settings_, error);
         if (wantedSamples() != samples_) createTargets(fbW_, fbH_);
     }
-    bookmarksPath_ = !opt_.bookmarksFile.empty() ? opt_.bookmarksFile : (opt_.hidden ? std::string() : defaultBookmarksPath());
-    if (!bookmarksPath_.empty()) {
-        std::string error;
-        readBookmarks(bookmarksPath_, bookmarks_, error);
-    }
+    bookmarks_.useFile(!opt_.bookmarksFile.empty() ? opt_.bookmarksFile : (opt_.hidden ? std::string() : defaultBookmarksPath()));
     knownPath_ = !opt_.knownFile.empty() ? opt_.knownFile : (opt_.hidden ? std::string() : defaultKnownPath());
     if (!knownPath_.empty()) {
         std::string error;
@@ -118,7 +114,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     showDirectory_ = opt_.panels.find("directory") != std::string::npos;
     if (opt_.panels.find("dscan") != std::string::npos) scanner_.toggleDScan();
     scanner_.script(opt_.probeScans, opt_.probeStep);
-    if (showDirectory_) bookmarkPanel_ = false;    // as with the keys: they share the right of the screen
+    if (showDirectory_) bookmarks_.close();    // as with the keys: they share the right of the screen
     if (opt_.panels.find("chat") != std::string::npos) {
         ChatMessage nearby, everyone;
         nearby.senderName = "Ada";

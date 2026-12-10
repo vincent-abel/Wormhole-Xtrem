@@ -66,7 +66,7 @@ void Game::onScroll(GLFWwindow* w, double, double dy) {
     ++g->inputEvents_;
     if (g->menu_ != Menu::Closed || g->chatInput_) return;
     if (g->bookmarkListOpen() && g->overBookmarkHud(g->cursorX_, g->cursorY_)) {   // the wheel scrolls the list
-        g->bookmarkScroll_ = std::max(0, g->bookmarkScroll_ - (dy > 0 ? 1 : (dy < 0 ? -1 : 0)));
+        g->bookmarks_.scroll(dy);
         return;
     }
     if (g->buildMode_ && g->onFoot_ && !g->dialUi_) {
@@ -176,7 +176,7 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         return;
     }
     if (!g->dialUi_ && bound(Action::BookmarksList)) {
-        g->setBookmarkPanel(!g->bookmarkPanel_);
+        g->setBookmarkPanel(!g->bookmarks_.isOpen());
         return;
     }
     if (!g->dialUi_ && bound(Action::Directory)) {

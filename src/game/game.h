@@ -49,6 +49,7 @@
 #include "render/shadow_map.h"
 #include "game/savegame.h"
 #include "game/bookmarks.h"
+#include "game/bookmarks_view.h"
 #include "game/frame_pacer.h"
 #include "game/input_focus.h"
 #include "game/scanner.h"
@@ -204,7 +205,6 @@ private:
     double glowGain() const;
     void saveGame();
     void addBookmark();                    // the system or planet the ship is at, or the world the probes have locked
-    void addBookmarkOf(const Bookmark& b);
     void targetPlace(const Bookmark& b);   // so that the jump key goes there (see goToBookmark)
     // Whether the player knows where the city of a gate world is: a probe found it, or he went there.
     bool citySiteKnown(int planetIndex) const { return planetIndex >= 0 && planetKnown(planetIndex); }
@@ -245,35 +245,42 @@ private:
     std::optional<dvec3> citySiteKm() const;
     // A planet jump to a gate world ends looking at its city: the planet whose city to face, or -1.
     int arriveFacingCity_ = -1;
-    void goToBookmark(size_t index);       // targets it, or the galaxy it is in
-    void storeBookmarks();
-    std::string bookmarkWhere(const Bookmark& b) const;
-    std::optional<Bookmark> placeHere() const;   // what the bookmark key would take, if anything
-    // The bookmarks on the HUD: a tab in the top right corner, and the list it opens under it. The
-    // list does not pause the game; the mouse and the arrow keys work in it.
-    enum class HudHit { Panel, Tab, Close, Go, Remove, Add };
-    struct HudButton {
-        float x, y, w, h;
-        HudHit hit;
-        int row;          // Go and Remove: the bookmark, in the order of shownBookmarks()
+    // The bookmarks (game/bookmarks.h) and what they ask of the game (game_bookmarks.cpp).
+    class BookmarkLink final : public BookmarkHost {
+    public:
+        explicit BookmarkLink(Game& game) : game_(game) {}
+        void targetGalaxy(const GalaxyDesc& galaxy, const std::string& name) override;
+        void targetStar(const StarId& id, const Star& star, const dvec3& posLy, double distanceLy, const std::string& name) override;
+        void targetPlanet(int planetIndex, const std::string& name) override;
+        void closeMenu() override;
+        void listOpened() override;
+        std::string keyName(Action action) const override;
+        void notify(const std::string& text) override;
+        void sound(Sound sound) override;
+
+    private:
+        Game& game_;
     };
-    bool bookmarkPanel_ = false;            // the list is open
+    BookmarkLink bookmarkLink_{*this};
+    Bookmarks bookmarks_{bookmarkLink_};
+    BookmarkSituation bookmarkSituation() const;   // where the ship is, for the bookmarks
+    std::optional<Bookmark> placeHere() const;   // what the bookmark key would take, if anything
+    // The ones of the universe being played, the only ones shown: indices into bookmarks_.all().
+    std::vector<size_t> shownBookmarks() const { return bookmarks_.shown(universe_.seed()); }
+    void goToBookmark(size_t index);       // targets it, or the galaxy it is in
+    std::string bookmarkWhere(const Bookmark& b) const;
     // Neither the tab nor the list is shown at the gate's console or in the demonstration.
     bool bookmarkHudShown() const { return !dialUi_ && tour_ == Tour::Off; }
-    bool bookmarkListOpen() const { return bookmarkPanel_ && bookmarkHudShown(); }
+    bool bookmarkListOpen() const { return bookmarks_.isOpen() && bookmarkHudShown(); }
     // Who the keys go to now (see game/input_focus.h).
     KeyFocus keyFocus() const {
         return wx::keyFocus({chatInput_, menu_ != Menu::Closed, dialUi_, buildMode_ && onFoot_, bookmarkListOpen()});
     }
-    int bookmarkItem_ = 0;                  // the row the keyboard is on; the last one adds this place
-    int bookmarkScroll_ = 0;                // the first bookmark shown when they do not all fit
-    int bookmarkVisible_ = 1;               // how many bookmarks the list had room for last frame
-    std::vector<HudButton> bookmarkButtons_;   // where the tab and the list were drawn last frame
     void removeBookmark(size_t index);
     void setBookmarkPanel(bool open);
     bool bookmarkPanelKey(int key);         // true when the open list took the key
     bool bookmarkHudClick(double x, double y);   // true when the click was on the tab or the list
-    bool overBookmarkHud(double x, double y) const;
+    bool overBookmarkHud(double x, double y) const { return bookmarks_.covers(x, y); }
     void pointerPosition(double& x, double& y) const;   // the cursor, in framebuffer pixels
     void drawBookmarkHud(float topRight, float topBottom, float bottomLimit);
     void loadGame();
@@ -674,13 +681,6 @@ private:
     bool shipTouching_ = false;         // the ship is against a building, the platform or the ring
     Settings settings_;                 // sound levels and keys
     std::string settingsPath_;          // where they are kept; empty: nowhere (scripted runs)
-    std::vector<Bookmark> bookmarks_;   // places the player bookmarked, in every universe, in the order taken
-    // The ones of the universe being played, the only ones shown: indices into bookmarks_.
-    std::vector<size_t> shownBookmarks() const { return bookmarksOfUniverse(bookmarks_, universe_.seed()); }
-    std::string bookmarksPath_;         // where they are kept; empty: nowhere (scripted runs)
-    // A bookmarked planet whose star was targeted from elsewhere: on arrival in that system, the
-    // planet becomes the target.
-    std::optional<Bookmark> pendingBookmark_;
     Menu menu_ = Menu::Closed;
     int menuItem_ = 0;                  // the row the keyboard is on
     int tutorialPage_ = 0;              // the page of the tutorial last read

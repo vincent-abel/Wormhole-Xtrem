@@ -178,8 +178,8 @@ void Game::leaveSystem() {
     if (target_ && target_->kind == Target::Kind::Planet) target_.reset();
     hoverPlanet_ = -1;
     falling_ = danger_ = false;
-    clearParcelState();
-    parcelPlanet_ = -1;
+    builder_.clear();
+    planetDiscovery_.reset();
     netSubscribed_ = false;
     subscribedPlanet_ = {};
 }

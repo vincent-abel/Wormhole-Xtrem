@@ -416,9 +416,9 @@ void Game::render() {
                     keepClear = std::min(keepClear, solid_.freeFraction(from, to, 1.5));
                 }
             }
-            if (altitudeKm_ < 0.7 && !activeParcels_.empty()) {
+            if (altitudeKm_ < 0.7 && !builder_.parcels().empty()) {
                 const dvec3 pCentre = system_.planets[size_t(nearPlanet_)].posKm;
-                for (const ActiveParcel& ap : activeParcels_) {
+                for (const ActiveParcel& ap : builder_.parcels()) {
                     if (ap.collision.boxCount() == 0) continue;
                     const dvec3 from = build::worldKmToParcel(ap.frame, sysKm_ + up * 0.006 - pCentre);
                     if (std::hypot(from.x, from.z) > double(ap.record.radiusM) + 80.0) continue;
@@ -559,13 +559,13 @@ void Game::render() {
         }
         // The parcels near enough to be seen, each with the view it is drawn with.
         std::vector<std::pair<size_t, build::BuildView>> parcelViews;
-        if (nearPlanet_ >= 0 && !activeParcels_.empty()) {
+        if (nearPlanet_ >= 0 && !builder_.parcels().empty()) {
             const Planet& p = system_.planets[size_t(nearPlanet_)];
-            for (size_t idx = 0; idx < activeParcels_.size(); ++idx) {
-                const ActiveParcel& ap = activeParcels_[idx];
+            for (size_t idx = 0; idx < builder_.parcels().size(); ++idx) {
+                const ActiveParcel& ap = builder_.parcels()[idx];
                 const dvec3 origin = p.posKm + ap.frame.originKm - view.camKm;
                 if (length(origin) >= 40.0) continue;
-                const build::PlacementPreview* ghost = (buildMode_ && int(idx) == activeBuildParcel_ && buildPreview_) ? &(*buildPreview_) : nullptr;
+                const build::PlacementPreview* ghost = builder_.ghost(idx);
                 if (ap.structures.empty() && !ghost) continue;
 
                 build::BuildView bv;
@@ -594,12 +594,12 @@ void Game::render() {
             glDepthMask(GL_TRUE);
             glDisable(GL_CULL_FACE);
             for (auto [idx, bv] : parcelViews) {
-                const ActiveParcel& ap = activeParcels_[idx];
-                const build::PlacementPreview* ghost = (buildMode_ && int(idx) == activeBuildParcel_ && buildPreview_) ? &(*buildPreview_) : nullptr;
-                if (renderedParcelId_ != ap.record.id || renderedParcelVersion_ != parcelVersion_) {
+                const ActiveParcel& ap = builder_.parcels()[idx];
+                const build::PlacementPreview* ghost = builder_.ghost(idx);
+                if (renderedParcelId_ != ap.record.id || renderedParcelVersion_ != builder_.version()) {
                     buildRenderer_->setStructures(ap.structures);
                     renderedParcelId_ = ap.record.id;
-                    renderedParcelVersion_ = parcelVersion_;
+                    renderedParcelVersion_ = builder_.version();
                 }
                 if (caster) {
                     bv.viewProj = *caster;

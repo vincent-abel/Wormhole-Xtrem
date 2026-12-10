@@ -128,7 +128,7 @@ void Game::submitChat() {
     if (chatDraft_.rfind("/parcel", 0) == 0) {
         std::string title;
         if (chatDraft_.size() > 8 && chatDraft_[7] == ' ') title = chatDraft_.substr(8);
-        claimParcelHere(title);
+        builder_.claim(title, buildSituation());
         return;
     }
     if (online) netClient_->sendChat(false, zone, chatDraft_);
@@ -201,9 +201,7 @@ void Game::updateNetwork(double dt) {
         if (!inSystem_ || nearPlanet_ < 0 || snap.planet != currentPlanetKey()) continue;
         planetDiscovery_.reset();
         if (snap.hasDiscovery) planetDiscovery_ = snap.discovery;
-        planetParcels_ = snap.parcels;
-        planetStructures_ = snap.structures;
-        rebuildParcelCache();
+        builder_.replace(snap.parcels, snap.structures, buildSituation());
     }
     bool parcelChanged = false;
     const PlanetKey curPlanet = currentPlanetKey();
@@ -213,36 +211,18 @@ void Game::updateNetwork(double dt) {
             case net::DeltaKind::DiscoveryAdded:
                 planetDiscovery_ = d.discovery;
                 break;
-            case net::DeltaKind::ParcelAdded: {
-                const bool exists = std::any_of(planetParcels_.begin(), planetParcels_.end(),
-                                                [&](const ParcelRecord& p) { return p.id == d.parcel.id; });
-                if (!exists) {
-                    planetParcels_.push_back(d.parcel);
-                    parcelChanged = true;
-                }
+            case net::DeltaKind::ParcelAdded:
+                if (builder_.addParcel(d.parcel)) parcelChanged = true;
                 break;
-            }
-            case net::DeltaKind::StructureAdded: {
-                const bool exists = std::any_of(planetStructures_.begin(), planetStructures_.end(),
-                                                [&](const StructureRecord& s) { return s.id == d.structure.id; });
-                if (!exists) {
-                    planetStructures_.push_back(d.structure);
-                    parcelChanged = true;
-                }
+            case net::DeltaKind::StructureAdded:
+                if (builder_.addStructure(d.structure)) parcelChanged = true;
                 break;
-            }
-            case net::DeltaKind::StructureRemoved: {
-                const size_t before = planetStructures_.size();
-                std::erase_if(planetStructures_, [&](const StructureRecord& s) { return s.id == d.removedStructureId; });
-                if (planetStructures_.size() != before) parcelChanged = true;
+            case net::DeltaKind::StructureRemoved:
+                if (builder_.removeStructure(d.removedStructureId)) parcelChanged = true;
                 break;
-            }
         }
     }
-    if (parcelChanged) {
-        rebuildParcelCache();
-        if (buildMode_) updateBuildPreview();
-    }
+    if (parcelChanged) builder_.refresh(buildSituation());
     for (const net::ActionResultMsg& r : netClient_->drainActionResults()) {
         // A discovery someone else published first is no failure: it is in the directory already.
         if (const auto it = std::find(publishRequests_.begin(), publishRequests_.end(), r.requestId); it != publishRequests_.end()) {

@@ -28,6 +28,7 @@
 #endif
 
 #include "core/hash.h"
+#include "core/paths.h"
 
 namespace wx {
 
@@ -71,35 +72,10 @@ std::vector<std::string> readDirectories() {
     return all;
 }
 
-// Paths are UTF-8 strings everywhere in the game. On Windows the narrow functions of the C library
-// and std::filesystem::path(std::string) read them in the local code page instead, which turns a
-// user name such as "José" into another path: there they go through the wide functions.
-std::filesystem::path fsPath(const std::string& utf8) {
-#ifdef _WIN32
-    return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
-#else
-    return std::filesystem::path(utf8);
-#endif
-}
-
-// An environment variable, in UTF-8; empty when unset.
-std::string environment(const char* name) {
-#ifdef _WIN32
-    const std::filesystem::path wide = fsPath(name);
-    const wchar_t* value = _wgetenv(wide.c_str());
-    if (!value || !*value) return {};
-    const std::u8string u8 = std::filesystem::path(value).u8string();
-    return std::string(u8.begin(), u8.end());
-#else
-    const char* value = std::getenv(name);
-    return value ? std::string(value) : std::string();
-#endif
-}
-
-// Opens a file in binary mode. A reader lets the file be replaced while it reads it (on Windows a file
+// Opens a file of the cache in binary mode (the path in UTF-8, see core/paths.h). A reader lets the file be replaced while it reads it (on Windows a file
 // open in the usual way cannot be renamed over, so another copy of the game writing the same entry
 // would fail): it goes on reading the old contents.
-std::FILE* openFile(const std::string& path, bool write) {
+std::FILE* openEntry(const std::string& path, bool write) {
 #ifdef _WIN32
     const std::filesystem::path p = fsPath(path);
     if (write) return _wfopen(p.c_str(), L"wb");
@@ -228,7 +204,7 @@ uint64_t checksum(const void* bytes, size_t size, uint64_t seed) {
 
 bool readCacheFile(const std::string& path, uint64_t key, std::vector<std::vector<uint8_t>>& blobs) {
     blobs.clear();
-    std::FILE* f = openFile(path, false);
+    std::FILE* f = openEntry(path, false);
     if (!f) return false;
     bool ok = false;
     uint8_t head[28];
@@ -274,7 +250,7 @@ bool writeCacheFile(const std::string& path, uint64_t key, const std::vector<std
     // A name of its own for the temporary file, so two writers (threads or programs) never share one.
     const std::string temporary =
         path + ".part" + std::to_string(processId()) + "-" + std::to_string(serial++) + "-" + std::to_string(std::random_device{}());
-    std::FILE* f = openFile(temporary, true);
+    std::FILE* f = openEntry(temporary, true);
     if (!f) return false;
     bool ok = std::fwrite(head.data(), 1, head.size(), f) == head.size() && std::fwrite(sizes.data(), 1, sizes.size(), f) == sizes.size();
     for (const auto& b : blobs) ok = ok && std::fwrite(b.data(), 1, b.size(), f) == b.size();

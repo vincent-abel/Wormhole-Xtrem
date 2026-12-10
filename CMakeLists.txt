@@ -41,11 +41,16 @@ add_library(wx_core STATIC
   src/game/savegame.cpp
   src/game/settings.cpp
   src/game/bookmarks.cpp
+  src/core/paths.cpp
   src/core/disk_cache.cpp
   src/audio/synth.cpp
   src/net/protocol.cpp
   src/net/interpolator.cpp)
 target_include_directories(wx_core PUBLIC src)
+if(WIN32)
+  # CommandLineToArgvW, for the arguments in UTF-8 (core/paths.h).
+  target_link_libraries(wx_core PUBLIC shell32)
+endif()
 
 add_library(wx_net STATIC
   src/net/socket_os.cpp

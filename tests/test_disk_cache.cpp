@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/disk_cache.h"
+#include "core/paths.h"
 
 using namespace wx;
 
@@ -23,10 +24,7 @@ static int failures = 0;
     } while (0)
 
 // A path as the game passes it: UTF-8.
-static std::string utf8(const std::filesystem::path& p) {
-    const std::u8string s = p.u8string();
-    return std::string(s.begin(), s.end());
-}
+static std::string utf8(const std::filesystem::path& p) { return utf8Path(p); }
 
 int main() {
     namespace fs = std::filesystem;

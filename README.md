@@ -380,8 +380,12 @@ Offline it stays your own.
 - **Systems.** The star's properties and its planets derive from the star's own seed, so the info bubble
   and the system you enter always agree.
 - **Planets.** A planet is a cube projected onto a sphere, cut into a quadtree of terrain chunks that
-  refine around the ship. Heights come from layered noise evaluated in double precision. On top of the
-  mesh, the shader adds grain and relief at three sizes on the ground, planet-wide markings, waves on
+  refine around the ship. Heights come from layered noise evaluated in double precision. The sea, the
+  shores, the rock of the heights, the snow and the polar ice are worked out for each pixel from a
+  height read between the vertices: smoothed to hold no feature as small as a quad, eased in from the
+  parent chunk's as a chunk replaces it, and given the finer relief the mesh lacks by the shader, down
+  to the pixel. Coasts and snow lines then follow the relief instead of the triangles, from far orbit to
+  the ground, and nothing jumps when a chunk splits. On top of the mesh, the shader adds grain and relief at three sizes on the ground, planet-wide markings, waves on
   liquids, clouds and turbulent bands on gas giants. Clouds are one field of noise, drawn on the ground
   from above their layer and in the sky from below it, where they drift with the wind. The star's
   disc shows boiling cells and dark spots.

@@ -11,6 +11,8 @@
 #include "core/paths.h"
 #include "image/image_decode.h"
 #include "model/build_catalog.h"
+#include "model/compose.h"
+#include "model/draw_list.h"
 #include "model/model_catalog.h"
 #include "model_fakes.h"
 
@@ -40,6 +42,8 @@ void testNames() {
     CHECK(normName("My Tower.001") == "my_tower");
     CHECK(normName("Caf\xC3\xA9 #1") == "caf_1");
     CHECK(nameHash("SciFi Tower.002") == nameHash("scifi_tower"));
+    CHECK(losesCharacters("Caf\xC3\xA9") && losesCharacters("a.b") && !losesCharacters("My Tower.001") && !losesCharacters("house-a_2"));
+    CHECK(prefabName("MyBlock") == "myblock" && prefabName("pf_Yard") == "yard" && prefabName("City:SciFi_Tower") == "city:scifi_tower" && prefabName("\xC3\xA9").empty());
     CHECK(nameHash("") == 0xcbf29ce484222325ull);
     std::string family, variant;
     splitVariant("house-a", family, variant);
@@ -70,6 +74,7 @@ void testNames() {
     CHECK(t.role == NameTag::Role::Ref && t.base == "house-a");
     t = parseNameTag("opt_ref_antenna_p30");
     CHECK(t.role == NameTag::Role::Ref && t.kind == PartKind::Optional && t.chancePermille == 300 && t.base == "antenna");
+    CHECK(parseNameTag("").role == NameTag::Role::Plain && parseNameTag("").base.empty());
     CHECK(parseNameTag("_helper").role == NameTag::Role::Ignored && parseNameTag("preview_cam").role == NameTag::Role::Ignored);
     CHECK(implicitCityEra("scifi_tower_hd") == 4 && implicitCityEra("medieval-house") == 2 && implicitCityEra("scifi_organic_dome") == 4 && implicitCityEra("old_hut") == 0 && implicitCityEra("scifitower") == 0);
 }
@@ -175,21 +180,108 @@ void testBlenderPrefabs() {
     const int mirrored = block.node("opt_ref_kiosk_p80.001", pf, 5, 0, 1, -1, -1);
     (void)mirrored;
     block.node("sock_gate", pf, 0, 0, 6);
-    block.node("lamp", pf, 0, 0, 4, block.boxMesh(0.2f, 2, 0.2f, 2));   // a mesh of its own: model "lamp"
+    block.node("lamp", pf, 0, 0, 4, block.boxMesh(0.2f, 2, 0.2f, 2));   // a mesh of its own: model "block/lamp"
     block.node("col_wall", pf, 0, 1, 0, block.boxMesh(6, 1, 0.5f));
     const ModelCatalog cat = fake::catalogue({{"kiosk.glb", kiosk.f}, {"block.glb", block.f}});
     CHECK(cat.warnings.empty());
     for (const std::string& w : cat.warnings) std::printf("  %s\n", w.c_str());
-    CHECK(cat.models.size() == 3 && cat.find("lamp") && cat.family("kiosk").size() == 2);
+    CHECK(cat.models.size() == 3 && cat.find("block/lamp") && !cat.prefab("lamp") && !cat.prefab("block/lamp") && cat.family("kiosk").size() == 2);
     const Prefab* p = cat.prefab("block");
     CHECK(p && p->refs.size() == 3 && !p->collideAuto && p->colliders.size() == 1);
     if (!p) return;
     for (const PrefabRef& r : p->refs) {
         if (r.model == "kiosk" && !r.mirrorX) CHECK(near(r.at[0], 5) && near(r.at[2], 0) && r.kind == PartKind::Always);
         if (r.model == "kiosk" && r.mirrorX) CHECK(near(r.at[0], -5) && near(r.at[2], 1) && r.kind == PartKind::Optional && r.chancePermille == 800 && near(r.scale, 1));
-        if (r.model == "lamp") CHECK(near(r.at[2], 4));
+        if (r.model == "block/lamp") CHECK(near(r.at[2], 4) && r.exact);
     }
     CHECK(p->sockets.size() == 1 && near(p->sockets[0].z, 6));
+}
+
+// A prefab's own meshes belong to it: duplicates, and the same name in two prefabs, stay what they are.
+void testPrefabMeshes() {
+    fake::FileMaker m;
+    const int fence = m.node("pf_fence", -1, 0, 0, 0);
+    m.node("post", fence, 0, 0, 0, m.boxMesh(0.5f, 3, 0.5f, 3));
+    m.node("post.001", fence, 5, 0, 0, m.boxMesh(4, 1, 0.5f, 1));
+    m.node("post_lod1", fence, 0, 0, 0, m.boxMesh(0.5f, 3, 0.5f, 3));
+    const int gate = m.node("pf_gate2", -1, 50, 0, 0);
+    m.node("post.002", gate, 0, 0, 0, m.boxMesh(1.5f, 5, 1.5f, 5));
+    m.node("post", -1, 90, 0, 0, m.boxMesh(1, 1, 1, 1));
+    const ModelCatalog cat = fake::catalogue({{"f.glb", m.f}});
+    CHECK(cat.warnings.size() == 1 && anyWarning(cat.warnings, "'post_lod1' in prefab 'fence'"));
+    auto heights = [&](const char* name) {
+        std::string s;
+        const Prefab* p = cat.prefab(name);
+        if (!p) return std::string("none");
+        Composed c;
+        CHECK(composePrefab(*p, cat, chooseInstance(*p, cat, 1), c));
+        for (const Placed& q : c.placed) s += std::to_string(int(cat.models[size_t(q.model)].hi[1])) + " ";
+        return s;
+    };
+    CHECK(heights("fence") == "6 2 " && heights("gate2") == "10 " && heights("post") == "2 ");
+}
+
+// Objects that have no usable name are drawn all the same.
+void testNamelessObjects() {
+    fake::FileMaker m;
+    const int root = m.node("scifi_h", -1, 0, 0, 0, m.boxMesh(1, 1, 1, 1));
+    m.node("", root, 0, 2, 0, m.boxMesh(1, 1, 1, 1));
+    m.node("\xE5\xA1\x94", root, 0, 4, 0, m.boxMesh(1, 1, 1, 1));
+    fake::FileMaker alone;
+    alone.node("", -1, 0, 0, 0, alone.boxMesh(1, 1, 1, 1));
+    alone.node("\xE5\xA1\x94", -1, 9, 0, 0, alone.boxMesh(1, 1, 1, 1));
+    alone.node("Caf\xC3\xA9", -1, 18, 0, 0, alone.boxMesh(1, 1, 1, 1));
+    const ModelCatalog cat = fake::catalogue({{"h.glb", m.f}, {"dir/My Hut.glb", alone.f}});
+    CHECK(cat.find("scifi_h") && near(cat.find("scifi_h")->hi[1], 6) && cat.find("scifi_h")->parts.size() == 1);
+    CHECK(cat.find("my_hut") && cat.find("my_hut_2") && cat.find("caf"));
+    CHECK(cat.warnings.size() == 3 && anyWarning(cat.warnings, "is read as 'caf'") && anyWarning(cat.warnings, "read as 'my_hut_2'"));
+}
+
+// A child with a coarser version beside it gives way to it alone; a version of nothing is left out.
+void testChildLevels() {
+    fake::FileMaker m;
+    const int root = m.node("scifi_l", -1, 0, 0, 0, m.boxMesh(5, 5, 5, 5));
+    m.node("window", root, 0, 5, 5, m.boxMesh(1, 1, 0.1f));
+    m.node("window.001", root, 2, 5, 5, m.boxMesh(1, 1, 0.1f));
+    m.node("window_lod1", root, 0, 5, 5, m.boxMesh(1, 1, 0.1f));
+    m.node("stairs_lod1", root, 0, 0, 5, m.boxMesh(1, 1, 1, 1));
+    const ModelCatalog cat = fake::catalogue({{"l.glb", m.f}});
+    CHECK(cat.warnings.size() == 1 && anyWarning(cat.warnings, "'stairs_lod1'"));
+    CHECK(cat.models.size() == 1);
+    if (cat.models.size() != 1) return;
+    const Model& l = cat.models[0];
+    auto drawn = [&](int lod) {
+        std::string s;
+        for (int part : partsAtLod(l, keptParts(l, 3), lod)) s += l.parts[size_t(part)].name + std::to_string(l.parts[size_t(part)].lod) + " ";
+        return s;
+    };
+    CHECK(l.lodCount == 2 && drawn(0) == "scifi_l0 window0 window0 " && drawn(1) == "scifi_l0 window1 " && drawn(2) == drawn(1));
+    // A coarser version of the whole model, as one of its children, still stands in for all of it.
+    fake::FileMaker w;
+    const int whole = w.node("hut", -1, 0, 0, 0, w.boxMesh(5, 5, 5, 5));
+    w.node("hut_lod1", whole, 0, 0, 0, w.boxMesh(5, 5, 5, 5));
+    const ModelCatalog huts = fake::catalogue({{"w.glb", w.f}});
+    CHECK(huts.warnings.empty() && huts.models.size() == 1 && partsAtLod(huts.models[0], {0, 1}, 1) == std::vector<int>{1});
+}
+
+// The fingerprint tells apart whatever makes two cities differ, not only sizes and names.
+void testFingerprint() {
+    auto print = [](const char* antenna, float wall, float pad, const char* text = "") {
+        fake::FileMaker m;
+        const int root = m.node("scifi_fp", -1, 0, 0, 0, m.boxMesh(5, 10, 5, 10));
+        m.node(antenna, root, 0, 5, 0, m.boxMesh(1, 1, 1));
+        m.node("col_wall", root, 0, 1, 0, m.boxMesh(wall, 1, 1));
+        m.node("sock_pad", root, pad, 20, 0);
+        return fake::catalogue({{"f.glb", m.f}}, std::string(text).empty() ? std::vector<std::string>{} : std::vector<std::string>{text}).fingerprint;
+    };
+    const uint64_t base = print("opt_mast_p10", 0.5f, 0);
+    CHECK(base == print("opt_mast_p10", 0.5f, 0));
+    CHECK(base != print("opt_mast_p90", 0.5f, 0) && base != print("opt_mast_p10", 5, 0) && base != print("opt_mast_p10", 0.5f, 1) && base != print("one_mast_a", 0.5f, 0));
+    const char* nested = "wxprefab 1\nprefab in\n part scifi_fp\nend\nprefab out\n part pf_in optional %d\nend\n";
+    char a[160], b[160];
+    std::snprintf(a, sizeof a, nested, 100);
+    std::snprintf(b, sizeof b, nested, 900);
+    CHECK(print("opt_mast_p10", 0.5f, 0, a) != print("opt_mast_p10", 0.5f, 0, b));
 }
 
 void testPrefabText() {
@@ -262,6 +354,20 @@ void testCatalogueRules() {
     CHECK(!cat.prefab("nopiece") && anyWarning(cat.warnings, "no construction piece 'wall-of-fame'"));
     const Prefab* nest = cat.prefab("nest");
     CHECK(nest && nest->refs.size() == 1 && nest->refs[0].model == "gadget" && near(nest->refs[0].at[0], 1));
+    CHECK(nest && nest->nests.size() == 1 && nest->refs[0].nest == 0);
+    // Names are compared as the references write them, whatever the case, with or without the "pf_".
+    const ModelCatalog named = fake::catalogue({{"a.glb", a.f}}, {"wxprefab 1\nprefab MyBlock\n part gadget\nend\nprefab pf_yard\n part pf_MyBlock\nend\nprefab two\n part pf_yard\nend\n"});
+    CHECK(named.warnings.empty() && named.prefab("myblock") && named.prefab("yard") && named.prefab("two"));
+    // A model on its own is itself, even when its name is also that of a family.
+    fake::FileMaker family;
+    for (const char* n : {"kiosk", "kiosk-a", "kiosk-b"}) fake::addTower(family, n, 1, 3, 1);
+    const ModelCatalog kiosks = fake::catalogue({{"k.glb", family.f}}, {"wxprefab 1\nprefab any\n part kiosk\nend\n"});
+    bool others = false;
+    for (uint64_t seed = 0; seed < 50; ++seed) {
+        CHECK(chooseInstance(*kiosks.prefab("kiosk"), kiosks, seed).refModel[0] == kiosks.modelIndex("kiosk"));
+        others = others || chooseInstance(*kiosks.prefab("any"), kiosks, seed).refModel[0] != kiosks.modelIndex("kiosk");
+    }
+    CHECK(others);
     for (size_t i = 1; i < cat.prefabs.size(); ++i) CHECK(cat.prefabs[i - 1].name < cat.prefabs[i].name);
     for (size_t i = 1; i < cat.models.size(); ++i) CHECK(cat.models[i - 1].name < cat.models[i].name);
     CHECK(cat.fingerprint != 0 && cat.fingerprint == fake::catalogue({{"a.glb", a.f}, {"big.glb", big.f}}, {text}).fingerprint);
@@ -363,6 +469,10 @@ int main() {
     testModelsFromFiles();
     testAutoColliders();
     testBlenderPrefabs();
+    testPrefabMeshes();
+    testNamelessObjects();
+    testChildLevels();
+    testFingerprint();
     testPrefabText();
     testCatalogueRules();
     testFolderScan();

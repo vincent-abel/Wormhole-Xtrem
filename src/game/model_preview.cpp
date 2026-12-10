@@ -5,7 +5,6 @@
 #include <cmath>
 #include <numbers>
 
-
 namespace wx {
 
 bool parsePreviewCamera(const std::string& text, PreviewCamera& out) {
@@ -26,26 +25,39 @@ bool parsePreviewCamera(const std::string& text, PreviewCamera& out) {
     return true;
 }
 
-ModelPreview::ModelPreview(const model::ModelCatalog& catalog, const std::string& target) : catalog_(catalog) {
-    // A file: the first model read from it, shown as it is (its implicit prefab).
-    std::string name;
-    for (const model::Model& m : catalog.models)
-        if (!target.empty() && m.file == target) {
-            name = m.name;
-            break;
+int ModelPreview::findInFile(const std::string& file) {
+    // The prefabs written in the file come first, then its models by themselves; the meshes of a prefab
+    // and the city versions of the models are not things to look at on their own.
+    std::vector<int> found;
+    for (bool implicit : {false, true})
+        for (size_t i = 0; i < catalog_.prefabs.size(); ++i) {
+            const model::Prefab& p = catalog_.prefabs[i];
+            const bool from = p.origin == file || (p.origin.size() > file.size() && p.origin.rfind(file + ":", 0) == 0);
+            if (from && p.implicit == implicit && !(implicit && p.use == model::Use::City)) found.push_back(int(i));
         }
-    if (name.empty()) name = target;
-    prefab_ = catalog.prefabIndex(name);
-    if (prefab_ < 0) prefab_ = catalog.prefabIndex(model::normName(name));
+    for (size_t i = 1; i < found.size(); ++i) others_.push_back(catalog_.prefabs[size_t(found[i])].name);
+    return found.empty() ? -1 : found.front();
+}
+
+int ModelPreview::findByName(const std::string& name, uint64_t seed) const {
+    for (const std::string& n : {name, model::prefabName(name), model::normName(name)})
+        if (const int i = catalog_.prefabIndex(n); i >= 0) return i;
+    const std::vector<int> family = catalog_.family(model::normName(name));
+    return family.empty() ? -1 : catalog_.prefabIndex(catalog_.models[size_t(family[size_t(seed % family.size())])].name);
+}
+
+ModelPreview::ModelPreview(const model::ModelCatalog& catalog, const std::string& target, uint64_t seed) : catalog_(catalog) {
+    if (!target.empty()) prefab_ = findInFile(target);
+    if (prefab_ < 0) prefab_ = findByName(target, seed);
     if (prefab_ < 0) {
-        error_ = catalog.find(model::normName(name)) ? "model '" + name + "' has no prefab" : "no model or prefab '" + target + "'";
+        error_ = "no model or prefab '" + target + "'";
         return;
     }
     const model::Prefab& p = catalog.prefabs[size_t(prefab_)];
     prefabName_ = p.name;
     instance_.building = -1;
     instance_.prefab = prefab_;
-    instance_.choice = model::chooseInstance(p, catalog, 0);
+    instance_.choice = model::chooseInstance(p, catalog, seed);
     if (!model::composePrefab(p, catalog, instance_.choice, instance_.composed) || instance_.composed.placed.empty()) {
         error_ = "prefab '" + p.name + "' has nothing to show";
         prefab_ = -1;

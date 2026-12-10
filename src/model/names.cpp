@@ -17,6 +17,12 @@ int toInt(std::string_view s) {
 }
 bool startsWith(std::string_view s, std::string_view p) { return s.substr(0, p.size()) == p; }
 
+// Without Blender's ".001": a dot and three digits at the end.
+std::string_view withoutSuffix(std::string_view name) {
+    if (name.size() >= 4 && name[name.size() - 4] == '.' && digitsOnly(name.substr(name.size() - 3))) name.remove_suffix(4);
+    return name;
+}
+
 // Takes "_<letter><digits>" off the end of s when present, with digits within [lo, hi].
 bool takeSuffix(std::string& s, char letter, int lo, int hi, int& value) {
     const size_t us = s.rfind('_');
@@ -33,8 +39,7 @@ bool takeSuffix(std::string& s, char letter, int lo, int hi, int& value) {
 }  // namespace
 
 std::string normName(std::string_view name) {
-    // Blender's ".001": a dot and three digits at the end.
-    if (name.size() >= 4 && name[name.size() - 4] == '.' && digitsOnly(name.substr(name.size() - 3))) name.remove_suffix(4);
+    name = withoutSuffix(name);
     std::string out;
     out.reserve(name.size());
     for (char c : name) {
@@ -44,6 +49,8 @@ std::string normName(std::string_view name) {
     }
     return out;
 }
+
+bool losesCharacters(std::string_view name) { return normName(name).size() != withoutSuffix(name).size(); }
 
 uint64_t nameHash(std::string_view name) {
     uint64_t h = 0xcbf29ce484222325ull;
@@ -69,7 +76,8 @@ void splitVariant(std::string_view n, std::string& family, std::string& variant)
 NameTag parseNameTag(std::string_view normalised) {
     NameTag tag;
     std::string s(normalised);
-    if (s.empty() || s[0] == '_' || startsWith(s, "preview")) {
+    if (s.empty()) return tag;
+    if (s[0] == '_' || startsWith(s, "preview")) {
         tag.role = NameTag::Role::Ignored;
         tag.base = s;
         return tag;

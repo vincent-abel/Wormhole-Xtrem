@@ -88,6 +88,107 @@ const char* const kGolden[8] = {
     "hut-c tree - torch [hut-c,antenna,dome,][tree,flat,][torch,antenna,flat,] x1.0039 plain #0000ffff",
 };
 
+// Prefabs inside prefabs: each place makes its own choices, and an optional or one-of prefab comes or
+// goes as a whole, with its boxes and its sockets.
+void nestedPrefabs() {
+    fake::FileMaker m;
+    float x = 0;
+    for (const char* n : {"house", "wing", "flat", "dome"}) fake::addTower(m, n, 2, 6, 2, x += 10);
+    const ModelCatalog cat = fake::catalogue(
+        {{"n.glb", m.f}},
+        {"wxprefab 1\n"
+         "prefab cottage\n part house\n part flat at 0 6 0 group roof\n part dome at 0 6 0 group roof\nend\n"
+         "prefab street\n part pf_cottage at -10 0 0\n part pf_cottage at 10 0 0\nend\n"
+         "prefab manor\n part house\n part wing at 5 0 0\n part wing at -5 0 0\n collide 0 0 0 9 8 3\n socket door 0 0 3\nend\n"
+         "prefab estate\n part wing at 30 0 0\n part pf_manor at 0 0 10 yaw 90 optional 500\nend\n"
+         "prefab choice\n part pf_manor group g\n part house group g\nend\n"
+         "prefab county\n part pf_estate at 100 0 0 optional 500\n part house\nend\n"
+         "prefab walled\n part pf_manor\n collide 0 0 0 1 20 20\nend\n"});
+    CHECK(cat.warnings.empty());
+    for (const std::string& w : cat.warnings) std::printf("  %s\n", w.c_str());
+    auto compose = [&](const char* name, uint64_t seed) {
+        Composed c;
+        CHECK(composePrefab(*cat.prefab(name), cat, chooseInstance(*cat.prefab(name), cat, seed), c));
+        return c;
+    };
+    auto count = [&](const Composed& c, const char* model) {
+        int n = 0;
+        for (const Placed& p : c.placed) n += cat.models[size_t(p.model)].name == model;
+        return n;
+    };
+    int unlike = 0, manors = 0, chosen = 0, estates = 0;
+    for (uint64_t seed = 0; seed < 1000; ++seed) {
+        const Composed street = compose("street", seed);
+        CHECK(count(street, "house") == 2 && count(street, "flat") + count(street, "dome") == 2);
+        for (float side : {-10.0f, 10.0f}) {
+            int roofs = 0;
+            for (const Placed& p : street.placed) roofs += p.xform[3] == side && p.xform[7] == 6.0f;
+            CHECK(roofs == 1);
+        }
+        unlike += count(street, "flat") == 1;
+
+        // All of the manor or none of it; its box is for it only, and the wing beside it keeps its own.
+        const Composed estate = compose("estate", seed);
+        const bool manor = count(estate, "house") == 1;
+        manors += manor;
+        CHECK(estate.placed.size() == (manor ? 4u : 1u) && estate.sockets.size() == (manor ? 1u : 0u));
+        int manorBoxes = 0, wingBoxes = 0;
+        for (const Box& b : estate.solids) {
+            manorBoxes += b.cx == 0.0f && b.cz == 10.0f && b.halfW == 3.0f && b.halfD == 8.0f && b.top == 9.0f;
+            wingBoxes += b.cx == 30.0f;
+        }
+        CHECK(manorBoxes == (manor ? 1 : 0) && wingBoxes == 8 && estate.solids.size() == size_t(manorBoxes + wingBoxes));
+
+        const Composed choice = compose("choice", seed);
+        CHECK(choice.placed.size() == 3 || choice.placed.size() == 1);
+        chosen += choice.placed.size() == 3;
+
+        const Composed county = compose("county", seed);
+        const bool there = count(county, "wing") > 0;
+        estates += there;
+        CHECK(there || (county.placed.size() == 1 && county.sockets.empty() && county.solids.size() == 8));
+        // The outermost boxes stand in for everything inside.
+        const Composed walled = compose("walled", seed);
+        CHECK(walled.placed.size() == 3 && walled.solids.size() == 1 && walled.solids[0].halfW == 20.0f);
+    }
+    CHECK(unlike > 400 && unlike < 600 && manors > 430 && manors < 570 && chosen > 430 && chosen < 570 && estates > 430 && estates < 570);
+}
+
+// Parts inside parts: what stands in a part that is left out is left out with it, and the groups of two
+// parts do not mix.
+void nestedParts() {
+    fake::FileMaker m;
+    const int body = m.node("keep", -1, 0, 0, 0, m.boxMesh(2, 2, 2, 2));
+    const int tower = m.node("opt_tower_p50", body, 0, 4, 0, m.boxMesh(1, 2, 1, 2));
+    m.node("opt_flag_p50", tower, 0, 4, 0, m.boxMesh(0.1f, 1, 0.1f, 1));
+    m.node("one_roof_flat", tower, 0, 4, 0, m.boxMesh(1, 0.1f, 1));
+    m.node("one_roof_dome", tower, 0, 4, 0, m.boxMesh(1, 0.5f, 1));
+    m.node("one_roof_flat", body, 0, 4, 0, m.boxMesh(1, 0.1f, 1));
+    m.node("one_roof_dome", body, 0, 4, 0, m.boxMesh(1, 0.5f, 1));
+    const ModelCatalog cat = fake::catalogue({{"k.glb", m.f}});
+    CHECK(cat.models.size() == 1 && cat.warnings.empty());
+    if (cat.models.size() != 1) return;
+    const Model& k = cat.models[0];
+    int towers = 0, flags = 0, unlike = 0;
+    for (uint64_t seed = 0; seed < 1000; ++seed) {
+        bool hasTower = false, hasFlag = false;
+        std::string roofs[2];
+        for (int i : keptParts(k, seed)) {
+            const ModelPart& p = k.parts[size_t(i)];
+            hasTower = hasTower || p.name == "tower";
+            hasFlag = hasFlag || p.name == "flag";
+            if (p.group == "roof") roofs[p.scope.empty() ? 0 : 1] += p.name;
+        }
+        CHECK(!hasFlag || hasTower);
+        CHECK(roofs[0] == "flat" || roofs[0] == "dome");
+        CHECK(hasTower ? roofs[1] == "flat" || roofs[1] == "dome" : roofs[1].empty());
+        towers += hasTower;
+        flags += hasFlag;
+        unlike += hasTower && roofs[0] != roofs[1];
+    }
+    CHECK(towers > 430 && towers < 570 && flags > 190 && flags < 310 && unlike > 190 && unlike < 310);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -163,6 +264,9 @@ int main(int argc, char** argv) {
     CHECK(tree > 1050 && tree < 1350);
     CHECK(light[1] > 2050 && light[1] < 2450);
     CHECK(dome > int(0.6 * huts) && dome < int(0.73 * huts));
+
+    nestedPrefabs();
+    nestedParts();
 
     // Structures: the looks depend on where and how it stands, not on who built it.
     StructureRecord ghost;

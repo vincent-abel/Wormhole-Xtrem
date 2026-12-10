@@ -10,6 +10,8 @@ namespace wx::model {
 
 // Lower case ASCII, spaces to '_', only [a-z0-9_-] kept, Blender's ".001" duplicate suffix dropped.
 std::string normName(std::string_view name);
+// Whether normName drops more than Blender's suffix from it: two such names may become the same one.
+bool losesCharacters(std::string_view name);
 // FNV-1a 64 of normName(name): the same on every machine, used for every deterministic choice.
 uint64_t nameHash(std::string_view name);
 // "house-a" is variant "a" of family "house"; "scifi_tower_hd" is a family of one (variant "").
@@ -18,7 +20,8 @@ void splitVariant(std::string_view normalised, std::string& family, std::string&
 enum class PartKind : uint8_t { Always, Optional, OneOf };
 
 // What an object's name says, prefixes taken from the left ("opt_ref_antenna_p30": an optional
-// reference to "antenna", kept 30% of the time).
+// reference to "antenna", kept 30% of the time). An object without a name, or whose name has no usable
+// character, is a plain one with an empty base.
 struct NameTag {
     enum class Role : uint8_t { Plain, Collider, Socket, Prefab, Ref, Ignored };
     Role role = Role::Plain;

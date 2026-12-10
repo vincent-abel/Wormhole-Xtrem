@@ -58,10 +58,12 @@ void usage() {
         "                        each time centred on the best signature one step tighter\n"
         "  --fog                 for scripted checks: a scene knows only what a pilot would (its cities unscanned)\n"
         "  --assets DIR          where the game's files are (default: $WORMHOLE_ASSETS, or assets near the program)\n"
-        "  --model FILE        look at this model (.glb or .gltf), alone on the plaza of a city\n"
+        "  --model FILE        look at this model (.glb or .gltf), alone on the plaza of a city: its prefab\n"
+        "                      when it holds one, else its first model\n"
         "  --prefab NAME       the same with a prefab or a model of the library (assets/models)\n"
         "  --model-camera X,Y,Z,YAW,PITCH,FOV  where that is seen from: metres east, up and north of the gate\n"
         "                      (the model stands 120 m north of it), degrees east of north and up, field of view\n"
+        "  --model-seed N      which draw of its variants, optional parts and tints is shown (default 0)\n"
         "  --model-texture-size N  halve the pictures of the models down to N pixels a side (default 2048)\n"
         "  --no-models         do not use the models of the library: every building in its built-in shapes\n"
         "  --era ERA             on the world of the gate, show this era instead of its own:\n"
@@ -167,6 +169,7 @@ int main(int argc, char** argv) {
             opt.modelCamera = value();
             if (!wx::parsePreviewCamera(opt.modelCamera, camera)) { std::fprintf(stderr, "--model-camera expects x,y,z,yaw,pitch,fov (fov 5 to 150)\n"); return 2; }
         }
+        else if (a == "--model-seed") opt.modelSeed = std::strtoull(value().c_str(), nullptr, 10);
         else if (a == "--model-texture-size") opt.modelTextureSize = std::clamp(std::atoi(value().c_str()), 16, 16384);
         else if (a == "--no-models") opt.noModels = true;
         else if (a == "--era" || a == "--state") {

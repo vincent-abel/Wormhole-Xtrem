@@ -43,8 +43,9 @@ bool dressStructure(const ModelCatalog& cat, const StructureRecord& s, ModelInst
     out.placed = std::move(composed.placed);
     out.tint = s.colorRgba;
     out.builtLayer = s.material;
-    // As build::structureBoxes turns and scales the boxes: x towards z.
-    const float k = std::clamp(s.scale, 0.25f, 4.0f) * choice.extraScale;
+    // As build::structureBoxes turns and scales the boxes: x towards z. The prefab's own `scale` is left
+    // out: a piece collides as its boxes, and must look their size.
+    const float k = std::clamp(s.scale, 0.25f, 4.0f);
     const float c = float(std::cos(double(s.yaw))) * k, sn = float(std::sin(double(s.yaw))) * k;
     const float m[12] = {c, 0, -sn, s.x, 0, k, 0, s.y, sn, 0, c, s.z};
     std::copy(m, m + 12, out.xform);

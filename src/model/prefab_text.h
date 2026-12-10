@@ -56,6 +56,23 @@ struct PrefabRef {
     std::string group;
     uint16_t chancePermille = 1000;
     uint8_t weight = 1;
+    bool exact = false;         // this very model, never another one of its family (implicit prefabs, a prefab's own meshes)
+    int slot = -1;              // its place among the parts of the prefab that names it; -1: its index
+    int nest = -1;              // the nested prefab it belongs to (Prefab::nests), -1: the prefab itself
+};
+// A prefab put in another one (`part pf_<name>`). Once the catalogue is finished, the parts of the inner
+// prefab stand among the outer one's references, placed, and this says how they belong together: the
+// inner prefab is drawn or left out as a whole, and makes its own choices for each place it stands in.
+struct PrefabNest {
+    std::string name;                         // as referred to: "pf_<name>"
+    int parent = -1;                          // the nest this one stands in (an earlier one), -1: the prefab itself
+    int slot = 0;                             // its place among the parts of the prefab that names it
+    PartKind kind = PartKind::Always;
+    std::string group;
+    uint16_t chancePermille = 1000;
+    uint8_t weight = 1;
+    std::vector<Box> colliders;               // of the inner prefab, in the outer one's metres
+    std::vector<Socket> sockets;
 };
 
 // What a construction catalogue entry says besides its boxes (build:: PrefabDesc fields).
@@ -83,6 +100,7 @@ struct Prefab {
     bool facingGate = true;
     bool collideAuto = true;
     std::vector<PrefabRef> refs;
+    std::vector<PrefabNest> nests;            // filled by finishCatalog
     std::vector<uint32_t> tints;              // RGBA8 palette (0xRRGGBBAA)
     std::vector<Box> colliders;               // explicit, prefab metres
     std::vector<Socket> sockets;
@@ -96,7 +114,10 @@ struct Prefab {
 // ("<origin>:<line>: ..."), a bad prefab is dropped, a file of another major version is skipped.
 bool parsePrefabText(std::string_view text, const std::string& origin, std::vector<Prefab>& out, std::vector<std::string>& warnings);
 // The prefab written back as .wxprefab text (canonical: the same prefab always gives the same text).
+// Nested prefabs come out with their parts placed, and what belongs to which as comments.
 std::string formatPrefab(const Prefab& p);
+// The name a prefab is known by: normalised as every name, without a leading "pf_", "city:" kept.
+std::string prefabName(std::string_view written);
 
 const char* archShapeName(ArchShape s);
 

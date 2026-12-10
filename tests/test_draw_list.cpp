@@ -196,6 +196,13 @@ void constructionPieces() {
     ghost.id = 99;
     ModelInstance g;
     CHECK(dressStructure(cat, ghost, g) && std::equal(m.xform, m.xform + 12, g.xform) && g.placed.size() == 1 && g.placed[0].parts == m.placed[0].parts);
+    // A piece is drawn at the size it collides at, whatever the prefab says of scales.
+    const ModelCatalog loose = fake::catalogue({{"a.glb", f.f}}, {"wxprefab 1\nprefab look\n  use build 7\n  fit none\n  part mast\nend\n"});
+    for (int i = 0; i < 50; ++i) {
+        StructureRecord other = s;
+        other.x = float(i);
+        CHECK(dressStructure(loose, other, g) && near(g.xform[5], 1.5));
+    }
     s.prefabId = 8;
     CHECK(!dressStructure(cat, s, m));
     CHECK(!dressStructure(ModelCatalog(), ghost, m));

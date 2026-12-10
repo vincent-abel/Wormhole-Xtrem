@@ -38,6 +38,7 @@ struct Options {
     std::string modelFile;        // the `model` scene: this model file, loaded besides those of the assets
     std::string prefab;           // the `model` scene: this prefab (or model) of the library instead
     std::string modelCamera;      // the `model` scene: "x,y,z,yaw,pitch,fov" of the camera (metres of the site, degrees); empty: framed
+    uint64_t modelSeed = 0;       // the `model` scene: draws the variant, the optional parts and the tint that are shown
     int modelTextureSize = 2048;  // larger pictures of the models are halved until they fit
     bool noModels = false;        // leave the models of the assets out: everything in its built-in shapes
     std::string assetsDir;        // where the game's files are; empty: $WORMHOLE_ASSETS, or `assets` near the program

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <numbers>
 #include <set>
 
@@ -12,6 +13,7 @@
 #include "core/paths.h"
 #include "model/build_catalog.h"
 #include "model/tangents.h"
+#include "model/turn.h"
 
 namespace wx::model {
 
@@ -37,21 +39,6 @@ bool subtreeHasMesh(const GltfFile& f, int node) {
     for (int c : f.nodes[size_t(node)].children)
         if (subtreeHasMesh(f, c)) return true;
     return false;
-}
-
-// Exact cos and sin for quarter turns, the library's otherwise.
-void cosSin(float yaw, double& c, double& s) {
-    const double q = double(yaw) / (std::numbers::pi / 2.0);
-    const double r = std::round(q);
-    if (std::fabs(q - r) < 1e-6) {
-        static const double kTable[4][2] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
-        const int i = int(((long long)(r) % 4 + 4) % 4);
-        c = kTable[i][0];
-        s = kTable[i][1];
-        return;
-    }
-    c = std::cos(double(yaw));
-    s = std::sin(double(yaw));
 }
 
 struct Builder {
@@ -176,7 +163,15 @@ struct Builder {
         }
     }
 
-    void walk(Model& model, int node, int part, const float base[16], bool isRoot) {
+    // The scope of what stands in a part.
+    static std::string scopeInside(const ModelPart& p) {
+        if (p.parent < 0) return std::string();
+        const std::string own = p.group.empty() ? p.name : p.group + "-" + p.name;
+        return p.scope.empty() ? own : p.scope + "/" + own;
+    }
+
+    // `paired`: a plain child with a coarser version beside it, or that version.
+    void walk(Model& model, int node, int part, const float base[16], bool isRoot, bool paired) {
         const GltfNode& n = f.nodes[size_t(node)];
         const std::string norm = normName(n.name);
         const NameTag tag = parseNameTag(norm);
@@ -194,25 +189,27 @@ struct Builder {
                 warn("'" + n.name + "' inside model '" + model.name + "': references and prefabs belong to a pf_ empty; ignored");
                 return;
             }
-            if (tag.kind != PartKind::Always || tag.lod > 0) {
+            if (tag.kind != PartKind::Always || tag.lod > 0 || paired) {
+                const ModelPart in = model.parts[size_t(part)];
+                const bool named = tag.kind != PartKind::Always || paired;
+                if (!named && tag.base != in.name) {
+                    warn("'" + n.name + "' in model '" + model.name + "' is a coarser version of no object beside it; ignored");
+                    return;
+                }
                 ModelPart p;
-                const ModelPart& parent = model.parts[size_t(part)];
-                p.name = tag.base;
-                p.lod = tag.lod;
-                if (tag.kind == PartKind::Always) {
-                    // A level of detail of the part it is in: drawn or not with it.
-                    p.name = parent.name;
-                    p.kind = parent.kind;
-                    p.group = parent.group;
-                    p.chancePermille = parent.chancePermille;
-                    p.weight = parent.weight;
+                if (!named || (tag.lod > 0 && tag.kind == in.kind && tag.group == in.group && tag.base == in.name)) {
+                    p = in;   // a coarser version of the part it is in: drawn or not as that one is
+                    p.prims.clear();
                 } else {
+                    p.name = tag.base;
+                    p.parent = part;
+                    p.scope = scopeInside(in);
                     p.kind = tag.kind;
                     p.group = tag.group;
                     p.chancePermille = tag.kind == PartKind::Optional ? tag.chancePermille : 1000;
                     p.weight = tag.weight;
-                    p.lod = std::max(tag.lod, parent.lod);
                 }
+                p.lod = std::max(tag.lod, in.lod);
                 part = int(model.parts.size());
                 model.parts.push_back(p);
                 model.lodCount = std::max(model.lodCount, p.lod + 1);
@@ -223,17 +220,27 @@ struct Builder {
             matMultiply(base, n.world, m);
             addPrims(model, part, n.mesh, m);
         }
-        for (int c : n.children) walk(model, c, part, base, false);
+        // Plain children that come in several levels of detail: `window` and `window_lod1`.
+        std::map<std::string, int> levels;   // 1: the full one is there, 2: a coarser one is
+        auto plain = [&](int c, NameTag& tag) {
+            tag = parseNameTag(normName(f.nodes[size_t(c)].name));
+            return tag.role == NameTag::Role::Plain && tag.kind == PartKind::Always && !tag.base.empty();
+        };
+        NameTag tagOf;
+        for (int c : n.children)
+            if (plain(c, tagOf)) levels[tagOf.base] |= tagOf.lod > 0 ? 2 : 1;
+        for (int c : n.children) walk(model, c, part, base, false, plain(c, tagOf) && levels[tagOf.base] == 3);
     }
 
-    // Builds a model from a node and its subtree; `base` takes the file's world space to model space.
-    bool buildModel(Model& model, int node, const float base[16]) {
+    // Builds a model from a node and its subtree; `base` takes the file's world space to model space, and
+    // `object` is the name that its coarser versions go by (<object>_lod1).
+    bool buildModel(Model& model, int node, const float base[16], const std::string& object) {
         ModelPart body;
-        body.name = model.name;
+        body.name = object;
         body.kind = PartKind::Always;
         body.chancePermille = 1000;
         model.parts.push_back(body);
-        walk(model, node, 0, base, true);
+        walk(model, node, 0, base, true, false);
         bool any = false;
         for (const ModelPart& part : model.parts) {
             if (part.lod != 0) continue;
@@ -252,7 +259,8 @@ struct Builder {
             warn("model '" + model.name + "' has no triangle at full detail; skipped");
             return false;
         }
-        splitVariant(model.name, model.family, model.variant);
+        if (model.ofPrefab) model.family = model.name;
+        else splitVariant(model.name, model.family, model.variant);
         model.file = origin;
         return true;
     }
@@ -273,6 +281,7 @@ struct Builder {
         pf.use = Use::Preview;
         pf.fitFootprint = false;
         pf.scaleMin = pf.scaleMax = 1.0f;
+        std::map<std::string, int> meshes;   // how many of its own meshes go by each name
         for (int c : p.children) {
             const GltfNode& n = f.nodes[size_t(c)];
             const NameTag tag = parseNameTag(normName(n.name));
@@ -322,16 +331,25 @@ struct Builder {
                 continue;
             }
             if (!subtreeHasMesh(f, c)) continue;
-            // A model of its own, placed where it stands.
+            if (tag.lod > 0) {
+                warn("'" + n.name + "' in prefab '" + name + "': levels of detail are read on models and their children only; ignored");
+                continue;
+            }
+            // A mesh of the prefab, placed where it stands: a model that only this prefab shows, so that its
+            // name may be used again elsewhere (`post` and its duplicate `post.001`, or the `post` of another).
             float t[3];
             translation(rel, t);
             float base[16];
             std::memcpy(base, pre, sizeof base);
             translate(base, t, -1.0f);
             Model m;
-            m.name = tag.lod > 0 ? tag.base + "_lod" + std::to_string(tag.lod) : tag.base;
-            if (!buildModel(m, c, base)) continue;
+            const std::string object = tag.base.empty() ? "mesh" : tag.base;
+            const int before = meshes[object]++;
+            m.name = name + "/" + object + (before > 0 ? "~" + std::to_string(before + 1) : std::string());
+            m.ofPrefab = true;
+            if (!buildModel(m, c, base, object)) continue;
             r.model = m.name;
+            r.exact = true;
             r.at[0] = t[0];
             r.at[1] = t[1];
             r.at[2] = t[2];
@@ -362,9 +380,11 @@ struct Builder {
         std::vector<Model> lods;
         for (int root : f.roots) {
             const GltfNode& n = f.nodes[size_t(root)];
-            const std::string norm = normName(n.name);
+            std::string norm = normName(n.name);
             const NameTag tag = parseNameTag(norm);
             if (tag.role == NameTag::Role::Ignored || ((n.camera || n.light) && n.mesh < 0)) continue;
+            if (!norm.empty() && losesCharacters(n.name))
+                warn("'" + n.name + "' is read as '" + norm + "': names keep only letters a to z, digits, '_' and '-'");
             if (tag.role == NameTag::Role::Prefab) {
                 buildPrefab(root, tag.base);
                 continue;
@@ -372,6 +392,16 @@ struct Builder {
             if (!subtreeHasMesh(f, root)) continue;
             if (tag.role != NameTag::Role::Plain || tag.kind != PartKind::Always) {
                 warn("'" + n.name + "': prefixes mean nothing on a top-level object; read as a plain model");
+            }
+            if (norm.empty()) {
+                // No usable name: the file's.
+                norm = normName(utf8Path(fsPath(origin).stem()));
+                if (norm.empty()) {
+                    warn("object '" + n.name + "' has no usable name, nor has the file; skipped");
+                    continue;
+                }
+                if (unnamed_++ > 0) norm += "_" + std::to_string(unnamed_);
+                warn("object '" + n.name + "' has no usable name (letters a to z, digits, '_' and '-'); read as '" + norm + "'");
             }
             float base[16];
             std::memcpy(base, kFlip, sizeof base);
@@ -381,11 +411,7 @@ struct Builder {
             translate(base, ft, -1.0f);   // the object's origin at the model's origin; its turn and scale kept
             Model m;
             m.name = tag.lod > 0 && tag.role == NameTag::Role::Plain && tag.kind == PartKind::Always ? tag.base : norm;
-            if (m.name.empty()) {
-                warn("an object without a usable name; skipped");
-                continue;
-            }
-            if (!buildModel(m, root, base)) continue;
+            if (!buildModel(m, root, base, m.name)) continue;
             if (tag.lod > 0 && m.name == tag.base) {
                 for (ModelPart& part : m.parts) part.lod = std::max(part.lod, tag.lod);
                 m.lodCount = tag.lod + 1;
@@ -402,10 +428,11 @@ struct Builder {
                 warn("'" + lod.name + "_lod" + std::to_string(lod.lodCount - 1) + "' has no model '" + lod.name + "' beside it; skipped");
                 continue;
             }
-            const int primBase = int(target->prims.size());
+            const int primBase = int(target->prims.size()), partBase = int(target->parts.size());
             for (ModelPrim& p : lod.prims) target->prims.push_back(std::move(p));
             for (ModelPart part : lod.parts) {
                 for (int& pi : part.prims) pi += primBase;
+                if (part.parent >= 0) part.parent += partBase;
                 target->parts.push_back(std::move(part));
             }
             target->lodCount = std::max(target->lodCount, lod.lodCount);
@@ -423,6 +450,7 @@ struct Builder {
 
     std::vector<Model> models_;
     std::vector<Prefab> prefabs_;
+    int unnamed_ = 0;   // top-level objects without a usable name so far
 };
 
 std::string lower(std::string s) {
@@ -478,7 +506,7 @@ void resolveBuildUse(ModelCatalog& cat, Prefab& p, bool& keep) {
     for (const PrefabRef& r : p.refs) {
         double c = 1, s = 0;
         cosSin(r.yaw, c, s);
-        for (int mi : cat.candidates(r.model)) {
+        for (int mi : cat.candidates(r)) {
             const Model& m = cat.models[size_t(mi)];
             for (int corner = 0; corner < 8; ++corner) {
                 double x = corner & 1 ? m.hi[0] : m.lo[0];
@@ -499,16 +527,20 @@ void resolveBuildUse(ModelCatalog& cat, Prefab& p, bool& keep) {
     }
 }
 
-// A reference to another prefab ("pf_<name>") is replaced by that prefab's own references, placed.
-bool flattenPrefab(const ModelCatalog& cat, const Prefab& p, std::vector<PrefabRef>& refs, std::vector<Box>& colliders,
-                   std::vector<Socket>& sockets, int depth, std::string& error) {
+constexpr size_t kMaxPrefabParts = 4096;   // once its nested prefabs are in
+
+// Fills `out` with the references, boxes and sockets of a prefab; a reference to another prefab
+// ("pf_<name>") becomes a nest, and that prefab's own references, boxes and sockets are placed in it.
+bool flattenPrefab(const ModelCatalog& cat, const Prefab& p, Prefab& out, int depth, std::string& error) {
     if (depth > 4) {
         error = "prefabs nested more than 4 deep";
         return false;
     }
-    for (const PrefabRef& r : p.refs) {
+    for (size_t slot = 0; slot < p.refs.size(); ++slot) {
+        const PrefabRef& r = p.refs[slot];
         if (r.model.rfind("pf_", 0) != 0) {
-            refs.push_back(r);
+            out.refs.push_back(r);
+            out.refs.back().slot = int(slot);
             continue;
         }
         const Prefab* inner = cat.prefab(r.model.substr(3));
@@ -516,61 +548,114 @@ bool flattenPrefab(const ModelCatalog& cat, const Prefab& p, std::vector<PrefabR
             error = "no prefab '" + r.model.substr(3) + "'";
             return false;
         }
-        std::vector<PrefabRef> innerRefs;
-        std::vector<Box> innerCols;
-        std::vector<Socket> innerSocks;
-        if (!flattenPrefab(cat, *inner, innerRefs, innerCols, innerSocks, depth + 1, error)) return false;
+        Prefab in;
+        if (!flattenPrefab(cat, *inner, in, depth + 1, error)) return false;
         double c = 1, s = 0;
         cosSin(r.yaw, c, s);
-        auto place = [&](double x, double y, double z, double out[3]) {
+        auto place = [&](double x, double y, double z, double to[3]) {
             if (r.mirrorX) x = -x;
-            out[0] = r.at[0] + r.scale * (c * x + s * z);
-            out[1] = r.at[1] + r.scale * y;
-            out[2] = r.at[2] + r.scale * (-s * x + c * z);
+            to[0] = r.at[0] + r.scale * (c * x + s * z);
+            to[1] = r.at[1] + r.scale * y;
+            to[2] = r.at[2] + r.scale * (-s * x + c * z);
         };
-        for (PrefabRef q : innerRefs) {
+        auto placeAll = [&](std::vector<Box>& boxes, std::vector<Socket>& sockets) {
+            for (Box& b : boxes) {
+                double lo[2] = {1e30, 1e30}, hi[2] = {-1e30, -1e30};
+                for (int corner = 0; corner < 4; ++corner) {
+                    double q[3];
+                    place(b.cx + (corner & 1 ? b.halfW : -b.halfW), 0.0, b.cz + (corner & 2 ? b.halfD : -b.halfD), q);
+                    lo[0] = std::min(lo[0], q[0]);
+                    hi[0] = std::max(hi[0], q[0]);
+                    lo[1] = std::min(lo[1], q[2]);
+                    hi[1] = std::max(hi[1], q[2]);
+                }
+                b = {float(0.5 * (lo[0] + hi[0])), float(0.5 * (lo[1] + hi[1])), r.at[1] + r.scale * b.bottom, r.at[1] + r.scale * b.top,
+                     float(0.5 * (hi[0] - lo[0])), float(0.5 * (hi[1] - lo[1]))};
+            }
+            for (Socket& k : sockets) {
+                double q[3];
+                place(k.x, k.y, k.z, q);
+                k.x = float(q[0]);
+                k.y = float(q[1]);
+                k.z = float(q[2]);
+                k.yaw = r.yaw + (r.mirrorX ? -k.yaw : k.yaw);
+            }
+        };
+        const int self = int(out.nests.size());
+        PrefabNest nest;
+        nest.name = r.model;
+        nest.slot = int(slot);
+        nest.kind = r.kind;
+        nest.group = r.group;
+        nest.chancePermille = r.chancePermille;
+        nest.weight = r.weight;
+        nest.colliders = std::move(in.colliders);
+        nest.sockets = std::move(in.sockets);
+        placeAll(nest.colliders, nest.sockets);
+        out.nests.push_back(std::move(nest));
+        for (PrefabNest& n : in.nests) {
+            n.parent = n.parent < 0 ? self : n.parent + self + 1;
+            placeAll(n.colliders, n.sockets);
+            out.nests.push_back(std::move(n));
+        }
+        for (PrefabRef q : in.refs) {
             double at[3];
             place(q.at[0], q.at[1], q.at[2], at);
-            q.at[0] = float(at[0]);
-            q.at[1] = float(at[1]);
-            q.at[2] = float(at[2]);
+            for (int k = 0; k < 3; ++k) q.at[k] = float(at[k]);
             q.yaw = r.yaw + (r.mirrorX ? -q.yaw : q.yaw);
             q.scale *= r.scale;
             q.mirrorX = q.mirrorX != r.mirrorX;
-            if (q.kind == PartKind::Always) {
-                q.kind = r.kind;
-                q.group = r.group;
-                q.chancePermille = r.chancePermille;
-                q.weight = r.weight;
-            }
-            refs.push_back(q);
+            q.nest = q.nest < 0 ? self : q.nest + self + 1;
+            out.refs.push_back(q);
         }
-        for (const Box& b : innerCols) {
-            double lo[2] = {1e30, 1e30}, hi[2] = {-1e30, -1e30};
-            for (int corner = 0; corner < 4; ++corner) {
-                double q[3];
-                place(b.cx + (corner & 1 ? b.halfW : -b.halfW), 0.0, b.cz + (corner & 2 ? b.halfD : -b.halfD), q);
-                lo[0] = std::min(lo[0], q[0]);
-                hi[0] = std::max(hi[0], q[0]);
-                lo[1] = std::min(lo[1], q[2]);
-                hi[1] = std::max(hi[1], q[2]);
-            }
-            colliders.push_back({float(0.5 * (lo[0] + hi[0])), float(0.5 * (lo[1] + hi[1])), r.at[1] + r.scale * b.bottom, r.at[1] + r.scale * b.top,
-                                 float(0.5 * (hi[0] - lo[0])), float(0.5 * (hi[1] - lo[1]))});
-        }
-        for (Socket k : innerSocks) {
-            double q[3];
-            place(k.x, k.y, k.z, q);
-            k.x = float(q[0]);
-            k.y = float(q[1]);
-            k.z = float(q[2]);
-            k.yaw = r.yaw + (r.mirrorX ? -k.yaw : k.yaw);
-            sockets.push_back(k);
+        if (out.refs.size() > kMaxPrefabParts) {
+            error = "more than " + std::to_string(kMaxPrefabParts) + " parts with its nested prefabs";
+            return false;
         }
     }
-    colliders.insert(colliders.end(), p.colliders.begin(), p.colliders.end());
-    sockets.insert(sockets.end(), p.sockets.begin(), p.sockets.end());
+    out.colliders = p.colliders;
+    out.sockets = p.sockets;
     return true;
+}
+
+// The fingerprint of the catalogue: see ModelCatalog::fingerprint.
+uint64_t fingerprintOf(const ModelCatalog& cat) {
+    uint64_t h = 0x4D4F44454C53ull;
+    auto add = [&](uint64_t v) { h = hashCombine(h, v); };
+    auto centi = [&](float v) { add(uint64_t(std::llround(double(v) * 100.0))); };
+    auto boxes = [&](const std::vector<Box>& list) {
+        add(list.size());
+        for (const Box& b : list)
+            for (float v : {b.cx, b.cz, b.bottom, b.top, b.halfW, b.halfD}) centi(v);
+    };
+    for (const Model& m : cat.models) {
+        add(nameHash(m.name));
+        add(nameHash(m.variant));
+        for (int k = 0; k < 3; ++k) {
+            centi(m.lo[k]);
+            centi(m.hi[k]);
+        }
+        add(m.parts.size());
+        for (const ModelPart& p : m.parts) {
+            size_t indices = 0;
+            for (int pi : p.prims) indices += m.prims[size_t(pi)].idx.size();
+            h = hashCombine(h, nameHash(p.name), nameHash(p.scope), nameHash(p.group), uint64_t(p.parent), uint64_t(p.kind), uint64_t(p.chancePermille),
+                            uint64_t(p.weight), uint64_t(p.lod), uint64_t(indices));
+        }
+        boxes(m.colliders);
+        boxes(m.autoColliders);
+        add(m.sockets.size());
+        for (const Socket& k : m.sockets) {
+            add(nameHash(k.name));
+            for (float v : {k.x, k.y, k.z, k.yaw}) centi(v);
+        }
+    }
+    for (const Prefab& p : cat.prefabs) {
+        uint64_t t = 0xcbf29ce484222325ull;
+        for (char c : formatPrefab(p)) t = (t ^ uint8_t(c)) * 0x100000001b3ull;
+        add(t);
+    }
+    return h;
 }
 
 }  // namespace
@@ -611,12 +696,11 @@ int ModelCatalog::prefabIndex(std::string_view name) const {
     return -1;
 }
 
-std::vector<int> ModelCatalog::candidates(std::string_view refModel) const {
-    const int exact = modelIndex(refModel);
-    if (exact >= 0 && !models[size_t(exact)].variant.empty()) return {exact};
-    std::vector<int> fam = family(refModel);
-    if (fam.empty() && exact >= 0) fam.push_back(exact);
-    return fam;
+std::vector<int> ModelCatalog::candidates(const PrefabRef& ref) const {
+    const int named = modelIndex(ref.model);
+    if (ref.exact) return named >= 0 ? std::vector<int>{named} : std::vector<int>{};
+    if (named >= 0 && !models[size_t(named)].variant.empty()) return {named};
+    return family(ref.model);
 }
 
 std::vector<Box> autoColliders(const Model& m, const std::vector<ModelMaterial>& materials) {
@@ -698,7 +782,7 @@ void finishCatalog(ModelCatalog& cat) {
     // Implicit prefabs: every model on its own, and as a city building when its name holds an era.
     std::vector<Prefab> implicitOnes;
     for (const Model& m : cat.models) {
-        if (m.name.rfind("pf_", 0) == 0) continue;
+        if (m.ofPrefab || m.name.rfind("pf_", 0) == 0) continue;
         Prefab preview;
         preview.name = m.name;
         preview.use = Use::Preview;
@@ -708,6 +792,7 @@ void finishCatalog(ModelCatalog& cat) {
         preview.origin = m.file;
         PrefabRef r;
         r.model = m.name;
+        r.exact = true;
         preview.refs.push_back(r);
         if (!cat.prefab(preview.name)) implicitOnes.push_back(preview);
         if (const int era = implicitCityEra(m.name)) {
@@ -737,13 +822,13 @@ void finishCatalog(ModelCatalog& cat) {
         q.colliders.clear();
         q.sockets.clear();
         std::string error;
-        if (!flattenPrefab(cat, p, q.refs, q.colliders, q.sockets, 0, error)) {
+        if (!flattenPrefab(cat, p, q, 0, error)) {
             cat.warnings.push_back("models: prefab '" + p.name + "' (" + p.origin + "): " + error + "; dropped");
             continue;
         }
         bool ok = true;
         for (const PrefabRef& r : q.refs)
-            if (cat.candidates(r.model).empty()) {
+            if (cat.candidates(r).empty()) {
                 cat.warnings.push_back("models: prefab '" + p.name + "' (" + p.origin + "): no model '" + r.model + "'; dropped");
                 ok = false;
                 break;
@@ -761,18 +846,7 @@ void finishCatalog(ModelCatalog& cat) {
         if (keep) kept.push_back(std::move(p));
     }
     cat.prefabs = std::move(kept);
-    // The fingerprint: two players see the same cities when theirs match.
-    uint64_t h = 0x4D4F44454C53ull;
-    for (const Model& m : cat.models) {
-        h = hashCombine(h, nameHash(m.name), nameHash(m.variant));
-        for (int k = 0; k < 3; ++k) h = hashCombine(h, uint64_t(std::llround(double(m.lo[k]) * 100.0)), uint64_t(std::llround(double(m.hi[k]) * 100.0)));
-    }
-    for (const Prefab& p : cat.prefabs) {
-        uint64_t t = 0xcbf29ce484222325ull;
-        for (char c : formatPrefab(p)) t = (t ^ uint8_t(c)) * 0x100000001b3ull;
-        h = hashCombine(h, t);
-    }
-    cat.fingerprint = h;
+    cat.fingerprint = fingerprintOf(cat);
 }
 
 ModelCatalog loadModelCatalog(const std::string& modelsDir, const std::vector<std::string>& extraFiles) {
@@ -841,6 +915,7 @@ std::string describeCatalog(const ModelCatalog& cat, bool details) {
             s += buf;
             if (part.kind == PartKind::Optional) s += " " + std::to_string(part.chancePermille) + "/1000";
             if (part.kind == PartKind::OneOf) s += " group " + part.group + " weight " + std::to_string(part.weight);
+            if (!part.scope.empty()) s += " in " + part.scope;
             if (part.lod) s += " lod " + std::to_string(part.lod);
             s += " prims";
             for (int pi : part.prims) {

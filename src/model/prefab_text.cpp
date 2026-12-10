@@ -70,6 +70,23 @@ std::string shortFloat(double v) {
 
 }  // namespace
 
+std::string prefabName(std::string_view written) {
+    constexpr std::string_view kCity = "city:";
+    std::string prefix;
+    if (written.size() > kCity.size()) {
+        std::string head(written.substr(0, kCity.size()));
+        for (char& c : head)
+            if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+        if (head == kCity) {
+            prefix = kCity;
+            written.remove_prefix(kCity.size());
+        }
+    }
+    std::string name = normName(written);
+    if (prefix.empty() && name.size() > 3 && name.rfind("pf_", 0) == 0) name.erase(0, 3);
+    return name.empty() ? name : prefix + name;
+}
+
 const char* archShapeName(ArchShape s) { return int(s) < kArchShapeCount ? kShapeNames[int(s)] : "BevelBox"; }
 
 bool parsePrefabText(std::string_view text, const std::string& origin, std::vector<Prefab>& out, std::vector<std::string>& warnings) {
@@ -116,8 +133,9 @@ bool parsePrefabText(std::string_view text, const std::string& origin, std::vect
                 inBlock = true;
                 blockBad = false;
                 current = Prefab();
-                current.name = std::string(t[1]);
+                current.name = prefabName(t[1]);
                 current.origin = origin + ":" + std::to_string(lineNo);
+                if (current.name.empty()) bad("'" + std::string(t[1]) + "' is not a usable name (letters a to z, digits, '_' and '-')");
             } else {
                 warnings.push_back(where() + "expected 'prefab <name>'; line skipped");
             }
@@ -335,11 +353,31 @@ std::string formatPrefab(const Prefab& p) {
     s += "  share " + std::to_string(p.sharePermille) + "\n  weight " + std::to_string(p.weight) + "\n";
     s += std::string("  mirror ") + (p.mirror ? "x" : "none") + "\n";
     s += std::string("  facing ") + (p.facingGate ? "gate" : "fixed") + "\n";
+    auto chosen = [](PartKind kind, int chance, const std::string& group, int weight) {
+        if (kind == PartKind::Optional) return " optional " + std::to_string(chance);
+        if (kind == PartKind::OneOf) return " group " + group + " weight " + std::to_string(weight);
+        return std::string();
+    };
+    auto collide = [](const Box& b) {
+        return "collide " + shortFloat(b.cx) + " " + shortFloat(b.cz) + " " + shortFloat(b.bottom) + " " + shortFloat(b.top) + " " + shortFloat(b.halfW) + " " +
+               shortFloat(b.halfD) + "\n";
+    };
+    auto socket = [](const Socket& k) {
+        return "socket " + k.name + " " + shortFloat(k.x) + " " + shortFloat(k.y) + " " + shortFloat(k.z) + " yaw " + shortFloat(radToDeg(k.yaw)) + "\n";
+    };
+    for (size_t n = 0; n < p.nests.size(); ++n) {
+        const PrefabNest& nest = p.nests[n];
+        s += "  # (" + std::to_string(n) + ") " + nest.name + chosen(nest.kind, nest.chancePermille, nest.group, nest.weight) + ", part " + std::to_string(nest.slot);
+        if (nest.parent >= 0) s += " of (" + std::to_string(nest.parent) + ")";
+        s += "\n";
+        for (const Box& b : nest.colliders) s += "  #   " + collide(b);
+        for (const Socket& k : nest.sockets) s += "  #   " + socket(k);
+    }
     for (const PrefabRef& r : p.refs) {
         s += "  part " + r.model + " at " + shortFloat(r.at[0]) + " " + shortFloat(r.at[1]) + " " + shortFloat(r.at[2]) + " yaw " + shortFloat(radToDeg(r.yaw)) + " scale " + shortFloat(r.scale);
         if (r.mirrorX) s += " mirror";
-        if (r.kind == PartKind::Optional) s += " optional " + std::to_string(r.chancePermille);
-        if (r.kind == PartKind::OneOf) s += " group " + r.group + " weight " + std::to_string(r.weight);
+        s += chosen(r.kind, r.chancePermille, r.group, r.weight);
+        if (r.nest >= 0) s += "   # part " + std::to_string(r.slot) + " of (" + std::to_string(r.nest) + ")";
         s += "\n";
     }
     if (!p.tints.empty()) {
@@ -352,10 +390,8 @@ std::string formatPrefab(const Prefab& p) {
         s += "\n";
     }
     if (p.collideAuto) s += "  collide auto\n";
-    for (const Box& b : p.colliders)
-        s += "  collide " + shortFloat(b.cx) + " " + shortFloat(b.cz) + " " + shortFloat(b.bottom) + " " + shortFloat(b.top) + " " + shortFloat(b.halfW) + " " + shortFloat(b.halfD) + "\n";
-    for (const Socket& k : p.sockets)
-        s += "  socket " + k.name + " " + shortFloat(k.x) + " " + shortFloat(k.y) + " " + shortFloat(k.z) + " yaw " + shortFloat(radToDeg(k.yaw)) + "\n";
+    for (const Box& b : p.colliders) s += "  " + collide(b);
+    for (const Socket& k : p.sockets) s += "  " + socket(k);
     for (const build::LocalBox& b : p.boxes) {
         char buf[64];
         std::snprintf(buf, sizeof buf, " #%08x", b.tintRgba);

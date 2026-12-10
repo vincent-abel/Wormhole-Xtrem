@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "model/site_dressing.h"
+#include "model/turn.h"
 #include "model_fakes.h"
 #include "planet/city_parts.h"
 #include "planet/collision.h"
@@ -67,6 +68,17 @@ bool sameCollision(const SiteCollision& a, const SiteCollision& b, double reach)
 }  // namespace
 
 int main() {
+    // The turns, computed without the C library: the right ones, exact for quarters.
+    for (int i = -2000; i <= 2000; ++i) {
+        const float yaw = float(i) * 0.013f;
+        double c = 0, s = 0;
+        cosSin(yaw, c, s);
+        CHECK(std::fabs(c - std::cos(double(yaw))) < 1e-14 && std::fabs(s - std::sin(double(yaw))) < 1e-14);
+        cosSin(float(i) * 1.57079632679f, c, s);
+        static const double quarters[4][2] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+        if (std::abs(i) < 20) CHECK(c == quarters[((i % 4) + 4) % 4][0] && s == quarters[((i % 4) + 4) % 4][1]);
+    }
+
     const Site site = metropolis(CivilizationEra::SciFi);
     CHECK(site.buildings.size() > 100);
     const std::vector<ArchPart> plain = cityParts(site);
@@ -92,6 +104,11 @@ int main() {
         const ModelCatalog cat = fake::catalogue({{"m.glb", m.f}});
         CHECK(cat.prefab("city:medieval_house") && cat.prefab("city:scifi_lamp") && cat.prefab("city:scifi_wall"));
         const SiteDressing d = dressSite(site, cat);
+        // And why not: too small for the lots, too low for them.
+        for (size_t i = 0; i < site.buildings.size(); ++i) {
+            DressedBuilding q;
+            CHECK(fitOnLot(site, i, cat, cat.prefabIndex("city:scifi_lamp"), q) == LotFit::Scale && q.scale > 1.25f);
+        }
         CHECK(d.empty() && sameParts(plain, cityParts(site, &d)));
         CHECK(!dressSite(medieval, cat).empty());
         Site ruins = site;

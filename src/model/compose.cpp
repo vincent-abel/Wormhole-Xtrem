@@ -1,32 +1,18 @@
 #include "model/compose.h"
 
 #include <algorithm>
-#include <cmath>
-#include <numbers>
+
+#include "model/turn.h"
 
 namespace wx::model {
 
 namespace {
 
-// Exact cos and sin for quarter turns, the library's otherwise.
-void cosSin(float yaw, float& c, float& s) {
-    const double q = double(yaw) / (std::numbers::pi / 2.0);
-    const double r = std::round(q);
-    if (std::fabs(q - r) < 1e-6) {
-        static const float kTable[4][2] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
-        const int i = int(((long long)(r) % 4 + 4) % 4);
-        c = kTable[i][0];
-        s = kTable[i][1];
-        return;
-    }
-    c = float(std::cos(double(yaw)));
-    s = float(std::sin(double(yaw)));
-}
-
 // Mirror x (when asked), scale, turn about +Y (+Z towards +X), place: as a 3x4 row-major matrix.
 void makeXform(const PrefabRef& r, bool mirrorAll, float out[12]) {
-    float c = 1, s = 0;
-    cosSin(r.yaw, c, s);
+    double cd = 1, sd = 0;
+    cosSin(r.yaw, cd, sd);
+    const float c = float(cd), s = float(sd);
     const float mx = r.mirrorX ? -1.0f : 1.0f;
     // rows of R(yaw): x' = c x + s z ; z' = -s x + c z
     float m[12] = {c * r.scale * mx, 0, s * r.scale, r.at[0],
@@ -67,9 +53,15 @@ void xformPoint(const float m[12], const float p[3], float out[3]) {
 
 bool composePrefab(const Prefab& p, const ModelCatalog& cat, const Choice& choice, Composed& out) {
     out = Composed();
-    if (choice.refModel.size() != p.refs.size()) return false;
+    if (choice.refModel.size() != p.refs.size() || choice.refSeeds.size() != p.refs.size()) return false;
     bool any = false;
-    const bool explicitSolids = !p.colliders.empty();
+    // Boxes given by a prefab stand in for those of everything in it: whether a nest, or one it stands in, has some.
+    auto boxed = [&](int nest) {
+        for (; nest >= 0; nest = p.nests[size_t(nest)].parent)
+            if (!p.nests[size_t(nest)].colliders.empty()) return true;
+        return !p.colliders.empty();
+    };
+    std::vector<bool> shown(p.nests.size(), false);   // nests with something drawn
     for (size_t r = 0; r < p.refs.size(); ++r) {
         const int mi = choice.refModel[r];
         if (mi < 0) continue;
@@ -77,7 +69,7 @@ bool composePrefab(const Prefab& p, const ModelCatalog& cat, const Choice& choic
         const Model& m = cat.models[size_t(mi)];
         Placed placed;
         placed.model = mi;
-        placed.parts = keptParts(m, refSeed(choice.seed, r));
+        placed.parts = keptParts(m, choice.refSeeds[r]);
         placed.tint = choice.tint;
         makeXform(p.refs[r], choice.mirror, placed.xform);
         for (int corner = 0; corner < 8; ++corner) {
@@ -86,10 +78,9 @@ bool composePrefab(const Prefab& p, const ModelCatalog& cat, const Choice& choic
             xformPoint(placed.xform, q, w);
             growBox(out.lo, out.hi, w, any);
         }
-        if (!explicitSolids) {
-            const std::vector<Box>& boxes = !m.colliders.empty() ? m.colliders : p.collideAuto ? m.autoColliders : m.colliders;
-            for (const Box& b : boxes) out.solids.push_back(placeBox(b, placed.xform));
-        }
+        for (int n = p.refs[r].nest; n >= 0; n = p.nests[size_t(n)].parent) shown[size_t(n)] = true;
+        if (!boxed(p.refs[r].nest))
+            for (const Box& b : m.colliders.empty() ? m.autoColliders : m.colliders) out.solids.push_back(placeBox(b, placed.xform));
         for (const Socket& k : m.sockets) {
             Socket s = k;
             const float q[3] = {k.x, k.y, k.z};
@@ -105,17 +96,21 @@ bool composePrefab(const Prefab& p, const ModelCatalog& cat, const Choice& choic
         out.placed.push_back(std::move(placed));
     }
     const float flip = choice.mirror ? -1.0f : 1.0f;
-    for (const Box& b : p.colliders) {
-        Box q = b;
-        q.cx *= flip;
-        out.solids.push_back(q);
-    }
-    for (const Socket& k : p.sockets) {
-        Socket s = k;
-        s.x *= flip;
-        if (choice.mirror) s.yaw = -s.yaw;
-        out.sockets.push_back(s);
-    }
+    auto add = [&](const std::vector<Box>& boxes, const std::vector<Socket>& sockets) {
+        for (Box b : boxes) {
+            b.cx *= flip;
+            out.solids.push_back(b);
+        }
+        for (Socket k : sockets) {
+            k.x *= flip;
+            if (choice.mirror) k.yaw = -k.yaw;
+            out.sockets.push_back(k);
+        }
+    };
+    static const std::vector<Box> kNone;
+    for (size_t n = 0; n < p.nests.size(); ++n)
+        if (shown[n]) add(boxed(p.nests[n].parent) ? kNone : p.nests[n].colliders, p.nests[n].sockets);
+    add(p.colliders, p.sockets);
     return true;
 }
 

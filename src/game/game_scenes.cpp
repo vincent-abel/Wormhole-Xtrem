@@ -301,8 +301,11 @@ dvec3 Game::galaxyCenter(const GalaxyDesc& other) const {
 void Game::placeModelScene() {
     const std::string& target = opt_.modelFile.empty() ? opt_.prefab : opt_.modelFile;
     if (target.empty()) throw std::runtime_error("the model scene needs --model FILE or --prefab NAME");
-    ModelPreview preview(models_, target);
+    ModelPreview preview(models_, target, opt_.modelSeed);
     if (!preview.valid()) throw std::runtime_error(preview.error());
+    std::string shown = "models: showing '" + preview.prefabName() + "'";
+    for (size_t i = 0; i < preview.others().size(); ++i) shown += (i ? ", '" : "; also in this file (--prefab NAME): '") + preview.others()[i] + "'";
+    std::fprintf(stderr, "%s\n", shown.c_str());
     if (PreviewCamera asked; parsePreviewCamera(opt_.modelCamera, asked)) preview.setCamera(asked);
     useSite(preview.site(), preview.dressing(), false);
     const PreviewCamera camera = preview.camera();

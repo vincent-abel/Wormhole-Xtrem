@@ -56,7 +56,7 @@ std::vector<int> partsAtLod(const Model& m, const std::vector<int>& kept, int lo
         bool best = true;
         for (int j : kept) {
             const ModelPart& q = m.parts[size_t(j)];
-            if (j != i && q.kind == p.kind && q.group == p.group && q.name == p.name && q.lod <= lod && q.lod > p.lod && !q.prims.empty()) best = false;
+            if (j != i && q.kind == p.kind && q.group == p.group && q.name == p.name && q.scope == p.scope && q.lod <= lod && q.lod > p.lod && !q.prims.empty()) best = false;
         }
         if (best) out.push_back(i);
     }

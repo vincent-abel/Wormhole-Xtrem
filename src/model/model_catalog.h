@@ -18,9 +18,12 @@
 namespace wx::model {
 
 // A piece of a model that is drawn or not as a whole: the model itself (part 0), an opt_ or a one_
-// child, or a level of detail of one of them.
+// child, or a level of detail of one of them (or of a plain child that has coarser versions beside it).
+// The versions of one part share its name, kind, group and scope.
 struct ModelPart {
     std::string name;
+    int parent = -1;          // the part it stands in, always an earlier one: left out with it. -1: none
+    std::string scope;        // the names of the parts it stands in, the model itself left out: "tower/roof-flat"
     PartKind kind = PartKind::Always;
     std::string group;
     uint16_t chancePermille = 500;
@@ -37,6 +40,7 @@ struct ModelPrim {
 };
 struct Model {
     std::string name, family, variant, file;
+    bool ofPrefab = false;                  // a mesh of a pf_ empty, named "<prefab>/<mesh>": only that prefab shows it
     float lo[3]{0, 0, 0}, hi[3]{0, 0, 0};   // of what is drawn at full detail
     std::vector<ModelPrim> prims;
     std::vector<ModelPart> parts;
@@ -54,6 +58,9 @@ struct ModelCatalog {
     std::vector<GltfSampler> samplers;
     std::vector<Prefab> prefabs;                // sorted by name
     std::vector<std::string> warnings;
+    // Of everything that decides which models stand where, with which parts and which solid boxes: the
+    // names, parts, triangle counts, sizes, boxes and sockets of the models, and the prefabs. Not of the
+    // exact shapes, the materials and the pictures, which change the looks only.
     uint64_t fingerprint = 0;
 
     const Model* find(std::string_view name) const;
@@ -61,9 +68,9 @@ struct ModelCatalog {
     std::vector<int> family(std::string_view family) const;    // model indices, sorted by name
     const Prefab* prefab(std::string_view name) const;
     int prefabIndex(std::string_view name) const;              // -1 when absent
-    // The models a prefab reference may take: the one it names exactly when that is a variant, else
-    // every model of the family it names. Empty when there is none.
-    std::vector<int> candidates(std::string_view refModel) const;
+    // The models a prefab reference may take: the one it names when that is a variant or the reference
+    // is exact, else every model of the family it names. Empty when there is none.
+    std::vector<int> candidates(const PrefabRef& ref) const;
     bool empty() const { return prefabs.empty(); }
 };
 
@@ -74,7 +81,8 @@ ModelCatalog loadModelCatalog(const std::string& modelsDir, const std::vector<st
 // Turns a read file's objects into models and prefabs, appended to `into` (materials, pictures and
 // samplers too). `origin` names the file in messages. Call finishCatalog once every file is in.
 void buildModels(const GltfFile& file, const std::string& origin, ModelCatalog& into, std::vector<std::string>& warnings);
-// Sorts, adds the implicit prefabs, drops the prefabs that cannot be built, takes the fingerprint.
+// Sorts, adds the implicit prefabs, places nested prefabs among the parts of those that hold them, drops
+// the prefabs that cannot be built, takes the fingerprint.
 void finishCatalog(ModelCatalog& cat);
 // Eight equal bands of the model's height; in each, the box round the triangles of that band that are
 // neither see-through (BLEND) nor only light (emissive with a black base), grown by 0.1 m and kept

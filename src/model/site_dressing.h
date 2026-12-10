@@ -2,7 +2,9 @@
 // prefab each takes, its choices, its turn (a quarter turn towards the gate), its scale fitted to the
 // lot, and the solid boxes the collisions get in its place. Deterministic: it depends only on the
 // site, the building's seed and the catalogue (its fingerprint), and uses only exactly rounded
-// arithmetic (+ - * /, min, fabs): no transcendental function, so every machine agrees.
+// arithmetic (+ - * /, min, fabs; turns by model/turn.h), so every machine agrees. The one thing left to
+// the C library is the turn and the scale of a ref_ empty, worked out once (atan2, cbrt) when a Blender
+// file is read and rounded to a float.
 //
 // The empty dressing (no catalogue, or nothing eligible) changes nothing anywhere.
 #pragma once
@@ -34,6 +36,11 @@ struct SiteDressing {
         return building < byBuilding.size() && byBuilding[building] >= 0 ? &dressed[size_t(byBuilding[building])] : nullptr;
     }
 };
+
+// Whether a city prefab may stand on a building's lot, and what is in the way otherwise.
+enum class LotFit : uint8_t { Fits, Nothing /* shows nothing there */, Scale, Height, Outside /* reaches beyond the lot */ };
+// Makes the prefab's choices for that lot, turns and scales it: `out` holds them, also when it does not fit.
+LotFit fitOnLot(const Site& site, size_t building, const ModelCatalog& cat, int prefab, DressedBuilding& out);
 
 SiteDressing dressSite(const Site& site, const ModelCatalog& cat);
 

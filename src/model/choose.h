@@ -13,17 +13,18 @@ namespace wx::model {
 
 struct Choice {
     uint64_t seed = 0;
-    std::vector<int> refModel;   // model index per prefab reference, -1 = left out
+    std::vector<int> refModel;       // model index per prefab reference, -1 = left out
+    std::vector<uint64_t> refSeeds;  // per reference: what its model's own opt_ and one_ children are drawn from
     bool mirror = false;         // the whole prefab turned over (x -> -x)
     float extraScale = 1;
     uint32_t tint = 0xFFFFFFFFu; // RGBA8, for tint_ materials
 };
 
+// A nested prefab is kept or left out as a whole, and what it chooses inside is drawn from a seed of its
+// own for each place it stands in.
 Choice chooseInstance(const Prefab& p, const ModelCatalog& cat, uint64_t seed);
-// Which parts of a model an instance keeps (part indices; every level of detail of a kept part).
-// `seed` is the reference's own seed (refSeed).
+// Which parts of a model an instance keeps (part indices; every level of detail of a kept part), given
+// the reference's own seed (Choice::refSeeds). A part inside one that is left out is left out with it.
 std::vector<int> keptParts(const Model& m, uint64_t seed);
-// The seed of reference `ref` of an instance: what its model's own opt_ and one_ children are drawn from.
-uint64_t refSeed(uint64_t instanceSeed, size_t ref);
 
 }  // namespace wx::model

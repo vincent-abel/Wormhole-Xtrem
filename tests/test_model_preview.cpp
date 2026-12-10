@@ -43,11 +43,26 @@ int main() {
     fake::FileMaker two;
     fake::addTower(two, "pair-a", 2, 6, 2);
     fake::addTower(two, "pair-b", 2, 6, 2, 10);
-    const ModelCatalog cat = fake::catalogue({{"/models/booth.glb", m.f}, {"pair.glb", two.f}}, {"wxprefab 1\nprefab duo\n part pair\nend\n"});
+    // A file with a prefab, the meshes of that prefab and a city model.
+    fake::FileMaker yard;
+    const int pf = yard.node("pf_lab_yard", -1, 0, 0, 0);
+    yard.node("a_paving", pf, 0, 0, 0, yard.boxMesh(9, 0.1f, 9));
+    yard.node("ref_pair", pf, 0, 0, 0);
+    fake::addTower(yard, "scifi_lab", 5, 9, 5, 30);
+    const ModelCatalog cat = fake::catalogue({{"/models/booth.glb", m.f}, {"pair.glb", two.f}, {"yard.glb", yard.f}}, {"wxprefab 1\nprefab duo\n part pair\nend\n"});
 
     const ModelPreview byFile(cat, "/models/booth.glb"), byName(cat, "Booth"), byPrefab(cat, "duo"), wrong(cat, "nothing");
     CHECK(byFile.valid() && byFile.prefabName() == "booth" && byName.valid() && byPrefab.valid() && byPrefab.prefabName() == "duo");
     CHECK(!wrong.valid() && wrong.error().find("nothing") != std::string::npos && wrong.dressing().empty());
+
+    // The prefab of a file first, and what else there is; the name with or without "pf_"; a family by draws.
+    const ModelPreview ofYard(cat, "yard.glb"), asInBlender(cat, "pf_Lab_Yard"), ofText(cat, "test.wxprefab");
+    CHECK(ofYard.prefabName() == "lab_yard" && ofYard.others() == std::vector<std::string>{"scifi_lab"} && asInBlender.prefabName() == "lab_yard");
+    CHECK(ofText.prefabName() == "duo" && byFile.others().empty());
+    CHECK(ModelPreview(cat, "pair", 0).prefabName() == "pair-a" && ModelPreview(cat, "pair", 1).prefabName() == "pair-b");
+    std::string draws;
+    for (uint64_t seed = 0; seed < 20; ++seed) draws += std::to_string(ModelPreview(cat, "duo", seed).dressing().dressed[0].composed.placed[0].model);
+    CHECK(draws.find_first_not_of(draws[0]) != std::string::npos);
 
     const Site site = byFile.site();
     CHECK(site.city && site.era == CivilizationEra::SciFi && site.state == SettlementState::Metropolis && site.buildings.empty());

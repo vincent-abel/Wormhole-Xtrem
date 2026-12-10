@@ -8,11 +8,13 @@ of a construction piece, or in the preview.
 1. In Blender, model the building in metres, standing on the ground at the world origin, its front
    facing **-Y** (what Front view, numpad 1, shows).
 2. Name the object after its era: `scifi_my_tower` (eras: `prehistoric`, `medieval`, `industrial`,
-   `scifi`). That alone makes it a building of that era's cities.
+   `scifi`). That alone makes it a building of that era's cities, on the lots that are about its size:
+   see the sizes in section 5.
 3. File > Export > glTF 2.0, format **glTF Binary (.glb)**, into `assets/models/` (any sub-folder).
 4. Check it: `./build/wx_model_check assets/models/my_tower.glb --decode`. It prints the model, its
    size, parts, materials with their factors and textures, the prefabs and every warning;
-   `--city SEED` lists which buildings of a SciFi city would take it.
+   `--city SEED` says on how many lots of a city it fits, what is in the way on the others, and which
+   buildings take it. When a prefab uses models of other files, check the whole folder instead.
 
 The folder `assets/models` is never committed. Links to folders elsewhere work (for example a link
 `assets/models/scifi-building` to the folder where you keep your `.blend` files): only `.glb`, `.gltf`
@@ -33,13 +35,15 @@ over, because a site counts x to the east and z to the north.
 ## 3. Names
 
 Names are compared in lower case, spaces as `_`, and Blender's `.001` suffix is dropped, so
-`SciFi Tower.001` is `scifi_tower`.
+`SciFi Tower.001` is `scifi_tower`. Use only letters without accents, digits, `_` and `-`: anything else
+is left out (`Café` is read as `caf`, with a warning for a model or a prefab), and two names that differ
+only by it become the same one. Two models of the same name: the first file in alphabetical order wins.
 
 | Name | Meaning |
 |---|---|
 | `<name>` at the top of the scene | A model. |
 | `<family>-<variant>` (variant: 1 to 3 letters or digits) | A variant: `house-a` and `house-b` are the family `house`. |
-| `<name>_lod1`, `<name>_lod2` | A coarser version of `<name>`, for far away. |
+| `<name>_lod1`, `<name>_lod2` | A coarser version of `<name>`, for far away: from about 500 m and 1500 m. |
 | `pf_<name>` (an Empty) | A prefab: see section 4. |
 
 Children of a model or of a prefab:
@@ -56,6 +60,13 @@ Children of a model or of a prefab:
 Example: `one_roof_flat`, `one_roof_dome_w2` and `opt_antenna_p40` give a flat roof one time in three,
 a dome two times in three, and an antenna four times in ten.
 
+Optional and one-of parts may stand inside one another: what is in a part that is left out is left out
+with it, and the groups inside a part are its own.
+
+A child may have coarser versions too, beside it or inside it: `window` and `window_lod1` replace one
+another, and the rest of the model stays. A `_lod1` child that bears the name of the model itself
+replaces the whole model; one that bears no name of its neighbours is ignored, with a warning.
+
 Without `col_` children, the solid boxes are worked out from the triangles: eight bands of the
 model's height, each the box round what is in it (what is see-through or only glows is left out).
 
@@ -66,10 +77,17 @@ A prefab puts models together. In Blender, make an Empty `pf_<name>`, and under 
 - Empties `ref_<model>`: the model stands there. `ref_house` takes any variant of `house`, chosen for
   each instance; `ref_house-b` always takes that one. Move, turn (about the vertical) and scale the
   Empty; a negative X scale mirrors the model.
-- Meshes: a model of their own, placed where they stand.
-- `col_` and `sock_` children, as above. `col_` boxes replace the models' own solid boxes.
+- Meshes: drawn where they stand. They belong to this prefab: duplicates (`post`, `post.001`) and
+  meshes of the same name in other prefabs stay apart, and no `ref_` reaches them. They have no
+  `_lod1`: make a model of its own and refer to it when you need one.
+- `col_` and `sock_` children, as above. `col_` boxes replace the solid boxes of everything in the
+  prefab.
 - Prefixes combine from the left: `opt_ref_antenna_p30` is a reference to `antenna`, kept 30% of the
   time.
+- `ref_pf_<prefab>` puts another prefab in (up to four inside one another). It comes or goes as a whole,
+  with its boxes and its sockets, and chooses its own parts for each place it stands in.
+
+The prefab made by `pf_my_yard` is called `my_yard`.
 
 `pf_scifi_block.glb` in the samples is an example.
 
@@ -90,27 +108,44 @@ prefab garden-tower
 end
 ```
 
+A prefab is declared without `pf_` (it is dropped when written); names follow section 3.
+
 | Line | Meaning |
 |---|---|
 | `use city <era>...` | A building of those eras' cities: `prehistoric`, `medieval`, `industrial`, `scifi`. |
 | `use build <id or name>` | The look of a construction piece (names in `data/prefabs/build.wxprefab`: `watch-tower`, `habitat-pod`...). |
 | `use preview` | Only for the preview (the default). |
 | `fit footprint` or `fit none` | Scaled to fill the lot (default), or not. |
-| `scale <min> <max>` | The scale it may take (default 0.8 to 1.25). A lot that would need more is left alone. |
+| `scale <min> <max>` | The scale it may take (default 0.8 to 1.25). A lot that would need more is left alone. Not for construction pieces, which keep the size they collide at. |
 | `height <min> <max>` | Its height compared with the building it replaces (default 0.6 to 1.6). |
 | `height-m <min> <max>` | Its height in metres. |
 | `share <0..1000>` | How many lots in a thousand take it, among those it fits (default 250). |
 | `weight <1..16>` | Against the other prefabs that fit the same lot (default 1). |
 | `mirror x` | May be mirrored, at random. |
 | `facing gate` or `facing fixed` | Turned towards the gate (default), or always facing south. |
-| `part <model> [at x y z] [yaw deg] [scale s] [mirror] [optional <permille>] [group <g> [weight w]]` | What it is made of. `part pf_<prefab>` puts another prefab in. |
+| `part <model> [at x y z] [yaw deg] [scale s] [mirror] [optional <permille>] [group <g> [weight w]]` | What it is made of. `part pf_<prefab>` puts another prefab in, as in section 4; only its parts, boxes and sockets count there. |
 | `tint #rrggbb ...` | The palette of the `tint_` materials. |
 | `collide auto` | Solid where the models are (default). |
-| `collide <x> <z> <bottom> <top> <halfW> <halfD>` | Solid boxes of your own instead, repeatable. |
+| `collide <x> <z> <bottom> <top> <halfW> <halfD>` | Solid boxes of your own instead of those of everything in the prefab, repeatable. In a city every box is solid from the ground up, whatever its `<bottom>`: nobody walks under an arch or an overhang. The boxes that the game works out by itself, and `col_` boxes, are treated the same way. |
 | `socket <name> <x> <y> <z> [yaw deg]` | A named place, repeatable. |
 
 Positions are in the model's metres: z towards the front, y up, and x to the left of someone looking
 at the front (that is, east when the front looks north).
+
+The lots of a metropolis, in metres (smallest, median, largest, over five planets):
+
+| Era | Short side | Long side | Height of the building there |
+|---|---|---|---|
+| `prehistoric` | 15, 19, 27 | 15, 24, 27 | 4, 8, 14 |
+| `medieval` | 18, 23, 40 | 19, 29, 42 | 8, 15, 72 |
+| `industrial` | 24, 30, 44 | 24, 38, 44 | 13, 26, 68 |
+| `scifi` | 26, 33, 48 | 26, 42, 48 | 9, 27, 151 |
+
+With `fit footprint` the prefab is scaled until it touches the sides of the lot, and that scale must lie
+within `scale`, then its height within `height`. The footprint is measured from the origin, the same on
+both sides: a model that is off its origin counts as wider than it is. So a house 10 m wide is never
+used as it is: put several in a prefab that fills a lot, or give it a wider `scale` and `height`.
+`wx_model_check --city` says which limit is in the way.
 
 A model whose name holds an era word gets the same thing without any file, as if one had been
 written: `prefab city:<model>` with `use city <era>`, the defaults above and `part <model>`. Writing
@@ -155,8 +190,13 @@ camera:
 
 ```bash
 ./build/wormhole --model assets/models/my_tower.glb
-./build/wormhole --prefab pf-or-prefab-name --model-camera 0,1.7,40,0,10,60
+./build/wormhole --prefab my_yard --model-camera 0,1.7,40,0,10,60
 ```
+
+`--model` shows the first prefab written in the file, or its first model when it holds none, and names
+the others in the terminal. `--prefab` takes the name of a prefab (`my_yard` or `pf_my_yard`), of a model,
+or of a family. Optional parts, variants and tints are drawn as they would be for one building: add
+`--model-seed N` (0, 1, 2...) to see other draws.
 
 `--model-camera x,y,z,yaw,pitch,fov` is the camera in the site's metres (x east, y up, z north) and
 degrees (yaw from north towards east). For a capture without a window or sound:
@@ -173,9 +213,11 @@ default) when memory is short.
 ```bash
 ./build/wx_model_check assets/models                       # a folder, or one file
 ./build/wx_model_check assets/models --decode --city 1     # decode the pictures, dress a city
+./build/wx_model_check assets/models --city 1 --era medieval
 ```
 
-It reads the files exactly as the game does, and never needs them converted.
+It reads the files exactly as the game does, and never needs them converted. Given one file, it knows no other: a prefab that uses the models of another
+file is then said to be dropped, and is right once the folder is checked.
 
 ## 10. Who gets what: choices and multiplayer
 
@@ -185,7 +227,9 @@ same city on every machine, and the order of the files does not matter. Adding a
 the buildings that now take it.
 
 Players must hold the same `assets/models` for their cities to look the same; the game logs a
-fingerprint of the folder at start, which must match. The collisions with a city's buildings are
+fingerprint at start, which must match. It covers what decides the buildings: names, sizes, parts and
+their chances, solid boxes, sockets and prefabs; not the exact shapes, the materials and the pictures,
+which change only what each player sees. The collisions with a city's buildings are
 worked out by each player's game from what it draws. Construction pieces always collide as their
 built-in boxes, whatever their look, so a player without the models can build with one who has them.
 

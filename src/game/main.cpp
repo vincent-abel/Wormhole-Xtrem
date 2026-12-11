@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -10,6 +11,7 @@
 #include "galaxy/universe.h"
 #include "game/app.h"
 #include "game/model_preview.h"
+#include "game/settings.h"
 #include "planet/civilization.h"
 
 namespace {
@@ -28,10 +30,14 @@ void usage() {
         "  --cockpit           start in the cockpit view instead of the chase view\n"
         "  --look YAW,PITCH    for scripted checks: turn the view YAW degrees to the left and PITCH degrees up\n"
         "  --scene NAME        start at: far, disk, system, star, orbit, surface, tour, city, gate, gatetour,\n"
-        "                      ship, portrait, outpost, outpost-night, nebula, blackhole, stellarhole, activehole,\n"
+        "                      ship, portrait, outpost, outpost-night, resource, resource-ore, resource-debris,\n"
+        "                      nebula, blackhole, stellarhole, activehole,\n"
         "                      capture or intergalactic (stellarhole: the nearest stellar black hole; activehole:\n"
         "                      the central hole if it blows jets, else the nearest stellar hole that does)\n"
         "                      (portrait: on foot, facing four passers-by from close)\n"
+        "                      (resource: on foot, 8 m from energy cores on a world of a dormant gate's system;\n"
+        "                      resource-ore: from a deposit; resource-debris: in a dead city. They are played\n"
+        "                      by the rules, as with --play-rules; --planet TYPE asks for a kind of world)\n"
         "                      (tour: a demonstration from interstellar space down to a city, then\n"
         "                      on foot through its gate)\n"
         "  --planet TYPE       planet used by the system, orbit, surface and tour scenes:\n"
@@ -57,6 +63,7 @@ void usage() {
         "  --probes N[,STEP]     for scripted checks: launch the probes and scan N times from radius step STEP,\n"
         "                        each time centred on the best signature one step tighter\n"
         "  --progress-file PATH  file where the fuel, the cores, the materials, the gates lit and the names are kept\n"
+        "  --press LIST          for scripted checks: keys pressed by themselves, as in interact@5,jump@8 or interact@3+20 (held)\n"
         "  --play-rules          for scripted checks: a scene plays by the rules (dormant gates, fuel, materials)\n"
         "  --fog                 for scripted checks: a scene knows only what a pilot would (its cities unscanned)\n"
         "  --assets DIR          where the game's files are (default: $WORMHOLE_ASSETS, or assets near the program)\n"
@@ -163,6 +170,21 @@ int main(int argc, char** argv) {
         else if (a == "--bookmarks-file") opt.bookmarksFile = value();
         else if (a == "--known-file") opt.knownFile = value();
         else if (a == "--progress-file") opt.progressFile = value();
+        else if (a == "--press") {
+            // "interact@5,fast@2+3": the action, when, and how long it stays down.
+            std::istringstream list(value());
+            for (std::string one; std::getline(list, one, ',');) {
+                wx::Options::KeyPress press;
+                const size_t at = one.find('@'), plus = one.find('+', at == std::string::npos ? 0 : at);
+                press.action = one.substr(0, at);
+                bool known = press.action == "click";
+                for (int i = 0; i < wx::kActionCount; ++i) known = known || press.action == wx::actionInfo(wx::Action(i)).id;
+                if (at == std::string::npos || !known) { std::fprintf(stderr, "--press expects action@seconds[+held], with the actions of the settings file: '%s'\n", one.c_str()); return 2; }
+                press.at = std::atof(one.c_str() + at + 1);
+                if (plus != std::string::npos) press.seconds = std::atof(one.c_str() + plus + 1);
+                opt.presses.push_back(press);
+            }
+        }
         else if (a == "--play-rules") opt.playRules = true;
         else if (a == "--fog") opt.fog = true;
         else if (a == "--probes") { if (std::sscanf(value().c_str(), "%d,%d", &opt.probeScans, &opt.probeStep) < 1 || opt.probeScans < 0) { usage(); return 2; } }

@@ -190,6 +190,7 @@ void Game::startWorld() {
     loadModels();
     siteRenderer_ = std::make_unique<SiteRenderer>(findAssetsDirectory(opt_.assetsDir), modelGpu_);
     buildRenderer_ = std::make_unique<build::BuildRenderer>(modelGpu_);
+    resourceRenderer_ = std::make_unique<ResourceRenderer>();
     environment_ = std::make_unique<Environment>(findAssetsDirectory(opt_.assetsDir));
     warmUpSite();
 
@@ -428,12 +429,15 @@ int Game::run() {
         } else {
             WX_TRACE("update");
             handleInput(dt);
+            const double before = time_;
             updateShip(dt);
+            if (!opt_.presses.empty()) pressScripted(before);
             noteVisits();
             saveProgress(false);
             // For scripted checks: the cores of the hold are set in the gate, as if the pilot pressed Enter at its
             // console; on a server, once it has answered.
             if (scriptInstall_ && onFoot_ && !siteLit() && hold().cores > 0 && (opt_.serverHost.empty() || net_.online())) installCore();
+            gathering_.update(dt, gatherSituation());
             scanner_.update(dt, scanSituation());
             naming_.update(dt);
             if (opt_.tracePlace) tracePlace();

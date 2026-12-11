@@ -72,9 +72,14 @@ void fillBands(Signature& sig) {
     sig.hasSecond = nextV >= 0.15f && nextV >= 0.4f * bestV;
 }
 
-uint32_t signatureNumber(const PlanetKey& k) {
-    return 100u + uint32_t(PlanetKeyHash{}(k) % 900u);
+// What a signature draws its number and its estimates from: its world, and its category when it is
+// not the world's own.
+uint64_t signatureHash(const PlanetKey& k, SignatureCategory category) {
+    const uint64_t world = PlanetKeyHash{}(k);
+    return category == SignatureCategory::World ? world : hashCombine(world, uint64_t(category));
 }
+
+uint32_t signatureNumber(const PlanetKey& k, SignatureCategory category) { return 100u + uint32_t(signatureHash(k, category) % 900u); }
 
 // A direction of its own for each signature, so that its estimates line up from one scan to the next.
 dvec3 hashDirection(uint64_t h) {
@@ -132,6 +137,8 @@ const char* signatureKindName(SignatureKind kind) {
         case SignatureKind::Medieval: return "Medieval civilization";
         case SignatureKind::Industrial: return "Industrial world";
         case SignatureKind::SciFi: return "Sci-fi civilization";
+        case SignatureKind::Energy: return "Energy signature";
+        case SignatureKind::Mineral: return "Mineral signature";
     }
     return "Unknown";
 }
@@ -141,7 +148,7 @@ bool planetSignature(const Planet& planet, const PlanetKey& key, const Civilizat
     if (!civilized && !planet.gate) return false;
     Signature s;
     s.key = key;
-    s.number = signatureNumber(key);
+    s.number = signatureNumber(key, SignatureCategory::World);
     s.signal = civ.signal;
     s.era = civ.era;
     s.state = civ.state;
@@ -161,6 +168,29 @@ bool planetSignature(const Planet& planet, const PlanetKey& key, const Civilizat
     fillBands(s);
     out = s;
     return true;
+}
+
+Signature resourceSignature(const Planet& planet, const PlanetKey& key, SignatureCategory category) {
+    Signature s;
+    s.key = key;
+    s.category = category;
+    s.number = signatureNumber(key, category);
+    const bool energy = category == SignatureCategory::Energy;
+    s.kind = energy ? SignatureKind::Energy : SignatureKind::Mineral;
+    // The cores shine clear across a system; ore is duller, and wants the tightest formation.
+    if (energy) {
+        s.signal.em = 0.65f;
+        s.signal.gravitic = 0.20f;
+        s.signal.signatureRadius = 1.3f;
+    } else {
+        s.signal.gravitic = 0.40f;
+        s.signal.thermal = 0.15f;
+        s.signal.signatureRadius = 1.0f;
+    }
+    s.place = planet.name;
+    s.pos = planet.posKm / kAuKm;
+    fillBands(s);
+    return s;
 }
 
 std::vector<Signature> systemSignatures(const StarSystem& system, const GalaxyCell& galaxyCell, const PlanetKey& hub) {
@@ -239,7 +269,7 @@ void scanEstimate(const Signature& sig, ScanScale scale, int lockPct, double for
     (void)scale;
     const double left = 1.0 - std::clamp(lockPct, 0, 100) / 100.0;
     uncertainty = formationRadius * left * 0.5;
-    const dvec3 dir = hashDirection(hashCombine(PlanetKeyHash{}(sig.key), uint64_t(lockPct)));
+    const dvec3 dir = hashDirection(hashCombine(signatureHash(sig.key, sig.category), uint64_t(lockPct)));
     estimate = sig.pos + dir * (uncertainty * 0.6);
 }
 
@@ -257,6 +287,7 @@ std::string signatureName(const Signature& sig) {
 }
 
 std::string rawSignalText(const Signature& sig) {
+    if (sig.category != SignatureCategory::World) return signatureKindName(sig.kind);
     if (sig.hasSecond) return std::string(bandShortName(sig.band)) + " + " + bandShortName(sig.second);
     const char* strength = sig.strength >= 0.7f ? "Strong" : (sig.strength >= 0.35f ? "Moderate" : "Faint");
     const char* phrase = "";
@@ -276,7 +307,7 @@ std::string scanResultLabel(const ScanResult& r, const GalaxyCell& relativeTo) {
         case LockTier::Amber: return std::string(signatureKindName(r.sig.kind)) + ", " + r.sig.place;
         case LockTier::Green: {
             std::string code;
-            encodePlanetCode(r.sig.key, relativeTo, code);
+            if (r.sig.category == SignatureCategory::World) encodePlanetCode(r.sig.key, relativeTo, code);
             return std::string(signatureKindName(r.sig.kind)) + ", " + r.sig.place + (code.empty() ? "" : "  [" + code + "]");
         }
     }
@@ -289,14 +320,15 @@ std::vector<ScanResult> ProbeScanner::scan(const ProbeFormation& f, ScanScale sc
     for (const Signature& s : sigs) {
         int hits = 0;
         const int lock = scanLock(f, scale, s, &hits);
-        auto it = best_.find(s.key);
+        const Id id{s.key, s.category};
+        auto it = best_.find(id);
         if (lock > 0) {
             // The lock is the best so far; the place is that of the scan that placed it most surely,
             // which may be a tighter scan with a lower lock.
             dvec3 estimate;
             double uncertainty = 0;
             scanEstimate(s, scale, lock, radius, estimate, uncertainty);
-            if (it == best_.end()) it = best_.emplace(s.key, Best{lock, hits, estimate, uncertainty}).first;
+            if (it == best_.end()) it = best_.emplace(id, Best{lock, hits, estimate, uncertainty}).first;
             else {
                 it->second.lock = std::max(it->second.lock, lock);
                 if (uncertainty < it->second.uncertainty) {
@@ -323,13 +355,13 @@ std::vector<ScanResult> ProbeScanner::scan(const ProbeFormation& f, ScanScale sc
     return out;
 }
 
-int ProbeScanner::best(const PlanetKey& key) const {
-    const auto it = best_.find(key);
+int ProbeScanner::best(const PlanetKey& key, SignatureCategory category) const {
+    const auto it = best_.find(Id{key, category});
     return it == best_.end() ? 0 : it->second.lock;
 }
 
-bool ProbeScanner::bestOf(const PlanetKey& key, int& lock, dvec3& estimate, double& uncertainty) const {
-    const auto it = best_.find(key);
+bool ProbeScanner::bestOf(const PlanetKey& key, int& lock, dvec3& estimate, double& uncertainty, SignatureCategory category) const {
+    const auto it = best_.find(Id{key, category});
     if (it == best_.end()) return false;
     lock = it->second.lock;
     estimate = it->second.estimate;

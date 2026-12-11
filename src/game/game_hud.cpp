@@ -182,7 +182,7 @@ DialLayout dialLayout(const ui::Canvas& ui, int width, int height, size_t entrie
 
 // The tone of a notice, from what it says: a refusal or a failure is a warning.
 ui::Tone noticeTone(const std::string& text) {
-    for (const char* word : {"Cannot", "cannot", "failed", "not saved", "No ", "Not ", "refused", "denied", "lost"})
+    for (const char* word : {"Cannot", "cannot", "failed", "not saved", "No ", "Not ", "refused", "denied", "lost", "is full"})
         if (text.find(word) != std::string::npos) return ui::Tone::Warn;
     return ui::Tone::Accent;
 }
@@ -421,6 +421,7 @@ void Game::drawHud() {
         }
         drawHold(ui.px(12), ui.px(14));
         ui.notice(cx, H * 0.16f, gateMessage_, noticeTone(gateMessage_), noticeVisible(time_ - gateMessageTime_, 4.0));
+        drawResourceMarkers();
         // A marker over the parked ship.
         float x, y;
         if (shipIsHere() && gate_.transit() <= 0 && project(parked_.posKm - sysKm_, x, y) && x > 0 && x < W && y > 0 && y < H) {
@@ -462,6 +463,8 @@ void Game::drawHud() {
             marker(*city - sysKm_, "City", Tone::Accent, inView ? 1.0f : 0.5f);
         }
     }
+
+    drawResourceMarkers();
 
     ui.reticle(cx, cy);
 

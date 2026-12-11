@@ -59,6 +59,7 @@ add_library(wx_core STATIC
   src/game/gate_ring.cpp
   src/game/gate_tunnel.cpp
   src/game/builder.cpp
+  src/game/gathering.cpp
   src/game/black_hole_fall.cpp
   src/game/menu.cpp
   src/game/hyperdrive.cpp
@@ -153,6 +154,7 @@ if(WX_BUILD_GAME)
     src/render/scan_renderer.cpp
     src/render/arch_meshes.cpp
     src/render/build_renderer.cpp
+    src/render/resource_renderer.cpp
     src/render/shadow_map.cpp
     src/render/post_effects.cpp
     src/render/environment.cpp
@@ -167,6 +169,7 @@ if(WX_BUILD_GAME)
     src/game/game_flight.cpp
     src/game/game_foot.cpp
     src/game/game_gate.cpp
+    src/game/game_gather.cpp
     src/game/game_hud.cpp
     src/game/game_input.cpp
     src/game/game_menu.cpp
@@ -253,6 +256,10 @@ add_test(NAME hyperdrive COMMAND test_hyperdrive)
 add_executable(test_resources tests/test_resources.cpp)
 target_link_libraries(test_resources PRIVATE wx_core)
 add_test(NAME resources COMMAND test_resources)
+
+add_executable(test_gathering tests/test_gathering.cpp)
+target_link_libraries(test_gathering PRIVATE wx_core)
+add_test(NAME gathering COMMAND test_gathering)
 
 add_executable(test_build tests/test_build.cpp)
 target_link_libraries(test_build PRIVATE wx_core)

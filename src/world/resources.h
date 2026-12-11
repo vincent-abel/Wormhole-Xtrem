@@ -23,6 +23,9 @@ struct ResourceNode {
     bool core() const { return kind == ResourceKind::Core; }
 };
 
+// The ids below this one are those of the cores.
+inline constexpr uint32_t kFirstDepositId = 100;
+
 // Everything that lies in a system. `lit`: its gate was lit from the start, and it holds no cores.
 std::vector<ResourceNode> systemResources(const StarSystem& system, const GalaxyCell& galaxy, const PlanetKey& hub, bool lit);
 

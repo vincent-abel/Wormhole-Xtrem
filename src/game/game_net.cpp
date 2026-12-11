@@ -157,7 +157,13 @@ void Game::NetLink::coreAnswered(const PlanetKey& gate, bool accepted, const std
     game_.notify("Core refused: " + why);
 }
 
-void Game::NetLink::takeRefused(const PlanetKey&, uint32_t, const std::string& why) { game_.notify("Not taken: " + why); }
+// Someone was quicker. A core goes back out of the hold; what was mined of a deposit stays mined.
+void Game::NetLink::takeRefused(const PlanetKey&, uint32_t resource, const std::string& why) {
+    if (resource >= kFirstDepositId) return;
+    game_.hold().cores = std::max(0, game_.hold().cores - 1);
+    game_.keepProgress();
+    game_.notify("Not taken: " + why);
+}
 
 void Game::NetLink::claimParcel(const std::string& title) { game_.builder_.claim(title, game_.buildSituation()); }
 

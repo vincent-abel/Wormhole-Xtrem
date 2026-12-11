@@ -111,7 +111,7 @@ void Game::updateShipArrival(double dt) {
     }
 }
 
-// The E key: leave the ship, board it, or use the dialling console.
+// The E key: leave the ship, board it, use the dialling console, or take what lies at one's feet.
 void Game::interact() {
     if (!onFoot_) {
         leaveShip();
@@ -121,6 +121,7 @@ void Game::interact() {
         dialUi_ = false;
         return;
     }
+    if (gathering_.interact(gatherSituation())) return;
     if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && gate_.state() == GateRing::State::Idle &&
         length(toSiteM(sysKm_) - dvec3(0, kEyeM, -kConsoleDistanceM - 1.2)) < kConsoleRangeM) {
         openConsole();
@@ -151,6 +152,7 @@ std::string Game::footPrompt() const {
     if (gate_.state() == GateRing::State::Open && gate_.incoming() && time_ - gate_.exitTime() < kArrivedNoticeSeconds) return "You have arrived";
     if (gate_.state() == GateRing::State::Open && !gate_.incoming()) return "The gate is open - walk through it";
     if (gate_.state() == GateRing::State::Dialling) return "Dialling...";
+    if (const std::string take = gathering_.prompt(gatherSituation()); !take.empty()) return take + land;
     if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && length(toSiteM(sysKm_) - dvec3(0, kEyeM, -kConsoleDistanceM - 1.2)) < kConsoleRangeM)
         return use + (siteLit() ? ": use the dialling console" : ": look at the console of the dormant gate") + land;
     if (shipIsHere() && length(parked_.posKm - sysKm_) * 1000.0 < kBoardRangeM)

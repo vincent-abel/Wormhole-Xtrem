@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace wx {
 
@@ -31,6 +32,12 @@ struct Options {
     int probeStep = 0;            // the radius step the first of those scans uses
     std::string progressFile;     // file what the pilot gathered is kept in; empty: beside the saved position
     bool playRules = false;       // a scripted scene plays by the rules: dormant gates, fuel, materials
+    struct KeyPress {
+        double at = 0;            // seconds into the run
+        std::string action;       // as the settings file names it
+        double seconds = 0;       // how long it stays down
+    };
+    std::vector<KeyPress> presses;   // for scripted checks: keys pressed by themselves
     bool fog = false;             // for scripted checks: a scene knows no more than a pilot would (no city found in advance)
     int portraitWho = -1;         // the `portrait` scene: which of the four figures to stand in front of (-1: all of them)
     double portraitDistance = 1.2;   // and how far from them, in metres

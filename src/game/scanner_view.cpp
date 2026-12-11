@@ -128,8 +128,9 @@ void drawScanMarkers(ui::Canvas& ui, const Scanner& scanner, const ScanSituation
         float x, y;
         if (!project(Scanner::toCameraKm(r.estimate, probes.scale, at, dvec3()), x, y) || x < 0 || y < 0 || x > width || y > height) continue;
         const Rgba c = lockColour(r.lockPct);
-        // Under the point, so as not to cover the target's own marker over it.
-        ui.text(x + ui.px(8), y + ui.px(8), signatureName(r.sig) + fmt("  %d %%", r.lockPct), ui::Type::Small, {c.r, c.g, c.b, i == probes.selected ? 1.0f : 0.75f},
+        // Under the point, so as not to cover the target's own marker over it; the signatures of one
+        // world are written one under the other.
+        ui.text(x + ui.px(8), y + ui.px(8) + float(r.sig.category) * ui.lineHeight(ui::Type::Small), signatureName(r.sig) + fmt("  %d %%", r.lockPct), ui::Type::Small, {c.r, c.g, c.b, i == probes.selected ? 1.0f : 0.75f},
                 ui::Align::Left, true);
     }
 }

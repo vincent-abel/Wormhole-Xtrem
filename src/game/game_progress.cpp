@@ -60,7 +60,8 @@ Game::JumpPlan Game::planJump() const {
     }
     plan.coil = true;
     plan.fuel = 0;
-    const bool near = inside || (target_ && target_->kind == Target::Kind::Star && ly <= play::kCoilLy);
+    // (The star of this system is no way out: the ship is already at it.)
+    const bool near = (inside && target_->kind == Target::Kind::Planet) || (target_ && target_->kind == Target::Kind::Star && !inside && ly <= play::kCoilLy);
     if (near || !found) return plan;
     Target to;
     to.kind = Target::Kind::Star;

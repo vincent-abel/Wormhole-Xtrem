@@ -206,7 +206,24 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         if (g->settings_.key[i] == key) g->press(Action(i));
 }
 
-bool Game::held(Action action) const { return glfwGetKey(window_, settings_.key[int(action)]) == GLFW_PRESS; }
+bool Game::held(Action action) const {
+    for (const Options::KeyPress& p : opt_.presses)
+        if (p.seconds > 0 && time_ >= p.at && time_ < p.at + p.seconds && p.action == actionInfo(action).id) return true;
+    return glfwGetKey(window_, settings_.key[int(action)]) == GLFW_PRESS;
+}
+
+// For scripted checks: the keys of --press go down when their time comes.
+void Game::pressScripted(double before) {
+    for (const Options::KeyPress& p : opt_.presses)
+        if (before < p.at && time_ >= p.at) {
+            if (p.action == "click") {
+                onMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+                onMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+            }
+            for (int i = 0; i < kActionCount; ++i)
+                if (p.action == actionInfo(Action(i)).id) onKey(window_, settings_.key[i], 0, GLFW_PRESS, 0);
+        }
+}
 
 // What a key does when it goes down; the keys that act while held are read in handleInput and updateShip.
 void Game::press(Action action) {

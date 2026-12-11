@@ -13,7 +13,7 @@ namespace wx {
 
 namespace {
 
-constexpr uint32_t kFirstDeposit = 100, kFirstDebris = 200;
+constexpr uint32_t kFirstDebris = 200;
 
 dvec3 offsetOnGround(const dvec3& dir, double eastM, double northM, double radiusKm) {
     const dvec3 up = normalize(dir);
@@ -104,7 +104,7 @@ std::vector<ResourceNode> systemResources(const StarSystem& system, const Galaxy
         if (dryRock(p->type)) {
             dvec3 centre;
             if (openGround(terrain, rng, centre))
-                scatter(out, rng, ResourceKind::Deposit, kFirstDeposit, p->index, centre, p->radiusKm, rng.rangeInt(4, 6), 12.0, 60.0);
+                scatter(out, rng, ResourceKind::Deposit, kFirstDepositId, p->index, centre, p->radiusKm, rng.rangeInt(4, 6), 12.0, 60.0);
         }
         const PlanetKey key{galaxy, system.id, p->index};
         if (p->gate && terrain.hasSite() && classifyPlanet(*p, key == hub).state == SettlementState::Ruins)

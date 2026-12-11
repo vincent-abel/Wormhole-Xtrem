@@ -65,6 +65,7 @@ add_library(wx_core STATIC
   src/model/gltf.cpp
   src/model/tangents.cpp
   src/model/prefab_text.cpp
+  src/model/auto_colliders.cpp
   src/model/model_catalog.cpp
   src/model/choose.cpp
   src/model/compose.cpp

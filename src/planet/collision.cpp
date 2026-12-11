@@ -72,7 +72,9 @@ SiteCollision::SiteCollision(const Site& site, bool trees, const model::SiteDres
             const uint64_t lot = lotKey(lotOf(b.x), lotOf(b.z));
             for (const model::Box& s : d->solids) {
                 lots_[lot].push_back(uint32_t(boxes_.size()));
-                boxes_.push_back({double(s.cx), double(s.cz), double(s.halfW), double(s.halfD), double(s.top)});
+                // A gap no higher than a step is none: the box stands on the ground.
+                const double bottom = double(s.bottom) > kStepM ? double(s.bottom) : 0.0;
+                boxes_.push_back({double(s.cx), double(s.cz), double(s.halfW), double(s.halfD), double(s.top), bottom});
             }
             continue;
         }
@@ -107,9 +109,11 @@ dvec3 SiteCollision::pushWalkerOut(dvec3 pos, double radius, const ShipFootprint
     // A few rounds, so that a corner between two walls is settled.
     for (int round = 0; round < 3; ++round) {
         bool moved = false;
-        // Walls: every box that rises more than a step above the feet.
+        // Walls: every box that rises more than a step above the feet, unless one can stand under it. That is
+        // measured from the floor, so that a head that touches it in a jump does not move him sideways.
         forBoxesNear(pos.x, pos.z, radius, [&](const SolidBox& box) {
             if (box.top <= pos.y + kStepM) return;
+            if (box.bottom > 0 && box.bottom > pos.y && box.bottom >= std::min(pos.y, floorUnder(pos.x, pos.z, pos.y)) + kWalkerM) return;
             moved = pushCircleOutOfRect(pos.x, pos.z, radius, box.x, box.z, box.halfW, box.halfD) || moved;
         });
         // The two sides of the ring, where it comes down to the platform; its opening stays free.
@@ -165,9 +169,10 @@ bool SiteCollision::pushBallOut(dvec3& c, double radius, dvec3* normal) const {
     };
     // Buildings: the nearest point of each box, or the nearest face when the centre is inside.
     forBoxesNear(c.x, c.z, radius, [&](const SolidBox& box) {
-        if (c.y - radius >= box.top) return;
+        const bool raised = box.bottom > 0;
+        if (c.y - radius >= box.top || (raised && c.y + radius <= box.bottom)) return;
         const dvec3 rel(c.x - box.x, c.y, c.z - box.z);
-        const dvec3 nearest(clampd(rel.x, -box.halfW, box.halfW), clampd(rel.y, kFoundationM, box.top), clampd(rel.z, -box.halfD, box.halfD));
+        const dvec3 nearest(clampd(rel.x, -box.halfW, box.halfW), clampd(rel.y, raised ? box.bottom : kFoundationM, box.top), clampd(rel.z, -box.halfD, box.halfD));
         const dvec3 out = rel - nearest;
         const double dist = length(out);
         if (dist >= radius) return;
@@ -176,7 +181,9 @@ bool SiteCollision::pushBallOut(dvec3& c, double radius, dvec3* normal) const {
             return;
         }
         const double toX = box.halfW - std::fabs(rel.x), toZ = box.halfD - std::fabs(rel.z), toTop = box.top - rel.y;
-        if (toTop <= toX && toTop <= toZ) push({0, 1, 0}, toTop + radius);
+        const double toBottom = raised ? rel.y - box.bottom : 1e9;
+        if (toBottom < toTop && toBottom <= toX && toBottom <= toZ) push({0, -1, 0}, toBottom + radius);
+        else if (toTop <= toX && toTop <= toZ) push({0, 1, 0}, toTop + radius);
         else if (toX < toZ) push({rel.x < 0 ? -1.0 : 1.0, 0, 0}, toX + radius);
         else push({0, 0, rel.z < 0 ? -1.0 : 1.0}, toZ + radius);
     });

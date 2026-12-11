@@ -703,63 +703,6 @@ std::vector<int> ModelCatalog::candidates(const PrefabRef& ref) const {
     return family(ref.model);
 }
 
-std::vector<Box> autoColliders(const Model& m, const std::vector<ModelMaterial>& materials) {
-    constexpr int kBands = 8;
-    const float lo = m.lo[1], hi = m.hi[1];
-    const float band = (hi - lo) / kBands;
-    if (!(band > 0.0f)) return {};
-    float bx0[kBands], bx1[kBands], bz0[kBands], bz1[kBands];
-    bool any[kBands] = {};
-    for (const ModelPart& part : m.parts) {
-        if (part.lod != 0) continue;
-        for (int pi : part.prims) {
-            const ModelPrim& p = m.prims[size_t(pi)];
-            if (p.material >= 0) {
-                const ModelMaterial& mat = materials[size_t(p.material)];
-                if (mat.alpha == AlphaMode::Blend) continue;
-                const bool lightOnly = (mat.emissive[0] + mat.emissive[1] + mat.emissive[2]) > 0.0f &&
-                                       (mat.baseColor[0] + mat.baseColor[1] + mat.baseColor[2]) < 0.05f;
-                if (lightOnly) continue;
-            }
-            for (size_t t = 0; t + 2 < p.idx.size(); t += 3) {
-                float y0 = 1e30f, y1 = -1e30f, x0 = 1e30f, x1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
-                for (int k = 0; k < 3; ++k) {
-                    const float* v = &p.pos[size_t(p.idx[t + size_t(k)]) * 3];
-                    x0 = std::min(x0, v[0]); x1 = std::max(x1, v[0]);
-                    y0 = std::min(y0, v[1]); y1 = std::max(y1, v[1]);
-                    z0 = std::min(z0, v[2]); z1 = std::max(z1, v[2]);
-                }
-                const int b0 = std::clamp(int((y0 - lo) / band), 0, kBands - 1);
-                const int b1 = std::clamp(int((y1 - lo) / band), 0, kBands - 1);
-                for (int b = b0; b <= b1; ++b) {
-                    if (!any[b]) {
-                        bx0[b] = x0; bx1[b] = x1; bz0[b] = z0; bz1[b] = z1;
-                        any[b] = true;
-                    } else {
-                        bx0[b] = std::min(bx0[b], x0); bx1[b] = std::max(bx1[b], x1);
-                        bz0[b] = std::min(bz0[b], z0); bz1[b] = std::max(bz1[b], z1);
-                    }
-                }
-            }
-        }
-    }
-    std::vector<Box> out;
-    for (int b = 0; b < kBands; ++b) {
-        if (!any[b]) continue;
-        const float x0 = std::max(bx0[b] - 0.1f, m.lo[0]), x1 = std::min(bx1[b] + 0.1f, m.hi[0]);
-        const float z0 = std::max(bz0[b] - 0.1f, m.lo[2]), z1 = std::min(bz1[b] + 0.1f, m.hi[2]);
-        Box box;
-        box.cx = 0.5f * (x0 + x1);
-        box.cz = 0.5f * (z0 + z1);
-        box.halfW = 0.5f * (x1 - x0);
-        box.halfD = 0.5f * (z1 - z0);
-        box.bottom = b == 0 ? lo : lo + band * float(b);
-        box.top = b == kBands - 1 ? hi : lo + band * float(b + 1);
-        out.push_back(box);
-    }
-    return out;
-}
-
 void buildModels(const GltfFile& file, const std::string& origin, ModelCatalog& into, std::vector<std::string>& warnings) {
     Builder b(file, origin, into, warnings);
     b.run();
@@ -931,8 +874,14 @@ std::string describeCatalog(const ModelCatalog& cat, bool details) {
                           double(b.halfW), double(b.halfD));
             s += buf;
         }
-        std::snprintf(buf, sizeof buf, "  %zu auto collider bands\n", m.autoColliders.size());
+        std::snprintf(buf, sizeof buf, "  %zu auto collider boxes\n", m.autoColliders.size());
         s += buf;
+        for (const Box& b : m.autoColliders) {
+            if (b.bottom <= m.lo[1]) continue;
+            std::snprintf(buf, sizeof buf, "    raised: centre (%.2f, %.2f) y %.2f..%.2f half %.2f x %.2f\n", double(b.cx), double(b.cz), double(b.bottom), double(b.top),
+                          double(b.halfW), double(b.halfD));
+            s += buf;
+        }
         for (const Socket& k : m.sockets) {
             std::snprintf(buf, sizeof buf, "  socket %s at (%.2f, %.2f, %.2f) yaw %.1f deg\n", k.name.c_str(), double(k.x), double(k.y), double(k.z),
                           double(k.yaw) * 180.0 / std::numbers::pi);

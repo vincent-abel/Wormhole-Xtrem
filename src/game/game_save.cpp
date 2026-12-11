@@ -54,6 +54,8 @@ bool Game::applySave(const SaveGame& s, std::string& error) {
 
     if (r.newUniverse) {
         universe_ = r.universe;
+        saveProgress(true);
+        followProgress();
         far_ = std::make_unique<FarGalaxies>(universe_, *jobs_);
     }
     if (r.newGalaxy) {

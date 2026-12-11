@@ -41,6 +41,9 @@ add_library(wx_core STATIC
   src/planet/collision.cpp
   src/planet/civilization.cpp
   src/world/address.cpp
+  src/world/gate_state.cpp
+  src/world/resources.cpp
+  src/game/progress.cpp
   src/scan/probes.cpp
   src/world/arch_mesh.cpp
   src/planet/city_parts.cpp
@@ -166,6 +169,7 @@ if(WX_BUILD_GAME)
     src/game/game_input.cpp
     src/game/game_menu.cpp
     src/game/game_net.cpp
+    src/game/game_progress.cpp
     src/game/game_render.cpp
     src/game/game_save.cpp
     src/game/game_scan.cpp
@@ -241,6 +245,10 @@ add_test(NAME menu COMMAND test_menu)
 add_executable(test_hyperdrive tests/test_hyperdrive.cpp)
 target_link_libraries(test_hyperdrive PRIVATE wx_core)
 add_test(NAME hyperdrive COMMAND test_hyperdrive)
+
+add_executable(test_resources tests/test_resources.cpp)
+target_link_libraries(test_resources PRIVATE wx_core)
+add_test(NAME resources COMMAND test_resources)
 
 add_executable(test_build tests/test_build.cpp)
 target_link_libraries(test_build PRIVATE wx_core)

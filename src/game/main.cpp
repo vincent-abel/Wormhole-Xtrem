@@ -56,6 +56,8 @@ void usage() {
         "  --known-file PATH     file where the places found with the probes are kept\n"
         "  --probes N[,STEP]     for scripted checks: launch the probes and scan N times from radius step STEP,\n"
         "                        each time centred on the best signature one step tighter\n"
+        "  --progress-file PATH  file where the fuel, the cores, the materials, the gates lit and the names are kept\n"
+        "  --play-rules          for scripted checks: a scene plays by the rules (dormant gates, fuel, materials)\n"
         "  --fog                 for scripted checks: a scene knows only what a pilot would (its cities unscanned)\n"
         "  --assets DIR          where the game's files are (default: $WORMHOLE_ASSETS, or assets near the program)\n"
         "  --model FILE        look at this model (.glb or .gltf), alone on the plaza of a city: its prefab\n"
@@ -159,6 +161,8 @@ int main(int argc, char** argv) {
         else if (a == "--settings-file") opt.settingsFile = value();
         else if (a == "--bookmarks-file") opt.bookmarksFile = value();
         else if (a == "--known-file") opt.knownFile = value();
+        else if (a == "--progress-file") opt.progressFile = value();
+        else if (a == "--play-rules") opt.playRules = true;
         else if (a == "--fog") opt.fog = true;
         else if (a == "--probes") { if (std::sscanf(value().c_str(), "%d,%d", &opt.probeScans, &opt.probeStep) < 1 || opt.probeScans < 0) { usage(); return 2; } }
         else if (a == "--assets") opt.assetsDir = value();

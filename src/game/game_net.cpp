@@ -27,6 +27,7 @@ void Game::connectToServer(bool fromCommandLine) {
 void Game::disconnectFromServer() { net_.disconnect(); }
 
 Game::~Game() {
+    saveProgress(true);
     net_.close();
     loading_.reset();      // waits for the worker threads of a galaxy still being generated
     abandoned_.clear();

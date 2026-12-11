@@ -232,6 +232,8 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--menu NAME` | For scripted checks: start with a menu open (`title`, `main`, `audio`, `keys`, `galaxy`, `multiplayer`, `bookmarks`, `tutorial` or `tutorial:N`; `hud-bookmarks` opens the bookmarks list of the HUD). |
 | `--panels LIST` | For scripted checks: start with these panels shown, separated by commas: `help` (the controls), `details` (the flight details), `directory` (the public beacons), `chat` (a sample conversation), `console` (on foot: the dialling console) and `dscan` (the directional scanner). |
 | `--known-file PATH` | File where the places you have found are kept. Default: `known.txt` beside the saved position (none with `--hidden`, unless given). |
+| `--progress-file PATH` | File where what you gathered and changed is kept: fuel, cores, materials, gates lit, worlds named. Default: `progress.txt` beside the saved position (none with `--hidden`, unless given). |
+| `--play-rules` | For scripted checks: a `--scene` plays by the rules (dormant gates, fuel, materials). Without it every gate is lit and nothing costs anything there. |
 | `--fog` | For scripted checks: a `--scene` knows only what a pilot would. Without it, a scene knows beforehand the gate world of every system it goes to, so that its cities are found as before. |
 | `--probes N[,STEP]` | For scripted checks: launch the probes and scan N times, the first scan at radius step STEP (0 is the widest), each next one centred on the best signature not yet locked, one step tighter. |
 | `--walk SPEED` | For scripted checks: on foot, walk straight ahead at SPEED metres per second. |

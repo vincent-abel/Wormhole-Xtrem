@@ -1,0 +1,183 @@
+// What a pilot has gathered and changed (game/progress.h).
+#include "game/progress.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <locale>
+#include <sstream>
+#include <tuple>
+
+#include "core/paths.h"
+#include "game/savegame.h"
+
+namespace wx {
+
+namespace {
+
+constexpr const char* kHeader = "wormhole-xtrem progress 1";
+
+void writeKey(std::ostream& out, const PlanetKey& k) {
+    out << ' ' << k.galaxy.x << ' ' << k.galaxy.y << ' ' << k.galaxy.z << ' ' << k.star.cell.level << ' ' << k.star.cell.x << ' '
+        << k.star.cell.y << ' ' << k.star.cell.z << ' ' << k.star.index << ' ' << k.planet;
+}
+
+bool readKey(std::istream& in, PlanetKey& k) {
+    return bool(in >> k.galaxy.x >> k.galaxy.y >> k.galaxy.z >> k.star.cell.level >> k.star.cell.x >> k.star.cell.y >> k.star.cell.z >>
+                k.star.index >> k.planet);
+}
+
+// The rest of the line: a name, with its spaces.
+std::string restOf(std::istream& in) {
+    std::string s;
+    std::getline(in >> std::ws, s);
+    return s;
+}
+
+std::string oneLine(std::string s) {
+    std::replace_if(s.begin(), s.end(), [](char c) { return c == '\n' || c == '\r' || c == '|'; }, ' ');
+    return s;
+}
+
+bool earlier(const PlanetKey& a, const PlanetKey& b) {
+    const auto order = [](const PlanetKey& k) {
+        return std::make_tuple(k.galaxy.x, k.galaxy.y, k.galaxy.z, k.star.cell.level, k.star.cell.x, k.star.cell.y, k.star.cell.z, k.star.index, k.planet);
+    };
+    return order(a) < order(b);
+}
+
+}  // namespace
+
+std::string defaultProgressPath() { return besideSavePath("progress.txt"); }
+
+const UniverseProgress& Progress::here() const {
+    static const UniverseProgress kNone;
+    const auto it = universes_.find(seed_);
+    return it == universes_.end() ? kNone : it->second;
+}
+
+void Progress::useFile(const std::string& path) {
+    path_ = path;
+    if (!path_.empty()) read();
+}
+
+void Progress::follow(uint64_t seed, const PlanetKey& hub) {
+    seed_ = seed;
+    UniverseProgress& u = universes_[seed];
+    // The ledger learns which universe it is of, and keeps what was read of it.
+    const std::vector<GateRecord> gates = u.world.gates();
+    const std::vector<TakenRecord> taken = u.world.takenNow(0);
+    u.world.begin(seed, hub);
+    for (const GateRecord& g : gates) u.world.put(g);
+    for (const TakenRecord& t : taken) u.world.put(t);
+}
+
+const DiscoveryRecord* Progress::name(const PlanetKey& world) const {
+    const UniverseProgress& u = here();
+    const auto it = u.names.find(world);
+    return it == u.names.end() ? nullptr : &it->second;
+}
+
+bool Progress::giveName(const DiscoveryRecord& discovery) {
+    if (discovery.customName.empty() || !here().names.emplace(discovery.planet, discovery).second) return false;
+    touch();
+    return true;
+}
+
+bool Progress::save(std::string& error, uint64_t now) {
+    if (!dirty_ || path_.empty()) return true;
+    std::error_code ec;
+    const std::filesystem::path file = fsPath(path_);
+    if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
+    // Written aside, then put in place: a game stopped half-way through leaves the old file whole.
+    const std::string aside = path_ + ".new";
+    {
+        std::ofstream out(fsPath(aside), std::ios::trunc);
+        out.imbue(std::locale::classic());
+        out.precision(6);
+        out << kHeader << "\n";
+        for (const auto& [seed, u] : universes_) {
+            out << "universe " << seed << "\n";
+            out << "hold " << u.hold.fuel << ' ' << u.hold.cores << ' ' << u.hold.materials << "\n";
+            std::vector<GateRecord> gates = u.world.gates();
+            std::sort(gates.begin(), gates.end(), [](const GateRecord& a, const GateRecord& b) { return earlier(a.gate, b.gate); });
+            for (const GateRecord& g : gates) {
+                out << "gate";
+                writeKey(out, g.gate);
+                out << ' ' << g.cores << ' ' << g.litAt << ' ' << oneLine(g.litBy) << "\n";
+            }
+            std::vector<TakenRecord> taken = u.world.takenNow(now);
+            std::sort(taken.begin(), taken.end(), [](const TakenRecord& a, const TakenRecord& b) {
+                return earlier(a.planet, b.planet) || (a.planet == b.planet && a.resource < b.resource);
+            });
+            for (const TakenRecord& t : taken) {
+                out << "taken";
+                writeKey(out, t.planet);
+                out << ' ' << t.resource << ' ' << t.at << "\n";
+            }
+            std::vector<DiscoveryRecord> names;
+            for (const auto& [key, d] : u.names) names.push_back(d);
+            std::sort(names.begin(), names.end(), [](const DiscoveryRecord& a, const DiscoveryRecord& b) { return earlier(a.planet, b.planet); });
+            for (const DiscoveryRecord& d : names) {
+                out << "named";
+                writeKey(out, d.planet);
+                out << ' ' << d.discoveredAt << ' ' << oneLine(d.customName) << " | " << oneLine(d.discovererName) << "\n";
+            }
+        }
+        out.flush();
+        if (!out) {
+            error = "cannot write " + path_;
+            return false;
+        }
+    }
+    std::filesystem::rename(fsPath(aside), file, ec);
+    if (ec) {
+        error = "cannot write " + path_;
+        return false;
+    }
+    dirty_ = false;
+    return true;
+}
+
+void Progress::read() {
+    std::ifstream in(fsPath(path_));
+    std::string line;
+    if (!in || !std::getline(in, line) || line.substr(0, line.find('\r')) != kHeader) return;
+    UniverseProgress* u = nullptr;
+    while (std::getline(in, line)) {
+        std::istringstream f(line.substr(0, line.find('\r')));
+        f.imbue(std::locale::classic());
+        std::string word;
+        if (!(f >> word)) continue;
+        if (word == "universe") {
+            uint64_t seed = 0;
+            u = (f >> seed) ? &universes_[seed] : nullptr;
+            continue;
+        }
+        if (!u) continue;
+        if (word == "hold") {
+            Hold h;
+            if (f >> h.fuel >> h.cores >> h.materials) u->hold = sane(h);
+        } else if (word == "gate") {
+            GateRecord g;
+            if (readKey(f, g.gate) && f >> g.cores >> g.litAt) {
+                g.litBy = restOf(f);
+                u->world.put(g);
+            }
+        } else if (word == "taken") {
+            TakenRecord t;
+            if (readKey(f, t.planet) && f >> t.resource >> t.at) u->world.put(t);
+        } else if (word == "named") {
+            DiscoveryRecord d;
+            if (!readKey(f, d.planet) || !(f >> d.discoveredAt)) continue;
+            const std::string rest = restOf(f);
+            const size_t bar = rest.find(" | ");
+            if (bar == std::string::npos || bar == 0) continue;
+            d.customName = rest.substr(0, bar);
+            d.discovererName = rest.substr(bar + 3);
+            u->names.emplace(d.planet, d);
+        }
+    }
+}
+
+}  // namespace wx

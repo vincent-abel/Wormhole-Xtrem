@@ -64,6 +64,7 @@
 #include "game/planet_carry.h"
 #include "game/net_session.h"
 #include "game/net_session_view.h"
+#include "game/progress.h"
 #include "game/scanner.h"
 #include "game/scanner_view.h"
 #include "game/settings.h"
@@ -83,6 +84,7 @@
 #include "scan/probes.h"
 #include "ui/hud_style.h"
 #include "world/address.h"
+#include "world/gameplay.h"
 #include "world/types.h"
 
 namespace wx {
@@ -216,6 +218,20 @@ private:
     KnownPlaces known_;
     std::string knownPath_;                // where they are kept; empty: nowhere (scripted runs)
     bool sceneKnowsSites_ = false;         // a scripted scene knows the gate world of every system it enters
+    // The loop of the game (game_progress.cpp): what the pilot holds, which gates are lit and what was
+    // taken, kept in his own file when he plays alone, by the server otherwise.
+    Progress progress_;
+    WorldLedger serverLedger_;             // what the server said of its universe
+    double progressSavedAt_ = -1e9;
+    uint64_t unixNow() const;
+    bool rulesHold() const;                // false in a scripted view, where everything is lit and free
+    void followProgress();                 // the universe has changed
+    WorldLedger& ledger();
+    const WorldLedger& ledger() const;
+    Hold& hold() { return progress_.here().hold; }
+    const Hold& hold() const { return progress_.here().hold; }
+    bool gateLit(const PlanetKey& gate) const;
+    void saveProgress(bool now);
     // The scanner (game/scanner.h) and what it asks of the game (game_scan.cpp).
     class ScanLink final : public ScanHost {
     public:

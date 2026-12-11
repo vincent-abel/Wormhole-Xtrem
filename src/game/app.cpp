@@ -83,6 +83,8 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
         std::string error;
         readKnownPlaces(knownPath_, known_, error);
     }
+    progress_.useFile(!opt_.progressFile.empty() ? opt_.progressFile : (opt_.hidden ? std::string() : defaultProgressPath()));
+    followProgress();
     if (!opt_.serverHost.empty()) {
         // --server and --name fill the Multiplayer page; the connection is made once in the world.
         settings_.server = opt_.serverHost + (opt_.serverPort != 7777 ? fmt(":%u", unsigned(opt_.serverPort)) : std::string());
@@ -418,6 +420,7 @@ int Game::run() {
             handleInput(dt);
             updateShip(dt);
             noteVisits();
+            saveProgress(false);
             scanner_.update(dt, scanSituation());
             if (opt_.tracePlace) tracePlace();
         }

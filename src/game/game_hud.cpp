@@ -283,8 +283,8 @@ void Game::drawDialUi() {
                 ui.tone(Tone::Dim, hot ? 1.0f : 0.85f), ui::Align::Right);
     }
     // Known addresses: click one to dial it.
-    ui.text(l.bookX, l.bookY - ui.px(84), rulesHold() ? "Lit gates you know" : "Gates nearby", Type::Label, ui.tone(Tone::Accent, 0.9f));
-    ui.text(l.bookX, l.bookY - ui.px(84) + ui.lineHeight(Type::Label) + ui.px(4), addressBook_.empty() ? "none yet: find one, or light one" : "click one to dial it", Type::Small, ui.tone(Tone::Dim));
+    ui.text(l.bookX, l.bookY - ui.px(84), rulesHold() ? "Gates you have found" : "Gates nearby", Type::Label, ui.tone(Tone::Accent, 0.9f));
+    ui.text(l.bookX, l.bookY - ui.px(84) + ui.lineHeight(Type::Label) + ui.px(4), addressBook_.empty() ? "none yet: the probes find them" : "click one to dial it", Type::Small, ui.tone(Tone::Dim));
     for (size_t i = 0; i < addressBook_.size(); ++i) {
         const ui::Rect row{l.bookX, l.bookY + float(i) * l.bookRow, l.bookW, l.bookH};
         const bool hot = row.contains(cursorX_, cursorY_);
@@ -292,8 +292,10 @@ void Game::drawDialUi() {
         const float top = row.y + std::round((row.h - lh - lhSmall) / 2);
         // Whether it is day at that gate is told now: its world turns.
         const KnownGate& known = addressBook_[i];
-        const std::string name = known.name + (sunHeight(known.world, clock_.now(), known.siteDir) > 0.15 ? "  day" : "  night");
-        ui.text(row.x + ui.px(14), top, name, Type::Body, ui.tone(Tone::Text, hot ? 1.0f : 0.88f));
+        const std::string status = std::string(known.lit ? "" : "dormant  ") + (sunHeight(known.world, clock_.now(), known.siteDir) > 0.15 ? "day" : "night");
+        const float room = row.w - 2 * ui.px(14) - ui.textWidth(status, Type::Small) - ui.px(12);
+        ui.text(row.x + ui.px(14), top, ui.fit(known.name, room, Type::Body), Type::Body, ui.tone(Tone::Text, hot ? 1.0f : 0.88f));
+        ui.text(row.x + row.w - ui.px(14), top + std::round((lh - lhSmall) / 2), status, Type::Small, ui.tone(known.lit ? Tone::Accent : Tone::Dim), ui::Align::Right);
         const float ay = top + lh;
         const std::string code = gateAddressText(addressBook_[i].address);
         ui.text(row.x + ui.px(14), ay, code, Type::Small, ui.tone(Tone::Accent));

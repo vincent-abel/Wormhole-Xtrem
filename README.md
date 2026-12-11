@@ -82,7 +82,7 @@ black holes.
   distance: 3 s to a neighbouring cell, about 13 s across the galaxy. The way is one-way: the gate
   dialled only lets travellers out, and to come back you dial from its own console. On a server,
   players standing at the dialled gate see its locks close one by one and its surface form. It
-  tears up when it closes. The console lists the gates nearby; planets and stars show their gate
+  tears up when it closes. The console lists the gates you have found; planets and stars show their gate
   address in their info bubble.
 - Find a gate world's city: a jump to that planet ends high above the city, looking at it, and a
   cyan City marker (an arrow on the edge of the view when it is out of sight, fainter when the
@@ -329,8 +329,10 @@ dormant. The panel at the top left shows what the ship holds.
   giant slowly, under two radii. When no star is within reach any more, the jump key uses the emergency coil:
   free, 30 seconds to charge, to the nearest star. Other galaxies are out of the tank's reach; the black hole
   at the centre still throws ships there.
-- **Dormant gates.** One gate in a hundred is lit when a universe begins, and the Earth's always is. Dialling
-  works only from a lit gate to a lit gate, and the console lists those you know.
+- **Dormant gates.** One gate in a hundred is lit when a universe begins, and the Earth's always is. A lit
+  gate reaches any other, lit or dormant, but a dormant one only receives: to dial from it, light it first, or
+  call the ship to leave. The console lists the gates you have found, and says which are dormant; one you have
+  not found can still be dialled by its address.
 - **Energy cores.** Four to six lie on the worlds of each system whose gate is dormant. Set three of them at
   the console, on foot: the gate wakes, for good. Crossing a gate takes no fuel.
 - **Materials.** They are mined from deposits on dry rocky worlds and from the debris of ruined cities, and

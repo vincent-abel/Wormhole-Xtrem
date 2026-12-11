@@ -28,10 +28,8 @@ struct FakeGame final : GateHost {
     std::vector<net::GateEventKind> sent;
     std::vector<std::string> messages;
     int opens = 0, arrivals = 0;
-    bool lit = true;           // the gate at the other end
     GateRing* ring = nullptr;
     void sound(Sound s) override { sounds.push_back(s); }
-    bool answers(const GateWorld&) const override { return lit; }
     void sendEvent(const PlanetKey&, net::GateEventKind kind, int) override { sent.push_back(kind); }
     void message(const std::string& text) override { messages.push_back(text); }
     void opened(const GateWorld&) override { ++opens; }
@@ -101,22 +99,6 @@ void testDialAndTravel() {
     CHECK(ring.state() == GateRing::State::Idle && ring.open() == 0.0 && game.count(Sound::GateClose) == 1);
 }
 
-// A gate nobody lit does not answer: the seven signs lock, and nothing opens.
-void testDormantDestination() {
-    const Galaxy galaxy(42);
-    GateAddress address;
-    GateWorld dest;
-    CHECK(neighbour(galaxy, address, dest));
-    FakeGame game;
-    game.lit = false;
-    GateRing ring(game);
-    const GateSituation at{&galaxy, {0, 0, 0}, kSolStarId, 0.0};
-    for (uint8_t symbol : address.symbol) ring.dial(symbol, at);
-    run(ring, at, 30.0);
-    CHECK(ring.state() == GateRing::State::Idle && game.opens == 0 && game.count(Sound::GateFail) == 1);
-    CHECK(!game.messages.empty() && game.messages.back() == "No answer: the gate of that world is dormant");
-}
-
 void testNowhere() {
     const Galaxy galaxy(42);
     FakeGame game;
@@ -170,7 +152,6 @@ void testTunnel() {
 int main() {
     testDialAndTravel();
     testNowhere();
-    testDormantDestination();
     testIncoming();
     testTunnel();
     if (failures) {

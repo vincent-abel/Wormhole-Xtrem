@@ -8,16 +8,17 @@ namespace wx {
 void Game::buildAddressBook() {
     addressBook_.clear();
     if (rulesHold()) {
-        // The lit gates the pilot knows in this galaxy, the nearest first. Only those can be dialled.
+        // The gates the pilot has found in this galaxy, the nearest first, lit or dormant: a lit gate
+        // reaches them all. One he has not found answers too, to whoever types its address.
         std::vector<std::pair<double, KnownGate>> found;
         auto consider = [&](const StarId& star, int planet) {
-            if (star == system_.id || !gateLit({frame_.cell, star, planet})) return;
+            if (star == system_.id) return;
             GateWorld w;
             GateAddress a;
             if (!gateWorldOfCell(*galaxy_, star.cell, w) || !(w.star == star) || w.planet != planet || !encodeGateAddress(star.cell, a)) return;
             const StarSystem sys = generateSystem(*galaxy_, w.star, w.starData);
             const Planet& world = sys.planets[size_t(w.planet)];
-            found.push_back({length(sys.starPos - system_.starPos), {a, world.name + (world.city ? "  city" : ""), world.city, world, Terrain(world).siteDir()}});
+            found.push_back({length(sys.starPos - system_.starPos), {a, world.name + (world.city ? "  city" : ""), world.city, gateLit({frame_.cell, star, planet}), world, Terrain(world).siteDir()}});
         };
         const PlanetKey hub = hubPlanetKey();
         if (hub.planet >= 0 && hub.galaxy == frame_.cell) consider(hub.star, hub.planet);
@@ -39,7 +40,7 @@ void Game::buildAddressBook() {
                 const StarSystem sys = generateSystem(*galaxy_, w.star, w.starData);
                 const Planet& planet = sys.planets[size_t(w.planet)];
                 // Whether it is day at that gate is told when the list is shown: its world turns.
-                addressBook_.push_back({a, planet.name + (planet.city ? "  city" : ""), planet.city, planet, Terrain(planet).siteDir()});
+                addressBook_.push_back({a, planet.name + (planet.city ? "  city" : ""), planet.city, true, planet, Terrain(planet).siteDir()});
             }
 }
 
@@ -71,8 +72,6 @@ void Game::dialSymbol(int symbol) {
 }
 
 void Game::GateLink::sound(Sound sound) { game_.synth_->trigger(sound); }
-
-bool Game::GateLink::answers(const GateWorld& dest) const { return game_.gateLit({game_.frame_.cell, dest.star, dest.planet}); }
 
 void Game::GateLink::sendEvent(const PlanetKey& to, net::GateEventKind kind, int locks) {
     if (!game_.net_.online()) return;

@@ -123,7 +123,7 @@ void GateRing::update(double dt, const GateSituation& at) {
                 for (int i = 0; i < kGateLength; ++i) address.symbol[size_t(i)] = dialled_[size_t(i)];
                 CellKey cell;
                 const bool valid = decodeGateAddress(address, cell) && gateWorldOfCell(*at.galaxy, cell, dest_) && !(dest_.star == at.system);
-                if (valid && host_.answers(dest_)) {
+                if (valid) {
                     host_.opened(dest_);
                     state_ = State::Open;
                     incoming_ = false;
@@ -136,7 +136,7 @@ void GateRing::update(double dt, const GateSituation& at) {
                 } else {
                     state_ = State::Idle;
                     locks_ = 0;
-                    host_.message(valid ? "No answer: the gate of that world is dormant" : "No lock: this address leads nowhere");
+                    host_.message("No lock: this address leads nowhere");
                     host_.sound(Sound::GateFail);
                 }
                 dialled_.clear();

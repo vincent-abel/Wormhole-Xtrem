@@ -544,7 +544,8 @@ void Game::render() {
                 sv.dome = gate_.state() == GateRing::State::Open ? 1.0 : gate_.state() == GateRing::State::Dialling ? 0.5 : 0.05 * double(gate_.dialled().size());
                 sv.locks = gate_.locks();
                 // A dormant gate is dark; once it holds its cores its lamps come on one by one.
-                sv.power = siteLit() ? 1.0 : 0.0;
+                // Called from a lit gate it lives on the power of that one, as long as the way is open.
+                sv.power = siteLit() || gate_.locks() > 0 || gate_.state() != GateRing::State::Idle ? 1.0 : gate_.closing() ? gate_.open() : 0.0;
                 if (wakeAge_ < kWakeSeconds) {
                     const double fade = smoothstep(kWakeSeconds, kWakeSeconds - 1.2, wakeAge_), lamp = wakeAge_ / kWakeStep;
                     sv.power = smoothstep(0.0, 1.0, wakeAge_);

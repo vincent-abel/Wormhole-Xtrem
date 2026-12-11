@@ -596,7 +596,6 @@ private:
     public:
         explicit GateLink(Game& game) : game_(game) {}
         void sound(Sound sound) override;
-        bool answers(const GateWorld& dest) const override;
         void sendEvent(const PlanetKey& to, net::GateEventKind kind, int locks) override;
         void message(const std::string& text) override;
         void opened(const GateWorld& dest) override;
@@ -618,6 +617,7 @@ private:
         GateAddress address;
         std::string name;
         bool city;
+        bool lit;                  // a dormant one can be reached, not dialled from
         Planet world;              // its planet and where the gate stands on it (in the planet's own
         dvec3 siteDir;             // frame), to tell whether it is day there at this moment
     };

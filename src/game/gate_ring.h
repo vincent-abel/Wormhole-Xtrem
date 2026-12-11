@@ -48,7 +48,6 @@ struct GateSituation {
 class GateHost {
 public:
     virtual void sound(Sound sound) = 0;
-    virtual bool answers(const GateWorld& dest) const = 0;  // whether the gate of that world is lit
     // A lock, the surface forming or closing, sent to the dialled gate through the server.
     virtual void sendEvent(const PlanetKey& to, net::GateEventKind kind, int locks) = 0;
     virtual void message(const std::string& text) = 0;      // shown to the traveller at the gate

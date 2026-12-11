@@ -18,7 +18,8 @@ void Game::buildAddressBook() {
             if (!gateWorldOfCell(*galaxy_, star.cell, w) || !(w.star == star) || w.planet != planet || !encodeGateAddress(star.cell, a)) return;
             const StarSystem sys = generateSystem(*galaxy_, w.star, w.starData);
             const Planet& world = sys.planets[size_t(w.planet)];
-            found.push_back({length(sys.starPos - system_.starPos), {a, world.name + (world.city ? "  city" : ""), world.city, gateLit({frame_.cell, star, planet}), world, Terrain(world).siteDir()}});
+            const DiscoveryRecord* given = worldName({frame_.cell, star, planet});
+            found.push_back({length(sys.starPos - system_.starPos), {a, (given ? given->customName : world.name) + (world.city ? "  city" : ""), world.city, gateLit({frame_.cell, star, planet}), world, Terrain(world).siteDir()}});
         };
         const PlanetKey hub = hubPlanetKey();
         if (hub.planet >= 0 && hub.galaxy == frame_.cell) consider(hub.star, hub.planet);
@@ -145,6 +146,14 @@ void Game::installCore() {
         return;
     }
     const PlanetKey gate = siteKey();
+    if (net_.online()) {
+        // The server decides; what it refuses goes back to the hold (NetLink::coreAnswered).
+        if (coreAsked_ || !net_.installCore(gate)) return;
+        coreAsked_ = true;
+        --hold().cores;
+        keepProgress();
+        return;
+    }
     if (ledger().install(gate, opt_.playerName.empty() ? "Pilot" : opt_.playerName, unixNow()) == InstallResult::AlreadyLit) return;
     --hold().cores;
     keepProgress();

@@ -27,8 +27,8 @@ void Game::connectToServer(bool fromCommandLine) {
 void Game::disconnectFromServer() { net_.disconnect(); }
 
 Game::~Game() {
+    net_.close();          // first: what the server did not answer comes back to the pilot
     saveProgress(true);
-    net_.close();
     loading_.reset();      // waits for the worker threads of a galaxy still being generated
     abandoned_.clear();
     audio_.reset();
@@ -95,15 +95,7 @@ void Game::NetLink::learn(const PlanetKey& place) { game_.markKnown(place.galaxy
 
 void Game::NetLink::gateEvent(const net::GateEventMsg& event) { game_.receiveGateEvent(event); }
 
-// GCC 15 reports this copy of an optional's strings as maybe uninitialized once the file is compiled
-// on its own (a false positive of its inliner); the value is fully built before it is copied.
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
-#endif
 void Game::NetLink::planetSnapshot(const net::PlanetSnapshotMsg& snap) {
-    game_.planetDiscovery_.reset();
-    if (snap.hasDiscovery) game_.planetDiscovery_ = snap.discovery;
     game_.builder_.replace(snap.parcels, snap.structures, game_.buildSituation());
 }
 
@@ -111,7 +103,7 @@ void Game::NetLink::planetDeltas(const std::vector<net::DeltaBroadcastMsg>& delt
     bool changed = false;
     for (const net::DeltaBroadcastMsg& d : deltas) {
         switch (d.kind) {
-            case net::DeltaKind::DiscoveryAdded: game_.planetDiscovery_ = d.discovery; break;
+            case net::DeltaKind::DiscoveryAdded: break;      // the session keeps the names
             case net::DeltaKind::ParcelAdded: changed |= game_.builder_.addParcel(d.parcel); break;
             case net::DeltaKind::StructureAdded: 
                 // What one builds is paid for once the server has accepted it.
@@ -130,10 +122,42 @@ void Game::NetLink::planetDeltas(const std::vector<net::DeltaBroadcastMsg>& delt
     if (changed) game_.builder_.refresh(game_.buildSituation());
 }
 
-void Game::NetLink::namePlanet(const DiscoveryRecord& discovery) { game_.planetDiscovery_ = discovery; }
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
+// Alone, /claim follows the same rules as the key.
+void Game::NetLink::namePlanet(const DiscoveryRecord& discovery) {
+    switch (game_.nameState(discovery.planet)) {
+        case NameState::Free: game_.namingLink_.giveName(discovery.planet, discovery.customName); break;
+        case NameState::Named: game_.notify("This world has a name already"); break;
+        case NameState::Unknown: game_.notify("Cannot name a world that is not known: probe it, or fly closer"); break;
+        case NameState::Sol: game_.notify("The planets of Sol have their names already"); break;
+    }
+}
+
+// What travellers have changed in the server's universe: kept in a ledger of its own, apart from the pilot's.
+void Game::NetLink::worldBegins() {
+    game_.serverLedger_.begin(game_.net_.universeSeed(), game_.net_.hubPlanet());
+    game_.serverJoinedAt_ = game_.time_;
+}
+
+void Game::NetLink::gateChanged(const GateRecord& gate) {
+    game_.serverLedger_.put(gate);
+    // Somebody else set a core in the gate the pilot stands at: he sees it.
+    if (!game_.coreAsked_ && game_.time_ - game_.serverJoinedAt_ > 3.0) game_.coreInstalled(gate, false);
+}
+
+void Game::NetLink::resourceTaken(const TakenRecord& taken) { game_.serverLedger_.put(taken); }
+
+void Game::NetLink::coreAnswered(const PlanetKey& gate, bool accepted, const std::string& why) {
+    game_.coreAsked_ = false;
+    if (accepted) {
+        if (const GateRecord* record = game_.serverLedger_.record(gate)) game_.coreInstalled(*record, true);
+        return;
+    }
+    game_.hold().cores = std::min(game_.hold().cores + 1, play::kCoresHeld);
+    game_.keepProgress();
+    game_.notify("Core refused: " + why);
+}
+
+void Game::NetLink::takeRefused(const PlanetKey&, uint32_t, const std::string& why) { game_.notify("Not taken: " + why); }
 
 void Game::NetLink::claimParcel(const std::string& title) { game_.builder_.claim(title, game_.buildSituation()); }
 
@@ -166,12 +190,57 @@ void Game::drawMultiplayerOverlay() {
 
     drawChat(ui, net_, time_, H, onFoot_ ? ui.lineHeight(Type::Small) + ui.px(30) : 0.0f);   // on foot, above the bar of prompts
 
-    if (net_.directoryOpen()) {
-        std::string pcode, currentWorld;
-        if (!net_.online() && inSystem_ && nearPlanet_ >= 0 && planetKnown(nearPlanet_) && encodePlanetCode(currentPlanetKey(), frame_.cell, pcode))
-            currentWorld = formatDisplayAddress(planetDisplayName(system_.planets[size_t(nearPlanet_)]), pcode);
-        drawDirectory(ui, net_, keyName(settings_.key[int(Action::Directory)]), frame_.cell, currentWorld, W);
+    if (net_.directoryOpen()) drawDirectory(ui, directoryView(), W, H);
+    drawNaming();
+}
+
+// The server's directory, or alone the worlds the pilot named and the gates he lit.
+DirectoryView Game::directoryView() const {
+    DirectoryView v;
+    v.online = net_.online();
+    v.discoverers = net_.directoryTab() == NetSession::DirectoryTab::Discoverers;
+    v.key = keyName(settings_.key[int(Action::Directory)]);
+    v.self = opt_.playerName;
+    auto relitBy = [&](const PlanetKey& world) {
+        const GateRecord* gate = ledger().record(world);
+        return gate ? gate->litBy : std::string();
+    };
+    auto codeOf = [&](const PlanetKey& world) {
+        std::string code;
+        encodePlanetCode(world, frame_.cell, code);
+        return code;
+    };
+    if (v.online) {
+        v.rows = net_.leaderboard();
+        for (const BeaconRecord& b : net_.directory()) {
+            DirectoryView::World w;
+            const bool parcel = b.code.rfind("P-", 0) == 0;
+            w.name = formatDisplayAddress(b.worldName.empty() ? b.title : b.worldName, codeOf(b.planet));
+            if (parcel) w.about = (b.worldName.empty() ? "parcel" : b.title) + " of " + b.ownerName;
+            else if (b.code == "HUB") w.about = "where every pilot starts";
+            else if (!b.worldName.empty()) w.about = b.title;
+            w.discoveredBy = b.discoveredBy;
+            w.relitBy = relitBy(b.planet);
+            w.traffic = fmt("%u online   %u visits", unsigned(b.onlineCount), unsigned(b.visits));
+            v.worlds.push_back(std::move(w));
+        }
+        return v;
     }
+    const UniverseProgress& mine = progress_.here();
+    DiscovererRecord self{opt_.playerName, uint32_t(mine.names.size()), 0};
+    std::vector<DiscoveryRecord> names;
+    for (const auto& [world, d] : mine.names) names.push_back(d);
+    std::sort(names.begin(), names.end(), [](const DiscoveryRecord& a, const DiscoveryRecord& b) {
+        return a.discoveredAt != b.discoveredAt ? a.discoveredAt > b.discoveredAt : a.customName < b.customName;
+    });
+    for (const DiscoveryRecord& d : names) v.worlds.push_back({formatDisplayAddress(d.customName, codeOf(d.planet)), "", d.discovererName, relitBy(d.planet), ""});
+    for (const GateRecord& g : mine.world.gates()) {
+        if (!g.lit()) continue;
+        ++self.gates;
+        if (!mine.names.count(g.gate)) v.worlds.push_back({codeOf(g.gate), "", "", g.litBy, ""});
+    }
+    v.rows = {self};
+    return v;
 }
 
 }  // namespace wx

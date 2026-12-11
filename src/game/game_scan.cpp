@@ -57,9 +57,11 @@ bool Game::ScanLink::knows(const PlanetKey& place) const { return game_.placeKno
 
 bool Game::ScanLink::learn(const PlanetKey& place) { return game_.markKnown(place.galaxy, place.star, place.planet); }
 
-// Online, a discovery goes to the public directory; offline it stays the pilot's own.
+// Online, a discovery goes to the public directory; offline it stays the pilot's own. Without a name,
+// it is proposed to give it one.
 void Game::ScanLink::discovered(const PlanetKey& place) {
     game_.net_.publishScan(place);
+    game_.naming_.propose(place);
 }
 
 // What a scan has just locked is targeted: the jump key goes there, the bookmark key keeps it.

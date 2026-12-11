@@ -54,6 +54,7 @@ const ActionInfo kActions[kActionCount] = {
     {"probe_tighter", "Probes: tighter radius", '.'},
     {"probe_next", "Probes: centre on the next signature", '/'},
     {"probe_formation", "Probes: Tetra 4 / Pinpoint 8", 'Z'},
+    {"name_world", "Name this world", kF1 + 2},
 };
 
 }  // namespace

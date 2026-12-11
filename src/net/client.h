@@ -45,6 +45,10 @@ public:
     bool requestDirectory(uint32_t maxEntries = 32);
     // Lists a world a probe locked at 100 % in the public directory; returns the request id, 0 when offline.
     uint32_t publishScan(const PlanetKey& planet);
+    // A core set in a gate, a resource taken: the request id, 0 when offline.
+    uint32_t installCore(const PlanetKey& gate);
+    uint32_t takeResource(const PlanetKey& planet, uint32_t resource);
+    bool requestLeaderboard(uint32_t maxEntries = 32);
 
     std::vector<ChatMessage> drainChat();
     std::vector<PlanetSnapshotMsg> drainSnapshots();
@@ -52,6 +56,8 @@ public:
     std::vector<ActionResultMsg> drainActionResults();
     std::vector<DirectoryResponseMsg> drainDirectory();
     std::vector<GateEventMsg> drainGateEvents();     // calls coming in to a gate of this system
+    std::vector<WorldUpdateMsg> drainWorldUpdates();
+    std::vector<LeaderboardResponseMsg> drainLeaderboards();
 
 private:
     bool sendHello();
@@ -78,6 +84,8 @@ private:
     std::vector<ActionResultMsg> actionResults_;
     std::vector<DirectoryResponseMsg> directory_;
     std::vector<GateEventMsg> gateEvents_;
+    std::vector<WorldUpdateMsg> worldUpdates_;
+    std::vector<LeaderboardResponseMsg> leaderboards_;
 };
 
 }  // namespace wx::net

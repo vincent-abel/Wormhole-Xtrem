@@ -103,7 +103,7 @@ std::vector<TutorialPage> tutorialPages(const Settings& settings) {
           k(Action::ProbeWider) + " widens their radius, " + k(Action::ProbeTighter) + " tightens it.   " + k(Action::ProbeNext) +
               ": centre on the next signature.   " + k(Action::ProbeFormation) + ": 4 or 8 probes.",
           "Centre, tighten, scan again: red, yellow, amber, then green at 100 %.",
-          "A locked world is known and targeted: " + k(Action::Jump) + " jumps there, " + k(Action::Bookmark) + " bookmarks it."}},
+          "A locked world is known and targeted: " + k(Action::Jump) + " jumps there, " + k(Action::NameWorld) + " names it."}},
         {"10. Saving and going further",
          {k(Action::Save) + " saves your position, " + k(Action::Load) + " brings you back to it.",
           "Load the saved position, in the title menu, starts from there.",

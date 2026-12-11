@@ -169,7 +169,7 @@ void Game::updateShip(double dt) {
     const Basis b = basisFromQuat(rot_);
     auto down = [&](int key) { return glfwGetKey(window_, key) == GLFW_PRESS; };
     dvec3 dir;
-    if (!net_.chatOpen()) {
+    if (!typing()) {
         if (held(Action::Forward)) dir += b.fwd;
         if (held(Action::Back)) dir -= b.fwd;
         if (held(Action::Right)) dir += b.right;
@@ -408,7 +408,7 @@ void Game::updateHover() {
         if (hoverPlanet_ >= 0) {
             t.kind = Target::Kind::Planet;
             t.planetIndex = hoverPlanet_;
-            t.name = system_.planets[size_t(hoverPlanet_)].name;
+            t.name = planetDisplayName(system_.planets[size_t(hoverPlanet_)]);
             target_ = t;
         } else if (hoverStar_) {
             t.kind = Target::Kind::Star;

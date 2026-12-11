@@ -1,12 +1,12 @@
-// Who a key belongs to. Several parts of the game read the keyboard: the chat line, the menu, the
-// gate's console, build mode on foot, the bookmarks list of the HUD and the flight or walking
-// controls. A key goes to the first of them that is open, in that order, and only to it: Backspace
+// Who a key belongs to. Several parts of the game read the keyboard: the chat line, the name being
+// given to a world, the menu, the gate's console, build mode on foot, the bookmarks list of the HUD
+// and the flight or walking controls. A key goes to the first of them that is open, in that order, and only to it: Backspace
 // at the console takes a symbol back, in build mode it removes a structure, in the list a bookmark.
 #pragma once
 
 namespace wx {
 
-enum class KeyFocus { Chat, Menu, Console, Build, BookmarkList, Game };
+enum class KeyFocus { Chat, Naming, Menu, Console, Build, BookmarkList, Game };
 
 struct FocusState {
     bool chat = false;           // a chat line is being typed
@@ -14,10 +14,12 @@ struct FocusState {
     bool console = false;        // the gate's dial console
     bool build = false;          // build mode, on foot
     bool bookmarkList = false;   // the bookmarks list of the HUD is open and shown
+    bool naming = false;         // the name of a world is being typed
 };
 
 constexpr KeyFocus keyFocus(const FocusState& s) {
     if (s.chat) return KeyFocus::Chat;
+    if (s.naming) return KeyFocus::Naming;
     if (s.menu) return KeyFocus::Menu;
     if (s.console) return KeyFocus::Console;
     if (s.build) return KeyFocus::Build;

@@ -14,6 +14,7 @@ enum class Action {
     Darker, Brighter, Help, Details, Save, Load, Bookmark, BookmarksList,
     Chat, Directory, ClaimParcel, BuildMode,
     DScan, Probes, ProbeScan, ProbeWider, ProbeTighter, ProbeNext, ProbeFormation,
+    NameWorld,
     Count
 };
 constexpr int kActionCount = int(Action::Count);

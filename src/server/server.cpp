@@ -22,10 +22,17 @@ double GameServer::worldClock() {
     return worldClockAtUnixMs(uint64_t(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count()));
 }
 
+uint64_t GameServer::unixNow() {
+    using namespace std::chrono;
+    return uint64_t(duration_cast<seconds>(system_clock::now().time_since_epoch()).count());
+}
+
 bool GameServer::start(const ServerConfig& cfg, std::string& error) {
     stop();
     if (!store_.open(cfg.dbPath, cfg.seed, error)) return false;
-    hubPlanet_ = WorldStore::findHubPlanet(cfg.seed);
+    hubPlanet_ = store_.hub();
+    purgedAt_ = unixNow();
+    store_.purgeTaken(purgedAt_);
     if (!listener_.listen(cfg.bindHost, cfg.port, error)) {
         store_.close();
         return false;
@@ -41,6 +48,10 @@ void GameServer::stop() {
 
 void GameServer::step(int pollTimeoutMs) {
     if (listener_.fd() < 0) return;
+    if (const uint64_t now = unixNow(); now < purgedAt_ || now - purgedAt_ >= 3600) {
+        purgedAt_ = now;
+        store_.purgeTaken(now);
+    }
 
     std::vector<pollfd> pfds;
     pfds.reserve(1 + peers_.size());
@@ -84,6 +95,10 @@ void GameServer::step(int pollTimeoutMs) {
     }
 
     for (Peer& peer : peers_) {
+        if (!peer.dead && !peer.worldToSend.empty() && !peer.socket.hasPendingSend()) {
+            peer.socket.queueFrame(net::MsgType::WorldUpdate, peer.worldToSend.front());
+            peer.worldToSend.pop_front();
+        }
         if (!peer.dead && peer.socket.hasPendingSend()) {
             if (!peer.socket.flushSend()) peer.dead = true;
         }
@@ -132,6 +147,7 @@ void GameServer::handleFrame(Peer& peer, const net::Frame& frame) {
         welcome.serverTimeMs = nowMs();
         welcome.worldClock = worldClock();
         peer.socket.queueFrame(net::MsgType::Welcome, net::encodeWelcome(welcome));
+        sendWorld(peer);
         return;
     }
 
@@ -214,6 +230,11 @@ void GameServer::handleFrame(Peer& peer, const net::Frame& frame) {
                 delta.kind = net::DeltaKind::DiscoveryAdded;
                 delta.discovery = rec;
                 broadcastDelta(req.planet, delta);
+                // A world with a name is in the directory, if it gives a signature at all.
+                BeaconRecord beacon;
+                store_.publishScan(req.planet, hubPlanet_, peer.name, beacon, msg);
+            } else if (err == ActionError::AlreadyExists) {
+                sendDiscovery(peer, rec);      // the name it has
             }
             break;
         }
@@ -274,6 +295,35 @@ void GameServer::handleFrame(Peer& peer, const net::Frame& frame) {
             std::string msg;
             const ActionError err = store_.publishScan(req.planet, hubPlanet_, peer.name, rec, msg);
             peer.socket.queueFrame(net::MsgType::ActionResult, net::encodeActionResult({req.requestId, err, 0, msg}));
+            // Whoever finds a world that has a name learns it.
+            std::optional<DiscoveryRecord> named;
+            if (store_.findDiscovery(req.planet, named, msg) && named) sendDiscovery(peer, *named);
+            break;
+        }
+        case net::MsgType::InstallCore: {
+            net::InstallCoreMsg req;
+            if (!net::decodeInstallCore(p, n, req)) return;
+            GateRecord rec;
+            std::string msg;
+            const ActionError err = store_.installCore(req.gate, peer.name, unixNow(), rec, msg);
+            if (err == ActionError::Ok) broadcastWorld({{rec}, {}});
+            peer.socket.queueFrame(net::MsgType::ActionResult, net::encodeActionResult({req.requestId, err, 0, msg}));
+            break;
+        }
+        case net::MsgType::TakeResource: {
+            net::TakeResourceMsg req;
+            if (!net::decodeTakeResource(p, n, req)) return;
+            TakenRecord rec;
+            std::string msg;
+            const ActionError err = store_.takeResource(req.planet, req.resource, peer.name, unixNow(), rec, msg);
+            if (err == ActionError::Ok) broadcastWorld({{}, {rec}});
+            peer.socket.queueFrame(net::MsgType::ActionResult, net::encodeActionResult({req.requestId, err, 0, msg}));
+            break;
+        }
+        case net::MsgType::LeaderboardRequest: {
+            net::LeaderboardRequestMsg req;
+            if (!net::decodeLeaderboardRequest(p, n, req)) return;
+            peer.socket.queueFrame(net::MsgType::LeaderboardResponse, net::encodeLeaderboardResponse({store_.leaderboard(req.maxEntries)}));
             break;
         }
         case net::MsgType::DirectoryRequest: {
@@ -302,6 +352,35 @@ void GameServer::broadcastDelta(const PlanetKey& planet, const net::DeltaBroadca
             other.socket.queueFrame(net::MsgType::DeltaBroadcast, payload);
         }
     }
+}
+
+void GameServer::sendWorld(Peer& peer) {
+    const std::vector<GateRecord> gates = store_.ledger().gates();
+    const std::vector<TakenRecord> taken = store_.ledger().takenNow(unixNow());
+    constexpr size_t kStep = net::kWorldUpdateRecords;
+    for (size_t i = 0; i < std::max(gates.size(), taken.size()); i += kStep) {
+        net::WorldUpdateMsg m;
+        for (size_t k = i; k < std::min(i + kStep, gates.size()); ++k) m.gates.push_back(gates[k]);
+        for (size_t k = i; k < std::min(i + kStep, taken.size()); ++k) m.taken.push_back(taken[k]);
+        peer.worldToSend.push_back(net::encodeWorldUpdate(m));
+    }
+}
+
+void GameServer::broadcastWorld(const net::WorldUpdateMsg& update) {
+    const std::vector<uint8_t> payload = net::encodeWorldUpdate(update);
+    for (Peer& other : peers_) {
+        if (other.dead || !other.handshaked) continue;
+        if (other.worldToSend.empty()) other.socket.queueFrame(net::MsgType::WorldUpdate, payload);
+        else other.worldToSend.push_back(payload);
+    }
+}
+
+void GameServer::sendDiscovery(Peer& peer, const DiscoveryRecord& discovery) {
+    net::DeltaBroadcastMsg delta;
+    delta.planet = discovery.planet;
+    delta.kind = net::DeltaKind::DiscoveryAdded;
+    delta.discovery = discovery;
+    peer.socket.queueFrame(net::MsgType::DeltaBroadcast, net::encodeDeltaBroadcast(delta));
 }
 
 void GameServer::sendDirectory(Peer& peer, uint32_t maxEntries) {

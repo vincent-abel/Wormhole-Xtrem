@@ -5,7 +5,6 @@
 #include <vector>
 
 #include "core/format.h"
-#include "world/address.h"
 
 namespace wx {
 
@@ -47,28 +46,72 @@ void drawChat(ui::Canvas& ui, const NetSession& net, double time, float height, 
     }
 }
 
-void drawDirectory(ui::Canvas& ui, const NetSession& net, const std::string& closeKey, const GalaxyCell& galaxy,
-                   const std::string& currentWorld, float width) {
-    std::vector<std::string> lines;
-    lines.push_back("Galactic Directory  (" + closeKey + " to close)");
-    if (net.online()) {
-        const std::vector<BeaconRecord>& entries = net.directory();
-        if (entries.empty()) {
-            lines.push_back("No public beacons registered yet");
-        } else {
-            for (size_t i = 0; i < std::min<size_t>(entries.size(), 12); ++i) {
-                const BeaconRecord& b = entries[i];
-                std::string pcode;
-                encodePlanetCode(b.planet, galaxy, pcode);
-                lines.push_back(fmt("%-10s %-20s %u online  %u visits", pcode.c_str(), b.title.substr(0, 20).c_str(),
-                                    unsigned(b.onlineCount), unsigned(b.visits)));
-            }
+void drawDirectory(ui::Canvas& ui, const DirectoryView& view, float width, float height) {
+    using ui::Align;
+    using ui::Tone;
+    using ui::Type;
+    TextRenderer& t = ui.renderer();
+    const float lh = ui.lineHeight(), lhSmall = ui.lineHeight(Type::Small), lhLabel = ui.lineHeight(Type::Label);
+    const float pad = ui.px(18), w = std::round(ui.px(600)), x = width - ui.px(12) - w, y = ui.px(90);   // under the bookmarks tab
+    const float headH = std::round(lhLabel + ui.px(24)), worldH = std::round(lh + lhSmall + ui.px(10)), rowH = std::round(lh + ui.px(6));
+    const float noteH = lhSmall + ui.px(14), room = height * 0.80f - y - headH - noteH;
+    const size_t count = view.discoverers ? view.rows.size() : view.worlds.size();
+    // As many as fit; the table of the discoverers has a line of headings.
+    const float step = view.discoverers ? rowH : worldH, first = view.discoverers ? lhSmall + ui.px(8) : 0.0f;
+    const size_t shown = std::min(count, size_t(std::max(1.0f, (room - first) / step)));
+    const float h = std::round(headH + first + float(std::max<size_t>(shown, 1)) * step + noteH);
+    ui.panel({x, y, w, h}, 0.80f);
+
+    // The tabs, the one shown underlined, and the key that turns to the next.
+    float tx = x + pad;
+    const float ty = y + ui.px(12);
+    for (const bool second : {false, true}) {
+        const char* name = second ? "Discoverers" : "Worlds";
+        const bool lit = second == view.discoverers;
+        const float tw = ui.textWidth(second ? "DISCOVERERS" : "WORLDS", Type::Label);
+        ui.text(tx, ty, name, Type::Label, ui.tone(lit ? Tone::Accent : Tone::Dim));
+        if (lit) t.rect(tx, ty + lhLabel + ui.px(4), tw, ui.px(2), ui.tone(Tone::Accent));
+        tx += tw + ui.px(28);
+    }
+    ui.hints(x + w - pad, ty, view.key + (view.discoverers ? ": close" : ": discoverers"), Align::Right);
+
+    float ry = y + headH;
+    if (view.discoverers) {
+        const float gatesX = x + w - pad, worldsX = gatesX - ui.px(120), nameX = x + pad + ui.px(44);
+        ui.text(nameX, ry, "Pilot", Type::Small, ui.tone(Tone::Dim));
+        ui.text(worldsX, ry, "Worlds named", Type::Small, ui.tone(Tone::Dim), Align::Right);
+        ui.text(gatesX, ry, "Gates lit", Type::Small, ui.tone(Tone::Dim), Align::Right);
+        ry += first;
+        if (shown == 0) ui.text(x + pad, ry, "No one has named a world or lit a gate yet", Type::Body, ui.tone(Tone::Dim));
+        for (size_t i = 0; i < shown; ++i, ry += step) {
+            const DiscovererRecord& r = view.rows[i];
+            const Tone tone = r.name == view.self ? Tone::Accent : Tone::Text;
+            if (i % 2 == 0) t.rect(x + ui.px(8), ry - ui.px(3), w - 2 * ui.px(8), step, ui.tone(Tone::Accent, 0.035f));
+            if (view.online) ui.text(x + pad, ry, std::to_string(i + 1), Type::Body, ui.tone(Tone::Dim));
+            ui.text(nameX, ry, ui.fit(r.name, worldsX - ui.px(110) - nameX, Type::Body), Type::Body, ui.tone(tone));
+            ui.text(worldsX, ry, std::to_string(r.worlds), Type::Body, ui.tone(tone), Align::Right);
+            ui.text(gatesX, ry, std::to_string(r.gates), Type::Body, ui.tone(tone), Align::Right);
         }
     } else {
-        lines.push_back("Offline solo mode - launch with --server HOST:PORT");
-        if (!currentWorld.empty()) lines.push_back("Current world: " + currentWorld);
+        if (shown == 0)
+            ui.text(x + pad, ry, view.online ? "No public beacons registered yet" : "You have not named a world or lit a gate yet", Type::Body, ui.tone(Tone::Dim));
+        for (size_t i = 0; i < shown; ++i, ry += step) {
+            const DirectoryView::World& b = view.worlds[i];
+            const float trafficW = ui.textWidth(b.traffic, Type::Small);
+            ui.text(x + pad, ry, ui.fit(b.name, w - 2 * pad - trafficW - ui.px(14), Type::Body), Type::Body, ui.tone(Tone::Text));
+            ui.text(x + w - pad, ry + std::round((lh - lhSmall) / 2), b.traffic, Type::Small, ui.tone(Tone::Dim), Align::Right);
+            std::string line = b.about;
+            auto add = [&](const std::string& what, const std::string& who) {
+                if (!who.empty()) line += (line.empty() ? "" : "   -   ") + what + who;
+            };
+            add("Discovered by ", b.discoveredBy);
+            add("Relit by ", b.relitBy);
+            ui.text(x + pad, ry + lh, ui.fit(line, w - 2 * pad, Type::Small), Type::Small, ui.tone(Tone::Accent, 0.85f));
+        }
     }
-    ui.infoPanel(width - ui.px(12), ui.px(90), lines, ui::Align::Right);   // under the bookmarks tab, on the right
+    const std::string note = !view.online ? "Alone: your own discoveries - launch with --server HOST:PORT to share them"
+                             : shown < count ? fmt("%zu of %zu shown", shown, count) : std::string("Shared by everyone on this server");
+    ui.text(x + pad, y + h - noteH + ui.px(4), note, Type::Small, ui.tone(Tone::Dim));
 }
 
 }  // namespace wx

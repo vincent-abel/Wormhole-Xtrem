@@ -169,6 +169,17 @@ struct BeaconRecord {
     std::string ownerName;
     uint32_t onlineCount = 0;
     uint32_t visits = 0;
+    // The name a pilot gave the world, and who discovered it (who named it, or who published its scan
+    // when it has no name yet). Both empty when nobody did.
+    std::string worldName = {};
+    std::string discoveredBy = {};
+};
+
+// A row of the table of the discoverers: how many worlds a pilot named, and how many gates he lit.
+struct DiscovererRecord {
+    std::string name;
+    uint32_t worlds = 0;
+    uint32_t gates = 0;
 };
 
 struct ChatMessage {

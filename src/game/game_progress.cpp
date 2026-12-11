@@ -16,6 +16,7 @@ bool Game::rulesHold() const { return tour_ == Tour::Off && (opt_.playRules || (
 void Game::followProgress() {
     const PlanetKey hub = universe_.home().params.isMilkyWay ? kEarthPlanetKey : PlanetKey{};
     progress_.follow(universe_.seed(), hub);
+    naming_.clear();
 }
 
 WorldLedger& Game::ledger() { return net_.online() ? serverLedger_ : progress_.here().world; }

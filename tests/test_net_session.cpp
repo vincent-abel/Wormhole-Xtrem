@@ -2,12 +2,17 @@
 // planet's changes, and a session joining a local server (the welcome, the subscription, the chat
 // heard by another player, the directory and a scan published to it).
 #include <cstdio>
+#include <ctime>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "galaxy/real_stars.h"
 #include "game/net_session.h"
 #include "net/client.h"
+#include "planet/site.h"
 #include "server/server.h"
+#include "world/resources.h"
 
 using namespace wx;
 
@@ -30,12 +35,24 @@ struct FakeGame final : NetHost {
     std::vector<DiscoveryRecord> named;
     std::vector<std::string> parcels;
     int gateEvents = 0;
+    WorldLedger world;                   // as the game keeps it
+    int begun = 0;
+    std::vector<std::pair<bool, std::string>> coreAnswers;
+    std::vector<uint32_t> refusedTakes;
 
     void notify(const std::string& text) override { notices.push_back(text); }
     void learn(const PlanetKey& place) override { learnt.push_back(place); }
     void gateEvent(const net::GateEventMsg&) override { ++gateEvents; }
     void planetSnapshot(const net::PlanetSnapshotMsg& s) override { snapshots.push_back(s); }
     void planetDeltas(const std::vector<net::DeltaBroadcastMsg>& d) override { deltas.insert(deltas.end(), d.begin(), d.end()); }
+    void worldBegins() override {
+        ++begun;
+        world.begin(kOfficialSeed, kEarthPlanetKey);
+    }
+    void gateChanged(const GateRecord& g) override { world.put(g); }
+    void resourceTaken(const TakenRecord& t) override { world.put(t); }
+    void coreAnswered(const PlanetKey&, bool accepted, const std::string& why) override { coreAnswers.emplace_back(accepted, why); }
+    void takeRefused(const PlanetKey&, uint32_t resource, const std::string&) override { refusedTakes.push_back(resource); }
     void namePlanet(const DiscoveryRecord& d) override { named.push_back(d); }
     void claimParcel(const std::string& title) override { parcels.push_back(title); }
 
@@ -113,6 +130,15 @@ void testOfflineChat() {
     net.publishScan(planet);
     net.setDirectoryOpen(true);
     CHECK(net.directoryOpen() && net.directory().empty() && net.remotePlayers().empty());
+    CHECK(!net.installCore(planet) && !net.takeResource(planet, 1) && game.coreAnswers.empty() && game.refusedTakes.empty());
+
+    // The key of the directory: the worlds, the discoverers, closed.
+    net.nextDirectoryTab();
+    CHECK(net.directoryOpen() && net.directoryTab() == NetSession::DirectoryTab::Discoverers && net.leaderboard().empty());
+    net.nextDirectoryTab();
+    CHECK(!net.directoryOpen());
+    net.nextDirectoryTab();
+    CHECK(net.directoryOpen() && net.directoryTab() == NetSession::DirectoryTab::Worlds);
 }
 
 void testPlanetDelta() {
@@ -194,7 +220,13 @@ void testOnline() {
     CHECK(pump([&] { return !net.directory().empty(); }));
     CHECK(!game.learnt.empty() && game.learnt.size() >= net.directory().size());
 
-    // A name claimed online goes to the server, and comes back as a change of the planet.
+    // A name claimed online goes to the server, and comes back as a change of the planet. The planets
+    // of Sol keep theirs.
+    typeLine(net, "/claim Hubworld");
+    net.sendChat(at);
+    CHECK(pump([&] { return game.noticed("Not named: "); }));
+    at = nearPlanet({{0, 0, 0}, {{1, 407, 0, 0}, 0}, 0});
+    CHECK(pump([&] { return game.snapshots.back().planet == *at.planet(); }));
     typeLine(net, "/claim Hubworld");
     net.sendChat(at);
     CHECK(game.noticed("Claiming planet as Hubworld"));
@@ -204,10 +236,112 @@ void testOnline() {
         return false;
     }));
     CHECK(game.named.empty());
+    CHECK(net.nameOf(*at.planet()) && net.nameOf(*at.planet())->customName == "Hubworld" && net.nameOf(*at.planet())->discovererName == "Ada");
 
     net.disconnect();
+    CHECK(!net.nameOf(hub));
     CHECK(!net.active() && game.notices.back() == "Disconnected");
     bob.disconnect();
+    server.stop();
+}
+
+// A dormant gate near Sol, and a core that lies in its system.
+bool findDormant(PlanetKey& gate, PlanetKey& coreWorld, uint32_t& core) {
+    const Galaxy galaxy(Universe(kOfficialSeed).home().params);
+    for (int x = 1; x < 40; ++x) {
+        GateWorld w;
+        if (!gateWorldOfCell(galaxy, CellKey{1, kSolCell.x + x, 0, 2}, w)) continue;
+        gate = {{0, 0, 0}, w.star, w.planet};
+        if (gateLitAtStart(kOfficialSeed, gate, kEarthPlanetKey)) continue;
+        for (const ResourceNode& n : systemResources(generateSystem(galaxy, w.star, w.starData), {}, kEarthPlanetKey, false))
+            if (n.core()) {
+                coreWorld = {gate.galaxy, gate.star, n.planet};
+                core = n.id;
+                return true;
+            }
+    }
+    return false;
+}
+
+// The loop shared: one pilot sets three cores, another sees the gate lit, wherever he is, and a third
+// one who joins later as well; what is taken is gone for all, and the table counts it.
+void testGateRelit() {
+    PlanetKey gate, coreWorld;
+    uint32_t core = 0;
+    CHECK(findDormant(gate, coreWorld, core));
+    server::GameServer server;
+    std::string err;
+    CHECK(server.start({"127.0.0.1", 0, kOfficialSeed, ":memory:"}, err));
+
+    FakeGame adaGame, boGame, cyGame;
+    NetSession ada(adaGame), bo(boGame), cy(cyGame);
+    const NetSituation adaAt = nearPlanet(gate), boAt = nearPlanet(server.hubPlanet(), "Bo"), cyAt = nearPlanet(gate, "Cy");
+    auto pump = [&](auto&& cond) {
+        for (int i = 0; i < 400 && !cond(); ++i) {
+            server.step(2);
+            ada.update(0.02, adaAt);
+            bo.update(0.02, boAt);
+            cy.update(0.02, cyAt);
+        }
+        return cond();
+    };
+    CHECK(ada.connect("127.0.0.1", server.localPort(), "Ada") && bo.connect("127.0.0.1", server.localPort(), "Bo"));
+    CHECK(pump([&] { return ada.online() && bo.online(); }));
+    CHECK(adaGame.begun == 1 && boGame.begun == 1 && !boGame.world.lit(gate));
+
+    for (int i = 1; i <= 3; ++i) {
+        CHECK(ada.installCore(gate));
+        CHECK(pump([&] { return int(adaGame.coreAnswers.size()) == i; }));
+        CHECK(adaGame.coreAnswers.back().first && adaGame.world.coresSet(gate) == i);     // the ledger knows before the answer
+        CHECK(pump([&] { return boGame.world.coresSet(gate) == i; }));
+    }
+    CHECK(adaGame.world.lit(gate) && boGame.world.lit(gate) && boGame.world.record(gate) && boGame.world.record(gate)->litBy == "Ada");
+    CHECK(bo.installCore(gate));
+    CHECK(pump([&] { return !boGame.coreAnswers.empty(); }));
+    CHECK(!boGame.coreAnswers.back().first && !boGame.coreAnswers.back().second.empty());
+
+    // The same core for two pilots: the second is refused.
+    const uint64_t now = uint64_t(std::time(nullptr));
+    CHECK(ada.takeResource(coreWorld, core));
+    CHECK(pump([&] { return boGame.world.taken(coreWorld, core, now); }));
+    CHECK(bo.takeResource(coreWorld, core) && bo.takeResource(coreWorld, 9999));
+    CHECK(pump([&] { return boGame.refusedTakes.size() == 2; }));
+    CHECK(boGame.refusedTakes == (std::vector<uint32_t>{core, 9999}) && adaGame.refusedTakes.empty());
+
+    // Bo, far away, names the world first; Ada is told so, and learns the name.
+    bo.nameWorld(gate, "New  Terra");
+    CHECK(pump([&] { return boGame.noticed("World named New Terra") && adaGame.deltas.size() == 1; }));
+    CHECK(bo.nameOf(gate) && bo.nameOf(gate)->customName == "New Terra" && ada.nameOf(gate));
+    ada.nameWorld(gate, "Adaland");
+    CHECK(pump([&] { return adaGame.noticed("Not named: Bo named it first"); }));
+    CHECK(ada.nameOf(gate) && ada.nameOf(gate)->customName == "New Terra");
+
+    // A third pilot joins.
+    CHECK(cy.connect("127.0.0.1", server.localPort(), "Cy"));
+    CHECK(pump([&] { return cy.online() && cyGame.world.lit(gate) && cyGame.world.taken(coreWorld, core, now); }));
+    CHECK(cyGame.world.record(gate) && cyGame.world.record(gate)->litBy == "Ada" && !cyGame.world.taken(coreWorld, core + 1, now));
+    cy.setDirectoryOpen(true, NetSession::DirectoryTab::Discoverers);
+    CHECK(pump([&] { return cy.leaderboard().size() == 2; }));
+    if (cy.leaderboard().size() == 2) {
+        CHECK(cy.leaderboard()[0].name == "Ada" && cy.leaderboard()[0].gates == 1 && cy.leaderboard()[0].worlds == 0);
+        CHECK(cy.leaderboard()[1].name == "Bo" && cy.leaderboard()[1].gates == 0 && cy.leaderboard()[1].worlds == 1);
+    }
+    cy.setDirectoryOpen(true);
+    auto listed = [&] {
+        for (const BeaconRecord& b : cy.directory())
+            if (b.planet == gate) return b.worldName == "New Terra" && b.discoveredBy == "Bo";
+        return false;
+    };
+    CHECK(pump(listed));
+
+    // A request the connection did not live to see answered is refused.
+    const size_t before = adaGame.coreAnswers.size();
+    CHECK(ada.installCore(gate) && ada.takeResource(coreWorld, core));
+    ada.disconnect();
+    CHECK(adaGame.coreAnswers.size() == before + 1 && !adaGame.coreAnswers.back().first && adaGame.refusedTakes.size() == 1);
+    // And joining again begins the world again.
+    CHECK(ada.connect("127.0.0.1", server.localPort(), "Ada"));
+    CHECK(pump([&] { return adaGame.begun == 2 && adaGame.world.lit(gate); }));
     server.stop();
 }
 
@@ -215,6 +349,7 @@ void testOnline() {
 
 int main() {
     testOfflineChat();
+    testGateRelit();
     testPlanetDelta();
     testOnline();
     if (failures == 0) std::printf("net_session: all tests passed\n");

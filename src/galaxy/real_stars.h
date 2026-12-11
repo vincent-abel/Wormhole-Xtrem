@@ -15,6 +15,8 @@ inline const dvec3 kSolGalacticPos{26000.0, 20.0, 0.0};
 inline constexpr CellKey kSolCell{1, 406, 0, 0};
 inline constexpr StarId kSolStarId{kSolCell, 0};
 inline constexpr PlanetKey kEarthPlanetKey{{0, 0, 0}, kSolStarId, 2};
+// The Sun's own planets, whose names are not for pilots to give.
+inline bool isSolPlanet(const PlanetKey& world) { return world.galaxy == GalaxyCell{0, 0, 0} && world.star == kSolStarId; }
 
 // Converts IAU galactic (l deg, b deg, distLy) relative to Sol into Galaxy coordinates.
 dvec3 galacticFromSol(double lDeg, double bDeg, double distLy);

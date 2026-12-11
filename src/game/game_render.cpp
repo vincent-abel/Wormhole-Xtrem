@@ -203,7 +203,7 @@ void Game::targetBody(int number) {
         }
         t.kind = Target::Kind::Planet;
         t.planetIndex = number - 1;
-        t.name = system_.planets[size_t(number - 1)].name;
+        t.name = planetDisplayName(system_.planets[size_t(number - 1)]);
     }
     target_ = t;
     synth_->trigger(Sound::Target);

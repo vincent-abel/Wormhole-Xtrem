@@ -14,6 +14,8 @@
 #include "planet/terrain.h"
 #include "scan/probes.h"
 #include "world/address.h"
+#include "world/gameplay.h"
+#include "world/resources.h"
 
 namespace wx::server {
 
@@ -111,6 +113,9 @@ bool WorldStore::open(const std::string& dbPath, uint64_t seed, std::string& err
     seed_ = seed;
     universe_ = std::make_unique<Universe>(seed_);
     planetCache_.clear();
+    resourceCache_.clear();
+    hub_ = findHubPlanet(seed_);
+    ledger_.begin(seed_, hub_);
 
     // The path is UTF-8, which is what sqlite3_open takes on every system (on Windows it opens it
     // through the wide functions itself).
@@ -129,7 +134,7 @@ bool WorldStore::open(const std::string& dbPath, uint64_t seed, std::string& err
         execSql(db_, "PRAGMA journal_mode = WAL;", walErr);
     }
 
-    if (!initSchema(error)) {
+    if (!initSchema(error) || !loadLedger(error)) {
         close();
         return false;
     }
@@ -217,6 +222,36 @@ bool WorldStore::initSchema(std::string& error) {
         );
         CREATE INDEX IF NOT EXISTS idx_beacons_planet
             ON beacons(galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx);
+        CREATE TABLE IF NOT EXISTS gates (
+            galaxy_x INTEGER NOT NULL,
+            galaxy_y INTEGER NOT NULL,
+            galaxy_z INTEGER NOT NULL,
+            cell_level INTEGER NOT NULL,
+            cell_x INTEGER NOT NULL,
+            cell_y INTEGER NOT NULL,
+            cell_z INTEGER NOT NULL,
+            star_idx INTEGER NOT NULL,
+            planet_idx INTEGER NOT NULL,
+            cores INTEGER NOT NULL,
+            lit_by TEXT NOT NULL,
+            lit_at INTEGER NOT NULL,
+            PRIMARY KEY (galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx)
+        );
+        CREATE TABLE IF NOT EXISTS taken (
+            galaxy_x INTEGER NOT NULL,
+            galaxy_y INTEGER NOT NULL,
+            galaxy_z INTEGER NOT NULL,
+            cell_level INTEGER NOT NULL,
+            cell_x INTEGER NOT NULL,
+            cell_y INTEGER NOT NULL,
+            cell_z INTEGER NOT NULL,
+            star_idx INTEGER NOT NULL,
+            planet_idx INTEGER NOT NULL,
+            resource_id INTEGER NOT NULL,
+            taken_by TEXT NOT NULL,
+            taken_at INTEGER NOT NULL,
+            PRIMARY KEY (galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, resource_id)
+        );
     )";
     return execSql(db_, kSchemaSql, error);
 }
@@ -252,30 +287,56 @@ PlanetKey WorldStore::findHubPlanet(uint64_t seed) {
     return PlanetKey{homeDesc.cell, StarId{{1, 398, 0, 0}, 0}, 0};
 }
 
+bool WorldStore::systemOf(const PlanetKey& planet, StarSystem& out) {
+    if (!universe_ || planet.planet < 0 || planet.star.cell.level < 0 || planet.star.cell.level >= kLevels) return false;
+    const auto gal = universe_->galaxyAt(planet.galaxy);
+    if (!gal) return false;
+    const Galaxy g(gal->params);
+    const std::vector<Star> stars = g.generateCell(planet.star.cell);
+    if (planet.star.index >= stars.size()) return false;
+    out = generateSystem(g, planet.star, stars[planet.star.index]);
+    return size_t(planet.planet) < out.planets.size();
+}
+
 PlanetGeometry WorldStore::resolvePlanet(const PlanetKey& planet) {
     if (planet.planet < 0 || !universe_) return {};
     if (auto it = planetCache_.find(planet); it != planetCache_.end()) return it->second;
 
     PlanetGeometry geom;
-    const auto gal = universe_->galaxyAt(planet.galaxy);
-    if (gal && planet.star.cell.level >= 0 && planet.star.cell.level < kLevels) {
-        const Galaxy g(gal->params);
-        const std::vector<Star> stars = g.generateCell(planet.star.cell);
-        if (planet.star.index < stars.size()) {
-            const StarSystem sys = generateSystem(g, planet.star, stars[planet.star.index]);
-            if (size_t(planet.planet) < sys.planets.size()) {
-                const Planet& p = sys.planets[size_t(planet.planet)];
-                const Terrain t(p);
-                geom.valid = true;
-                geom.landable = t.solid();
-                geom.radiusKm = p.radiusKm;
-                geom.hasGateSite = t.hasSite();
-                geom.gateSiteDir = t.siteDir();
-            }
-        }
+    StarSystem sys;
+    if (systemOf(planet, sys)) {
+        const Planet& p = sys.planets[size_t(planet.planet)];
+        const Terrain t(p);
+        geom.valid = true;
+        geom.landable = t.solid();
+        geom.radiusKm = p.radiusKm;
+        geom.hasGateSite = t.hasSite();
+        geom.gateSiteDir = t.siteDir();
+        geom.hasGate = p.gate;
     }
     if (planetCache_.size() < 4096) planetCache_.emplace(planet, geom);
     return geom;
+}
+
+bool WorldStore::findDiscovery(const PlanetKey& planet, std::optional<DiscoveryRecord>& out, std::string& error) {
+    out.reset();
+    Stmt st;
+    if (!st.prepare(db_,
+                    "SELECT custom_name, discoverer_name, discovered_at FROM discoveries "
+                    "WHERE galaxy_x=? AND galaxy_y=? AND galaxy_z=? AND cell_level=? "
+                    "AND cell_x=? AND cell_y=? AND cell_z=? AND star_idx=? AND planet_idx=?;",
+                    error)) {
+        return false;
+    }
+    bindPlanet(st.get(), 1, planet);
+    const int rc = sqlite3_step(st.get());
+    if (rc == SQLITE_ROW) {
+        out = DiscoveryRecord{planet, colText(st.get(), 0), colText(st.get(), 1), toUnsigned64(sqlite3_column_int64(st.get(), 2))};
+    } else if (rc != SQLITE_DONE) {
+        error = sqlite3_errmsg(db_);
+        return false;
+    }
+    return true;
 }
 
 bool WorldStore::loadPlanetSnapshot(const PlanetKey& planet, net::PlanetSnapshotMsg& out, std::string& error) {
@@ -287,26 +348,10 @@ bool WorldStore::loadPlanetSnapshot(const PlanetKey& planet, net::PlanetSnapshot
     }
 
     {
-        Stmt st;
-        if (!st.prepare(db_,
-                        "SELECT custom_name, discoverer_name, discovered_at FROM discoveries "
-                        "WHERE galaxy_x=? AND galaxy_y=? AND galaxy_z=? AND cell_level=? "
-                        "AND cell_x=? AND cell_y=? AND cell_z=? AND star_idx=? AND planet_idx=?;",
-                        error)) {
-            return false;
-        }
-        bindPlanet(st.get(), 1, planet);
-        const int rc = sqlite3_step(st.get());
-        if (rc == SQLITE_ROW) {
-            out.hasDiscovery = true;
-            out.discovery.planet = planet;
-            out.discovery.customName = colText(st.get(), 0);
-            out.discovery.discovererName = colText(st.get(), 1);
-            out.discovery.discoveredAt = toUnsigned64(sqlite3_column_int64(st.get(), 2));
-        } else if (rc != SQLITE_DONE) {
-            error = sqlite3_errmsg(db_);
-            return false;
-        }
+        std::optional<DiscoveryRecord> discovery;
+        if (!findDiscovery(planet, discovery, error)) return false;
+        out.hasDiscovery = discovery.has_value();
+        if (discovery) out.discovery = *discovery;
     }
 
     {
@@ -379,15 +424,20 @@ bool WorldStore::loadPlanetSnapshot(const PlanetKey& planet, net::PlanetSnapshot
     return true;
 }
 
-ActionError WorldStore::claimPlanet(const PlanetKey& planet, const std::string& customName, const std::string& discovererName,
+ActionError WorldStore::claimPlanet(const PlanetKey& planet, const std::string& typed, const std::string& discovererName,
                                     uint64_t nowMs, DiscoveryRecord& outRecord, std::string& outMsg) {
     if (!db_) {
         outMsg = "database unavailable";
         return ActionError::InternalError;
     }
-    if (customName.empty() || customName.size() > kMaxTitleLen) {
-        outMsg = "invalid planet name length";
+    const std::string customName = cleanWorldName(typed);
+    if (customName.empty()) {
+        outMsg = "a name is made of letters, digits, spaces and hyphens";
         return ActionError::InvalidArgument;
+    }
+    if (isSolPlanet(planet)) {
+        outMsg = "the planets of Sol have their names already";
+        return ActionError::ProtectedZone;
     }
     const PlanetGeometry geom = resolvePlanet(planet);
     if (!geom.valid) {
@@ -396,24 +446,15 @@ ActionError WorldStore::claimPlanet(const PlanetKey& planet, const std::string& 
     }
 
     std::string sqlErr;
-    Stmt check;
-    if (!check.prepare(db_,
-                       "SELECT 1 FROM discoveries "
-                       "WHERE galaxy_x=? AND galaxy_y=? AND galaxy_z=? AND cell_level=? "
-                       "AND cell_x=? AND cell_y=? AND cell_z=? AND star_idx=? AND planet_idx=?;",
-                       sqlErr)) {
+    std::optional<DiscoveryRecord> first;
+    if (!findDiscovery(planet, first, sqlErr)) {
         outMsg = sqlErr;
         return ActionError::InternalError;
     }
-    bindPlanet(check.get(), 1, planet);
-    const int checkRc = sqlite3_step(check.get());
-    if (checkRc == SQLITE_ROW) {
-        outMsg = "planet already claimed";
+    if (first) {
+        outRecord = *first;
+        outMsg = first->discovererName + " named it first: " + first->customName;
         return ActionError::AlreadyExists;
-    }
-    if (checkRc != SQLITE_DONE) {
-        outMsg = sqlite3_errmsg(db_);
-        return ActionError::InternalError;
     }
 
     Stmt ins;
@@ -435,7 +476,7 @@ ActionError WorldStore::claimPlanet(const PlanetKey& planet, const std::string& 
     }
 
     outRecord = {planet, customName, discovererName.substr(0, kMaxPlayerNameLen), nowMs};
-    outMsg = "planet claimed";
+    outMsg = "World named " + customName;
     return ActionError::Ok;
 }
 
@@ -730,17 +771,10 @@ ActionError WorldStore::publishScan(const PlanetKey& planet, const PlanetKey& hu
     // The world, and the signature it gives.
     Signature sig;
     bool found = false;
-    const auto gal = universe_->galaxyAt(planet.galaxy);
-    if (gal && planet.planet >= 0 && planet.star.cell.level >= 0 && planet.star.cell.level < kLevels) {
-        const Galaxy g(gal->params);
-        const std::vector<Star> stars = g.generateCell(planet.star.cell);
-        if (planet.star.index < stars.size()) {
-            const StarSystem sys = generateSystem(g, planet.star, stars[planet.star.index]);
-            if (size_t(planet.planet) < sys.planets.size()) {
-                const Planet& p = sys.planets[size_t(planet.planet)];
-                found = planetSignature(p, planet, classifyPlanet(p, planet == hub), sig);
-            }
-        }
+    StarSystem sys;
+    if (systemOf(planet, sys)) {
+        const Planet& p = sys.planets[size_t(planet.planet)];
+        found = planetSignature(p, planet, classifyPlanet(p, planet == hub), sig);
     }
     if (!found) {
         outMsg = "no signature there";
@@ -790,7 +824,9 @@ std::vector<BeaconRecord> WorldStore::listBeacons(uint32_t maxEntries) {
     Stmt q;
     if (!q.prepare(db_,
                    "SELECT code, galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, "
-                   "title, owner_name, visits FROM beacons ORDER BY visits DESC, code ASC LIMIT ?;",
+                   "title, owner_name, visits, custom_name, discoverer_name FROM beacons LEFT JOIN discoveries "
+                   "USING (galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx) "
+                   "ORDER BY visits DESC, code ASC LIMIT ?;",
                    sqlErr)) {
         return out;
     }
@@ -802,6 +838,10 @@ std::vector<BeaconRecord> WorldStore::listBeacons(uint32_t maxEntries) {
         b.title = colText(q.get(), 10);
         b.ownerName = colText(q.get(), 11);
         b.visits = uint32_t(sqlite3_column_int64(q.get(), 12));
+        b.worldName = colText(q.get(), 13);
+        b.discoveredBy = colText(q.get(), 14);
+        // A world without a name yet: whoever published its scan found it.
+        if (b.discoveredBy.empty() && b.code.rfind("S-", 0) == 0) b.discoveredBy = b.ownerName;
         out.push_back(std::move(b));
     }
     return out;
@@ -820,6 +860,168 @@ void WorldStore::incrementBeaconVisit(const PlanetKey& planet) {
     }
     bindPlanet(u.get(), 1, planet);
     sqlite3_step(u.get());
+}
+
+// ---- What travellers have changed --------------------------------------------------------------
+
+bool WorldStore::loadLedger(std::string& error) {
+    Stmt g;
+    if (!g.prepare(db_,
+                   "SELECT galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, "
+                   "cores, lit_by, lit_at FROM gates;",
+                   error)) {
+        return false;
+    }
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(g.get())) == SQLITE_ROW)
+        ledger_.put(GateRecord{colPlanet(g.get(), 0), sqlite3_column_int(g.get(), 9), colText(g.get(), 10),
+                               toUnsigned64(sqlite3_column_int64(g.get(), 11))});
+    if (rc != SQLITE_DONE) {
+        error = sqlite3_errmsg(db_);
+        return false;
+    }
+    Stmt t;
+    if (!t.prepare(db_,
+                   "SELECT galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, "
+                   "resource_id, taken_at FROM taken;",
+                   error)) {
+        return false;
+    }
+    while ((rc = sqlite3_step(t.get())) == SQLITE_ROW)
+        ledger_.put(TakenRecord{colPlanet(t.get(), 0), uint32_t(sqlite3_column_int64(t.get(), 9)),
+                                toUnsigned64(sqlite3_column_int64(t.get(), 10))});
+    if (rc != SQLITE_DONE) {
+        error = sqlite3_errmsg(db_);
+        return false;
+    }
+    return true;
+}
+
+ActionError WorldStore::installCore(const PlanetKey& gate, const std::string& who, uint64_t now, GateRecord& outRecord, std::string& outMsg) {
+    if (!db_) {
+        outMsg = "database unavailable";
+        return ActionError::InternalError;
+    }
+    if (!resolvePlanet(gate).hasGate) {
+        outMsg = "no gate on that world";
+        return ActionError::NotFound;
+    }
+    const GateRecord* known = ledger_.record(gate);
+    const GateRecord before = known ? *known : GateRecord{gate, 0, {}, 0};
+    if (ledger_.install(gate, who.substr(0, kMaxPlayerNameLen), now) == InstallResult::AlreadyLit) {
+        outMsg = "this gate is lit already";
+        return ActionError::AlreadyExists;
+    }
+    const GateRecord after = *ledger_.record(gate);
+    Stmt ins;
+    bool kept = ins.prepare(db_,
+                            "INSERT OR REPLACE INTO gates "
+                            "(galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, "
+                            "cores, lit_by, lit_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?);",
+                            outMsg);
+    if (kept) {
+        bindPlanet(ins.get(), 1, gate);
+        sqlite3_bind_int(ins.get(), 10, after.cores);
+        bindText(ins.get(), 11, after.litBy);
+        sqlite3_bind_int64(ins.get(), 12, toSigned64(after.litAt));
+        kept = sqlite3_step(ins.get()) == SQLITE_DONE;
+        if (!kept) outMsg = sqlite3_errmsg(db_);
+    }
+    if (!kept) {
+        ledger_.put(before);     // what is not on disk did not happen
+        return ActionError::InternalError;
+    }
+    outRecord = after;
+    outMsg = after.lit() ? "The gate is lit"
+                         : "Core installed, " + std::to_string(after.cores) + " of " + std::to_string(play::kCoresPerGate);
+    return ActionError::Ok;
+}
+
+bool WorldStore::resourceExists(const PlanetKey& planet, uint32_t resource) {
+    const PlanetKey key{planet.galaxy, planet.star, -1};
+    auto it = resourceCache_.find(key);
+    if (it == resourceCache_.end()) {
+        StarSystem sys;
+        if (!systemOf(planet, sys)) return false;
+        bool lit = false;
+        for (const Planet& p : sys.planets)
+            if (p.gate) lit = gateLitAtStart(seed_, {planet.galaxy, planet.star, p.index}, hub_);
+        std::vector<std::pair<int, uint32_t>> ids;
+        for (const ResourceNode& n : systemResources(sys, planet.galaxy, hub_, lit)) ids.emplace_back(n.planet, n.id);
+        if (resourceCache_.size() >= 1024) resourceCache_.clear();
+        it = resourceCache_.emplace(key, std::move(ids)).first;
+    }
+    return std::find(it->second.begin(), it->second.end(), std::pair<int, uint32_t>(planet.planet, resource)) != it->second.end();
+}
+
+ActionError WorldStore::takeResource(const PlanetKey& planet, uint32_t resource, const std::string& who, uint64_t now, TakenRecord& outRecord,
+                                     std::string& outMsg) {
+    if (!db_) {
+        outMsg = "database unavailable";
+        return ActionError::InternalError;
+    }
+    if (!resourceExists(planet, resource)) {
+        outMsg = "nothing of the kind lies there";
+        return ActionError::NotFound;
+    }
+    if (!ledger_.take(planet, resource, now)) {
+        outMsg = "someone has taken it already";
+        return ActionError::AlreadyExists;
+    }
+    Stmt ins;
+    bool kept = ins.prepare(db_,
+                            "INSERT OR REPLACE INTO taken "
+                            "(galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, "
+                            "resource_id, taken_by, taken_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?);",
+                            outMsg);
+    if (kept) {
+        bindPlanet(ins.get(), 1, planet);
+        sqlite3_bind_int64(ins.get(), 10, int64_t(resource));
+        bindText(ins.get(), 11, who.substr(0, kMaxPlayerNameLen));
+        sqlite3_bind_int64(ins.get(), 12, toSigned64(now));
+        kept = sqlite3_step(ins.get()) == SQLITE_DONE;
+        if (!kept) outMsg = sqlite3_errmsg(db_);
+    }
+    if (!kept) {
+        ledger_.put(TakenRecord{planet, resource, 0});     // long ago: it lies there again
+        return ActionError::InternalError;
+    }
+    outRecord = {planet, resource, now};
+    outMsg.clear();
+    return ActionError::Ok;
+}
+
+void WorldStore::purgeTaken(uint64_t now) {
+    if (!db_ || now < play::kReturnSeconds) return;
+    std::string sqlErr;
+    Stmt del;
+    if (!del.prepare(db_, "DELETE FROM taken WHERE taken_at <= ?;", sqlErr)) return;
+    sqlite3_bind_int64(del.get(), 1, toSigned64(now - play::kReturnSeconds));
+    if (sqlite3_step(del.get()) != SQLITE_DONE) return;
+    const std::vector<GateRecord> gates = ledger_.gates();
+    const std::vector<TakenRecord> taken = ledger_.takenNow(now);
+    ledger_.begin(seed_, hub_);
+    for (const GateRecord& g : gates) ledger_.put(g);
+    for (const TakenRecord& t : taken) ledger_.put(t);
+}
+
+std::vector<DiscovererRecord> WorldStore::leaderboard(uint32_t maxEntries) {
+    std::vector<DiscovererRecord> out;
+    if (!db_ || maxEntries == 0) return out;
+    std::string sqlErr;
+    Stmt q;
+    if (!q.prepare(db_,
+                   "SELECT who, SUM(world), SUM(gate) FROM ("
+                   "SELECT discoverer_name AS who, 1 AS world, 0 AS gate FROM discoveries "
+                   "UNION ALL SELECT lit_by, 0, 1 FROM gates WHERE lit_by <> '') "
+                   "GROUP BY who ORDER BY SUM(world) + SUM(gate) DESC, SUM(gate) DESC, who ASC LIMIT ?;",
+                   sqlErr)) {
+        return out;
+    }
+    sqlite3_bind_int(q.get(), 1, int(std::min<uint32_t>(maxEntries, 512)));
+    while (sqlite3_step(q.get()) == SQLITE_ROW)
+        out.push_back({colText(q.get(), 0), uint32_t(sqlite3_column_int64(q.get(), 1)), uint32_t(sqlite3_column_int64(q.get(), 2))});
+    return out;
 }
 
 }  // namespace wx::server

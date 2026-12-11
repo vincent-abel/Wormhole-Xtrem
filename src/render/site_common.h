@@ -79,7 +79,7 @@ struct SiteView {
 };
 
 // Half the side of the square of ground that the map of the city's heights covers, in metres.
-constexpr double kCityMapHalfM = 1152.0;
+constexpr double kCityMapHalfM = 3900.0;   // room for the largest city (site.h)
 
 // Every program places a point given in the site's metres the same way.
 inline const char* const kSitePlacementGlsl = R"(
@@ -126,7 +126,7 @@ inline const char* const kCityShadowGlsl = R"(
 uniform sampler2D uCityHeight;
 uniform vec3 uSunSite;         // direction of the sun in the site's axes (x east, y up, z north)
 uniform float uCityMap;        // 1 when the map holds a city, 0 otherwise
-float cityHeightAt(vec2 xz, float lod) { return textureLod(uCityHeight, xz / 2304.0 + 0.5, lod).r; }
+float cityHeightAt(vec2 xz, float lod) { return textureLod(uCityHeight, xz / 7800.0 + 0.5, lod).r; }
 // Share of the sunlight that reaches a point given in the site's metres: 0 in the shadow of a building,
 // 1 in the open, with a soft edge that widens with the distance to what casts the shadow.
 // Near the camera the sun's shadow maps answer (kSunShadowGlsl); beyond them, the map of roof heights.
@@ -154,7 +154,7 @@ float cityShadowFar(vec3 p) {
 // How open the sky is over a point: 1 in the open, less at the foot of tall buildings.
 float cityOcclusion(vec3 p) {
     if (uCityMap < 0.5) return 1.0;
-    float around = max(cityHeightAt(p.xz, 3.0), cityHeightAt(p.xz, 4.5)) - p.y;
+    float around = max(cityHeightAt(p.xz, 2.25), cityHeightAt(p.xz, 3.75)) - p.y;
     return 1.0 - 0.5 * clamp(around / 60.0, 0.0, 1.0);
 }
 )";

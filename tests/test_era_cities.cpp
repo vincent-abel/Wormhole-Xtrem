@@ -5,6 +5,7 @@
 
 #include "planet/collision.h"
 #include "planet/site.h"
+#include "planet/terrain.h"
 #include "world/arch_mesh.h"
 #include "world/arch_shape.h"
 
@@ -133,6 +134,19 @@ int main() {
     CHECK(maxHeight(sPre) < maxHeight(sMed));
     CHECK(maxHeight(sMed) < maxHeight(sSci));
     CHECK(sInd.population > sPre.population);
+    // The later the era, the larger by far; the largest still on the levelled ground of a city world.
+    CHECK(sMed.cityRadius > 1.5f * sPre.cityRadius && sInd.cityRadius > 1.5f * sMed.cityRadius && sSci.cityRadius > 1.3f * sInd.cityRadius);
+    CHECK(sInd.buildings.size() > 3 * sMed.buildings.size() && sSci.buildings.size() > sInd.buildings.size());
+    for (CivilizationEra era : {CivilizationEra::Prehistoric, CivilizationEra::Medieval, CivilizationEra::Industrial, CivilizationEra::SciFi})
+        for (SettlementState state : {SettlementState::Outpost, SettlementState::Ruins, SettlementState::Metropolis})
+            CHECK(cityRadiusM(era, state) <= kCityRadiusM);
+    {
+        Planet world = p;
+        world.city = true;
+        world.gate = true;
+        const Terrain t(world);
+        CHECK(t.siteFlatKm() * 1000.0 >= kCityRadiusM + 200.0);
+    }
 
     // 6. Sculpted parts stay inside the box the collisions know, at every level of detail.
     for (float e : {2.0f, 7.0f, 40.0f})

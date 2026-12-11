@@ -62,8 +62,9 @@ Terrain::Terrain(const Planet& planet) : radius_(planet.radiusKm), type_(planet.
         }
         siteDir_ = chosen;
         siteHeight_ = sea_ ? std::max(height, 0.15) : height;
-        siteFlatKm_ = planet.city ? 1.5 : 0.15;
-        siteBlendKm_ = planet.city ? 3.2 : 0.7;
+        // Room for the largest city (site.h), whatever its era.
+        siteFlatKm_ = planet.city ? 3.9 : 0.15;
+        siteBlendKm_ = planet.city ? 6.5 : 0.7;
         site_ = true;
     }
 }

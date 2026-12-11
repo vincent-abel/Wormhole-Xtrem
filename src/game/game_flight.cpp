@@ -12,7 +12,7 @@ double Game::groundRadiusKm(int planet, const dvec3& posKm) const {
     if (planet == sitePlanet_) {
         const dvec3 m = toSiteM(posKm);
         const double r = std::hypot(m.x, m.z);
-        if (r < kCityRadiusM + 100.0) {
+        if (r < double(site_.cityRadius) + 100.0) {
             // The platform with its steps, or a roof that is under the feet.
             const double floor = std::max(gatePlatformHeightM(m.x, m.z), solid_.floorUnder(m.x, m.z, m.y - kEyeM));
             // Buildings stand on the flat plane of the site, the terrain follows the planet's curve:
@@ -50,7 +50,7 @@ void Game::collideShip(const dvec3& beforeKm) {
     bool anyHit = false;
     if (nearPlanet_ == sitePlanet_) {
         const dvec3 to = toSiteM(sysKm_);
-        if (std::hypot(to.x, to.z) <= kCityRadiusM + 200.0 && to.y <= 600.0) {
+        if (std::hypot(to.x, to.z) <= double(site_.cityRadius) + 200.0 && to.y <= 600.0) {
             dvec3 from = toSiteM(beforeKm);
             if (length(to - from) > 5000.0) from = to;      // it has just arrived from far away
             const SiteFrame f = siteFrame();

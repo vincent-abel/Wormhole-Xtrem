@@ -186,6 +186,18 @@ double plazaThingDistance(const PlazaThing& thing, double x, double z) {
     return std::hypot(std::max(std::fabs(u) - thing.halfW, 0.0), std::max(std::fabs(v) - thing.halfD, 0.0));
 }
 
+double cityRadiusM(CivilizationEra era, SettlementState state) {
+    const bool ruins = state == SettlementState::Ruins, metro = state == SettlementState::Metropolis;
+    switch (era) {
+    case CivilizationEra::Prehistoric: return ruins ? 380.0 : (metro ? 700.0 : 420.0);
+    case CivilizationEra::Medieval: return ruins ? 620.0 : (metro ? 1300.0 : 650.0);
+    case CivilizationEra::Industrial: return ruins ? 1000.0 : (metro ? 2400.0 : 900.0);
+    case CivilizationEra::SciFi:
+    case CivilizationEra::None: break;
+    }
+    return ruins ? 1400.0 : (metro ? kCityRadiusM : 1000.0);
+}
+
 Site generateSite(const Planet& planet, const CivilizationProfile* civ) {
     Site site;
     site.seed = planet.seed;
@@ -207,22 +219,7 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ) {
     const bool metro = (site.state == SettlementState::Metropolis);
     const bool formal = hasFormalPlaza(site);
 
-    double radiusM = kCityRadiusM;
-    switch (site.era) {
-    case CivilizationEra::Prehistoric:
-        radiusM = ruins ? 320.0 : (metro ? 520.0 : 360.0);
-        break;
-    case CivilizationEra::Medieval:
-        radiusM = ruins ? 480.0 : (metro ? 780.0 : 500.0);
-        break;
-    case CivilizationEra::Industrial:
-        radiusM = ruins ? 620.0 : (metro ? 1020.0 : 600.0);
-        break;
-    case CivilizationEra::SciFi:
-    case CivilizationEra::None:
-        radiusM = ruins ? 640.0 : (metro ? kCityRadiusM : 620.0);
-        break;
-    }
+    const double radiusM = cityRadiusM(site.era, site.state);
     site.cityRadius = float(radiusM);
 
     Rng rng(hashCombine(planet.seed, 0x43495459ull));
@@ -244,6 +241,9 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ) {
             const double r = std::hypot(cx, cz), angle = std::atan2(cz, cx);
             const double edge = radiusM * (0.78 + 0.14 * std::sin(3 * angle + lobeA) + 0.08 * std::sin(5 * angle + lobeB));
             if (r < minR || r > edge) continue;
+            // The outskirts thin out towards the edge (drawn apart from the lot's own numbers).
+            const double outskirts = (r / edge - 0.55) / 0.45;
+            if (outskirts > 0 && double(hashCombine(planet.seed, uint64_t(uint32_t(gx)), uint64_t(uint32_t(gz)), 0x4F5554ull) % 1000) < 550.0 * outskirts) continue;
             // Keep south avenue/trail open and occasional open market/clearing squares.
             if (std::fabs(cx) < avenueHalfW && cz < 0 && cz > -avenueLen) continue;
             if (site.era == CivilizationEra::Prehistoric) {

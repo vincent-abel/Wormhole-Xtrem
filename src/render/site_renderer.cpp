@@ -19,7 +19,8 @@ namespace wx {
 namespace {
 
 constexpr double kGatePavingM = 34.0;
-constexpr int kCityMapSize = 1024;
+constexpr int kCityMapSize = 2048;
+constexpr double kFineLoftsWithinM = 1600.0;   // sculpted parts further from the gate have only their coarse mesh
 constexpr GLsizei kFloatsPerInstance = 16;
 
 const char* kGroundVs = R"(
@@ -926,7 +927,9 @@ void SiteRenderer::setSite(const Site& site, const model::SiteDressing& dressing
         auto work = [&] {
             for (size_t k = next++; k < loftParts.size(); k = next++) {
                 const ArchPart& p = parts[loftParts[k]];
-                for (int lod = 0; lod < 2; ++lod) buildLoftMesh(p.loft, p.halfW, p.halfD, p.bottom, p.top, lod, loftMeshes[k].verts[lod], loftMeshes[k].indices[lod]);
+                // In the outskirts of a large city only the coarse mesh: there are thousands of them.
+                const int finest = std::hypot(p.x, p.z) > kFineLoftsWithinM ? 1 : 0;
+                for (int lod = finest; lod < 2; ++lod) buildLoftMesh(p.loft, p.halfW, p.halfD, p.bottom, p.top, lod, loftMeshes[k].verts[lod], loftMeshes[k].indices[lod]);
             }
         };
         std::vector<std::thread> workers;
@@ -948,11 +951,17 @@ void SiteRenderer::setSite(const Site& site, const model::SiteDressing& dressing
             d.top = p.top;
             LoftMesh& mesh = loftMeshes[loftMesh++];
             for (int lod = 0; lod < 2; ++lod) {
+                if (mesh.indices[lod].empty() && lod == 0) continue;   // the coarse one stands in for it, below
                 d.firstIndex[lod] = GLuint(loftIndices.size());
                 d.baseVertex[lod] = GLint(loftVerts.size());
                 loftIndices.insert(loftIndices.end(), mesh.indices[lod].begin(), mesh.indices[lod].end());
                 loftVerts.insert(loftVerts.end(), mesh.verts[lod].begin(), mesh.verts[lod].end());
                 d.count[lod] = GLuint(mesh.indices[lod].size());
+            }
+            if (mesh.indices[0].empty()) {
+                d.firstIndex[0] = d.firstIndex[1];
+                d.baseVertex[0] = d.baseVertex[1];
+                d.count[0] = d.count[1];
             }
             mesh = {};
             lofts_.push_back(d);

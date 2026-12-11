@@ -419,7 +419,7 @@ void Game::render() {
             double keepClear = 1.0;
             if (nearPlanet_ == sitePlanet_ && altitudeKm_ < 0.7) {
                 const dvec3 from = toSiteM(sysKm_ + up * 0.006), to = toSiteM(sysKm_ + cameraOffsetKm);
-                if (std::hypot(from.x, from.z) < kCityRadiusM + 200.0) {
+                if (std::hypot(from.x, from.z) < double(site_.cityRadius) + 200.0) {
                     keepClear = std::min(keepClear, solid_.freeFraction(from, to, 1.5));
                 }
             }

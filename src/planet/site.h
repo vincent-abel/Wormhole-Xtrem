@@ -76,11 +76,12 @@ struct WalkerState {
     float moving = 1;        // 0 standing still .. 1 at full pace
     float curve = 0;         // radians turned per metre walked (positive towards the right)
 };
+constexpr double kCityRadiusM = 3600.0;   // of a metropolis of the last era, the largest of all
 struct Site {
     bool city = false;
     CivilizationEra era = CivilizationEra::SciFi;
     SettlementState state = SettlementState::Metropolis;
-    float cityRadius = 1100.0f;
+    float cityRadius = float(kCityRadiusM);
     int population = 0;
     uint64_t seed = 0;
     float lobeA = 0, lobeB = 0;   // phases of the two waves that shape the city's outline
@@ -88,6 +89,8 @@ struct Site {
     std::vector<Walker> walkers;
 };
 Site generateSite(const Planet& planet, const CivilizationProfile* civ = nullptr);
+// The radius of a city of that era and state: the later the era, the larger by far.
+double cityRadiusM(CivilizationEra era, SettlementState state);
 WalkerState walkerState(const Walker& w, double time);
 // The same, reduced to the place and the heading.
 void walkerPosition(const Walker& w, double time, float& x, float& z, float& heading);
@@ -140,6 +143,5 @@ double gateBandTurnFor(int symbol, int lock);
 // (clockwise for even locks), unless that way is more than six tenths of a turn.
 double gateBandTravel(double from, int symbol, int lock);
 constexpr double kPlazaRadiusM = 96.0;
-constexpr double kCityRadiusM = 1100.0;
 
 }  // namespace wx

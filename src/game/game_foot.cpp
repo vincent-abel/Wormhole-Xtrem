@@ -48,7 +48,7 @@ void Game::callShip() {
     // On a gate site the ship needs open ground: its spot is moved away from walls, trees and the gate.
     if (nearPlanet_ == sitePlanet_) {
         dvec3 m = toSiteM(spot);
-        if (std::hypot(m.x, m.z) < kCityRadiusM + 100.0) {
+        if (std::hypot(m.x, m.z) < double(site_.cityRadius) + 100.0) {
             const dvec3 open = solid_.pushWalkerOut({m.x, m.y - kEyeM, m.z}, kShipHalfLength + 1.0);
             if (std::hypot(open.x, open.z) < 9.0 + kShipHalfLength) {       // not on the gate's platform either
                 const double r = std::max(std::hypot(open.x, open.z), 1e-6), keep = 10.0 + kShipHalfLength;
@@ -214,7 +214,7 @@ void Game::updateOnFoot(double dt) {
     // is still in the air, the ship does not stop him.
     if (nearPlanet_ == sitePlanet_) {
         dvec3 m = toSiteM(wanted);
-        if (std::hypot(m.x, m.z) < kCityRadiusM + 100.0) {
+        if (std::hypot(m.x, m.z) < double(site_.cityRadius) + 100.0) {
             const SiteFrame f = siteFrame();
             ShipFootprint ship;
             const bool shipInWay = shipIsHere() && parked_.planet == nearPlanet_ && leavingShip_ <= 0 && shipArriving_ <= 0;

@@ -57,6 +57,9 @@ void NetClient::disconnect() {
     deltas_.clear();
     actionResults_.clear();
     directory_.clear();
+    gateEvents_.clear();
+    worldUpdates_.clear();
+    leaderboards_.clear();
 }
 
 double NetClient::worldClock() const {
@@ -202,6 +205,16 @@ void NetClient::handleFrame(const Frame& f) {
             if (decodeDirectoryResponse(p, n, m)) directory_.push_back(std::move(m));
             break;
         }
+        case MsgType::WorldUpdate: {
+            WorldUpdateMsg m;
+            if (decodeWorldUpdate(p, n, m)) worldUpdates_.push_back(std::move(m));
+            break;
+        }
+        case MsgType::LeaderboardResponse: {
+            LeaderboardResponseMsg m;
+            if (decodeLeaderboardResponse(p, n, m)) leaderboards_.push_back(std::move(m));
+            break;
+        }
         default: break;
     }
 }
@@ -263,6 +276,25 @@ uint32_t NetClient::publishScan(const PlanetKey& planet) {
     return id;
 }
 
+uint32_t NetClient::installCore(const PlanetKey& gate) {
+    if (state_ != ConnectionState::Connected) return 0;
+    const uint32_t id = nextRequestId_++;
+    if (!socket_.queueFrame(MsgType::InstallCore, encodeInstallCore({id, gate}))) return 0;
+    return id;
+}
+
+uint32_t NetClient::takeResource(const PlanetKey& planet, uint32_t resource) {
+    if (state_ != ConnectionState::Connected) return 0;
+    const uint32_t id = nextRequestId_++;
+    if (!socket_.queueFrame(MsgType::TakeResource, encodeTakeResource({id, planet, resource}))) return 0;
+    return id;
+}
+
+bool NetClient::requestLeaderboard(uint32_t maxEntries) {
+    if (state_ != ConnectionState::Connected) return false;
+    return socket_.queueFrame(MsgType::LeaderboardRequest, encodeLeaderboardRequest({maxEntries}));
+}
+
 bool NetClient::requestDirectory(uint32_t maxEntries) {
     if (state_ != ConnectionState::Connected) return false;
     return socket_.queueFrame(MsgType::DirectoryRequest, encodeDirectoryRequest({maxEntries}));
@@ -274,5 +306,7 @@ std::vector<PlanetSnapshotMsg> NetClient::drainSnapshots() { return takeQueue(sn
 std::vector<DeltaBroadcastMsg> NetClient::drainDeltas() { return takeQueue(deltas_); }
 std::vector<ActionResultMsg> NetClient::drainActionResults() { return takeQueue(actionResults_); }
 std::vector<DirectoryResponseMsg> NetClient::drainDirectory() { return takeQueue(directory_); }
+std::vector<WorldUpdateMsg> NetClient::drainWorldUpdates() { return takeQueue(worldUpdates_); }
+std::vector<LeaderboardResponseMsg> NetClient::drainLeaderboards() { return takeQueue(leaderboards_); }
 
 }  // namespace wx::net

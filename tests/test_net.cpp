@@ -10,8 +10,11 @@
 #include <thread>
 #include <vector>
 
+#include <sqlite3.h>
+
 #include "core/paths.h"
 #include "galaxy/galaxy.h"
+#include "galaxy/real_stars.h"
 #include "galaxy/spin.h"
 #include "galaxy/system.h"
 #include "galaxy/universe.h"
@@ -22,6 +25,8 @@
 #include "planet/terrain.h"
 #include "server/server.h"
 #include "server/world_store.h"
+#include "world/gameplay.h"
+#include "world/resources.h"
 
 using namespace wx;
 using namespace wx::net;
@@ -39,6 +44,32 @@ static int failures = 0;
 namespace {
 
 PlanetKey samplePlanet(int idx = 1) { return PlanetKey{{0, 0, 0}, {{1, 398, 0, 0}, 0}, idx}; }
+
+// A world near Sol whose gate began dormant, with the resources of its system.
+struct DormantWorld {
+    PlanetKey gate;
+    std::vector<ResourceNode> nodes;
+    PlanetKey worldOf(const ResourceNode& n) const { return {gate.galaxy, gate.star, n.planet}; }
+    const ResourceNode* firstCore() const {
+        for (const ResourceNode& n : nodes)
+            if (n.core()) return &n;
+        return nullptr;
+    }
+};
+
+DormantWorld dormantWorld() {
+    const Galaxy galaxy(Universe(kOfficialSeed).home().params);
+    for (int x = 1; x < 40; ++x) {
+        GateWorld w;
+        if (!gateWorldOfCell(galaxy, CellKey{1, kEarthPlanetKey.star.cell.x + x, 0, 2}, w)) continue;
+        DormantWorld out{{{0, 0, 0}, w.star, w.planet}, {}};
+        if (gateLitAtStart(kOfficialSeed, out.gate, kEarthPlanetKey)) continue;
+        out.nodes = systemResources(generateSystem(galaxy, w.star, w.starData), {}, kEarthPlanetKey, false);
+        if (out.firstCore()) return out;
+    }
+    CHECK(!"no dormant gate near Sol");
+    return {};
+}
 
 dvec3 orthogonalUnit(const dvec3& dir) {
     const dvec3 ref = std::abs(dir.y) < 0.9 ? dvec3{0, 1, 0} : dvec3{0, 0, 1};
@@ -178,10 +209,62 @@ void testProtocolRoundTrip() {
         CHECK(decodeDirectoryRequest(drBytes.data(), drBytes.size(), drOut) && drOut.maxEntries == 25);
 
         DirectoryResponseMsg resp, respOut;
-        resp.entries.push_back({"HUB", samplePlanet(0), "Ground Zero", "Universe", 12, 340});
+        resp.entries.push_back({"HUB", samplePlanet(0), "Ground Zero", "Universe", 12, 340, "New Terra", "Ada"});
         auto respBytes = encodeDirectoryResponse(resp);
         CHECK(decodeDirectoryResponse(respBytes.data(), respBytes.size(), respOut) && respOut.entries.size() == 1 &&
-              respOut.entries[0].code == "HUB" && respOut.entries[0].onlineCount == 12);
+              respOut.entries[0].code == "HUB" && respOut.entries[0].onlineCount == 12 && respOut.entries[0].worldName == "New Terra" &&
+              respOut.entries[0].discoveredBy == "Ada");
+    }
+    {
+        WorldUpdateMsg in, out;
+        in.gates.push_back({samplePlanet(1), 2, "", 0});
+        in.gates.push_back({samplePlanet(2), 3, "Ada", 1765000000});
+        in.taken.push_back({samplePlanet(0), 103, 1765000001});
+        auto bytes = encodeWorldUpdate(in);
+        CHECK(decodeWorldUpdate(bytes.data(), bytes.size(), out) && out.gates.size() == 2 && out.taken.size() == 1);
+        CHECK(!out.gates[0].lit() && out.gates[0].cores == 2 && out.gates[0].gate == samplePlanet(1));
+        CHECK(out.gates[1].lit() && out.gates[1].litBy == "Ada" && out.gates[1].litAt == 1765000000);
+        CHECK(out.taken[0] == in.taken[0] && out.taken[0].at == 1765000001);
+        for (size_t n = 0; n < bytes.size(); ++n) CHECK(!decodeWorldUpdate(bytes.data(), n, out));   // cut anywhere
+        auto bad = bytes;
+        bad[4 + 48] = 9;                        // more cores than a gate takes
+        CHECK(!decodeWorldUpdate(bad.data(), bad.size(), out));
+        bad = bytes;
+        bad[0] = bad[1] = 0xFF;                 // more gates than a message holds
+        CHECK(!decodeWorldUpdate(bad.data(), bad.size(), out));
+        bytes.push_back(0);
+        CHECK(!decodeWorldUpdate(bytes.data(), bytes.size(), out));
+        // The fullest message stays well under what a frame takes.
+        WorldUpdateMsg full;
+        full.gates.assign(kWorldUpdateRecords + 5, {samplePlanet(1), 3, std::string(kMaxPlayerNameLen, 'x'), 1});
+        full.taken.assign(kWorldUpdateRecords + 5, {samplePlanet(1), 1, 1});
+        bytes = encodeWorldUpdate(full);
+        CHECK(bytes.size() < kMaxFrameBytes / 4 && decodeWorldUpdate(bytes.data(), bytes.size(), out) && out.gates.size() == kWorldUpdateRecords);
+    }
+    {
+        InstallCoreMsg in{31, samplePlanet(2)}, out;
+        auto bytes = encodeInstallCore(in);
+        CHECK(decodeInstallCore(bytes.data(), bytes.size(), out) && out.requestId == 31 && out.gate == in.gate);
+        CHECK(!decodeInstallCore(bytes.data(), bytes.size() - 1, out));
+
+        TakeResourceMsg tr{32, samplePlanet(1), 204}, trOut;
+        auto trBytes = encodeTakeResource(tr);
+        CHECK(decodeTakeResource(trBytes.data(), trBytes.size(), trOut) && trOut.requestId == 32 && trOut.planet == tr.planet && trOut.resource == 204);
+        CHECK(!decodeTakeResource(trBytes.data(), trBytes.size() - 1, trOut));
+
+        LeaderboardRequestMsg lr{7}, lrOut;
+        auto lrBytes = encodeLeaderboardRequest(lr);
+        CHECK(decodeLeaderboardRequest(lrBytes.data(), lrBytes.size(), lrOut) && lrOut.maxEntries == 7);
+        CHECK(!decodeLeaderboardRequest(lrBytes.data(), 3, lrOut));
+
+        LeaderboardResponseMsg lb, lbOut;
+        lb.rows = {{"Ada", 4, 2}, {"Bo", 1, 0}};
+        auto lbBytes = encodeLeaderboardResponse(lb);
+        CHECK(decodeLeaderboardResponse(lbBytes.data(), lbBytes.size(), lbOut) && lbOut.rows.size() == 2);
+        CHECK(lbOut.rows[0].name == "Ada" && lbOut.rows[0].worlds == 4 && lbOut.rows[0].gates == 2 && lbOut.rows[1].name == "Bo");
+        for (size_t n = 0; n < lbBytes.size(); ++n) CHECK(!decodeLeaderboardResponse(lbBytes.data(), n, lbOut));
+        lbBytes[3] = 0xFF;
+        CHECK(!decodeLeaderboardResponse(lbBytes.data(), lbBytes.size(), lbOut));
     }
     {
         // Framing: split reads, multi-frame stream, invalid magic, oversized payload.
@@ -290,6 +373,92 @@ void testWorldStoreFile() {
     std::filesystem::remove_all(dir);
 }
 
+// The gates lit, the resources taken and the names: what is refused, what is found again when the
+// database is opened again, and a database from before these tables.
+void testWorldStoreLedger() {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "wormhole-xtrem-test-server-ledger";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::string db = utf8Path(dir / "world.db");
+    const DormantWorld dormant = dormantWorld();
+    const ResourceNode* core = dormant.firstCore();
+    if (!core) return;
+    const PlanetKey coreWorld = dormant.worldOf(*core);
+    constexpr uint64_t kNow = 1765000000;
+    std::string err, msg;
+    GateRecord gate;
+    TakenRecord taken;
+    DiscoveryRecord named;
+    {
+        // A database of the version before: it has a name in it, and neither of the new tables.
+        WorldStore store;
+        CHECK(store.open(db, kOfficialSeed, err));
+        CHECK(store.claimPlanet(dormant.gate, "Old Harbour", "Bo", 5, named, msg) == ActionError::Ok);
+        store.close();
+        sqlite3* raw = nullptr;
+        CHECK(sqlite3_open(db.c_str(), &raw) == SQLITE_OK);
+        CHECK(sqlite3_exec(raw, "DROP TABLE gates; DROP TABLE taken;", nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    {
+        WorldStore store;
+        CHECK(store.open(db, kOfficialSeed, err));
+        std::optional<DiscoveryRecord> old;
+        CHECK(store.findDiscovery(dormant.gate, old, err) && old && old->customName == "Old Harbour" && old->discovererName == "Bo");
+        CHECK(store.ledger().gates().empty() && !store.ledger().lit(dormant.gate));
+
+        // Names: cleaned, and refused when nothing is left of them, or for the planets of Sol.
+        PlanetKey other = dormant.gate;
+        other.planet = dormant.gate.planet == 0 ? 1 : 0;
+        CHECK(store.claimPlanet(other, " ?!| ", "Ada", 6, named, msg) == ActionError::InvalidArgument);
+        CHECK(store.claimPlanet(kEarthPlanetKey, "Terra", "Ada", 6, named, msg) == ActionError::ProtectedZone);
+        CHECK(store.claimPlanet(dormant.gate, "Mine", "Ada", 6, named, msg) == ActionError::AlreadyExists && named.customName == "Old Harbour");
+
+        // Cores: only where there is a gate, and one that is not lit.
+        CHECK(store.installCore(other, "Ada", kNow, gate, msg) == ActionError::NotFound);
+        CHECK(store.installCore(store.hub(), "Ada", kNow, gate, msg) == ActionError::AlreadyExists);
+        CHECK(store.installCore(dormant.gate, "Ada", kNow, gate, msg) == ActionError::Ok && gate.cores == 1 && !gate.lit());
+
+        // Resources: only those that lie on that world, once a day.
+        CHECK(store.takeResource(coreWorld, 9999, "Ada", kNow, taken, msg) == ActionError::NotFound);
+        PlanetKey nowhere = coreWorld;
+        nowhere.planet = 77;
+        CHECK(store.takeResource(nowhere, core->id, "Ada", kNow, taken, msg) == ActionError::NotFound);
+        CHECK(store.takeResource(store.hub(), 0, "Ada", kNow, taken, msg) == ActionError::NotFound);   // lit from the start: no core
+        CHECK(store.takeResource(coreWorld, core->id, "Ada", kNow, taken, msg) == ActionError::Ok && taken.at == kNow);
+        CHECK(store.takeResource(coreWorld, core->id, "Bo", kNow + 10, taken, msg) == ActionError::AlreadyExists);
+    }
+    {
+        WorldStore store;
+        CHECK(store.open(db, kOfficialSeed, err));
+        CHECK(store.ledger().coresSet(dormant.gate) == 1 && store.ledger().taken(coreWorld, core->id, kNow + 20));
+        CHECK(store.installCore(dormant.gate, "Bo", kNow + 20, gate, msg) == ActionError::Ok);
+        CHECK(store.installCore(dormant.gate, "Cy", kNow + 30, gate, msg) == ActionError::Ok && gate.lit() && gate.litBy == "Cy");
+        CHECK(store.installCore(dormant.gate, "Di", kNow + 40, gate, msg) == ActionError::AlreadyExists);
+    }
+    {
+        // The gate is found lit again; the core is there again a day later, and its row is gone.
+        WorldStore store;
+        CHECK(store.open(db, kOfficialSeed, err));
+        const GateRecord* lit = store.ledger().record(dormant.gate);
+        CHECK(store.ledger().lit(dormant.gate) && lit && lit->litBy == "Cy" && lit->litAt == kNow + 30);
+        store.purgeTaken(kNow + play::kReturnSeconds - 1);
+        CHECK(store.ledger().takenNow(kNow).size() == 1);
+        store.purgeTaken(kNow + play::kReturnSeconds);
+        CHECK(store.ledger().takenNow(kNow).empty() && store.ledger().lit(dormant.gate));
+        const std::vector<DiscovererRecord> board = store.leaderboard(10);
+        CHECK(board.size() == 2 && board[0].name == "Cy" && board[0].gates == 1 && board[0].worlds == 0 && board[1].name == "Bo" && board[1].worlds == 1);
+        CHECK(store.leaderboard(1).size() == 1 && store.leaderboard(0).empty());
+    }
+    {
+        WorldStore store;
+        CHECK(store.open(db, kOfficialSeed, err));
+        CHECK(store.ledger().takenNow(kNow).empty());
+        CHECK(store.takeResource(coreWorld, core->id, "Bo", kNow + play::kReturnSeconds, taken, msg) == ActionError::Ok);
+    }
+    std::filesystem::remove_all(dir);
+}
+
 void testWorldStore() {
     WorldStore store;
     std::string err;
@@ -323,8 +492,8 @@ void testWorldStore() {
     // ClaimPlanet: first succeeds, second returns AlreadyExists.
     DiscoveryRecord disc;
     std::string msg;
-    CHECK(store.claimPlanet(hub, "Prime Hub", "Alice", 100, disc, msg) == ActionError::Ok);
-    CHECK(store.claimPlanet(hub, "Other", "Bob", 101, disc, msg) == ActionError::AlreadyExists);
+    CHECK(store.claimPlanet(giantKey, "Big | Blue", "Alice", 100, disc, msg) == ActionError::Ok && disc.customName == "Big Blue");
+    CHECK(store.claimPlanet(giantKey, "Other", "Bob", 101, disc, msg) == ActionError::AlreadyExists);
 
     // PublishScan: a world that gives a signature is listed once, by its first discoverer; a giant
     // without a gate or a civilization gives none and is refused.
@@ -647,6 +816,7 @@ int main() {
     testInterpolator();
     testWorldStore();
     testWorldStoreFile();
+    testWorldStoreLedger();
     testLoopbackServerAndClients();
     if (failures) {
         std::printf("%d check(s) failed\n", failures);

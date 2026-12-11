@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "world/gameplay.h"
+
 namespace wx::net {
 
 namespace {
@@ -113,6 +115,19 @@ public:
         str(b.ownerName, kMaxPlayerNameLen);
         u32(b.onlineCount);
         u32(b.visits);
+        str(b.worldName, kMaxTitleLen);
+        str(b.discoveredBy, kMaxPlayerNameLen);
+    }
+    void gate(const GateRecord& g) {
+        planetKey(g.gate);
+        u8(uint8_t(std::clamp(g.cores, 0, play::kCoresPerGate)));
+        str(g.litBy, kMaxPlayerNameLen);
+        u64(g.litAt);
+    }
+    void taken(const TakenRecord& t) {
+        planetKey(t.planet);
+        u32(t.resource);
+        u64(t.at);
     }
 
     std::vector<uint8_t> take() { return std::move(buf_); }
@@ -260,7 +275,25 @@ public:
         b.ownerName = str(kMaxPlayerNameLen);
         b.onlineCount = u32();
         b.visits = u32();
+        b.worldName = str(kMaxTitleLen);
+        b.discoveredBy = str(kMaxPlayerNameLen);
         return b;
+    }
+    GateRecord gate() {
+        GateRecord g;
+        g.gate = planetKey();
+        g.cores = u8();
+        if (g.cores > play::kCoresPerGate) ok_ = false;
+        g.litBy = str(kMaxPlayerNameLen);
+        g.litAt = u64();
+        return g;
+    }
+    TakenRecord taken() {
+        TakenRecord t;
+        t.planet = planetKey();
+        t.resource = u32();
+        t.at = u64();
+        return t;
     }
 
 private:
@@ -664,6 +697,105 @@ bool decodeDirectoryResponse(const uint8_t* data, size_t len, DirectoryResponseM
     for (uint32_t i = 0; i < count; ++i) {
         out.entries.push_back(r.beacon());
         if (!r.ok()) return false;
+    }
+    return r.done();
+}
+
+std::vector<uint8_t> encodeWorldUpdate(const WorldUpdateMsg& m) {
+    ByteWriter w;
+    const uint32_t gates = uint32_t(std::min(m.gates.size(), kWorldUpdateRecords));
+    w.u32(gates);
+    for (uint32_t i = 0; i < gates; ++i) w.gate(m.gates[i]);
+    const uint32_t taken = uint32_t(std::min(m.taken.size(), kWorldUpdateRecords));
+    w.u32(taken);
+    for (uint32_t i = 0; i < taken; ++i) w.taken(m.taken[i]);
+    return w.take();
+}
+
+bool decodeWorldUpdate(const uint8_t* data, size_t len, WorldUpdateMsg& out) {
+    ByteReader r(data, len);
+    out = WorldUpdateMsg{};
+    const uint32_t gates = r.u32();
+    if (!r.ok() || gates > kWorldUpdateRecords) return false;
+    for (uint32_t i = 0; i < gates; ++i) {
+        out.gates.push_back(r.gate());
+        if (!r.ok()) return false;
+    }
+    const uint32_t taken = r.u32();
+    if (!r.ok() || taken > kWorldUpdateRecords) return false;
+    for (uint32_t i = 0; i < taken; ++i) {
+        out.taken.push_back(r.taken());
+        if (!r.ok()) return false;
+    }
+    return r.done();
+}
+
+std::vector<uint8_t> encodeInstallCore(const InstallCoreMsg& m) {
+    ByteWriter w;
+    w.u32(m.requestId);
+    w.planetKey(m.gate);
+    return w.take();
+}
+
+bool decodeInstallCore(const uint8_t* data, size_t len, InstallCoreMsg& out) {
+    ByteReader r(data, len);
+    out.requestId = r.u32();
+    out.gate = r.planetKey();
+    return r.done();
+}
+
+std::vector<uint8_t> encodeTakeResource(const TakeResourceMsg& m) {
+    ByteWriter w;
+    w.u32(m.requestId);
+    w.planetKey(m.planet);
+    w.u32(m.resource);
+    return w.take();
+}
+
+bool decodeTakeResource(const uint8_t* data, size_t len, TakeResourceMsg& out) {
+    ByteReader r(data, len);
+    out.requestId = r.u32();
+    out.planet = r.planetKey();
+    out.resource = r.u32();
+    return r.done();
+}
+
+std::vector<uint8_t> encodeLeaderboardRequest(const LeaderboardRequestMsg& m) {
+    ByteWriter w;
+    w.u32(m.maxEntries);
+    return w.take();
+}
+
+bool decodeLeaderboardRequest(const uint8_t* data, size_t len, LeaderboardRequestMsg& out) {
+    ByteReader r(data, len);
+    out.maxEntries = r.u32();
+    return r.done();
+}
+
+std::vector<uint8_t> encodeLeaderboardResponse(const LeaderboardResponseMsg& m) {
+    ByteWriter w;
+    const uint32_t count = uint32_t(std::min(m.rows.size(), kMaxRecordsPerMessage));
+    w.u32(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        w.str(m.rows[i].name, kMaxPlayerNameLen);
+        w.u32(m.rows[i].worlds);
+        w.u32(m.rows[i].gates);
+    }
+    return w.take();
+}
+
+bool decodeLeaderboardResponse(const uint8_t* data, size_t len, LeaderboardResponseMsg& out) {
+    ByteReader r(data, len);
+    out.rows.clear();
+    const uint32_t count = r.u32();
+    if (!r.ok() || count > kMaxRecordsPerMessage) return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        DiscovererRecord row;
+        row.name = r.str(kMaxPlayerNameLen);
+        row.worlds = r.u32();
+        row.gates = r.u32();
+        if (!r.ok()) return false;
+        out.rows.push_back(std::move(row));
     }
     return r.done();
 }

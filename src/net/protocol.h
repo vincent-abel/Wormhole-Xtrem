@@ -6,14 +6,16 @@
 #include <string>
 #include <vector>
 
+#include "world/gate_state.h"
 #include "world/types.h"
 
 namespace wx::net {
 
 constexpr uint16_t kFrameMagic = 0x5758;  // "WX"
 // Version 2: the Welcome carries the world's clock, and a player near a planet is placed in that
-// planet's own turning frame.
-constexpr uint16_t kProtoVersion = 2;
+// planet's own turning frame. Version 3: the gates lit, the resources taken, the names of the worlds
+// in the directory and the table of the discoverers.
+constexpr uint16_t kProtoVersion = 3;
 constexpr uint32_t kMaxFrameBytes = 1024u * 1024u;
 constexpr size_t kFrameHeaderBytes = 8;
 
@@ -37,6 +39,11 @@ enum class MsgType : uint16_t {
     PublishScan = 42,     // client -> server: a world a probe locked at 100 %, for the public directory
     GateEvent = 50,       // client -> server: what the gate it dials is doing
     GateIncoming = 51,    // server -> clients in the dialled system: the same, to show it there
+    WorldUpdate = 60,     // server -> clients: gates someone set cores in, and resources taken
+    InstallCore = 61,     // client -> server: an energy core set in a dormant gate
+    TakeResource = 62,    // client -> server: a core picked up, or a deposit emptied
+    LeaderboardRequest = 63,
+    LeaderboardResponse = 64,
 };
 
 enum class FrameStatus : uint8_t { Ok, NeedMoreData, Invalid };
@@ -153,6 +160,35 @@ struct PublishScanMsg {
     PlanetKey planet;
 };
 
+// What travellers have changed (world/gate_state.h): after the Welcome all the server keeps, in as many
+// messages as it takes, then each change as it happens, to everyone. An entry replaces the one the
+// client had of the same gate or resource.
+struct WorldUpdateMsg {
+    std::vector<GateRecord> gates;
+    std::vector<TakenRecord> taken;
+};
+constexpr size_t kWorldUpdateRecords = 1000;   // of each kind in one message, about 150 KB at most
+
+// Both are answered by an ActionResult, which comes after the WorldUpdate of what they changed.
+struct InstallCoreMsg {
+    uint32_t requestId = 0;
+    PlanetKey gate;
+};
+
+struct TakeResourceMsg {
+    uint32_t requestId = 0;
+    PlanetKey planet;
+    uint32_t resource = 0;     // ResourceNode::id
+};
+
+struct LeaderboardRequestMsg {
+    uint32_t maxEntries = 32;
+};
+
+struct LeaderboardResponseMsg {
+    std::vector<DiscovererRecord> rows;    // the first one first
+};
+
 // Frame codec: 8-byte header [magic:u16][type:u16][len:u32] + payload.
 std::vector<uint8_t> encodeFrame(MsgType type, const std::vector<uint8_t>& payload);
 FrameStatus tryDecodeFrame(const uint8_t* data, size_t len, MsgType& outType, std::vector<uint8_t>& outPayload, size_t& consumed);
@@ -211,5 +247,20 @@ bool decodeDirectoryResponse(const uint8_t* data, size_t len, DirectoryResponseM
 
 std::vector<uint8_t> encodePublishScan(const PublishScanMsg& m);
 bool decodePublishScan(const uint8_t* data, size_t len, PublishScanMsg& out);
+
+std::vector<uint8_t> encodeWorldUpdate(const WorldUpdateMsg& m);
+bool decodeWorldUpdate(const uint8_t* data, size_t len, WorldUpdateMsg& out);
+
+std::vector<uint8_t> encodeInstallCore(const InstallCoreMsg& m);
+bool decodeInstallCore(const uint8_t* data, size_t len, InstallCoreMsg& out);
+
+std::vector<uint8_t> encodeTakeResource(const TakeResourceMsg& m);
+bool decodeTakeResource(const uint8_t* data, size_t len, TakeResourceMsg& out);
+
+std::vector<uint8_t> encodeLeaderboardRequest(const LeaderboardRequestMsg& m);
+bool decodeLeaderboardRequest(const uint8_t* data, size_t len, LeaderboardRequestMsg& out);
+
+std::vector<uint8_t> encodeLeaderboardResponse(const LeaderboardResponseMsg& m);
+bool decodeLeaderboardResponse(const uint8_t* data, size_t len, LeaderboardResponseMsg& out);
 
 }  // namespace wx::net

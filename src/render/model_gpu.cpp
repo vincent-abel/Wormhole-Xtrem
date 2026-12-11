@@ -7,7 +7,6 @@
 #include <cstdio>
 #include <unordered_map>
 
-#include "core/hash.h"
 #include "model/draw_list.h"
 #include "render/gl_util.h"
 #include "render/ground_textures.h"
@@ -44,18 +43,6 @@ static_assert(sizeof(GpuMaterial) == 11 * 16);
 
 std::array<const TexRef*, kModelTextures> picturesOf(const ModelMaterial& m) {
     return {&m.base, &m.metalRough, &m.normal, &m.occlusion, &m.emissiveTex};
-}
-
-uint64_t bytesKey(const std::vector<uint8_t>& bytes) {
-    uint64_t h = bytes.size();
-    size_t i = 0;
-    for (; i + 8 <= bytes.size(); i += 8) {
-        uint64_t word = 0;
-        for (int k = 0; k < 8; ++k) word |= uint64_t(bytes[i + size_t(k)]) << (8 * k);
-        h = hashCombine(h, word);
-    }
-    for (; i < bytes.size(); ++i) h = hashCombine(h, uint64_t(bytes[i]));
-    return h;
 }
 
 // Half the size, each pixel the mean of the four it stands for.
@@ -171,7 +158,7 @@ void ModelGpu::uploadMaterials() {
         int& source = imageSource[size_t(image)];
         if (source < 0) {
             const std::vector<uint8_t>& bytes = catalog_.images[size_t(image)].bytes;
-            const auto [it, fresh] = sourceOf.try_emplace(bytesKey(bytes), int(sources_.size()));
+            const auto [it, fresh] = sourceOf.try_emplace(catalog_.images[size_t(image)].digest, int(sources_.size()));
             if (!fresh && catalog_.images[size_t(sources_[size_t(it->second)].image)].bytes == bytes) source = it->second;
             else {
                 source = int(sources_.size());

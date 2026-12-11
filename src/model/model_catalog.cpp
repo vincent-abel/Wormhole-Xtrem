@@ -5,11 +5,16 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <map>
+#include <new>
 #include <numbers>
 #include <set>
+#include <thread>
 
+#include "core/disk_cache.h"
 #include "core/hash.h"
+#include "core/jobs.h"
 #include "core/paths.h"
 #include "model/build_catalog.h"
 #include "model/tangents.h"
@@ -374,7 +379,10 @@ struct Builder {
             }
             cat.materials.push_back(std::move(m));
         }
-        for (const GltfImage& im : f.images) cat.images.push_back(im);
+        for (const GltfImage& im : f.images) {
+            cat.images.push_back(im);
+            cat.images.back().digest = checksum(im.bytes.data(), im.bytes.size());
+        }
         for (const GltfSampler& s : f.samplers) cat.samplers.push_back(s);
 
         std::vector<Model> lods;
@@ -618,6 +626,56 @@ bool flattenPrefab(const ModelCatalog& cat, const Prefab& p, Prefab& out, int de
     return true;
 }
 
+// Reads one file into a catalogue of its own.
+void readPart(const std::string& rel, const std::string& full, ModelCatalog& part) {
+    if (lower(utf8Path(fsPath(full).extension())) == ".wxprefab") {
+        std::vector<uint8_t> bytes;
+        std::string error;
+        if (!readWholeFile(full, bytes, error, size_t(4) << 20)) {
+            part.warnings.push_back("models: " + rel + ": " + error + "; skipped");
+            return;
+        }
+        std::vector<std::string> warnings;
+        parsePrefabText(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), rel, part.prefabs, warnings);
+        for (const std::string& w : warnings) part.warnings.push_back("models: " + w);
+        return;
+    }
+    GltfFile file;
+    std::string error;
+    std::vector<std::string> warnings;
+    if (!readGltf(full, file, error, warnings)) {
+        part.warnings.push_back("models: " + rel + ": " + error + "; skipped");
+        return;
+    }
+    for (const std::string& w : warnings) part.warnings.push_back("models: " + rel + ": " + w);
+    buildModels(file, rel, part, part.warnings);
+}
+
+// Adds what one file holds after what is already there. Of two models of the same name, the first stays.
+void append(ModelCatalog&& part, ModelCatalog& into) {
+    const int materials = int(into.materials.size()), images = int(into.images.size()), samplers = int(into.samplers.size());
+    for (ModelMaterial& m : part.materials) {
+        for (TexRef* t : {&m.base, &m.metalRough, &m.normal, &m.occlusion, &m.emissiveTex}) {
+            if (t->image >= 0) t->image += images;
+            if (t->sampler >= 0) t->sampler += samplers;
+        }
+        into.materials.push_back(std::move(m));
+    }
+    std::move(part.images.begin(), part.images.end(), std::back_inserter(into.images));
+    std::move(part.samplers.begin(), part.samplers.end(), std::back_inserter(into.samplers));
+    std::move(part.warnings.begin(), part.warnings.end(), std::back_inserter(into.warnings));
+    for (Model& m : part.models) {
+        if (const Model* first = into.find(m.name)) {
+            into.warnings.push_back("models: " + m.file + ": model '" + m.name + "' already comes from " + first->file + "; this one is skipped");
+            continue;
+        }
+        for (ModelPrim& p : m.prims)
+            if (p.material >= 0) p.material += materials;
+        into.models.push_back(std::move(m));
+    }
+    std::move(part.prefabs.begin(), part.prefabs.end(), std::back_inserter(into.prefabs));
+}
+
 // The fingerprint of the catalogue: see ModelCatalog::fingerprint.
 uint64_t fingerprintOf(const ModelCatalog& cat) {
     uint64_t h = 0x4D4F44454C53ull;
@@ -808,32 +866,24 @@ ModelCatalog loadModelCatalog(const std::string& modelsDir, const std::vector<st
         for (const std::string& extra : extraFiles) given = given || std::filesystem::equivalent(fsPath(extra), fsPath(file.second), ec);
         if (!given) all.push_back(file);
     }
-    for (const auto& [rel, full] : all) {
-        const std::string ext = lower(utf8Path(fsPath(full).extension()));
-        if (ext == ".wxprefab") {
-            std::vector<uint8_t> bytes;
-            std::string error;
-            if (!readWholeFile(full, bytes, error, size_t(4) << 20)) {
-                cat.warnings.push_back("models: " + rel + ": " + error + "; skipped");
-                continue;
-            }
-            std::vector<Prefab> prefabs;
-            std::vector<std::string> warnings;
-            parsePrefabText(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), rel, prefabs, warnings);
-            for (std::string& w : warnings) cat.warnings.push_back("models: " + w);
-            for (Prefab& p : prefabs) cat.prefabs.push_back(std::move(p));
-            continue;
-        }
-        GltfFile file;
-        std::string error;
-        std::vector<std::string> warnings;
-        if (!readGltf(full, file, error, warnings)) {
-            cat.warnings.push_back("models: " + rel + ": " + error + "; skipped");
-            continue;
-        }
-        for (const std::string& w : warnings) cat.warnings.push_back("models: " + rel + ": " + w);
-        buildModels(file, rel, cat, cat.warnings);
+    // Each file on its own, several at a time, then put together in their order: the result does not depend
+    // on which was read first.
+    std::vector<ModelCatalog> parts(all.size());
+    {
+        const size_t threads = std::min<size_t>(all.size(), std::clamp(std::thread::hardware_concurrency(), 1u, 8u));
+        JobSystem readers{unsigned(threads)};   // its end waits for them all
+        for (size_t i = 0; i < all.size(); ++i)
+            readers.submit([&parts, &all, i] {
+                const auto& [rel, full] = all[i];
+                try {
+                    readPart(rel, full, parts[i]);
+                } catch (const std::bad_alloc&) {
+                    parts[i] = ModelCatalog();
+                    parts[i].warnings.push_back("models: " + rel + ": not enough memory to read it; skipped");
+                }
+            });
     }
+    for (ModelCatalog& part : parts) append(std::move(part), cat);
     finishCatalog(cat);
     return cat;
 }

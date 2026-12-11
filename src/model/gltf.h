@@ -20,6 +20,7 @@ struct GltfImage {
     std::string mime;
     std::vector<uint8_t> bytes;   // still encoded (PNG or JPEG)
     std::string name;
+    uint64_t digest = 0;          // of the bytes, once in a catalogue: tells the same picture of several files
 };
 // One drawable piece of a mesh, in the mesh's own space; triangles only.
 struct GltfPrimitive {

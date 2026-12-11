@@ -491,6 +491,27 @@ void testFolderScan() {
         }
         CHECK(optional == 1 && oneOf == 2);
     }
+    // The files are read several at a time: the result is the same every time, and the materials of each still go
+    // with its own models.
+    copy("materials.glb", dir / "y_materials.glb");
+    const ModelCatalog several = loadModelCatalog(utf8Path(dir));
+    const std::string described = describeCatalog(several, true);
+    for (int i = 0; i < 10; ++i) CHECK(describeCatalog(loadModelCatalog(utf8Path(dir)), true) == described);
+    const ModelCatalog alone = loadModelCatalog(std::string(), {utf8Path(dir / "y_materials.glb")});
+    CHECK(!alone.models.empty() && alone.materials.size() < several.materials.size());
+    for (const Model& m : alone.models) {
+        const Model* same = several.find(m.name);
+        CHECK(same && same->prims.size() == m.prims.size());
+        if (!same || same->prims.size() != m.prims.size()) continue;
+        for (size_t i = 0; i < m.prims.size(); ++i) {
+            const int x = m.prims[i].material, y = same->prims[i].material;
+            CHECK((x < 0) == (y < 0));
+            if (x < 0 || y < 0) continue;
+            const ModelMaterial &p = alone.materials[size_t(x)], &q = several.materials[size_t(y)];
+            CHECK(p.name == q.name && p.base.present() == q.base.present());
+            if (p.base.present() && q.base.present()) CHECK(alone.images[size_t(p.base.image)].digest == several.images[size_t(q.base.image)].digest);
+        }
+    }
     CHECK(loadModelCatalog(utf8Path(dir / "missing")).empty());
     CHECK(loadModelCatalog(std::string()).models.empty());
     const ModelCatalog extra = loadModelCatalog(std::string(), {utf8Path(dir / "a.GLB")});

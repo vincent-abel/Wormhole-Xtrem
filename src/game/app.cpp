@@ -19,6 +19,10 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
                                      return buildGalaxyData(std::make_shared<const Galaxy>(params));
                                  })};
     }
+    // So are the models read, for the world to find them ready.
+    const std::string assets = opt_.noModels ? std::string() : findAssetsDirectory(opt_.assetsDir);
+    const std::vector<std::string> extra = opt_.modelFile.empty() ? std::vector<std::string>{} : std::vector<std::string>{opt_.modelFile};
+    modelsLoading_ = std::async(std::launch::async, [assets, extra] { return model::loadModelCatalog(assets.empty() ? std::string() : assets + "/models", extra); });
     if (!glfwInit()) throw std::runtime_error("could not initialise GLFW (is a display available?)");
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 5);
@@ -211,13 +215,11 @@ void Game::startWorld() {
     if (!opt_.serverHost.empty() && !opt_.offline) connectToServer(true);
 }
 
-// The models and prefabs of the assets, and the file named on the command line. Without any, the game
-// is the one of its built-in shapes.
+// Takes the models and prefabs of the assets, and of the file named on the command line, which the
+// constructor started to read. Without any, the game is the one of its built-in shapes.
 void Game::loadModels() {
     WX_TRACE("models-load");
-    const std::string assets = opt_.noModels ? std::string() : findAssetsDirectory(opt_.assetsDir);
-    models_ = model::loadModelCatalog(assets.empty() ? std::string() : assets + "/models",
-                                      opt_.modelFile.empty() ? std::vector<std::string>{} : std::vector<std::string>{opt_.modelFile});
+    if (modelsLoading_.valid()) models_ = modelsLoading_.get();
     for (const std::string& w : models_.warnings) std::fprintf(stderr, "%s\n", w.c_str());
     if (models_.models.empty()) return;
     std::fprintf(stderr, "models: %zu models, %zu prefabs, fingerprint %016llx\n", models_.models.size(), models_.prefabs.size(),

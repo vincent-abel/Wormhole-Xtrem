@@ -257,10 +257,10 @@ void Game::drawMultiplayerOverlay() {
             if (distKm > 50000.0) continue;
             float x = 0, y = 0;
             if (project(relKm, x, y) && x > 0 && x < W && y > 0 && y < H) {
-                // The name of another player, over them, with a small figure in front.
+                // The name of another player, over them, after a small figure or a ship.
                 const std::string distance = formatDistanceKm(distKm);
                 const float size = ui.px(15), w = size + ui.px(6) + ui.tagWidth(rp.name, distance), left = std::round(x - w / 2), top = y - ui.px(38);
-                ui.icon(ui::Icon::Walker, left + size / 2, top + lh / 2, size, ui.tone(Tone::Accent));
+                ui.icon(rp.onFoot ? ui::Icon::Walker : ui::Icon::Ship, left + size / 2, top + lh / 2, size, ui.tone(Tone::Accent));
                 ui.tag(left + size + ui.px(6), top, rp.name, distance, Tone::Accent);
             }
         }

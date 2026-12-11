@@ -1,0 +1,63 @@
+// What stands on the open ground of a planet, away from its gate: rocks, shrubs and trees, chosen by
+// the kind of world, scattered over a grid laid on the faces of the cube-sphere. Every place is drawn
+// from the planet's seed alone, so that all players see the same ones. The places round a point are
+// worked out a few at a time and kept, for they cost a height of the ground each.
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <unordered_map>
+#include <vector>
+
+#include "core/math.h"
+
+namespace wx {
+
+class Terrain;
+
+enum class WildKind : uint8_t { Rock, Shrub, Tree };
+
+struct WildThing {
+    WildKind kind = WildKind::Rock;
+    bool arid = false;        // a plant of dry ground (else of a green one)
+    dvec3 posKm;              // its foot, in the planet's own frame
+    dvec3 up;                 // unit, from the planet's centre
+    float sizeM = 1;          // height of a plant, size of a rock
+    float heading = 0, seed = 0;
+    // Round what one cannot walk through, in metres: a rock's bulk, a tree's trunk; 0 for a shrub.
+    double solidRadiusM() const;
+};
+
+// The two sizes of things: the small ones near, on a fine grid; the large ones further, on a coarse one.
+constexpr int kWildTiers = 2;
+struct WildTier {
+    double cellM, rangeM;
+};
+const WildTier& wildTier(int tier);
+
+// What one place of the grid holds, if anything. Pure: the same for the same arguments.
+bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face, int64_t i, int64_t j, WildThing& out);
+
+class WildCover {
+public:
+    WildCover(const Terrain& terrain, uint64_t planetSeed) : terrain_(terrain), seed_(planetSeed) {}
+    // Fills in the places within reach of `dir` (unit, planet frame), at most `budget` new ones, and
+    // forgets those far behind. False while some within reach are still to be worked out.
+    bool update(const dvec3& dir, int budget);
+    // Those within `rangeM` of `posKm` (planet frame).
+    void near(const dvec3& posKm, double rangeM, std::vector<const WildThing*>& out) const;
+    void visit(const std::function<void(const WildThing&)>& each) const;
+    size_t places() const;
+    // Feet (planet frame) moved out of the rocks and trunks they would stand in, for a walker of `radiusM`.
+    dvec3 pushWalkerOut(const dvec3& feetKm, double radiusM) const;
+
+private:
+    struct Place {
+        bool full = false;
+        WildThing thing;
+    };
+    const Terrain& terrain_;
+    uint64_t seed_;
+    std::unordered_map<uint64_t, Place> places_[kWildTiers];
+};
+
+}  // namespace wx

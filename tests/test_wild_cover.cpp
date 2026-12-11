@@ -1,0 +1,132 @@
+// The rocks and plants of the open ground: the same for everyone, by kind of world, and never on a
+// gate's ground or in the sea.
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+#include "galaxy/system.h"
+#include "planet/terrain.h"
+#include "planet/wild_cover.h"
+
+using namespace wx;
+
+static int failures = 0;
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        if (!(cond)) {                                                           \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);          \
+            ++failures;                                                          \
+        }                                                                        \
+    } while (0)
+
+namespace {
+
+Planet world(PlanetType type, bool gate = false) {
+    Planet p;
+    p.type = type;
+    p.radiusKm = 3000;
+    p.seed = 0xC0FFEEull + uint64_t(type);
+    p.gate = gate;
+    return p;
+}
+
+struct Count {
+    int rocks = 0, shrubs = 0, trees = 0;
+};
+
+Count fill(WildCover& cover, const dvec3& dir) {
+    while (!cover.update(dir, 2000)) {}
+    Count c;
+    cover.visit([&](const WildThing& t) {
+        if (t.kind == WildKind::Rock) ++c.rocks;
+        if (t.kind == WildKind::Shrub) ++c.shrubs;
+        if (t.kind == WildKind::Tree) ++c.trees;
+    });
+    return c;
+}
+
+}  // namespace
+
+int main() {
+    const dvec3 here = normalize(dvec3(0.31, 0.22, 0.9));
+
+    // A barren world: rocks only, many of them, and the same places twice over.
+    {
+        const Planet p = world(PlanetType::Barren);
+        Terrain t(p);
+        WildCover a(t, p.seed), b(t, p.seed);
+        const Count ca = fill(a, here), cb = fill(b, here);
+        CHECK(ca.rocks > 200);
+        CHECK(ca.shrubs == 0 && ca.trees == 0);
+        CHECK(ca.rocks == cb.rocks);
+        std::vector<const WildThing*> na, nb;
+        const dvec3 ground = here * (t.radiusKm() + t.surfaceHeight(here));
+        a.near(ground, 50.0, na);
+        b.near(ground, 50.0, nb);
+        CHECK(!na.empty() && na.size() == nb.size());
+        // A walker cannot stand inside a large rock, and keeps clear of it once pushed.
+        const WildThing* big = nullptr;
+        a.visit([&](const WildThing& w) { if (!big && w.solidRadiusM() > 0.5) big = &w; });
+        CHECK(big != nullptr);
+        if (big) {
+            const dvec3 in = big->posKm + big->up * 0.0003;
+            const dvec3 out = a.pushWalkerOut(in, 0.4);
+            CHECK(length(out - in) * 1000.0 > 0.5);
+            CHECK(length(a.pushWalkerOut(out, 0.4) - out) * 1000.0 < 0.05);
+        }
+        // Each stands on the ground, a little sunk into it.
+        for (const WildThing* w : na) {
+            const double groundKm = t.radiusKm() + t.surfaceHeight(w->up);
+            CHECK(std::fabs(length(w->posKm) - groundKm) * 1000.0 < 0.2 * w->sizeM + 0.01);
+        }
+    }
+
+    // A green world grows plants; a desert few; nothing on a world of gas.
+    {
+        const Planet p = world(PlanetType::Terran);
+        Terrain t(p);
+        WildCover c(t, p.seed);
+        // Somewhere on its dry land.
+        dvec3 land = here;
+        for (int k = 0; k < 200 && t.rawHeight(land, kMaxOctaves) < 0.3; ++k) land = normalize(dvec3(std::sin(k * 1.7), std::cos(k * 2.3) * 0.5, std::cos(k * 1.1)));
+        const Count n = fill(c, land);
+        CHECK(n.trees + n.shrubs > 100);
+        c.visit([&](const WildThing& w) { CHECK(t.rawHeight(w.up, kMaxOctaves) >= 0.004); });
+    }
+    {
+        const Planet p = world(PlanetType::GasGiant);
+        Terrain t(p);
+        WildCover c(t, p.seed);
+        const Count n = fill(c, here);
+        CHECK(n.rocks + n.shrubs + n.trees == 0);
+    }
+
+    // The levelled ground of a gate stays clear.
+    {
+        const Planet p = world(PlanetType::Desert, true);
+        Terrain t(p);
+        CHECK(t.hasSite());
+        WildCover c(t, p.seed);
+        const Count n = fill(c, t.siteDir());
+        CHECK(n.rocks > 0);
+        c.visit([&](const WildThing& w) { CHECK(length(w.up - t.siteDir()) * t.radiusKm() >= t.siteFlatKm()); });
+    }
+
+    // Moving on forgets what is far behind, and finds new ground ahead.
+    {
+        const Planet p = world(PlanetType::Lava);
+        Terrain t(p);
+        WildCover c(t, p.seed);
+        fill(c, here);
+        const size_t before = c.places();
+        const dvec3 far = normalize(here + dvec3(1, 0, 0) * (5.0 / t.radiusKm()));
+        fill(c, far);
+        CHECK(c.places() < before * 2);
+        std::vector<const WildThing*> old;
+        c.near(here * (t.radiusKm() + t.surfaceHeight(here)), 100.0, old);
+        CHECK(old.empty());
+    }
+
+    if (failures == 0) std::printf("wild_cover: all checks passed\n");
+    return failures == 0 ? 0 : 1;
+}

@@ -29,6 +29,7 @@ public:
     bool hasSite() const { return site_; }
     const dvec3& siteDir() const { return siteDir_; }        // unit vector from the planet's centre
     double siteHeightKm() const { return siteHeight_; }       // height of the levelled ground
+    double siteFlatKm() const { return siteFlatKm_; }         // radius of the levelled ground
     // Axes of the site on the ground: east and north, perpendicular to siteDir().
     dvec3 siteEast() const;
     dvec3 siteNorth() const;
@@ -84,6 +85,10 @@ private:
     void fbm(dvec3 p, int octaves, double gain, double* sums) const;
     double fbm(dvec3 p, int octaves, double gain) const;
     void ridged(dvec3 p, int octaves, double* sums) const;
+    // The relief one walks on, from a few metres to a few kilometres across, of the planet's kind:
+    // dunes, craters, ice ridges, hills. Each feature comes in with the octaves fine enough to show it.
+    double groundRelief(const dvec3& dir, int octaves) const;
+    double craters(const dvec3& posKm, double cellKm, double chance, uint64_t salt) const;
 
     std::array<uint8_t, 512> perm_;
     double radius_;
@@ -93,6 +98,8 @@ private:
     double amp_;
     double tempK_;
     dvec3 offset_;
+    dvec3 wind_{1, 0, 0};          // the axis the dunes lie across
+    uint64_t seed_ = 0;
     int maxLevel_;
     float tint_[3];
     bool site_ = false;

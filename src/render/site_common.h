@@ -23,6 +23,14 @@ struct SitePortrait {
     int first = 0;            // which kind of figure is the first of the row
 };
 
+// A rock or a plant of the open ground, in a view of its own (see WildCover).
+struct WildProp {
+    int kind = 0;             // PropKind
+    bool arid = false;        // a plant of dry ground
+    dvec3 atM;                // its foot, in the view's metres (exact: the ground's curve is in it)
+    float heading = 0, sizeM = 1, seed = 0;
+};
+
 // Another player on foot, drawn as a person of the crowd.
 struct PilotFigure {
     dvec3 atM;                // the feet, in the site's metres

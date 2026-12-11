@@ -1,0 +1,199 @@
+#include "planet/wild_cover.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "core/hash.h"
+#include "planet/terrain.h"
+
+namespace wx {
+
+namespace {
+
+constexpr WildTier kTiers[kWildTiers] = {{6.0, 160.0}, {28.0, 900.0}};
+
+// Which face of the cube a direction falls on, and its angles there (each from -pi/4 to pi/4): a grid
+// even in angle keeps its cells about the same size over the whole face.
+void faceAngles(const dvec3& d, int& face, double& a, double& b) {
+    const double ax = std::fabs(d.x), ay = std::fabs(d.y), az = std::fabs(d.z);
+    double u, v;
+    if (ax >= ay && ax >= az) {
+        if (d.x > 0) { face = 0; u = -d.z / ax; v = d.y / ax; }
+        else { face = 1; u = d.z / ax; v = d.y / ax; }
+    } else if (ay >= az) {
+        if (d.y > 0) { face = 2; u = d.x / ay; v = -d.z / ay; }
+        else { face = 3; u = d.x / ay; v = d.z / ay; }
+    } else {
+        if (d.z > 0) { face = 4; u = d.x / az; v = d.y / az; }
+        else { face = 5; u = d.x / d.z; v = -d.y / d.z; }
+    }
+    a = std::atan(u);
+    b = std::atan(v);
+}
+
+uint64_t placeKey(int face, int64_t i, int64_t j) {
+    return (uint64_t(face) << 60) | (uint64_t(i + (int64_t(1) << 29)) << 30) | uint64_t(j + (int64_t(1) << 29));
+}
+
+double unitOf(uint64_t& k) {
+    k = mix64(k + 0x9E3779B97F4A7C15ull);
+    return double(k >> 11) * (1.0 / 9007199254740992.0);
+}
+
+// Smooth noise from 0 to 1, from the seed alone: patches `scaleKm` across.
+double patches(uint64_t seed, const dvec3& posKm, double scaleKm) {
+    const dvec3 q = posKm / scaleKm;
+    const double fx = std::floor(q.x), fy = std::floor(q.y), fz = std::floor(q.z);
+    auto s = [](double t) { return t * t * (3.0 - 2.0 * t); };
+    const double tx = s(q.x - fx), ty = s(q.y - fy), tz = s(q.z - fz);
+    auto at = [&](int dx, int dy, int dz) {
+        uint64_t k = hashCombine(seed, 0x50415443ull, uint64_t(int64_t(fx) + dx), uint64_t(int64_t(fy) + dy), uint64_t(int64_t(fz) + dz));
+        return unitOf(k);
+    };
+    double c[2][2];
+    for (int dz = 0; dz < 2; ++dz)
+        for (int dy = 0; dy < 2; ++dy) c[dz][dy] = lerp(at(0, dy, dz), at(1, dy, dz), tx);
+    return lerp(lerp(c[0][0], c[0][1], ty), lerp(c[1][0], c[1][1], ty), tz);
+}
+
+}  // namespace
+
+double WildThing::solidRadiusM() const {
+    switch (kind) {
+        case WildKind::Rock: return sizeM > 0.6f ? 0.42 * sizeM : 0.0;
+        case WildKind::Tree: return 0.1 + 0.035 * sizeM;
+        default: return 0.0;
+    }
+}
+
+const WildTier& wildTier(int tier) { return kTiers[std::clamp(tier, 0, kWildTiers - 1)]; }
+
+bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face, int64_t i, int64_t j, WildThing& out) {
+    if (!terrain.solid()) return false;
+    const double radiusM = terrain.radiusKm() * 1000.0, cell = wildTier(tier).cellM / radiusM;
+    uint64_t k = hashCombine(planetSeed, 0x57494C44ull, uint64_t(tier), uint64_t(face), uint64_t(i), uint64_t(j));
+    const double a = (double(i) + 0.1 + 0.8 * unitOf(k)) * cell, b = (double(j) + 0.1 + 0.8 * unitOf(k)) * cell;
+    if (std::fabs(a) > kPi / 4 || std::fabs(b) > kPi / 4) return false;
+    const dvec3 dir = cubeDirection(face, std::tan(a), std::tan(b));
+
+    // The chances of each kind of thing, by the kind of world; the plants grow in patches.
+    const double roll = unitOf(k);
+    const bool small = tier == 0;
+    double rock = 0, shrub = 0, tree = 0;
+    bool arid = false;
+    switch (terrain.type()) {
+        case PlanetType::Terran:
+        case PlanetType::Ocean: {
+            const double wood = smoothstep(0.35, 0.75, patches(planetSeed, dir * terrain.radiusKm(), 1.3));
+            if (small) { shrub = 0.08 + 0.22 * wood; rock = 0.035; }
+            else { tree = 0.03 + 0.6 * wood; rock = 0.025; }
+            break;
+        }
+        case PlanetType::Desert:
+            arid = true;
+            if (small) { shrub = 0.03; rock = 0.07; }
+            else { tree = 0.012; rock = 0.05; }
+            break;
+        case PlanetType::Barren: rock = small ? 0.3 : 0.12; break;
+        case PlanetType::Lava: rock = small ? 0.18 : 0.08; break;
+        case PlanetType::Ice: rock = small ? 0.05 : 0.04; break;
+        default: return false;
+    }
+    if (roll >= rock + shrub + tree) return false;
+    out.kind = roll < rock ? WildKind::Rock : roll < rock + shrub ? WildKind::Shrub : WildKind::Tree;
+
+    // Nothing on the levelled ground of a gate, in the sea or on its beach.
+    if (terrain.hasSite() && length(dir - terrain.siteDir()) * terrain.radiusKm() < terrain.siteFlatKm() + 0.1) return false;
+    const double h = terrain.rawHeight(dir, kMaxOctaves);
+    if (terrain.hasSea() && h < 0.004) return false;
+    if (out.kind != WildKind::Rock && !arid && h > 2.2) out.kind = WildKind::Rock;   // above the trees
+
+    out.arid = arid;
+    const double size = unitOf(k);
+    switch (out.kind) {
+        case WildKind::Rock: out.sizeM = float(small ? 0.25 + 0.85 * size * size : 1.4 + 3.1 * size * size); break;
+        case WildKind::Shrub: out.sizeM = float(0.7 + 1.1 * size); break;
+        case WildKind::Tree: out.sizeM = float(6.0 + 9.0 * size); break;
+    }
+    out.heading = float(unitOf(k) * 2.0 * kPi);
+    out.seed = float(unitOf(k));
+    out.up = dir;
+    const double sinkM = out.kind == WildKind::Rock ? 0.15 * out.sizeM : 0.05;
+    out.posKm = dir * (terrain.radiusKm() + h - sinkM / 1000.0);
+    return true;
+}
+
+bool WildCover::update(const dvec3& dir, int budget) {
+    bool done = true;
+    const double radiusM = terrain_.radiusKm() * 1000.0;
+    int face;
+    double a, b;
+    faceAngles(dir, face, a, b);
+    for (int tier = 0; tier < kWildTiers; ++tier) {
+        const WildTier& t = wildTier(tier);
+        auto& places = places_[tier];
+        // Forget what is far behind.
+        for (auto it = places.begin(); it != places.end();) {
+            if (length(it->second.thing.up - dir) * radiusM > t.rangeM * 1.6) it = places.erase(it);
+            else ++it;
+        }
+        const double cell = t.cellM / radiusM;
+        const int64_t ci = int64_t(std::floor(a / cell)), cj = int64_t(std::floor(b / cell)), n = int64_t(std::ceil(t.rangeM / t.cellM)) + 1;
+        // The nearest first, ring after ring.
+        for (int64_t r = 0; r <= n; ++r)
+            for (int64_t di = -r; di <= r; ++di)
+                for (int64_t dj = -r; dj <= r; ++dj) {
+                    if (std::max(std::llabs(di), std::llabs(dj)) != r) continue;
+                    const int64_t i = ci + di, j = cj + dj;
+                    const uint64_t key = placeKey(face, i, j);
+                    if (places.count(key)) continue;
+                    if (double(di * di + dj * dj) * t.cellM * t.cellM > t.rangeM * t.rangeM * 1.2) continue;
+                    if (budget <= 0) {
+                        done = false;
+                        continue;
+                    }
+                    --budget;
+                    Place p;
+                    p.full = wildThingAt(terrain_, seed_, tier, face, i, j, p.thing);
+                    if (!p.full) p.thing.up = cubeDirection(face, std::tan((double(i) + 0.5) * cell), std::tan((double(j) + 0.5) * cell));
+                    places.emplace(key, p);
+                }
+    }
+    return done;
+}
+
+void WildCover::near(const dvec3& posKm, double rangeM, std::vector<const WildThing*>& out) const {
+    out.clear();
+    for (const auto& places : places_)
+        for (const auto& [key, p] : places)
+            if (p.full && length(p.thing.posKm - posKm) * 1000.0 < rangeM) out.push_back(&p.thing);
+}
+
+void WildCover::visit(const std::function<void(const WildThing&)>& each) const {
+    for (const auto& places : places_)
+        for (const auto& [key, p] : places)
+            if (p.full) each(p.thing);
+}
+
+dvec3 WildCover::pushWalkerOut(const dvec3& feetKm, double radiusM) const {
+    dvec3 feet = feetKm;
+    std::vector<const WildThing*> close;
+    near(feetKm, 12.0, close);
+    for (const WildThing* t : close) {
+        const double keep = t->solidRadiusM();
+        if (keep <= 0) continue;
+        const dvec3 off = (feet - t->posKm) * 1000.0;
+        const double up = dot(off, t->up);
+        if (up > (t->kind == WildKind::Rock ? 0.7 * t->sizeM : t->sizeM)) continue;   // he stands above it
+        const dvec3 flat = off - t->up * up;
+        const double away = length(flat), reach = keep + radiusM;
+        if (away >= reach) continue;
+        const dvec3 out = away > 1e-3 ? flat / away : normalize(cross(t->up, std::fabs(t->up.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0)));
+        feet += out * ((reach - away) / 1000.0);
+    }
+    return feet;
+}
+
+size_t WildCover::places() const { return places_[0].size() + places_[1].size(); }
+
+}  // namespace wx

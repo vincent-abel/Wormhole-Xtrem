@@ -236,6 +236,10 @@ void Game::updateOnFoot(double dt) {
         const dvec3 lift = normalize(wanted - p.posKm) * (kEyeM / 1000.0);
         const dvec3 feet = turned.conjugate().rotate(wanted - lift - p.posKm), out = gathering_.pushWalkerOut(feet, nearPlanet_, 0.4);
         if (length(out - feet) > 0) wanted = p.posKm + turned.rotate(out) + lift;
+        if (wild_) {
+            const dvec3 from = turned.conjugate().rotate(wanted - lift - p.posKm), to = wild_->pushWalkerOut(from, 0.4);
+            if (length(to - from) > 0) wanted = p.posKm + turned.rotate(to) + lift;
+        }
     }
     if (!builder_.parcels().empty()) {
         for (const ActiveParcel& ap : builder_.parcels()) {

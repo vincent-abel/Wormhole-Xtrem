@@ -32,6 +32,7 @@ public:
     void draw(const SiteView& view);
     // The people of `view.pilots` alone, away from any city.
     void drawPilots(const SiteView& view);
+    void drawWild(const SiteView& view, const std::vector<WildProp>& things);
 
 private:
     struct FigureBuffers {

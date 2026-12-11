@@ -444,6 +444,7 @@ int Game::run() {
             scanner_.update(dt, scanSituation());
             naming_.update(dt);
             updateTraining(dt);
+            updateWild();
             if (opt_.tracePlace) tracePlace();
         }
         if (net_.active()) net_.update(dt, netSituation());

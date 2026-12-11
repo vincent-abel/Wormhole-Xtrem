@@ -520,6 +520,7 @@ void PlazaLifeRenderer::loadProps(const std::string& assets) {
     for (const PropModel& model : models) {
         Prop prop;
         prop.kind = int(model.kind);
+        prop.arid = model.file.find("quiver") != std::string::npos || model.file.find("rooibos") != std::string::npos;
         prop.height = model.hi[1] - std::min(model.lo[1], 0.0f);
         prop.radius = std::max({model.hi[0], -model.lo[0], model.hi[2], -model.lo[2]});
         prop.lods = int(model.lods.size());
@@ -655,7 +656,7 @@ void PlazaLifeRenderer::placeProps(const Site& site) {
     }
 }
 
-void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows) {
+void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows, bool wild) {
     if (props_.empty()) return;
     const bool green = view.lawn[1] > view.lawn[0] * 1.2f;
     const bool coarse = shadows || sunShadowState().drawing;
@@ -667,12 +668,13 @@ void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows) {
     glActiveTexture(GL_TEXTURE1);
     std::vector<float> sorted;
     for (Prop& prop : props_) {
-        if (prop.instances.empty() || (prop.kind != int(PropKind::Rock) && !green)) continue;
+        const std::vector<float>& instances = wild ? prop.wild : prop.instances;
+        if (instances.empty() || (!wild && prop.kind != int(PropKind::Rock) && !green)) continue;
         // Each instance at the level of detail its distance asks for, measured in its own size.
         int first[9] = {}, count[8] = {};
-        std::vector<int> lodOf(prop.instances.size() / 8);
+        std::vector<int> lodOf(instances.size() / 8);
         for (size_t i = 0; i < lodOf.size(); ++i) {
-            const float* q = &prop.instances[i * 8];
+            const float* q = &instances[i * 8];
             const double size = std::max(prop.height, prop.radius) * q[4];
             const double d = std::hypot(q[0] - view.cameraM.x, q[2] - view.cameraM.z, q[1] - view.cameraM.y) / size;
             int lod = d < 5.0 ? 0 : (d < 14.0 ? 1 : 2);
@@ -687,8 +689,8 @@ void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows) {
         for (size_t i = 0; i < lodOf.size(); ++i) {
             if (lodOf[i] < 0) continue;
             float* to = &sorted[size_t(at[lodOf[i]]++) * 8];
-            std::copy_n(&prop.instances[i * 8], 8, to);
-            to[1] += float(-(double(to[0]) * to[0] + double(to[2]) * to[2]) / (2.0 * view.planetRadiusM));
+            std::copy_n(&instances[i * 8], 8, to);
+            if (!wild) to[1] += float(-(double(to[0]) * to[0] + double(to[2]) * to[2]) / (2.0 * view.planetRadiusM));
         }
         if (sorted.empty()) continue;
         glBindBuffer(GL_ARRAY_BUFFER, prop.instanceVbo);
@@ -706,6 +708,25 @@ void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows) {
     }
     glActiveTexture(GL_TEXTURE0);
     glBindVertexArray(0);
+}
+
+void PlazaLifeRenderer::drawWild(const SiteView& view, const std::vector<WildProp>& things) {
+    if (props_.empty()) return;
+    // Each thing takes one of the models of its kind (and of its ground, for a plant), by its seed.
+    std::vector<size_t> fits[3][2];
+    for (size_t i = 0; i < props_.size(); ++i) {
+        props_[i].wild.clear();
+        fits[props_[i].kind][props_[i].arid ? 1 : 0].push_back(i);
+    }
+    for (const WildProp& t : things) {
+        const std::vector<size_t>& list = fits[std::clamp(t.kind, 0, 2)][t.kind == int(PropKind::Rock) ? 0 : (t.arid ? 1 : 0)];
+        const std::vector<size_t>& any = list.empty() ? fits[std::clamp(t.kind, 0, 2)][t.arid ? 0 : 1] : list;
+        if (any.empty()) continue;
+        Prop& prop = props_[any[std::min(any.size() - 1, size_t(t.seed * float(any.size())))]];
+        prop.wild.insert(prop.wild.end(), {float(t.atM.x), float(t.atM.y), float(t.atM.z), t.heading, float(t.sizeM / prop.height), t.seed,
+                                           t.kind == int(PropKind::Rock) ? 0.0f : 1.0f, 0.0f});
+    }
+    drawProps(view, false, true);
 }
 
 void PlazaLifeRenderer::drawModel(const Model& model, const std::vector<float>& instances) {

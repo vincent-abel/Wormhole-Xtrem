@@ -59,6 +59,7 @@
 #include "game/input_focus.h"
 #include "game/gate_ring.h"
 #include "game/gathering.h"
+#include "planet/wild_cover.h"
 #include "game/gate_tunnel.h"
 #include "game/menu.h"
 #include "game/menu_view.h"
@@ -533,6 +534,11 @@ private:
     std::unique_ptr<JobSystem> jobs_;
     std::unique_ptr<Starfield> stars_;
     std::unique_ptr<PlanetRenderer> planets_;
+    // The rocks and plants of the open ground round the camera, on the planet it is near.
+    std::unique_ptr<WildCover> wild_;
+    const Terrain* wildTerrain_ = nullptr;
+    void updateWild();
+    void drawWild(const dvec3& camKm, const Mat4& viewProj);
     std::unique_ptr<FarGalaxies> far_;
     std::unique_ptr<NebulaRenderer> nebulaRenderer_;
     std::unique_ptr<BlackHoleRenderer> blackHole_;

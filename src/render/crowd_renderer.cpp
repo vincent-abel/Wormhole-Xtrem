@@ -1019,4 +1019,15 @@ void CrowdRenderer::drawPilots(const SiteView& view) {
     glBindVertexArray(0);
 }
 
+void CrowdRenderer::drawWild(const SiteView& view, const std::vector<WildProp>& things) {
+    if (things.empty()) return;
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_GREATER);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    life_->drawWild(view, things);
+    glBindVertexArray(0);
+}
+
 }  // namespace wx

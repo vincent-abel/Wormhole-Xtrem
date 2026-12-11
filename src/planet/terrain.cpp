@@ -10,6 +10,7 @@ namespace wx {
 
 namespace {
 
+double sq(double x) { return x * x; }
 double fade(double t) { return t * t * t * (t * (t * 6 - 15) + 10); }
 double grad(int h, double x, double y, double z) {
     h &= 15;
@@ -32,6 +33,8 @@ Terrain::Terrain(const Planet& planet) : radius_(planet.radiusKm), type_(planet.
     for (int i = 0; i < 512; ++i) perm_[size_t(i)] = p[size_t(i & 255)];
     offset_ = {rng.range(-50, 50), rng.range(-50, 50), rng.range(-50, 50)};
     for (float& t : tint_) t = float(rng.range(0.85, 1.15));
+    wind_ = normalize(dvec3(rng.range(-1, 1), rng.range(-0.3, 0.3), rng.range(-1, 1)));
+    seed_ = planet.seed;
 
     sea_ = type_ == PlanetType::Terran || type_ == PlanetType::Ocean || type_ == PlanetType::Lava;
     seaBias_ = 0.0;
@@ -151,8 +154,90 @@ void Terrain::naturalHeights(const dvec3& dir, const int* octaves, int count, do
         const double m = saturate(mountains[std::min(o, 5)] * 1.6 + 0.15);
         if (o > 2) h += (ridges[std::min(o - 2, 12)] - 0.6) * m * m * 4.5 * amp_;
         if (o > 6) h += fine[o - 6] * (0.12 + 0.5 * m) * amp_;
-        out[i] = h;
+        out[i] = h + groundRelief(dir, o);
     }
+}
+
+// Bowls with a raised rim, one at most in each cell of a grid `cellKm` across, of every size up
+// to about a third of the cell.
+double Terrain::craters(const dvec3& posKm, double cellKm, double chance, uint64_t salt) const {
+    const dvec3 q = posKm / cellKm;
+    const double fx = std::floor(q.x), fy = std::floor(q.y), fz = std::floor(q.z);
+    double h = 0;
+    for (int dz = -1; dz <= 1; ++dz)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int64_t cx = int64_t(fx) + dx, cy = int64_t(fy) + dy, cz = int64_t(fz) + dz;
+                uint64_t k = hashCombine(seed_, salt, uint64_t(cx), uint64_t(cy), uint64_t(cz));
+                auto unit = [&]() { k = mix64(k + 0x9E3779B97F4A7C15ull); return double(k >> 11) * (1.0 / 9007199254740992.0); };
+                if (unit() > chance) continue;
+                const dvec3 centre(double(cx) + unit(), double(cy) + unit(), double(cz) + unit());
+                const double r = 0.12 + 0.36 * unit() * unit(), x = length(q - centre) / r;
+                if (x > 2.2) continue;
+                const double fresh = 0.4 + 0.6 * unit();
+                const double depth = 0.18 * r * cellKm * fresh, rim = 0.05 * r * cellKm * fresh;
+                h += x < 1.0 ? depth * (x * x - 1.0) + rim * x * x * x * x : rim * std::exp(-sq((x - 1.0) / 0.45));
+            }
+    return h;
+}
+
+double Terrain::groundRelief(const dvec3& dir, int octaves) const {
+    if (!solid() || octaves < 10) return 0.0;
+    const dvec3 pos = dir * radius_;
+    // A feature `km` across shows once the mesh has a few vertices along it.
+    auto weight = [&](double km) { return saturate(double(octaves) - (5.0 + std::log2(radius_ / (4.0 * km)))); };
+    auto ridge = [&](double n) { return sq(1.0 - std::fabs(n)); };
+    double h = 0, w = 0;
+    switch (type_) {
+        case PlanetType::Desert: {
+            // Fields of dunes across the wind, between flats of hard ground.
+            const double field = smoothstep(-0.25, 0.35, noise(pos / 4.0 + offset_));
+            if ((w = weight(0.35)) > 0) {
+                dvec3 q = pos / 0.35 + offset_;
+                q += dvec3(noise(q * 0.31), noise(q * 0.29 + dvec3(7, 1, 3)), noise(q * 0.33 + dvec3(2, 9, 5))) * 0.8;
+                q += wind_ * (dot(q, wind_) * 1.6);
+                h += w * field * 0.024 * ridge(noise(q));
+            }
+            if ((w = weight(0.07)) > 0) {
+                dvec3 q = pos / 0.07 + offset_ * 3.0;
+                q += wind_ * (dot(q, wind_) * 1.2);
+                h += w * (0.3 + 0.7 * field) * 0.0035 * ridge(noise(q));
+            }
+            if ((w = weight(1.6)) > 0) h += w * 0.03 * noise(pos / 1.6 + offset_ * 2.0);
+            break;
+        }
+        case PlanetType::Barren:
+            if ((w = weight(2.0)) > 0) h += w * (0.12 * noise(pos / 2.0 + offset_) + 1.5 * craters(pos, 2.4, 0.45, 1));
+            if ((w = weight(0.5)) > 0) h += w * 1.5 * (craters(pos, 0.6, 0.85, 2) + craters(pos, 0.35, 0.7, 7));
+            if ((w = weight(0.12)) > 0) h += w * 1.3 * (craters(pos, 0.14, 0.85, 3) + craters(pos, 0.08, 0.7, 8));
+            if ((w = weight(0.03)) > 0) h += w * (craters(pos, 0.035, 0.5, 4) + 0.0012 * noise(pos / 0.03));
+            break;
+        case PlanetType::Ice:
+            // Pressure ridges, broken blocks, and drifts.
+            if ((w = weight(0.6)) > 0) h += w * 0.06 * sq(ridge(noise(pos / 0.6 + offset_)));
+            if ((w = weight(0.15)) > 0) h += w * 0.01 * ridge(noise(pos / 0.15 + offset_ * 2.0));
+            if ((w = weight(1.5)) > 0) h += w * craters(pos, 1.8, 0.25, 5);
+            if ((w = weight(0.03)) > 0) {
+                dvec3 q = pos / 0.03;
+                q += wind_ * (dot(q, wind_) * 2.0);
+                h += w * 0.0008 * noise(q);
+            }
+            break;
+        case PlanetType::Lava:
+            // Tongues of cooled flows, and small vents.
+            if ((w = weight(0.25)) > 0) h += w * 0.009 * ridge(noise(pos / 0.25 + offset_));
+            if ((w = weight(0.4)) > 0) h += w * craters(pos, 0.5, 0.3, 6) * 0.7;
+            if ((w = weight(0.05)) > 0) h += w * 0.0015 * noise(pos / 0.05);
+            break;
+        default: {
+            // Rolling hills, and rock that breaks through on their tops.
+            if ((w = weight(1.4)) > 0) h += w * 0.04 * noise(pos / 1.4 + offset_);
+            if ((w = weight(0.4)) > 0) h += w * 0.012 * noise(pos / 0.4 + offset_ * 2.0);
+            if ((w = weight(0.25)) > 0) h += w * 0.0035 * sq(ridge(noise(pos / 0.25 + offset_ * 3.0))) * smoothstep(0.1, 0.5, noise(pos / 2.0));
+            break;
+        }
+    }
+    return h;
 }
 
 double Terrain::surfaceHeight(const dvec3& dir, int octaves) const {

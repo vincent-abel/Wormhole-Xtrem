@@ -24,6 +24,8 @@ public:
     void draw(const SiteView& view, bool shadows);
     // The water in the air, blended over the rest.
     void drawBlended(const SiteView& view);
+    // Rocks and plants of the open ground, each where it is given.
+    void drawWild(const SiteView& view, const std::vector<WildProp>& things);
 
 private:
     struct Model {
@@ -42,6 +44,7 @@ private:
     };
     struct Prop {
         int kind = 0;                    // PropKind
+        bool arid = false;               // a plant of dry ground (its file says so)
         float height = 1, radius = 1;    // of the model as stored, metres
         GLuint vao = 0, vbo = 0, ebo = 0, instanceVbo = 0;
         std::vector<PropDraw> draws;
@@ -49,10 +52,11 @@ private:
         std::vector<bool> leaf;          // per part
         int lods = 1;
         std::vector<float> instances;    // 8 floats each: x, y, z, heading, scale, seed, sway, 0
+        std::vector<float> wild;         // the same, for the open ground
     };
     void loadProps(const std::string& assets);
     void placeProps(const Site& site);
-    void drawProps(const SiteView& view, bool shadows);
+    void drawProps(const SiteView& view, bool shadows, bool wild = false);
     std::vector<Prop> props_;
     std::vector<GLuint> propPictures_;
     GLuint propProgram_ = 0;

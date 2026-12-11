@@ -716,6 +716,7 @@ void Game::render() {
             if (onSite) resourceView->cityHeightTex = siteRenderer_->cityHeightTex();
             resourceRenderer_->draw(*resourceView, resources, !onSite || !sunShadowState().on);
         }
+        drawWild(view.camKm, viewProj);
         drawPilotsInTheWild(view.camKm, viewProj, siteView);
         // A black hole near enough to bend the light of the stars behind it by a part of a pixel is drawn
         // by following the light round it; from further, like any star, as a point of light with its glare.

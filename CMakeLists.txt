@@ -74,6 +74,7 @@ add_library(wx_core STATIC
   src/model/prefab_text.cpp
   src/model/auto_colliders.cpp
   src/model/model_catalog.cpp
+  src/model/coarser.cpp
   src/model/choose.cpp
   src/model/compose.cpp
   src/model/site_dressing.cpp
@@ -261,6 +262,10 @@ add_test(NAME hyperdrive COMMAND test_hyperdrive)
 add_executable(test_resources tests/test_resources.cpp)
 target_link_libraries(test_resources PRIVATE wx_core)
 add_test(NAME resources COMMAND test_resources)
+
+add_executable(test_coarser tests/test_coarser.cpp)
+target_link_libraries(test_coarser PRIVATE wx_core)
+add_test(NAME coarser COMMAND test_coarser)
 
 add_executable(test_wild_cover tests/test_wild_cover.cpp)
 target_link_libraries(test_wild_cover PRIVATE wx_core)

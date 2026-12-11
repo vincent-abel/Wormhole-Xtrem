@@ -48,7 +48,6 @@ struct DrawSet {
     std::vector<Batch> batches;
 };
 
-constexpr double kLodDistanceM[2] = {500.0, 1500.0};   // where the second and the third level of detail begin
 constexpr double kSmallestRadians = 4.0e-4;            // half a pixel: smaller than that is not drawn
 
 class DrawList {
@@ -73,6 +72,7 @@ private:
         InstanceRecord record;
         dvec3 centre;
         double radius = 0;
+        double lodFromM[2]{0, 0};                // Model::lodFromM, scaled with the instance
         std::vector<int> solid[3], blended[3];   // catalogue-wide primitives per level of detail
     };
     // The level of detail an item shows at, or -1 when it does not show.

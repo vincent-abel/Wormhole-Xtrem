@@ -43,7 +43,7 @@ only by it become the same one. Two models of the same name: the first file in a
 |---|---|
 | `<name>` at the top of the scene | A model. |
 | `<family>-<variant>` (variant: 1 to 3 letters or digits) | A variant: `house-a` and `house-b` are the family `house`. |
-| `<name>_lod1`, `<name>_lod2` | A coarser version of `<name>`, for far away: from about 500 m and 1500 m. |
+| `<name>_lod1`, `<name>_lod2` | A coarser version of `<name>`, for far away: from about 500 m and 1500 m. Big models (20 000 triangles and more) that bring none get two made when they are read, from 150 m and 450 m. |
 | `pf_<name>` (an Empty) | A prefab: see section 4. |
 
 Children of a model or of a prefab:

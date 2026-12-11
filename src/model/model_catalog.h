@@ -48,6 +48,7 @@ struct Model {
     std::vector<Box> autoColliders;         // autoColliders(*this), kept
     std::vector<Socket> sockets;
     int lodCount = 1;
+    float lodFromM[2]{500.0f, 1500.0f};     // where levels 1 and 2 begin, from the edge of the model
     size_t vertexCount() const;
 };
 

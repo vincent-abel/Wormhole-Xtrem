@@ -17,6 +17,7 @@
 #include "core/jobs.h"
 #include "core/paths.h"
 #include "model/build_catalog.h"
+#include "model/coarser.h"
 #include "model/tangents.h"
 #include "model/turn.h"
 
@@ -447,6 +448,7 @@ struct Builder {
         }
         for (Model& m : models_) {
             m.autoColliders = autoColliders(m, cat.materials);
+            addCoarserLevels(m);
             if (cat.modelIndex(m.name) >= 0) {
                 warn("model '" + m.name + "' already comes from " + cat.find(m.name)->file + "; this one is skipped");
                 continue;

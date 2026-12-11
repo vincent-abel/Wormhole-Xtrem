@@ -94,6 +94,7 @@ void DrawList::setInstances(std::span<const ModelInstance> instances) {
             const float(*row)[4] = item.record.row;
             const double scale = std::sqrt(double(row[0][0]) * row[0][0] + double(row[1][0]) * row[1][0] + double(row[2][0]) * row[2][0]);
             item.radius = 0.5 * scale * length(dvec3(m.hi[0] - m.lo[0], m.hi[1] - m.lo[1], m.hi[2] - m.lo[2]));
+            for (int k = 0; k < 2; ++k) item.lodFromM[k] = double(m.lodFromM[k]) * scale;
             for (int lod = 0; lod < 3; ++lod)
                 for (int part : partsAtLod(m, placed.parts, lod))
                     for (int prim : m.parts[size_t(part)].prims) {
@@ -119,7 +120,7 @@ int DrawList::lodIn(const Item& item, const DrawView& view) const {
     const double away = length(c - view.camera);
     if (item.radius < away * kSmallestRadians) return -1;
     const double gap = away - item.radius;
-    const int lod = (gap > kLodDistanceM[0] ? 1 : 0) + (gap > kLodDistanceM[1] ? 1 : 0) + (view.shadow ? 1 : 0);
+    const int lod = (gap > item.lodFromM[0] ? 1 : 0) + (gap > item.lodFromM[1] ? 1 : 0) + (view.shadow ? 1 : 0);
     return std::min(lod, 2);
 }
 

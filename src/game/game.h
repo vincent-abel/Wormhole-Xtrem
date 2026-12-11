@@ -632,6 +632,7 @@ private:
     bool siteLit() const { return sitePlanet_ < 0 || gateLit(siteKey()); }
     double wakeAge_ = 1e9;              // seconds since it was lit
     void installCore();
+    bool scriptInstall_ = false;        // --panels install
     bool coreAsked_ = false;            // on a server: a core has left the hold, and its answer is awaited
     double serverJoinedAt_ = -1e9;      // what it tells in the first moments is history, not news
     void coreInstalled(const GateRecord& gate, bool mine);   // what the ledger now says of a gate that took one

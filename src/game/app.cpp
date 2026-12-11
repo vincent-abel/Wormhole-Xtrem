@@ -133,9 +133,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
         dialUi_ = true;
         gate_.presetDialled({addressBook_[0].address.symbol.begin(), addressBook_[0].address.symbol.begin() + 3});
     }
-    // The cores of the hold set in the gate, as if the pilot pressed Enter at its console.
-    if (opt_.panels.find("install") != std::string::npos && onFoot_)
-        while (!siteLit() && hold().cores > 0) installCore();
+    scriptInstall_ = opt_.panels.find("install") != std::string::npos;
     if (opt_.mouseX >= 0) { cursorX_ = opt_.mouseX; cursorY_ = opt_.mouseY; }
     else if (!opt_.screenshot.empty() || !opt_.record.empty()) { opt_.mouseX = opt_.mouseY = 1e9; cursorX_ = cursorY_ = 1e9; }   // no info bubble
     chaseView_ = !opt_.cockpit;
@@ -433,6 +431,9 @@ int Game::run() {
             updateShip(dt);
             noteVisits();
             saveProgress(false);
+            // For scripted checks: the cores of the hold are set in the gate, as if the pilot pressed Enter at its
+            // console; on a server, once it has answered.
+            if (scriptInstall_ && onFoot_ && !siteLit() && hold().cores > 0 && (opt_.serverHost.empty() || net_.online())) installCore();
             scanner_.update(dt, scanSituation());
             naming_.update(dt);
             if (opt_.tracePlace) tracePlace();

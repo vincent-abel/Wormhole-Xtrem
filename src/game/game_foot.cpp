@@ -123,10 +123,7 @@ void Game::interact() {
     }
     if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && gate_.state() == GateRing::State::Idle &&
         length(toSiteM(sysKm_) - dvec3(0, kEyeM, -kConsoleDistanceM - 1.2)) < kConsoleRangeM) {
-        builder_.stopBuilding();
-        dialUi_ = true;
-        gate_.clearDialled();
-        synth_->trigger(Sound::Click);
+        openConsole();
         return;
     }
     if (shipIsHere() && length(parked_.posKm - sysKm_) * 1000.0 < kBoardRangeM) boardShip();
@@ -136,14 +133,16 @@ std::string Game::footPrompt() const {
     const std::string use = keyName(settings_.key[int(Action::Interact)]);
     const std::string land = "    " + keyName(settings_.key[int(Action::ClaimParcel)]) + ": claim parcel    " +
                              keyName(settings_.key[int(Action::BuildMode)]) + ": build";
+    if (dialUi_ && !siteLit()) return "Enter: install a core    " + use + ": close";
     if (dialUi_) return "Type or click seven symbols    Backspace: erase    " + use + ": close";
     if (builder_.building()) {
         const auto* pd = build::getPrefab(builder_.prefab());
         const std::string pName = pd ? pd->name : "?";
         const auto& preview = builder_.preview();
         const std::string status = preview ? (preview->valid ? "OK" : preview->reason) : "Move inside your parcel";
-        return fmt("BUILD [%u:%s | %s] (%s)   LMB: place   Backspace: del   Q/R: rot   -/=/Wheel: prefab   M: mat   %s/Esc: exit",
-                   unsigned(builder_.prefab() + 1), pName.c_str(), builtMaterialName(builder_.material()), status.c_str(),
+        return fmt("BUILD [%u:%s | %s%s] (%s)   LMB: place   Backspace: del   Q/R: rot   -/=/Wheel: prefab   M: mat   %s/Esc: exit",
+                   unsigned(builder_.prefab() + 1), pName.c_str(), builtMaterialName(builder_.material()),
+                   rulesHold() ? fmt(" | %.0f of %.0f materials", moduleCost(builder_.prefab()), std::floor(hold().materials)).c_str() : "", status.c_str(),
                    keyName(settings_.key[int(Action::BuildMode)]).c_str());
     }
     // In the tunnel there is nothing to do; out of it, the arrival is told for a few seconds, and a
@@ -153,7 +152,7 @@ std::string Game::footPrompt() const {
     if (gate_.state() == GateRing::State::Open && !gate_.incoming()) return "The gate is open - walk through it";
     if (gate_.state() == GateRing::State::Dialling) return "Dialling...";
     if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && length(toSiteM(sysKm_) - dvec3(0, kEyeM, -kConsoleDistanceM - 1.2)) < kConsoleRangeM)
-        return use + ": use the dialling console" + land;
+        return use + (siteLit() ? ": use the dialling console" : ": look at the console of the dormant gate") + land;
     if (shipIsHere() && length(parked_.posKm - sysKm_) * 1000.0 < kBoardRangeM)
         return use + ": board the ship" + land;
     auto key = [&](Action a) { return keyName(settings_.key[int(a)]); };

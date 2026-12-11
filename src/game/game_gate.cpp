@@ -7,6 +7,26 @@ namespace wx {
 // The gate worlds around this one, for the console's address list.
 void Game::buildAddressBook() {
     addressBook_.clear();
+    if (rulesHold()) {
+        // The lit gates the pilot knows in this galaxy, the nearest first. Only those can be dialled.
+        std::vector<std::pair<double, KnownGate>> found;
+        auto consider = [&](const StarId& star, int planet) {
+            if (star == system_.id || !gateLit({frame_.cell, star, planet})) return;
+            GateWorld w;
+            GateAddress a;
+            if (!gateWorldOfCell(*galaxy_, star.cell, w) || !(w.star == star) || w.planet != planet || !encodeGateAddress(star.cell, a)) return;
+            const StarSystem sys = generateSystem(*galaxy_, w.star, w.starData);
+            const Planet& world = sys.planets[size_t(w.planet)];
+            found.push_back({length(sys.starPos - system_.starPos), {a, world.name + (world.city ? "  city" : ""), world.city, world, Terrain(world).siteDir()}});
+        };
+        const PlanetKey hub = hubPlanetKey();
+        if (hub.planet >= 0 && hub.galaxy == frame_.cell) consider(hub.star, hub.planet);
+        for (const KnownPlace& k : known_.places())
+            if (k.seed == universe_.seed() && k.galaxy == frame_.cell && k.planet >= 0 && !(hub == PlanetKey{k.galaxy, k.star, k.planet})) consider(k.star, k.planet);
+        std::sort(found.begin(), found.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+        for (size_t i = 0; i < found.size() && i < 7; ++i) addressBook_.push_back(std::move(found[i].second));
+        return;
+    }
     const CellKey here = system_.id.cell;
     for (int radius = 1; radius <= 3 && addressBook_.size() < 7; ++radius)
         for (int dx = -radius; dx <= radius && addressBook_.size() < 7; ++dx)
@@ -46,11 +66,13 @@ bool Game::tourDestination(GateAddress& out) const {
 GateSituation Game::gateSituation() const { return {galaxy_.get(), frame_.cell, system_.id, time_}; }
 
 void Game::dialSymbol(int symbol) {
-    if (!dialUi_) return;
+    if (!dialUi_ || !siteLit()) return;
     if (gate_.dial(symbol, gateSituation())) dialUi_ = false;   // the seventh sign: the gate starts dialling
 }
 
 void Game::GateLink::sound(Sound sound) { game_.synth_->trigger(sound); }
+
+bool Game::GateLink::answers(const GateWorld& dest) const { return game_.gateLit({game_.frame_.cell, dest.star, dest.planet}); }
 
 void Game::GateLink::sendEvent(const PlanetKey& to, net::GateEventKind kind, int locks) {
     if (!game_.net_.online()) return;
@@ -102,6 +124,52 @@ void Game::updateGate(double dt) {
         footPitch_ = opt_.gateViewPitch * kPi / 180.0;
     }
     gate_.update(dt, gateSituation());
+    wakeGate(dt);
+}
+
+// ---- A dormant gate ----------------------------------------------------------------------------
+
+void Game::openConsole() {
+    builder_.stopBuilding();
+    buildAddressBook();         // what the pilot knows, and what is lit, may have changed since
+    dialUi_ = true;
+    gate_.clearDialled();
+    synth_->trigger(Sound::Click);
+}
+
+// Sets one of the cores of the hold in the gate of this world. The third one wakes it.
+void Game::installCore() {
+    if (sitePlanet_ < 0 || siteLit()) return;
+    if (hold().cores <= 0) {
+        notify("No energy core in the hold: the probes find their signature in this system");
+        synth_->trigger(Sound::GateFail);
+        return;
+    }
+    const PlanetKey gate = siteKey();
+    if (ledger().install(gate, opt_.playerName.empty() ? "Pilot" : opt_.playerName, unixNow()) == InstallResult::AlreadyLit) return;
+    --hold().cores;
+    keepProgress();
+    coreInstalled(*ledger().record(gate), true);
+}
+
+void Game::coreInstalled(const GateRecord& gate, bool mine) {
+    if (!inSystem_ || sitePlanet_ < 0 || !(gate.gate == siteKey())) return;
+    synth_->trigger(Sound::GateLock);
+    if (!gate.lit()) {
+        if (mine) notify(fmt("Energy core set: %d of %d", gate.cores, play::kCoresPerGate));
+        return;
+    }
+    wakeAge_ = 0;
+    dialUi_ = false;            // the ring is what there is to see
+    notify(mine ? "The gate wakes: you lit it" : "The gate wakes: lit by " + gate.litBy);
+}
+
+// The lamps of the ring come on one after the other, each with the sound of a lock.
+void Game::wakeGate(double dt) {
+    if (wakeAge_ >= kWakeSeconds) return;
+    const int before = wakeLocks(wakeAge_);
+    wakeAge_ += dt;
+    if (wakeLocks(wakeAge_) > before) synth_->trigger(Sound::GateLock);
 }
 
 // Walking into the open gate: the traveller is taken into the tunnel that joins the two gates.

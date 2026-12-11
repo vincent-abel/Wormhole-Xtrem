@@ -135,6 +135,22 @@ int main() {
             p.here().world.take(gate, 4, 1000);
             CHECK(p.giveName({gate, "New Terra", "Ada L", 77}));
             CHECK(!p.giveName({gate, "Other", "Bo", 78}));
+            ParcelRecord land;
+            land.id = 100000;
+            land.planet = gate;
+            land.ownerId = 1;
+            land.title = "Ada's base";
+            land.ownerName = "Ada L";
+            land.anchorDir = normalize(dvec3(0.3, -0.5, 0.7));
+            land.anchorHeightKm = 1.0 / 3.0;
+            StructureRecord wall;
+            wall.id = 100001;
+            wall.parcelId = land.id;
+            wall.prefabId = 2;
+            wall.x = 1.1f;
+            wall.yaw = 0.7f;
+            wall.ownerId = 1;
+            p.here().bases[gate] = {{land}, {wall}};
             p.follow(7, {});
             p.here().world.install(gate, "Bo", 5);
             p.touch();
@@ -151,6 +167,13 @@ int main() {
         CHECK(p.here().world.lit(gate) && p.here().world.record(gate)->litBy == "Ada L");
         CHECK(p.here().world.taken(gate, 4, 1001) && !p.here().world.taken(gate, 5, 1001));
         CHECK(p.name(gate) && p.name(gate)->customName == "New Terra" && p.name(gate)->discovererName == "Ada L" && p.name(gate)->discoveredAt == 77);
+        const WorldBase& base = p.here().bases[gate];
+        CHECK(base.parcels.size() == 1 && base.structures.size() == 1);
+        if (base.parcels.size() == 1 && base.structures.size() == 1) {
+            CHECK(base.parcels[0].title == "Ada's base" && base.parcels[0].ownerName == "Ada L" && base.parcels[0].anchorHeightKm == 1.0 / 3.0);
+            CHECK(length(base.parcels[0].anchorDir - normalize(dvec3(0.3, -0.5, 0.7))) == 0.0);
+            CHECK(base.structures[0].prefabId == 2 && base.structures[0].x == 1.1f && base.structures[0].yaw == 0.7f && base.structures[0].parcelId == 100000);
+        }
         p.follow(7, {});
         CHECK(!p.here().world.lit(gate) && p.here().world.coresSet(gate) == 1);
         CHECK(p.here().hold.fuel == play::kTank && !p.name(gate));

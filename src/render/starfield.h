@@ -80,7 +80,7 @@ public:
 
     // Brightest visible star within a few pixels of a ray from the ship.
     bool pick(const dvec3& cam, const dvec3& ray, double pixelsPerRadian, double exposure, StarHit& out) const;
-    bool nearest(const dvec3& cam, StarHit& out) const;
+    bool nearest(const dvec3& cam, StarHit& out, const StarId* except = nullptr) const;
     bool find(const StarId& id, Star& out) const;
 
     bool idle() const;

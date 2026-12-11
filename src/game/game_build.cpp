@@ -14,6 +14,10 @@ void Game::syncCurrentPlanetState() {
     if (!builder_.follow(inSystem_ ? nearPlanet_ : -1)) return;
     planetDiscovery_.reset();
     net_.resubscribe();
+    // Played alone, what the pilot built here before stands here still.
+    if (net_.online() || !inSystem_ || nearPlanet_ < 0) return;
+    const auto& bases = progress_.here().bases;
+    if (const auto base = bases.find(currentPlanetKey()); base != bases.end()) builder_.replace(base->second.parcels, base->second.structures, buildSituation());
 }
 
 // The parcels are anchored to the ground, which turns: their frames as they stand now.
@@ -57,6 +61,19 @@ void Game::BuildLink::requestRemoval(const PlanetKey& planet, StructureId struct
 std::string Game::BuildLink::keyName(Action action) const { return wx::keyName(game_.settings_.key[int(action)]); }
 
 void Game::BuildLink::notify(const std::string& text) { game_.notify(text); }
+
+double Game::BuildLink::materials() const { return game_.rulesHold() ? game_.hold().materials : std::numeric_limits<double>::infinity(); }
+
+void Game::BuildLink::useMaterials(double units) {
+    if (!game_.rulesHold()) return;
+    game_.hold().materials = clampd(game_.hold().materials - units, 0.0, play::kMaterialsHeld);
+    game_.keepProgress();
+}
+
+void Game::BuildLink::changed() {
+    game_.progress_.here().bases[game_.currentPlanetKey()] = {game_.builder_.claimed(), game_.builder_.built()};
+    game_.keepProgress();
+}
 
 void Game::BuildLink::sound(Sound sound) { game_.synth_->trigger(sound); }
 

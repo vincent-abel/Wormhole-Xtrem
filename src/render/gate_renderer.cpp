@@ -408,7 +408,7 @@ uniform vec3 uCameraM;
 uniform int uLocks;
 uniform int uDialled[7];
 uniform int uKeys[7];
-uniform float uOpen, uDial, uLockFlash, uDome, uCentreY, uTopFlash;
+uniform float uOpen, uDial, uLockFlash, uDome, uCentreY, uTopFlash, uPower;
 uniform int uHousingLock[9];
 uniform float uLockTurn[7];
 uniform vec3 uConsoleHead;
@@ -645,7 +645,9 @@ void main() {
         if (kind == 13) s.rough = min(s.rough + 0.25, 1.0);
     }
 
-    vec3 col = shade(s, view) + glow;
+    // A dormant gate shows no light at all, and its metal is dull.
+    if (kind < 8) s.albedo *= mix(0.62, 1.0, uPower);
+    vec3 col = shade(s, view) + glow * uPower;
     // The lit crystals of the housings light the metal round them.
     if (kind != 7) {
         for (int k = 0; k < 8; ++k) {
@@ -1050,6 +1052,7 @@ void GateRenderer::draw(const SiteView& view) {
     setFloat(solidProgram_, "uDial", view.dial);
     setFloat(solidProgram_, "uLockFlash", view.lockFlash);
     setFloat(solidProgram_, "uDome", view.dome);
+    setFloat(solidProgram_, "uPower", view.power);
     setFloat(solidProgram_, "uBandTurn", band - std::floor(band));
     setFloat(solidProgram_, "uCentreY", kGateCentreHeightM);
     setVec3(solidProgram_, "uCameraM", view.cameraM);

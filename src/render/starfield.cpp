@@ -492,7 +492,7 @@ bool Starfield::pick(const dvec3& cam, const dvec3& ray, double pixelsPerRadian,
     return found;
 }
 
-bool Starfield::nearest(const dvec3& cam, StarHit& out) const {
+bool Starfield::nearest(const dvec3& cam, StarHit& out, const StarId* except) const {
     double best = 1e30;
     bool found = false;
     for (int level = 0; level < kLevels; ++level) {
@@ -506,7 +506,7 @@ bool Starfield::nearest(const dvec3& cam, StarHit& out) const {
                     for (uint32_t i = 0; i < stars->size(); ++i) {
                         dvec3 p = Galaxy::starPosition(key, (*stars)[i]);
                         double d = length(p - cam);
-                        if (d < best) {
+                        if (d < best && !(except && *except == StarId{key, i})) {
                             best = d;
                             out = {{key, i}, (*stars)[i], p, d, 0.0};
                             found = true;

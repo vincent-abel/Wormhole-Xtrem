@@ -162,6 +162,10 @@ struct Target {
     std::string name;
 };
 
+// A gate that has just been lit: its seven lamps come on one by one, stay a moment and go out.
+inline constexpr double kWakeSeconds = 6.0, kWakeStep = 0.5;
+inline int wakeLocks(double age) { return age >= kWakeSeconds ? 0 : std::min(7, int(age / kWakeStep)); }
+
 class Game {
 public:
     explicit Game(const Options& options);
@@ -232,6 +236,22 @@ private:
     const Hold& hold() const { return progress_.here().hold; }
     bool gateLit(const PlanetKey& gate) const;
     void saveProgress(bool now);
+    void keepProgress();                   // something changed that must not be lost: written at once
+    // The jump the jump key would make now: where to, what it costs, and whether it takes the
+    // emergency coil, which is free and slow, when the tank reaches no star at all.
+    struct JumpPlan {
+        std::optional<Target> to;          // nothing: straight ahead
+        double fuel = 0;
+        bool coil = false;
+        bool possible = true;
+    };
+    JumpPlan planJump() const;
+    std::string planText(const JumpPlan& plan) const;   // "fuel 5.3"
+    enum class Refuel { None, Scoop, Ice, City };
+    Refuel refuel_ = Refuel::None;         // what fills the tank at this moment
+    Refuel refuelSource() const;
+    void updateFuel(double dt);
+    float drawHold(float x, float y);      // the gauges of the hold; returns the bottom of the panel
     // The scanner (game/scanner.h) and what it asks of the game (game_scan.cpp).
     class ScanLink final : public ScanHost {
     public:
@@ -262,6 +282,7 @@ private:
         void forgetGalaxy() override;
         bool enterGalaxy() override;
         void move(const dvec3& ly) override;
+        void burn(double fuel) override;
         void turn(const Quat& rot) override;
         void arrived(int facingCity) override;
         void sound(Sound sound) override;
@@ -575,6 +596,7 @@ private:
     public:
         explicit GateLink(Game& game) : game_(game) {}
         void sound(Sound sound) override;
+        bool answers(const GateWorld& dest) const override;
         void sendEvent(const PlanetKey& to, net::GateEventKind kind, int locks) override;
         void message(const std::string& text) override;
         void opened(const GateWorld& dest) override;
@@ -602,6 +624,17 @@ private:
     GateAddress tourAddress_;           // address the demonstration dials
     std::vector<KnownGate> addressBook_;
     void dialSymbol(int symbol);
+    // A dormant gate and its console: the cores set in it one by one, and the few seconds it takes to
+    // wake once it holds them all.
+    PlanetKey siteKey() const { return {frame_.cell, system_.id, sitePlanet_}; }
+    bool siteLit() const { return sitePlanet_ < 0 || gateLit(siteKey()); }
+    double wakeAge_ = 1e9;              // seconds since it was lit
+    void installCore();
+    void coreInstalled(const GateRecord& gate, bool mine);   // what the ledger now says of a gate that took one
+    void wakeGate(double dt);
+    void drawDormantUi();
+    ui::Rect installButton() const;
+    void openConsole();
     void updateGate(double dt);
     void travelThroughGate();
     void arriveThroughGate(GateWorld dest);   // a copy: the ring it comes from is reset on the way
@@ -697,6 +730,9 @@ private:
         std::string keyName(Action action) const override;
         void notify(const std::string& text) override;
         void sound(Sound sound) override;
+        double materials() const override;
+        void useMaterials(double units) override;
+        void changed() override;
 
     private:
         Game& game_;

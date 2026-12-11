@@ -37,6 +37,8 @@ struct SiteView {
     double planetRadiusM = 6.0e6;   // so the paving follows the curve of the ground
     double dial = 0;          // 1 while the gate is dialling
     double lockFlash = 0;     // 1 when a lamp has just locked, fading to 0
+    double wakeFlash = 0;     // the same, while a gate just lit wakes
+    double power = 1;         // 0: a dormant gate, without a light
     int dialled[kGateLength] = {-1, -1, -1, -1, -1, -1, -1};   // signs to light on the ring
     float lawn[3] = {0.16f, 0.30f, 0.10f};   // colour of the planted lots
     dvec3 shipM;              // where the ship is, in the site's metres, and the way it points

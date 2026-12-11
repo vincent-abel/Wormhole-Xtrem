@@ -1,5 +1,6 @@
 // What a pilot has gathered and changed, kept from one session to the next: what the ship holds, and,
-// for the universes played alone, the gates lit, the resources taken and the worlds named. On a
+// for the universes played alone, the gates lit, the resources taken, the worlds named and the
+// bases built. On a
 // server the gates, the resources and the names are the server's; the hold stays the pilot's.
 //
 // One small text file beside the save holds every universe, one named value per line. A line that is
@@ -9,6 +10,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "world/gate_state.h"
 #include "world/resources.h"
@@ -16,11 +18,18 @@
 
 namespace wx {
 
+// What a pilot playing alone claimed and built on one world.
+struct WorldBase {
+    std::vector<ParcelRecord> parcels;
+    std::vector<StructureRecord> structures;
+};
+
 // Everything kept of one universe.
 struct UniverseProgress {
     Hold hold = newHold();
     WorldLedger world;         // played alone
     std::unordered_map<PlanetKey, DiscoveryRecord, PlanetKeyHash> names;
+    std::unordered_map<PlanetKey, WorldBase, PlanetKeyHash> bases;
 };
 
 class Progress {

@@ -121,7 +121,7 @@ std::vector<std::string> Game::planetLines(const Planet& p, double distKm) const
         std::string gCode;
         encodeGateCode(system_.id.cell, gCode);
         if (encodeGateAddress(system_.id.cell, address)) {
-            lines.push_back("Gate         " + gateAddressText(address) + (gCode.empty() ? "" : "   [" + gCode + "]"));
+            lines.push_back("Gate         " + gateAddressText(address) + (gateLit(pk) ? "  lit" : "  dormant") + (gCode.empty() ? "" : "   [" + gCode + "]"));
         }
         const Site previewSite = generateSite(p, &civ);
         if (previewSite.city && previewSite.population > 0) {
@@ -193,7 +193,56 @@ float noticeVisible(double age, double life) {
 }
 }  // namespace
 
+// The console of a dormant gate: three sockets, the cores set in them and the button that sets one.
+namespace {
+ui::Rect dormantWindow(const ui::Canvas& ui, int width, int height) {
+    const float w = ui.px(560), h = ui.windowHeader() + ui.px(300);
+    return {std::round((float(width) - w) / 2), std::round((float(height) - h) / 2), w, h};
+}
+}  // namespace
+
+ui::Rect Game::installButton() const {
+    const ui::Rect w = dormantWindow(*ui_, fbW_, fbH_);
+    return {w.x + ui_->px(28), w.y + w.h - ui_->px(74), w.w - 2 * ui_->px(28), ui_->px(46)};
+}
+
+void Game::drawDormantUi() {
+    TextRenderer& t = *text_;
+    ui::Canvas& ui = *ui_;
+    using ui::Tone;
+    using ui::Type;
+    const ui::Rect w = dormantWindow(ui, fbW_, fbH_);
+    const int set = ledger().coresSet(siteKey());
+    ui.window(w, "Gate console", "dormant");
+    const float cx = std::round(w.x + w.w / 2), top = w.y + ui.windowHeader() + ui.px(16);
+    const int missing = play::kCoresPerGate - set;
+    ui.text(cx, top, fmt("Dormant  -  %d energy core%s needed", missing, missing == 1 ? "" : "s"), Type::Body, ui.tone(Tone::Warn), ui::Align::Centre);
+    const float size = ui.px(74), gap = ui.px(26);
+    const float left = std::round(cx - (play::kCoresPerGate * size + (play::kCoresPerGate - 1) * gap) / 2), y = top + ui.lineHeight() + ui.px(18);
+    for (int i = 0; i < play::kCoresPerGate; ++i) {
+        const float x = left + float(i) * (size + gap);
+        const bool full = i < set, next = i == set && hold().cores > 0;
+        const Corners corners{ui.px(3), ui.px(9)};
+        const float pulse = next ? 0.30f + 0.25f * float(std::sin(uiClock_ * 4.0)) : 0.0f;
+        if (full) t.boxGlow(x, y, size, size, corners, ui.px(16), ui.tone(Tone::Accent, 0.35f));
+        t.box(x, y, size, size, corners, full ? Rgba{0.10f, 0.42f, 0.52f, 0.95f} : Rgba{0.03f, 0.07f, 0.11f, 0.85f},
+              full ? Rgba{0.04f, 0.20f, 0.30f, 0.95f} : Rgba{0.02f, 0.05f, 0.08f, 0.85f});
+        t.boxOutline(x, y, size, size, corners, 1.0f, ui.tone(Tone::Accent, full ? 0.95f : 0.20f + pulse));
+        ui.text(x + size / 2, y + std::round((size - ui.lineHeight(Type::Label)) / 2), full ? "SET" : "EMPTY", Type::Label,
+                ui.tone(full ? Tone::Text : Tone::Dim, full ? 1.0f : 0.6f), ui::Align::Centre);
+    }
+    const ui::Rect button = installButton();
+    ui.text(cx, button.y - ui.lineHeight(Type::Small) - ui.px(10),
+            hold().cores > 0 ? std::string("The gate wakes when its three sockets are full") : std::string("Cores lie on the worlds of this system: scan it for energy signatures"),
+            Type::Small, ui.tone(Tone::Dim), ui::Align::Centre);
+    ui.button(button, "Install core", fmt("%d in the hold", hold().cores), button.contains(cursorX_, cursorY_), hold().cores > 0 ? Tone::Accent : Tone::Danger);
+}
+
 void Game::drawDialUi() {
+    if (!siteLit()) {
+        drawDormantUi();
+        return;
+    }
     TextRenderer& t = *text_;
     ui::Canvas& ui = *ui_;
     using ui::Tone;
@@ -234,8 +283,8 @@ void Game::drawDialUi() {
                 ui.tone(Tone::Dim, hot ? 1.0f : 0.85f), ui::Align::Right);
     }
     // Known addresses: click one to dial it.
-    ui.text(l.bookX, l.bookY - ui.px(84), "Gates nearby", Type::Label, ui.tone(Tone::Accent, 0.9f));
-    ui.text(l.bookX, l.bookY - ui.px(84) + ui.lineHeight(Type::Label) + ui.px(4), "click one to dial it", Type::Small, ui.tone(Tone::Dim));
+    ui.text(l.bookX, l.bookY - ui.px(84), rulesHold() ? "Lit gates you know" : "Gates nearby", Type::Label, ui.tone(Tone::Accent, 0.9f));
+    ui.text(l.bookX, l.bookY - ui.px(84) + ui.lineHeight(Type::Label) + ui.px(4), addressBook_.empty() ? "none yet: find one, or light one" : "click one to dial it", Type::Small, ui.tone(Tone::Dim));
     for (size_t i = 0; i < addressBook_.size(); ++i) {
         const ui::Rect row{l.bookX, l.bookY + float(i) * l.bookRow, l.bookW, l.bookH};
         const bool hot = row.contains(cursorX_, cursorY_);
@@ -262,6 +311,11 @@ void Game::drawDialUi() {
 
 // A click while the console is open: a symbol key or an entry of the address list.
 bool Game::dialUiClick() {
+    if (!siteLit()) {
+        if (!installButton().contains(cursorX_, cursorY_)) return false;
+        installCore();
+        return true;
+    }
     const DialLayout l = dialLayout(*ui_, fbW_, fbH_, addressBook_.size());
     for (int s = 0; s < kGateSymbols; ++s) {
         const ui::Rect key{l.x + float(s % 6) * l.cell, l.y + float(s / 6) * l.cell, l.key, l.key};
@@ -360,6 +414,7 @@ void Game::drawHud() {
             ui.panel(bar, 0.68f);
             ui.hints(cx, bar.y + ui.px(10), prompt, Align::Centre);
         }
+        drawHold(ui.px(12), ui.px(14));
         ui.notice(cx, H * 0.16f, gateMessage_, noticeTone(gateMessage_), noticeVisible(time_ - gateMessageTime_, 4.0));
         // A marker over the parked ship.
         float x, y;
@@ -488,6 +543,8 @@ void Game::drawHud() {
         drawBookmarkHud(head.x + head.w, head.y + head.h, cockpit ? H * 0.62f : H * 0.30f - lh - ui.px(22));
     }
 
+    const JumpPlan plan = hyperdrive_.phase() == Drive::Normal ? planJump() : JumpPlan{};
+
     // Bottom: the hyperdrive and the target.
     if (!cockpit) {
         std::string state, detail, hint;
@@ -502,8 +559,10 @@ void Game::drawHud() {
             progress = hyperdrive_.progress();
             tone = Tone::Warn;
         } else {
-            state = "HYPERDRIVE READY";
-            hint = keyName(settings_.key[int(Action::Jump)]) + (target_ ? ": jump to target" : ": jump " + formatDistanceKm(hyperdrive_.freeJumpLy() * kLyKm) + " ahead");
+            state = !plan.possible ? "NOT ENOUGH FUEL" : plan.coil ? "TANK TOO LOW" : "HYPERDRIVE READY";
+            if (!plan.possible || plan.coil) tone = plan.coil ? Tone::Warn : Tone::Danger;
+            hint = keyName(settings_.key[int(Action::Jump)]) + (plan.coil ? ": emergency coil to " + (plan.to ? plan.to->name : std::string("there")) : target_ ? ": jump to target" : ": jump " + formatDistanceKm(hyperdrive_.freeJumpLy() * kLyKm) + " ahead");
+            if (!plan.coil && rulesHold()) hint += "    " + planText(plan);
         }
         const std::string targetName = target_ ? target_->name : std::string();
         const std::string targetDistance = target_ ? formatDistanceKm(length(targetOffsetLy(*target_)) * kLyKm) : std::string();
@@ -550,6 +609,8 @@ void Game::drawHud() {
         ui.text(status.x + nameX + nameW + ui.px(14), status.y + ui.px(9), seed, Type::Label, ui.tone(Tone::Dim));
         ui.hints(status.x + pad, status.y + ui.px(9) + lhLabel + ui.px(8), keys);
     }
+
+    status.h = drawHold(status.x, status.y + status.h + ui.px(10)) - status.y - (rulesHold() ? 0.0f : ui.px(10));
 
     // Details panel (F2), and the scanner's under it.
     ui::Rect scanTop;
@@ -606,6 +667,8 @@ void Game::drawHud() {
                 message = "DANGER - STELLAR HEAT - THE HULL HOLDS NO CLOSER THAN THE CORONA";
                 tone = Tone::Danger;
             }
+            else if (refuel_ == Refuel::Scoop) message = "SCOOPING FUEL FROM THE GIANT";
+            else if (refuel_ == Refuel::Ice) message = "LANDED - MELTING ICE INTO FUEL";
             else if (landed_) message = "LANDED";
             else if (giantFloor_) { message = "GAS GIANT - NO SOLID SURFACE TO LAND ON"; tone = Tone::Warn; }
             visible = ui.appear("flight-state", message);

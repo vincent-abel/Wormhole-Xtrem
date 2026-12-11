@@ -10,10 +10,13 @@ JumpVerdict Hyperdrive::jump(const DriveSituation& at, const JumpAim& aim) {
     if (at.falling) return JumpVerdict::DrivesDead;
     const double dist = length(aim.toLy);
     if (dist <= std::max(aim.stopLy * 1.05, aim.closeLy)) return JumpVerdict::Arrived;
+    if (aim.fuel > at.fuel) return JumpVerdict::NoFuel;
     galaxy_ = aim.galaxy;
     if (galaxy_) host_.loadGalaxy(*galaxy_);
     engage(aim.stopLy > 0 ? aim.toLy / dist * (dist - aim.stopLy) : aim.toLy, aim.label, false);
     facingCity_ = aim.facingCity;
+    fuel_ = aim.fuel;
+    chargeSeconds_ = aim.chargeSeconds;
     return JumpVerdict::Accepted;
 }
 
@@ -30,6 +33,8 @@ void Hyperdrive::engage(const dvec3& vectorLy, const std::string& label, bool fo
     vector_ = vectorLy;
     label_ = label;
     facingCity_ = -1;
+    fuel_ = 0;
+    chargeSeconds_ = kChargeSeconds;
     done_ = 0;
     time_ = 0;
     forced_ = forced;
@@ -69,9 +74,10 @@ void Hyperdrive::update(double dt, const DriveSituation& at) {
         const Basis b = basisFromQuat(at.rot);
         const dvec3 fwd = normalize(b.fwd + (normalize(vector_) - b.fwd) * std::min(1.0, 5.0 * dt));
         host_.turn(quatLookAt(fwd, b.up));
-        if (time_ >= kChargeSeconds) {
+        if (time_ >= chargeSeconds_) {
             phase_ = Drive::Hyper;
             time_ = 0;
+            if (fuel_ > 0) host_.burn(fuel_);
             host_.sound(Sound::JumpStart);
         }
     }
@@ -98,7 +104,7 @@ void Hyperdrive::changeFrame(const GalaxyDesc& from, const GalaxyDesc& to) {
 
 double Hyperdrive::progress() const {
     switch (phase_) {
-        case Drive::Charging: return time_ / kChargeSeconds;
+        case Drive::Charging: return time_ / chargeSeconds_;
         case Drive::Hyper: return time_ / duration_;
         case Drive::Normal: break;
     }

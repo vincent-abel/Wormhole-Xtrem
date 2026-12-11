@@ -52,7 +52,7 @@ black holes.
   `U` launches a formation of probes, `I` scans with it, and a signature locked at 100 % is found for
   good: targeted for `J`, ready for a bookmark, and published to the server's directory when you
   are online. See [Scanning with probes](#scanning-with-probes).
-- Read the Tutorial, in the title menu or the game's menu: nine pages, from flying and hyperspace
+- Read the Tutorial, in the title menu or the game's menu: ten pages, from flying and hyperspace
   to landing, the gates, claiming land, building, scanning and playing together, with your own keys.
 - Press `Esc` for the menu, which pauses the game: multiplayer, the tutorial, sound levels (master, music,
   effects), key bindings (click an action, press its new key), save, load, a new galaxy from a
@@ -318,6 +318,26 @@ ffmpeg -framerate 30 -start_number 1 -i frames/frame_%05d.ppm -i frames/sound.wa
 
 The ship's speed follows the distance to the nearest star, planet or ground, up to the speed of light:
 it slows down by itself to a few metres per second near the ground. The throttle multiplies that speed.
+
+### Fuel, gates and bases
+
+You start in orbit of the Earth with a full tank, an empty hold, and a galaxy whose gates are almost all
+dormant. The panel at the top left shows what the ship holds.
+
+- **Fuel.** A jump takes 1 unit, and 1 more for every 10 light-years; the tank holds 100. The price shows
+  beside the jump key. Land near a living city to fill the tank at once, land on an ice world, or skim a gas
+  giant slowly, under two radii. When no star is within reach any more, the jump key uses the emergency coil:
+  free, 30 seconds to charge, to the nearest star. Other galaxies are out of the tank's reach; the black hole
+  at the centre still throws ships there.
+- **Dormant gates.** One gate in a hundred is lit when a universe begins, and the Earth's always is. Dialling
+  works only from a lit gate to a lit gate, and the console lists those you know.
+- **Energy cores.** Four to six lie on the worlds of each system whose gate is dormant. Set three of them at
+  the console, on foot: the gate wakes, for good. Crossing a gate takes no fuel.
+- **Materials.** They are mined from deposits on dry rocky worlds and from the debris of ruined cities, and
+  each module built takes some. Removing a module gives half of them back.
+
+Played alone, all of this is kept in `progress.txt` beside the saved position, with the bases you build. The
+numbers are in `src/world/gameplay.h`.
 
 ### Hyperspace
 

@@ -117,7 +117,8 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
         net_.addChatLine("Ada", "Anyone near the gate?", false);
         net_.addChatLine("Tycho", "On my way, two jumps out", true);
     }
-    if (opt_.panels.find("console") != std::string::npos && onFoot_ && !addressBook_.empty()) {
+    if (opt_.panels.find("console") != std::string::npos && onFoot_ && !siteLit()) dialUi_ = true;      // the console of a dormant gate
+    else if (opt_.panels.find("console") != std::string::npos && onFoot_ && !addressBook_.empty()) {
         // The dialling console, three symbols typed.
         dialUi_ = true;
         gate_.presetDialled({addressBook_[0].address.symbol.begin(), addressBook_[0].address.symbol.begin() + 3});

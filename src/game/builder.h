@@ -57,6 +57,9 @@ public:
     virtual std::string keyName(Action action) const = 0;
     virtual void notify(const std::string& text) = 0;
     virtual void sound(Sound sound) = 0;
+    virtual double materials() const = 0;                 // in the hold; as good as endless when nothing has a price
+    virtual void useMaterials(double units) = 0;          // negative: given back
+    virtual void changed() = 0;                           // played alone: something was claimed, built or removed
 
 protected:
     ~BuildHost() = default;
@@ -76,6 +79,7 @@ public:
     void replace(std::vector<ParcelRecord> parcels, std::vector<StructureRecord> structures, const BuildSituation& at);
     bool addParcel(const ParcelRecord& parcel);
     bool addStructure(const StructureRecord& structure);
+    const StructureRecord* structure(StructureId id) const;   // null when it is not on this world
     bool removeStructure(StructureId id);
     void refresh(const BuildSituation& at);
     // The ground has turned: the parcels' frames as they stand now.
@@ -98,6 +102,8 @@ public:
 
     // What is shown.
     const std::vector<ActiveParcel>& parcels() const { return parcels_; }
+    const std::vector<ParcelRecord>& claimed() const { return records_; }       // all there is to keep of this world
+    const std::vector<StructureRecord>& built() const { return structures_; }
     uint64_t version() const { return version_; }   // changes whenever the parcels or their structures do
     uint16_t prefab() const { return prefab_; }
     uint8_t material() const { return material_; }

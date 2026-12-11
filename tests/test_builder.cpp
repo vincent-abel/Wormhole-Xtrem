@@ -31,6 +31,11 @@ public:
     std::vector<std::string> notices;
     std::vector<Sound> sounds;
 
+    double stock = 1000.0;
+    double materials() const override { return stock; }
+    void useMaterials(double units) override { stock -= units; }
+    int changes = 0;
+    void changed() override { ++changes; }
     bool online() const override { return connected; }
     void requestParcel(const ParcelRecord& candidate) override { parcelRequests.push_back(candidate); }
     void requestPlacement(const PlanetKey&, const StructureRecord& s) override { placementRequests.push_back(s); }
@@ -116,7 +121,12 @@ void testClaimAndBuildOffline() {
     CHECK(b.prefab() == kPrefabCount - 1);
     b.selectPrefab(0);
 
+    game.stock = 9.0;          // a slab takes ten
     b.place(at);
+    CHECK(b.parcels()[0].structures.empty() && game.lastTold("Cannot place: it takes 10 materials, the hold has 9"));
+    game.stock = 12.0;
+    b.place(at);
+    CHECK(game.stock == 2.0);
     CHECK(b.parcels()[0].structures.size() == 1);
     CHECK(b.parcels()[0].structures[0].ownerId == 7 && b.parcels()[0].structures[0].id == 100000);
     CHECK(!game.sounds.empty() && game.sounds.back() == Sound::Click);
@@ -124,7 +134,9 @@ void testClaimAndBuildOffline() {
 
     // Aimed at the slab just built: removed.
     b.removeAimed(at);
-    CHECK(b.parcels()[0].structures.empty());
+    CHECK(b.parcels()[0].structures.empty() && game.stock == 7.0);      // half of it comes back
+
+    CHECK(game.changes == 3);          // claimed, built, removed
 
     // Aimed at nothing.
     BuildSituation up = at;

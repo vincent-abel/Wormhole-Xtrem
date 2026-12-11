@@ -310,12 +310,18 @@ CockpitInstruments Game::cockpitInstruments() const {
     if (hole_.falling()) c.driveText = "DRIVES OFFLINE";
     else if (hyperdrive_.phase() == Drive::Charging) { c.driveText = "CHARGING  " + hyperdrive_.label(); c.driveProgress = hyperdrive_.progress(); }
     else if (hyperdrive_.phase() == Drive::Hyper) { c.driveText = std::string(hyperdrive_.forced() ? "WORMHOLE  " : "HYPERSPACE  ") + hyperdrive_.label(); c.driveProgress = hyperdrive_.progress(); }
-    else c.driveText = "HYPERDRIVE READY";
+    const JumpPlan plan = hyperdrive_.phase() == Drive::Normal && !hole_.falling() ? planJump() : JumpPlan{};
+    if (c.driveText.empty()) c.driveText = !plan.possible ? "NOT ENOUGH FUEL" : plan.coil ? "TANK TOO LOW" : "HYPERDRIVE READY";
     // What the bottom panel of the HUD says beside the drive, which the cockpit view does not show.
     const std::string jump = keyName(settings_.key[int(Action::Jump)]);
     if (hyperdrive_.phase() == Drive::Hyper && hyperdrive_.destinationGalaxy() && !loadReady()) c.driveHint = "GENERATING GALAXY";
     else if (hyperdrive_.phase() == Drive::Normal && !hole_.falling())
         c.driveHint = jump + "  " + (target_ ? std::string("JUMP TO TARGET") : "JUMP " + formatDistanceKm(hyperdrive_.freeJumpLy() * kLyKm) + " AHEAD");
+    if (rulesHold() && hyperdrive_.phase() == Drive::Normal && !hole_.falling()) {
+        std::string cost = planText(plan);
+        for (char& letter : cost) letter = char(std::toupper(static_cast<unsigned char>(letter)));
+        c.driveText += "  " + cost;
+    }
     c.driveBusy = hole_.falling() || hyperdrive_.phase() != Drive::Normal;
     c.hasTarget = target_.has_value();
     c.targetText = target_ ? "TGT " + target_->name + "  " + formatDistanceKm(length(targetOffsetLy(*target_)) * kLyKm) : "NO TARGET";
@@ -537,9 +543,19 @@ void Game::render() {
                 for (int i = 0; i < kGateLength; ++i) sv.keys[i] = i < int(pressed.size()) ? int(pressed[size_t(i)]) : -1;
                 sv.dome = gate_.state() == GateRing::State::Open ? 1.0 : gate_.state() == GateRing::State::Dialling ? 0.5 : 0.05 * double(gate_.dialled().size());
                 sv.locks = gate_.locks();
+                // A dormant gate is dark; once it holds its cores its lamps come on one by one.
+                sv.power = siteLit() ? 1.0 : 0.0;
+                if (wakeAge_ < kWakeSeconds) {
+                    const double fade = smoothstep(kWakeSeconds, kWakeSeconds - 1.2, wakeAge_), lamp = wakeAge_ / kWakeStep;
+                    sv.power = smoothstep(0.0, 1.0, wakeAge_);
+                    sv.locks = fade > 0.5 ? wakeLocks(wakeAge_) : 0;
+                    sv.dial = fade;
+                    sv.dome = 0.8 * sv.power * fade;
+                    if (lamp >= 1.0 && lamp < 8.0) sv.wakeFlash = std::exp(-4.0 * (lamp - std::floor(lamp)) * kWakeStep * 2.0);
+                }
                 sv.planetRadiusM = (p.radiusKm + planets_->terrain(sitePlanet_)->siteHeightKm()) * 1000.0;
                 sv.dial = gate_.state() == GateRing::State::Dialling ? 1.0 : 0.0;
-                sv.lockFlash = gate_.lockFlash();
+                sv.lockFlash = std::max(gate_.lockFlash(), sv.wakeFlash);
                 // The signs of the address light up one after the other, each with its lamp.
                 for (int i = 0; i < kGateLength; ++i) sv.dialled[i] = i < gate_.locks() && i < int(gate_.shownAddress().size()) ? int(gate_.shownAddress()[size_t(i)]) : -1;
                 const float lawn[3][3] = {{0.16f, 0.30f, 0.10f}, {0.50f, 0.39f, 0.26f}, {0.72f, 0.76f, 0.80f}};

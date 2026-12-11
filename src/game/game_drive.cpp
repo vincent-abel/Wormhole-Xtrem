@@ -122,24 +122,40 @@ DriveSituation Game::driveSituation(bool steering) const {
     at.rot = rot_;
     at.falling = hole_.falling();
     at.steering = steering;
+    if (rulesHold()) at.fuel = hold().fuel;
     return at;
 }
 
 // Arms a jump to the target, or straight ahead by the free-jump distance when there is none.
 void Game::startJump() {
+    if (hyperdrive_.phase() != Drive::Normal) return;
+    const JumpPlan plan = planJump();
+    if (!plan.possible) {
+        notify(target_ && target_->kind == Target::Kind::Galaxy ? "Cannot jump: other galaxies are out of the tank's reach"
+                                                                : fmt("Cannot jump: it takes %.1f units of fuel, the tank holds %.1f", plan.fuel, hold().fuel));
+        return;
+    }
+    if (plan.coil) target_ = plan.to;      // perhaps not what was asked: the nearest star
+    auto priced = [&](JumpAim aim) {
+        aim.fuel = plan.fuel;
+        if (plan.coil) aim.chargeSeconds = play::kCoilChargeSeconds;
+        return aim;
+    };
     if (!target_) {
         const double ly = hyperdrive_.freeJumpLy();
         JumpAim ahead;
         ahead.toLy = basisFromQuat(rot_).fwd * ly;
         ahead.label = formatDistanceKm(ly * kLyKm) + " ahead";
-        hyperdrive_.jump(driveSituation(false), ahead);
+        hyperdrive_.jump(driveSituation(false), priced(ahead));
         return;
     }
-    const JumpAim aim = jumpAim(*target_);
-    if (hyperdrive_.jump(driveSituation(false), aim) == JumpVerdict::Accepted && aim.facingCity >= 0) {
+    const JumpAim aim = priced(jumpAim(*target_));
+    const bool going = hyperdrive_.jump(driveSituation(false), aim) == JumpVerdict::Accepted;
+    if (going && plan.coil) notify(fmt("Emergency coil: %.0f seconds to charge, hands off the controls", play::kCoilChargeSeconds));
+    if (going && aim.facingCity >= 0) {
         // The planet turns during the jump: the way out is above where the city will be then.
         const Planet& p = system_.planets[size_t(aim.facingCity)];
-        const Quat then = planetSpin(p, clock_.ahead(kChargeSeconds + hyperdrive_.duration(), sharedClock()));
+        const Quat then = planetSpin(p, clock_.ahead(hyperdrive_.chargeSeconds() + hyperdrive_.duration(), sharedClock()));
         const SiteFrame f = siteFrame(then);
         hyperdrive_.aimAgain((p.posKm + normalize(f.up * 1.35 - f.north * 0.45) * (p.radiusKm * 1.5) - sysKm_) / kLyKm);
     }
@@ -171,6 +187,12 @@ bool Game::DriveLink::enterGalaxy() {
 }
 
 void Game::DriveLink::move(const dvec3& ly) { game_.moveBy(ly); }
+
+void Game::DriveLink::burn(double fuel) {
+    if (!game_.rulesHold()) return;
+    game_.hold().fuel = std::max(0.0, game_.hold().fuel - fuel);
+    game_.keepProgress();
+}
 
 void Game::DriveLink::turn(const Quat& rot) { game_.rot_ = rot; }
 

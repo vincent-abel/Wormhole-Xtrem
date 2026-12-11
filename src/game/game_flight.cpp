@@ -157,6 +157,7 @@ void Game::updateShip(double dt) {
         boostLevel_ = 0;
         updateTour(dt);
         updateOnFoot(dt);
+        updateFuel(dt);
         updateShipLook(dt);
         return;
     }
@@ -241,6 +242,7 @@ void Game::updateShip(double dt) {
         // fast as light (the picture's swirl round the hole is not its speed).
         if (hole_.falling()) speedKmS_ = fallSpeed() * kLightSpeedKmS;
     }
+    updateFuel(dt);
     updateShipLook(dt);
 }
 

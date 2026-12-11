@@ -29,6 +29,7 @@ public:
     std::vector<GalaxyDesc> loads;
     int switches = 0;
     int forgotten = 0;
+    std::vector<double> burnt;
     std::vector<int> arrivals;
     std::vector<Sound> sounds;
 
@@ -44,6 +45,7 @@ public:
         return true;
     }
     void move(const dvec3& ly) override { posLy += ly; }
+    void burn(double fuel) override { burnt.push_back(fuel); }
     void turn(const Quat& r) override { rot = r; }
     void arrived(int facingCity) override { arrivals.push_back(facingCity); }
     void sound(Sound s) override { sounds.push_back(s); }
@@ -113,6 +115,34 @@ int main() {
         CHECK(game.heard(Sound::JumpEnd));
         CHECK(game.arrivals.size() == 1 && game.arrivals[0] == -1);
         CHECK(drive.progress() == 0.0);
+    }
+    // Fuel: a jump dearer than the tank is refused, a charge given up costs nothing, and the fuel is
+    // burnt once, as the jump begins.
+    {
+        FakeGame game;
+        Hyperdrive drive(game);
+        game.drive = &drive;
+        JumpAim aim = aimAt({0, 0, 50.0});
+        aim.fuel = 6.0;
+        DriveSituation at = game.at();
+        at.fuel = 5.9;
+        CHECK(drive.jump(at, aim) == JumpVerdict::NoFuel && drive.phase() == Drive::Normal);
+        at.fuel = 6.0;
+        CHECK(drive.jump(at, aim) == JumpVerdict::Accepted);
+        drive.update(1.0, game.at());
+        drive.update(0.1, game.at(true));
+        CHECK(drive.phase() == Drive::Normal && game.burnt.empty());
+        CHECK(drive.jump(at, aim) == JumpVerdict::Accepted);
+        fly(game, drive);
+        CHECK(game.burnt.size() == 1 && game.burnt[0] == 6.0);
+        // The emergency coil: free, and slow to charge.
+        JumpAim coil = aimAt({0, 0, -5.0});
+        coil.chargeSeconds = 30.0;
+        CHECK(drive.jump(at, coil) == JumpVerdict::Accepted);
+        drive.update(15.0, game.at());
+        CHECK(drive.phase() == Drive::Charging && std::fabs(drive.progress() - 0.5) < 1e-12);
+        drive.update(15.0, game.at());
+        CHECK(drive.phase() == Drive::Hyper && game.burnt.size() == 1);
     }
     // The tunnel's way in and way out.
     {

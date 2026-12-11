@@ -113,8 +113,18 @@ void Game::NetLink::planetDeltas(const std::vector<net::DeltaBroadcastMsg>& delt
         switch (d.kind) {
             case net::DeltaKind::DiscoveryAdded: game_.planetDiscovery_ = d.discovery; break;
             case net::DeltaKind::ParcelAdded: changed |= game_.builder_.addParcel(d.parcel); break;
-            case net::DeltaKind::StructureAdded: changed |= game_.builder_.addStructure(d.structure); break;
-            case net::DeltaKind::StructureRemoved: changed |= game_.builder_.removeStructure(d.removedStructureId); break;
+            case net::DeltaKind::StructureAdded: 
+                // What one builds is paid for once the server has accepted it.
+                if (game_.builder_.addStructure(d.structure)) {
+                    changed = true;
+                    if (d.structure.ownerId == game_.localOwnerId()) game_.buildLink_.useMaterials(moduleCost(d.structure.prefabId));
+                }
+                break;
+            case net::DeltaKind::StructureRemoved: 
+                if (const StructureRecord* gone = game_.builder_.structure(d.removedStructureId); gone && gone->ownerId == game_.localOwnerId())
+                    game_.buildLink_.useMaterials(-moduleRefund(gone->prefabId));
+                changed |= game_.builder_.removeStructure(d.removedStructureId);
+                break;
         }
     }
     if (changed) game_.builder_.refresh(game_.buildSituation());

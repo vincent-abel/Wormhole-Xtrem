@@ -2,6 +2,7 @@
 #include "game/progress.h"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <locale>
@@ -94,7 +95,7 @@ bool Progress::save(std::string& error, uint64_t now) {
     {
         std::ofstream out(fsPath(aside), std::ios::trunc);
         out.imbue(std::locale::classic());
-        out.precision(6);
+        out.precision(9);
         out << kHeader << "\n";
         for (const auto& [seed, u] : universes_) {
             out << "universe " << seed << "\n";
@@ -122,6 +123,26 @@ bool Progress::save(std::string& error, uint64_t now) {
                 out << "named";
                 writeKey(out, d.planet);
                 out << ' ' << d.discoveredAt << ' ' << oneLine(d.customName) << " | " << oneLine(d.discovererName) << "\n";
+            }
+            std::vector<PlanetKey> worlds;
+            for (const auto& [key, base] : u.bases) worlds.push_back(key);
+            std::sort(worlds.begin(), worlds.end(), earlier);
+            for (const PlanetKey& key : worlds) {
+                const WorldBase& base = u.bases.at(key);
+                for (const ParcelRecord& p : base.parcels) {
+                    out << "parcel";
+                    writeKey(out, key);
+                    out.precision(17);
+                    out << ' ' << p.id << ' ' << p.ownerId << ' ' << p.anchorDir.x << ' ' << p.anchorDir.y << ' ' << p.anchorDir.z << ' ' << p.anchorHeightKm
+                        << ' ' << p.radiusM << ' ' << p.flags << ' ' << p.createdAt << ' ' << oneLine(p.title) << " | " << oneLine(p.ownerName) << "\n";
+                    out.precision(9);
+                }
+                for (const StructureRecord& s : base.structures) {
+                    out << "built";
+                    writeKey(out, key);
+                    out << ' ' << s.id << ' ' << s.parcelId << ' ' << s.prefabId << ' ' << s.x << ' ' << s.y << ' ' << s.z << ' ' << s.yaw << ' ' << s.scale
+                        << ' ' << unsigned(s.material) << ' ' << s.colorRgba << ' ' << s.ownerId << "\n";
+                }
             }
         }
         out.flush();
@@ -176,6 +197,24 @@ void Progress::read() {
             d.customName = rest.substr(0, bar);
             d.discovererName = rest.substr(bar + 3);
             u->names.emplace(d.planet, d);
+        } else if (word == "parcel") {
+            ParcelRecord p;
+            if (!readKey(f, p.planet) || !(f >> p.id >> p.ownerId >> p.anchorDir.x >> p.anchorDir.y >> p.anchorDir.z >> p.anchorHeightKm >> p.radiusM >> p.flags >> p.createdAt)) continue;
+            if (!(std::fabs(length(p.anchorDir) - 1.0) < 1e-6) || !std::isfinite(p.anchorHeightKm) || !(p.radiusM > 0.0f && p.radiusM < 10000.0f)) continue;
+            const std::string rest = restOf(f);
+            const size_t bar = rest.find(" | ");
+            p.title = rest.substr(0, bar);
+            if (bar != std::string::npos) p.ownerName = rest.substr(bar + 3);
+            u->bases[p.planet].parcels.push_back(p);
+        } else if (word == "built") {
+            PlanetKey key;
+            StructureRecord s;
+            unsigned material = 0;
+            if (!readKey(f, key) || !(f >> s.id >> s.parcelId >> s.prefabId >> s.x >> s.y >> s.z >> s.yaw >> s.scale >> material >> s.colorRgba >> s.ownerId)) continue;
+            if (s.prefabId >= kPrefabCount || material >= kBuiltMaterialCount) continue;
+            if (!std::isfinite(s.x + s.y + s.z + s.yaw + s.scale)) continue;
+            s.material = uint8_t(material);
+            u->bases[key].structures.push_back(s);
         }
     }
 }

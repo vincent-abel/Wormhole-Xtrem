@@ -5,6 +5,8 @@
 #include <cmath>
 
 #include "build/prefabs.h"
+#include "core/format.h"
+#include "world/resources.h"
 
 namespace wx {
 
@@ -31,6 +33,8 @@ void Builder::clear() {
 void Builder::replace(std::vector<ParcelRecord> parcels, std::vector<StructureRecord> structures, const BuildSituation& at) {
     records_ = std::move(parcels);
     structures_ = std::move(structures);
+    for (const ParcelRecord& p : records_) nextLocalParcelId_ = std::max(nextLocalParcelId_, p.id + 1);
+    for (const StructureRecord& s : structures_) nextLocalStructId_ = std::max(nextLocalStructId_, s.id + 1);
     rebuild(at);
 }
 
@@ -44,6 +48,11 @@ bool Builder::addStructure(const StructureRecord& structure) {
     if (std::any_of(structures_.begin(), structures_.end(), [&](const StructureRecord& s) { return s.id == structure.id; })) return false;
     structures_.push_back(structure);
     return true;
+}
+
+const StructureRecord* Builder::structure(StructureId id) const {
+    const auto it = std::find_if(structures_.begin(), structures_.end(), [&](const StructureRecord& s) { return s.id == id; });
+    return it == structures_.end() ? nullptr : &*it;
 }
 
 bool Builder::removeStructure(StructureId id) {
@@ -123,6 +132,7 @@ void Builder::claim(const std::string& title, const BuildSituation& at) {
         cand.id = nextLocalParcelId_++;
         records_.push_back(cand);
         rebuild(at);
+        host_.changed();
         host_.notify("Parcel claimed: " + cand.title + "  -  K to build");
     }
 }
@@ -180,6 +190,11 @@ bool Builder::mayPlace(const build::PlacementPreview& preview, std::string& why)
         why = preview.reason;
         return false;
     }
+    const double cost = moduleCost(preview.candidate.prefabId);
+    if (cost > host_.materials()) {
+        why = fmt("it takes %.0f materials, the hold has %.0f", cost, std::floor(host_.materials()));
+        return false;
+    }
     return true;
 }
 
@@ -198,7 +213,9 @@ void Builder::place(const BuildSituation& at) {
         s.id = nextLocalStructId_++;
         s.ownerId = at.ownerId;
         structures_.push_back(s);
+        host_.useMaterials(moduleCost(s.prefabId));
         rebuild(at);
+        host_.changed();
         updatePreview(at);
     }
     host_.sound(Sound::Click);
@@ -223,8 +240,10 @@ void Builder::removeAimed(const BuildSituation& at) {
     }
     auto it = std::find_if(structures_.begin(), structures_.end(), [&](const StructureRecord& s) { return s.id == hitId; });
     if (it != structures_.end() && (it->ownerId == at.ownerId || ap.record.ownerId == at.ownerId)) {
+        host_.useMaterials(-moduleRefund(it->prefabId));
         structures_.erase(it);
         rebuild(at);
+        host_.changed();
         updatePreview(at);
         host_.sound(Sound::Click);
     } else {

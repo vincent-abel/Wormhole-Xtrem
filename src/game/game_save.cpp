@@ -10,20 +10,29 @@ void Game::saveGame() {
         notify("Cannot save while falling into a black hole");
         return;
     }
-    settleParked(nullptr);
-    const SaveGame s = captureSave({gal_, rot_, throttle_, exposureGain_, chaseView_},
-                                   {universe_.seed(), frame_.cell, inSystem_, system_.id, sysKm_, onFoot_, footHeading_, footPitch_},
-                                   {parked_.valid, parked_.galaxy, parked_.system, parked_.planet, parked_.posKm, parked_.rot, carrier_.parkedBodyKm(), carrier_.parkedBodyRot()},
-                                   {clock_.now()});
+    if (ownGame_) {
+        notify("Nothing is saved during the tutorial");
+        return;
+    }
+    const SaveGame s = currentSave();
     std::string error;
     if (writeSave(savePathFor(opt_.saveFile), s, error)) notify(fmt("Position saved  -  seed %llu", static_cast<unsigned long long>(s.seed)));
     else notify("Not saved: " + error);
+}
+
+SaveGame Game::currentSave() {
+    settleParked(nullptr);
+    return captureSave({gal_, rot_, throttle_, exposureGain_, chaseView_},
+                       {universe_.seed(), frame_.cell, inSystem_, system_.id, sysKm_, onFoot_, footHeading_, footPitch_},
+                       {parked_.valid, parked_.galaxy, parked_.system, parked_.planet, parked_.posKm, parked_.rot, carrier_.parkedBodyKm(), carrier_.parkedBodyRot()},
+                       {clock_.now()});
 }
 
 // F9: goes back to the saved position, rebuilding the universe of its seed and its galaxy if they
 // are not the current ones. Nothing changes when the file cannot be read or names a place that does
 // not exist.
 void Game::loadGame() {
+    endTutorial();
     SaveGame s;
     std::string error;
     if (!readSave(savePathFor(opt_.saveFile), s, error) || !applySave(s, error)) {

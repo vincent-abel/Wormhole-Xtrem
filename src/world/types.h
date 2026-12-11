@@ -126,6 +126,10 @@ struct RemotePlayerState {
     float gear = 0.0f;
     float walked = 0.0f;
     uint8_t avatarVariant = 0;
+    // On foot: the ship left standing near by, placed as the player is.
+    bool shipHere = false;
+    dvec3 shipKm;
+    Quat shipRot;
     uint64_t serverTimeMs = 0;
 };
 

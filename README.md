@@ -63,8 +63,11 @@ black holes.
   `U` launches a formation of probes, `I` scans with it, and a signature locked at 100 % is found for
   good: targeted for `J`, ready for a bookmark, and published to the server's directory when you
   are online. See [Scanning with probes](#scanning-with-probes).
-- Read the Tutorial, in the title menu or the game's menu: ten pages, from flying and hyperspace
-  to landing, the gates, claiming land, building, scanning and playing together, with your own keys.
+- Learn by doing with the Tutorial, in the title menu or the game's menu: six lessons (flying, landing
+  and walking, scanning, energy cores, building, ring gates). A panel says what to do next, with
+  your own keys, and goes on once you have done it; `F4` skips a step, or goes on to the next lesson. They are
+  played in a universe apart: your own game, set aside meanwhile, comes back as you left it. The
+  guide, on the same menu page, explains it all in ten pages to read.
 - Press `Esc` for the menu, which pauses the game: multiplayer, the tutorial, sound levels (master, music,
   effects), key bindings (click an action, press its new key), save, load, a new galaxy from a
   seed you type or draw at random, and quit. The sound levels, the keys, the last server and your
@@ -240,11 +243,12 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--save-at S` | For scripted checks: save the position S seconds after the start. |
 | `--gate-view E,N,YAW,PITCH` | In the scenes on foot, stand E metres east and N metres north of the gate, looking YAW degrees east of north and PITCH degrees up. |
 | `--settings-file PATH` | File where the sound levels and the keys are kept. Default: `wormhole-xtrem/settings.txt` in your configuration directory (`$XDG_CONFIG_HOME`, or `~/.config`). |
-| `--menu NAME` | For scripted checks: start with a menu open (`title`, `main`, `audio`, `keys`, `galaxy`, `multiplayer`, `bookmarks`, `tutorial` or `tutorial:N`; `hud-bookmarks` opens the bookmarks list of the HUD). |
+| `--lesson N` | Play lesson N of the tutorial (1 to 6). |
+| `--menu NAME` | For scripted checks: start with a menu open (`title`, `main`, `audio`, `keys`, `galaxy`, `multiplayer`, `bookmarks`, `tutorial`, `guide` or `guide:N`; `hud-bookmarks` opens the bookmarks list of the HUD). |
 | `--panels LIST` | For scripted checks: start with these panels shown, separated by commas: `help` (the controls), `details` (the flight details), `directory` (the public beacons), `discoverers` (its second tab), `naming` (the field that names the world the ship is near), `chat` (a sample conversation), `console` (on foot: the dialling console), `install` (on foot, with `--play-rules`: the cores of the hold are set in the gate) and `dscan` (the directional scanner). |
 | `--known-file PATH` | File where the places you have found are kept. Default: `known.txt` beside the saved position (none with `--hidden`, unless given). |
 | `--progress-file PATH` | File where what you gathered and changed is kept: fuel, cores, materials, gates lit, worlds named. Default: `progress.txt` beside the saved position (none with `--hidden`, unless given). |
-| `--press LIST` | For scripted checks: keys pressed by themselves, separated by commas: the action as the settings file names it, the second it goes down and, after a `+`, how long it stays down (`interact@5,jump@8`, `interact@3+20`). `click` is the left mouse button. |
+| `--press LIST` | For scripted checks: keys pressed by themselves, separated by commas: the action as the settings file names it, the second it goes down and, after a `+`, how long it stays down (`interact@5,jump@8`, `interact@3+20`). `click` is the left mouse button, `enter` the Enter key, and `key:X` a digit or a capital letter. |
 | `--play-rules` | For scripted checks: a `--scene` plays by the rules (dormant gates, fuel, materials). Without it every gate is lit and nothing costs anything there. |
 | `--fog` | For scripted checks: a `--scene` knows only what a pilot would. Without it, a scene knows beforehand the gate world of every system it goes to, so that its cities are found as before. |
 | `--probes N[,STEP]` | For scripted checks: launch the probes and scan N times, the first scan at radius step STEP (0 is the widest), each next one centred on the best signature not yet locked, one step tighter. |

@@ -321,7 +321,7 @@ void Game::placeModelScene() {
 // The `resource` scenes: on foot a few steps from energy cores, a deposit or debris, on a world of one
 // of the gate systems nearest to the starting place (to Sol, in the Milky Way). They are played by the
 // rules, without which nothing lies on the ground.
-void Game::placeResourceScene(ResourceKind kind) {
+void Game::placeResourceScene(ResourceKind kind, int atLeast) {
     opt_.playRules = true;
     const CellKey from = galaxy_->params().isMilkyWay ? kSolStarId.cell : Galaxy::cellAt(1, startPosition());
     static const char* const names[] = {"lava", "barren", "desert", "terran", "ocean", "ice"};
@@ -336,9 +336,11 @@ void Game::placeResourceScene(ResourceKind kind) {
                 if (!gateWorldOfCell(*galaxy_, {1, from.x + dx, from.y, from.z + dz}, gate)) continue;
                 const StarSystem sys = generateSystem(*galaxy_, gate.star, gate.starData);
                 if (gateLitAtStart(universe_.seed(), {frame_.cell, sys.id, gate.planet}, hubPlanetKey())) continue;
-                for (const ResourceNode& n : systemResources(sys, frame_.cell, hubPlanetKey(), false)) {
+                const std::vector<ResourceNode> nodes = systemResources(sys, frame_.cell, hubPlanetKey(), false);
+                for (const ResourceNode& n : nodes) {
                     const Planet& p = sys.planets[size_t(n.planet)];
                     if (n.kind != kind || !std::isfinite(solarDaySeconds(p))) continue;
+                    if (std::count_if(nodes.begin(), nodes.end(), [&](const ResourceNode& m) { return m.kind == kind && m.planet == n.planet; }) < atLeast) continue;
                     if (!opt_.planetType.empty() && (int(p.type) >= 6 || opt_.planetType != names[int(p.type)])) continue;
                     // One where the sun climbs, and best under a sky.
                     double lowest = 0, highest = 0;

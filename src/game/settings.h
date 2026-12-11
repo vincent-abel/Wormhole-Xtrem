@@ -15,6 +15,7 @@ enum class Action {
     Chat, Directory, ClaimParcel, BuildMode,
     DScan, Probes, ProbeScan, ProbeWider, ProbeTighter, ProbeNext, ProbeFormation,
     NameWorld,
+    TutorialNext,
     Count
 };
 constexpr int kActionCount = int(Action::Count);

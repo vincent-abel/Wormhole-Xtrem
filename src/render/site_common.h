@@ -23,6 +23,16 @@ struct SitePortrait {
     int first = 0;            // which kind of figure is the first of the row
 };
 
+// Another player on foot, drawn as a person of the crowd.
+struct PilotFigure {
+    dvec3 atM;                // the feet, in the site's metres
+    double heading = 0;       // radians from north towards east
+    double lookPitch = 0;     // radians, up
+    double walked = 0;        // metres
+    double paceMS = 0;        // how fast they go now
+    uint32_t seed = 0;        // tells one from another: the same person for everyone
+};
+
 struct SiteView {
     dvec3 originKm;           // the ground at the gate, relative to the camera
     dvec3 east, up, north;    // the site's axes in world space
@@ -57,6 +67,7 @@ struct SiteView {
     // heights (0 when there is no city), which cityShadow() and cityOcclusion() read.
     unsigned cityHeightTex = 0;
     SitePortrait portrait;
+    std::vector<PilotFigure> pilots;
 };
 
 // Half the side of the square of ground that the map of the city's heights covers, in metres.

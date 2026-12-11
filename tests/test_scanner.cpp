@@ -4,6 +4,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "galaxy/galaxy.h"
@@ -45,6 +46,9 @@ public:
     bool knows(const PlanetKey& place) const override { return known.count(place) > 0; }
     bool learn(const PlanetKey& place) override { return known.insert(place).second; }
     void discovered(const PlanetKey& place) override { discoveries.insert(place); }
+    std::vector<ScanLock> kept[2];
+    const std::vector<ScanLock>& locks(ScanScale scale) const override { return kept[size_t(scale)]; }
+    void keepLocks(ScanScale scale, std::vector<ScanLock> l) override { kept[size_t(scale)] = std::move(l); }
     void lockedFirst(const ScanResult&) override { ++lockedFirstCalls; }
     CivilizationProfile civilization(int planetIndex) const override {
         const Planet& p = system->planets[size_t(planetIndex)];
@@ -196,9 +200,15 @@ void testResources() {
     look();
     CHECK(seen(mars, SignatureCategory::Energy) == 0 && seen(mars, SignatureCategory::Mineral) == 1);
     // Another universe: nothing is located there.
+    const std::vector<ScanLock> ofFirst = std::exchange(game.kept[1], {});
     at.seed = 43;
     look();
     CHECK(!scanner.located(mars, SignatureCategory::Energy));
+    // Back in the first, what was kept of it is found again, as by another session.
+    game.kept[1] = ofFirst;
+    at.seed = 42;
+    look();
+    CHECK(scanner.located(mars, SignatureCategory::Energy) && scanner.located(mars, SignatureCategory::Mineral));
 }
 
 // Between the stars, the directional scanner fills its list over a few frames, nearest first.

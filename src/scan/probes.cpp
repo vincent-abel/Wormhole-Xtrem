@@ -371,4 +371,16 @@ bool ProbeScanner::bestOf(const PlanetKey& key, int& lock, dvec3& estimate, doub
 
 void ProbeScanner::reset() { best_.clear(); }
 
+std::vector<ScanLock> ProbeScanner::locks() const {
+    std::vector<ScanLock> out;
+    out.reserve(best_.size());
+    for (const auto& [id, b] : best_) out.push_back({id.key, id.category, b.lock, b.estimate, b.uncertainty});
+    return out;
+}
+
+void ProbeScanner::restore(const std::vector<ScanLock>& locks) {
+    best_.clear();
+    for (const ScanLock& l : locks) best_.insert_or_assign(Id{l.key, l.category}, Best{l.lock, 0, l.estimate, l.uncertainty});
+}
+
 }  // namespace wx

@@ -8,9 +8,9 @@
 
 namespace wx {
 
-float tutorialBodyHeight(const ui::Canvas& ui, const Settings& settings) {
+float guideBodyHeight(const ui::Canvas& ui, const Settings& settings) {
     size_t most = 0;
-    for (const TutorialPage& page : tutorialPages(settings)) most = std::max(most, page.lines.size());
+    for (const GuidePage& page : guidePages(settings)) most = std::max(most, page.lines.size());
     return ui.lineHeight(ui::Type::Title) + ui.px(12) + float(most) * (ui.lineHeight() + ui.px(4)) + ui.px(20);
 }
 
@@ -22,7 +22,7 @@ MenuBox menuBox(const ui::Canvas& ui, const Menu& menu, const MenuSituation& at,
     const int perColumn = two ? (count + 1) / 2 : count;
     const float width = ui.px(two ? 470 : 540), gap = ui.px(18);
     const int columns = two ? 2 : 1;
-    const float body = menu.page() == MenuPage::Tutorial ? tutorialBodyHeight(ui, menu.settings()) : 0.0f;
+    const float body = menu.page() == MenuPage::Guide ? guideBodyHeight(ui, menu.settings()) : 0.0f;
     // The title menu has the name of the game above its panel: its rows start lower.
     const float lower = menu.page() == MenuPage::Main && !at.inWorld ? ui.px(64) : 0.0f;
     const float left = std::round((float(fbW) - (width * columns + gap * (columns - 1))) / 2),
@@ -49,7 +49,7 @@ void drawMenu(ui::Canvas& ui, const Menu& menu, const MenuSituation& at, int fbW
     const std::vector<MenuRow> rows = menu.rows(at);
     const int count = int(rows.size());
     const MenuBox first = menuBox(ui, menu, at, 0, count, fbW, fbH), last = menuBox(ui, menu, at, count - 1, count, fbW, fbH);
-    const char* titles[] = {"", "WORMHOLE XTREM  -  PAUSED", "AUDIO", "KEY BINDINGS", "NEW GALAXY", "MULTIPLAYER", "TUTORIAL", "BOOKMARKS"};
+    const char* titles[] = {"", "WORMHOLE XTREM  -  PAUSED", "AUDIO", "KEY BINDINGS", "NEW GALAXY", "MULTIPLAYER", "TUTORIAL", "BOOKMARKS", "THE GUIDE"};
     const std::string title = titleMenu ? "WORMHOLE XTREM" : titles[int(menu.page())];
     std::string hint = "Arrows or mouse: choose    Enter or click: select    Esc: back";
     if (menu.page() == MenuPage::Audio) hint = "Left / Right or click on the bar: change the level    Esc: back";
@@ -64,17 +64,18 @@ void drawMenu(ui::Canvas& ui, const Menu& menu, const MenuSituation& at, int fbW
     if (menu.page() == MenuPage::NewGalaxy) hint = "Type the digits of a seed    Enter: start    Esc: back";
     if (menu.page() == MenuPage::Multiplayer) hint = "Type in the fields    Tab: next    Enter: connect    Esc: back";
     if (titleMenu) hint = "Arrows or mouse: choose    Enter or click: select";
-    if (menu.page() == MenuPage::Tutorial) hint = "Left / Right: turn the page    Enter or click: select    Esc: back";
+    if (menu.page() == MenuPage::Tutorial) hint = "You play each lesson, away from your own game    Esc: back";
+    if (menu.page() == MenuPage::Guide) hint = "Left / Right: turn the page    Enter or click: select    Esc: back";
     if (menu.page() == MenuPage::Bookmarks) hint = "Enter or click: target it    Delete: remove it    Esc: back";
 
-    // The panel holds the rows, the page of the tutorial above them and the hint under them.
+    // The panel holds the rows, the page of the guide above them and the hint under them.
     const float pad = ui.px(26);
     float panelW = std::max(last.x + last.w + pad - (first.x - pad), ui.hintsWidth(hint) + 2 * pad);
-    const float body = menu.page() == MenuPage::Tutorial ? tutorialBodyHeight(ui, menu.settings()) : 0.0f;
-    std::vector<TutorialPage> pages;
-    if (menu.page() == MenuPage::Tutorial) {
-        pages = tutorialPages(menu.settings());
-        for (const std::string& line : pages[size_t(menu.tutorialPage())].lines) panelW = std::max(panelW, ui.textWidth(line) + 2 * pad + ui.px(12));
+    const float body = menu.page() == MenuPage::Guide ? guideBodyHeight(ui, menu.settings()) : 0.0f;
+    std::vector<GuidePage> pages;
+    if (menu.page() == MenuPage::Guide) {
+        pages = guidePages(menu.settings());
+        for (const std::string& line : pages[size_t(menu.guidePage())].lines) panelW = std::max(panelW, ui.textWidth(line) + 2 * pad + ui.px(12));
     }
     const float panelX = std::round((W - panelW) / 2);
     float bottom = first.y;
@@ -107,9 +108,9 @@ void drawMenu(ui::Canvas& ui, const Menu& menu, const MenuSituation& at, int fbW
         const size_t dash = title.find("  -  ");
         ui.window(panel, title.substr(0, dash), dash == std::string::npos ? std::string() : title.substr(dash + 5));
     }
-    if (menu.page() == MenuPage::Tutorial) {
+    if (menu.page() == MenuPage::Guide) {
         // The page: its heading, then its lines, left-aligned in the panel.
-        const TutorialPage& page = pages[size_t(menu.tutorialPage())];
+        const GuidePage& page = pages[size_t(menu.guidePage())];
         float y = panelY + head;
         ui.text(panelX + pad, y, page.heading, Type::Title, ui.tone(Tone::Text));
         y += ui.lineHeight(Type::Title) + ui.px(12);

@@ -69,6 +69,8 @@
 #include "game/progress.h"
 #include "game/scanner.h"
 #include "game/scanner_view.h"
+#include "game/training.h"
+#include "game/training_view.h"
 #include "game/settings.h"
 #include "game/world_clock.h"
 #include "game/world_naming.h"
@@ -122,7 +124,7 @@ inline const dvec3 kNozzlesM[3] = {{-kMainNozzleX, kMainNozzleY, kMainNozzleZ}, 
 inline constexpr double kDescentSeconds = 24.0;
 // On foot.
 inline constexpr double kEyeM = 1.7, kWalkMS = 5.0, kRunMS = 11.0;
-inline constexpr double kBoardRangeM = 16.0, kConsoleRangeM = 4.5;
+inline constexpr double kBoardRangeM = 14.0, kConsoleRangeM = 4.5;
 // How long "You have arrived" stays at the bottom once out of the gate.
 inline constexpr double kArrivedNoticeSeconds = 4.0;
 
@@ -262,6 +264,8 @@ private:
         bool knows(const PlanetKey& place) const override;
         bool learn(const PlanetKey& place) override;
         void discovered(const PlanetKey& place) override;
+        const std::vector<ScanLock>& locks(ScanScale scale) const override;
+        void keepLocks(ScanScale scale, std::vector<ScanLock> locks) override;
         void lockedFirst(const ScanResult& result) override;
         CivilizationProfile civilization(int planetIndex) const override;
         std::string keyName(Action action) const override;
@@ -282,6 +286,7 @@ private:
         void take(const PlanetKey& planet, uint32_t id) override;
         bool probed(const PlanetKey& planet, bool cores) const override;
         GroundSpot stand(const ResourceNode& node, double radiusM) const override;
+        NodeNotes& notes() override;
         Hold& hold() override;
         void holdChanged() override;
         std::string keyName(Action action) const override;
@@ -297,8 +302,9 @@ private:
     void takeResource(const PlanetKey& planet, uint32_t id);   // everything taken from the ground goes through here
     std::unique_ptr<ResourceRenderer> resourceRenderer_;
     std::optional<SiteView> resourceView(const dvec3& camKm, const Mat4& viewProj, const std::optional<SiteView>& site, std::vector<ResourceItem>& items) const;
+    SiteView wildView(int planet, const dvec3& groundKm, const dvec3& camKm, const Mat4& viewProj) const;
     void drawResourceMarkers();
-    void placeResourceScene(ResourceKind kind);      // the `resource` scenes
+    void placeResourceScene(ResourceKind kind, int atLeast = 1);   // the `resource` scenes; `atLeast`: so many on that world
     dvec3 cameraOffsetKm_;                           // of the last picture: the camera from the ship or the eyes
     Bookmark scanPlace(const ScanResult& r) const;   // the world a result stands for, as a bookmark
     // The centre of the current system's city (its gate) in system km, when there is one and it is known.
@@ -362,6 +368,7 @@ private:
     void pointerPosition(double& x, double& y) const;   // the cursor, in framebuffer pixels
     void drawBookmarkHud(float topRight, float topBottom, float bottomLimit);
     void loadGame();
+    SaveGame currentSave();
     bool applySave(const SaveGame& s, std::string& error);
     void newUniverse(uint64_t seed);
     // Keys.
@@ -369,6 +376,25 @@ private:
     bool held(Action action) const;
     void pressScripted(double before);
     void press(Action action);
+    // The tutorial (game/training.h), played in a universe apart: the pilot's own game is set aside
+    // when it starts, and taken up again where it was when it ends (game_training.cpp).
+    struct OwnGame {
+        SaveGame save;
+        Progress progress;
+        KnownPlaces known;
+        std::string knownPath, planetType;
+        bool playRules = false;
+    };
+    Training training_;
+    std::optional<OwnGame> ownGame_;          // while the tutorial is played
+    void startLesson(Lesson lesson);
+    void placeLesson(Lesson lesson);
+    void endTutorial();
+    void nextInTutorial();                    // its key: leaves a step, or goes on to the next lesson
+    void updateTraining(double dt);
+    void tellTraining(TrainingEvent event);
+    TrainingSituation trainingSituation() const;
+    void drawTutorial();
     // The menu opened with Esc (game/menu.h), which edits settings_ and keeps them in their file.
     Menu menu_{settings_};
     void openMenu(MenuPage page);
@@ -398,6 +424,18 @@ private:
     void syncCurrentPlanetState();
     void handleChatKey(int key);
     void drawMultiplayerOverlay();
+    // Another player in the system the ship is in, as he stands now in the frame of that system.
+    struct OtherPlayer {
+        RemotePlayerState state;
+        dvec3 posKm;                   // the ship, or the eyes of one on foot
+        Quat rot;
+        bool hasShip = true;           // a ship to draw: the one he flies, or the one he left near by
+        dvec3 shipKm;
+        Quat shipRot;
+    };
+    std::vector<OtherPlayer> otherPlayers() const;
+    std::vector<PilotFigure> pilotsOnSite(const SiteView& site) const;   // those on foot near the gate
+    void drawPilotsInTheWild(const dvec3& camKm, const Mat4& viewProj, const std::optional<SiteView>& site);
     void drawControls();
     void handleInput(double dt);
     void updateShip(double dt);
@@ -613,7 +651,10 @@ private:
     std::string hourText(int planet, const dvec3& posKm) const;
     dvec3 footHeading_{1, 0, 0};       // which way the walker faces, along the ground
     double footPitch_ = 0, stepDistance_ = 0;
+    double walkedM_ = 0;               // in all, so that the others see the steps
+    dvec3 footVelKmS_;
     bool shipIsHere() const;
+    double shipAwayM() const;          // the walker from the parked ship, along the whole length of its hull
     void leaveShip();
     void boardShip();
     void callShip();

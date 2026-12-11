@@ -15,7 +15,8 @@ constexpr uint16_t kFrameMagic = 0x5758;  // "WX"
 // Version 2: the Welcome carries the world's clock, and a player near a planet is placed in that
 // planet's own turning frame. Version 3: the gates lit, the resources taken, the names of the worlds
 // in the directory and the table of the discoverers.
-constexpr uint16_t kProtoVersion = 3;
+// Version 4: a player on foot tells where the ship he left stands.
+constexpr uint16_t kProtoVersion = 4;
 constexpr uint32_t kMaxFrameBytes = 1024u * 1024u;
 constexpr size_t kFrameHeaderBytes = 8;
 

@@ -220,6 +220,11 @@ void Game::pressScripted(double before) {
                 onMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
                 onMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
             }
+            if (p.action == "enter") onKey(window_, GLFW_KEY_ENTER, 0, GLFW_PRESS, 0);
+            if (p.action.rfind("key:", 0) == 0) {
+                onKey(window_, p.action[4], 0, GLFW_PRESS, 0);
+                onChar(window_, unsigned(p.action[4]));
+            }
             for (int i = 0; i < kActionCount; ++i)
                 if (p.action == actionInfo(Action(i)).id) onKey(window_, settings_.key[i], 0, GLFW_PRESS, 0);
         }
@@ -246,6 +251,7 @@ void Game::press(Action action) {
         case Action::ProbeTighter: if (!onFoot_ && !dialUi_) scanner_.changeRadius(1); break;
         case Action::ProbeNext: if (!onFoot_ && !dialUi_) scanner_.centreOnNext(); break;
         case Action::ProbeFormation: if (!onFoot_ && !dialUi_) scanner_.toggleFormation(); break;
+        case Action::TutorialNext: nextInTutorial(); break;
         case Action::NameWorld: if (!dialUi_) openNaming(); break;
         case Action::TargetCentre: if (!onFoot_ && !dialUi_) targetGalacticCentre(); break;
         case Action::View: chaseView_ = !chaseView_; break;

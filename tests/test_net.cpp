@@ -107,6 +107,9 @@ void testProtocolRoundTrip() {
         in.gear = 1.0f;
         in.walked = 42.5f;
         in.avatarVariant = 2;
+        in.shipHere = true;
+        in.shipKm = {1234.4, -67.5, 89.0};
+        in.shipRot = Quat::axisAngle(normalize(dvec3(0.1, 0.3, 0.9)), 0.4);
         in.serverTimeMs = 123456;
 
         RemotePlayerState out;
@@ -114,6 +117,7 @@ void testProtocolRoundTrip() {
         CHECK(decodePlayerState(bytes.data(), bytes.size(), out));
         CHECK(out.id == in.id && std::string(out.name) == "Nomad" && out.zone == in.zone && out.onFoot == in.onFoot);
         CHECK(length(out.posKm - in.posKm) == 0.0 && out.rot.w == in.rot.w && out.walked == in.walked);
+        CHECK(out.shipHere && length(out.shipKm - in.shipKm) == 0.0 && out.shipRot.w == in.shipRot.w);
 
         // NaN rejection.
         RemotePlayerState nanState = in;

@@ -24,6 +24,7 @@ struct Options {
     double saveAt = -1;           // for scripted checks: save the position after this many seconds
     double walkMS = 0;            // for scripted checks: on foot, walk straight ahead at this speed, in metres per second
     std::string menu;             // open this menu at the start: main, audio, keys or galaxy (for scripted checks)
+    int lesson = 0;               // play this lesson of the tutorial, from 1 (0: none)
     std::string panels;           // for scripted checks: panels shown at the start, a list of help, details, directory, discoverers, naming, chat and console
     std::string settingsFile;     // file the sound levels and the keys are kept in; empty: the user's configuration directory
     std::string bookmarksFile;    // file the bookmarked places are kept in; empty: beside the saved position

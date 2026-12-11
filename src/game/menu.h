@@ -1,5 +1,5 @@
 // The menu opened with Esc, and the title menu shown before the game starts: its pages, the
-// tutorial, and the settings it edits and keeps in their file.
+// guide, and the settings it edits and keeps in their file.
 //
 // The menu keeps its own state: the page open, the row chosen, the fields being typed. What it needs
 // of the game comes with each call (MenuSituation); what the game must do for it comes back as a
@@ -14,7 +14,7 @@
 
 namespace wx {
 
-enum class MenuPage { Closed, Main, Audio, Keys, NewGalaxy, Multiplayer, Tutorial, Bookmarks };
+enum class MenuPage { Closed, Main, Audio, Keys, NewGalaxy, Multiplayer, Tutorial, Bookmarks, Guide };
 
 // A row of a page: a button, a volume slider, a key binding or a field to type in.
 struct MenuRow {
@@ -36,6 +36,7 @@ struct MenuSituation {
     // Those of the universe being played, in the order shown. Working out where one is can take a
     // while: `where` is only needed, and filled, while the Bookmarks page is open.
     std::vector<Bookmark> bookmarks;
+    int lesson = -1;                   // of the tutorial, being played (a Lesson); -1: none
     double time = 0;                   // seconds, for the blinking cursor of the fields
 };
 
@@ -54,6 +55,8 @@ enum class MenuCommand {
     RemoveBookmark,    // remove the shown bookmark `bookmark`
     Connect,           // start the world, close the menu and join the server now in the settings
     Disconnect,
+    StartLesson,       // start the world, close the menu and play `lesson` of the tutorial
+    LeaveTutorial,     // close the menu and go back to the game left for the tutorial
     NewUniverse,       // start the world, close the menu and start again in the universe of `seed`
 };
 
@@ -61,17 +64,19 @@ struct MenuResult {
     MenuCommand command = MenuCommand::None;
     size_t bookmark = 0;      // GoToBookmark, RemoveBookmark: its place among the bookmarks shown
     uint64_t seed = 0;        // NewUniverse
+    int lesson = 0;           // StartLesson
     bool click = false;       // play the click, before anything else
     std::string notice;       // to show the player (the settings could not be stored), before the command
 };
 
-// The tutorial: one page per thing to learn, in the order a new player meets them. The keys are the
-// player's own, so a key changed in the menu is shown changed here.
-struct TutorialPage {
+// The guide: what the tutorial (game/training.h) has you do, and the rest, to read. One page per
+// thing to know, in the order a new player meets them. The keys are the player's own, so a key
+// changed in the menu is shown changed here.
+struct GuidePage {
     std::string heading;
     std::vector<std::string> lines;
 };
-std::vector<TutorialPage> tutorialPages(const Settings& settings);
+std::vector<GuidePage> guidePages(const Settings& settings);
 
 class Menu {
 public:
@@ -86,8 +91,8 @@ public:
     // fields of the page are filled from the settings and the seed being played.
     void open(MenuPage page, const MenuSituation& at);
     void close();
-    // The page of the tutorial shown when it opens, from 0; kept within the pages.
-    void setTutorialPage(int page);
+    // The page of the guide shown when it opens, from 0; kept within the pages.
+    void setGuidePage(int page);
 
     // The rows of the open page.
     std::vector<MenuRow> rows(const MenuSituation& at) const;
@@ -104,7 +109,7 @@ public:
     MenuPage page() const { return page_; }
     int item() const { return item_; }               // the row the keyboard is on
     int rebinding() const { return rebind_; }        // the action whose new key is awaited; -1: none
-    int tutorialPage() const { return tutorialPage_; }
+    int guidePage() const { return guidePage_; }
     const Settings& settings() const { return settings_; }
     // The long lists (the keys, many bookmarks) are drawn in two columns.
     bool twoColumns(int count) const { return page_ == MenuPage::Keys || (page_ == MenuPage::Bookmarks && count > 10); }
@@ -120,7 +125,7 @@ private:
     std::string settingsPath_;          // where they are kept; empty: nowhere
     MenuPage page_ = MenuPage::Closed;
     int item_ = 0;
-    int tutorialPage_ = 0;              // the page of the tutorial last read
+    int guidePage_ = 0;                 // the page of the guide last read
     int rebind_ = -1;
     std::string seedText_;              // the seed being typed for a new galaxy
     std::string serverText_, nameText_; // the Multiplayer page's fields while they are typed

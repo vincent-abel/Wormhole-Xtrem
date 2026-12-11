@@ -112,6 +112,12 @@ void Game::updateShipArrival(double dt) {
 }
 
 // The E key: leave the ship, board it, use the dialling console, or take what lies at one's feet.
+double Game::shipAwayM() const {
+    const dvec3 rel = (sysKm_ - parked_.posKm) * 1000.0, bow = basisFromQuat(parked_.rot).fwd;
+    const double half = kShipHalfLength - 6.0;
+    return length(rel - bow * clampd(dot(rel, bow), -half, half));
+}
+
 void Game::interact() {
     if (!onFoot_) {
         leaveShip();
@@ -127,7 +133,7 @@ void Game::interact() {
         openConsole();
         return;
     }
-    if (shipIsHere() && length(parked_.posKm - sysKm_) * 1000.0 < kBoardRangeM) boardShip();
+    if (shipIsHere() && shipAwayM() < kBoardRangeM) boardShip();
 }
 
 std::string Game::footPrompt() const {
@@ -155,7 +161,7 @@ std::string Game::footPrompt() const {
     if (const std::string take = gathering_.prompt(gatherSituation()); !take.empty()) return take + land;
     if (sitePlanet_ >= 0 && nearPlanet_ == sitePlanet_ && length(toSiteM(sysKm_) - dvec3(0, kEyeM, -kConsoleDistanceM - 1.2)) < kConsoleRangeM)
         return use + (siteLit() ? ": use the dialling console" : ": look at the console of the dormant gate") + land;
-    if (shipIsHere() && length(parked_.posKm - sysKm_) * 1000.0 < kBoardRangeM)
+    if (shipIsHere() && shipAwayM() < kBoardRangeM)
         return use + ": board the ship" + land;
     auto key = [&](Action a) { return keyName(settings_.key[int(a)]); };
     return key(Action::Forward) + key(Action::Left) + key(Action::Back) + key(Action::Right) + ": walk    " + key(Action::Fast) +
@@ -224,6 +230,13 @@ void Game::updateOnFoot(double dt) {
             wanted = fromSiteM(m);
         }
     }
+    if (leavingShip_ <= 0) {
+        // The rocks and the crystals that lie about.
+        const Quat turned = spin(nearPlanet_);
+        const dvec3 lift = normalize(wanted - p.posKm) * (kEyeM / 1000.0);
+        const dvec3 feet = turned.conjugate().rotate(wanted - lift - p.posKm), out = gathering_.pushWalkerOut(feet, nearPlanet_, 0.4);
+        if (length(out - feet) > 0) wanted = p.posKm + turned.rotate(out) + lift;
+    }
     if (!builder_.parcels().empty()) {
         for (const ActiveParcel& ap : builder_.parcels()) {
             if (ap.collision.boxCount() == 0) continue;
@@ -264,6 +277,8 @@ void Game::updateOnFoot(double dt) {
     const double walked = length(sysKm_ - before) * 1000.0;
     speedKmS_ = dt > 0 ? walked / 1000.0 / dt : 0.0;
     stepDistance_ += walked;
+    walkedM_ += walked;
+    footVelKmS_ = dt > 0 ? (sysKm_ - before) / dt : dvec3();
     // The view rises and falls with the steps, one step every 0.8 m like the sound of them.
     footBob_ = std::fmod(footBob_ + walked / 0.8 * kPi, 2.0 * kPi);
     footBobAmount_ += ((dt > 0 && walked / dt > 0.4 ? 1.0 : 0.0) - footBobAmount_) * std::min(1.0, 6.0 * dt);

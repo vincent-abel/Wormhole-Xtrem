@@ -63,7 +63,8 @@ void usage() {
         "  --probes N[,STEP]     for scripted checks: launch the probes and scan N times from radius step STEP,\n"
         "                        each time centred on the best signature one step tighter\n"
         "  --progress-file PATH  file where the fuel, the cores, the materials, the gates lit and the names are kept\n"
-        "  --press LIST          for scripted checks: keys pressed by themselves, as in interact@5,jump@8 or interact@3+20 (held)\n"
+        "  --press LIST          for scripted checks: keys pressed by themselves, as in interact@5,jump@8 or interact@3+20 (held);\n"
+        "                      also click, enter and key:X, for a digit or a capital letter\n"
         "  --play-rules          for scripted checks: a scene plays by the rules (dormant gates, fuel, materials)\n"
         "  --fog                 for scripted checks: a scene knows only what a pilot would (its cities unscanned)\n"
         "  --assets DIR          where the game's files are (default: $WORMHOLE_ASSETS, or assets near the program)\n"
@@ -80,7 +81,8 @@ void usage() {
         "  --state STATE         and this state: wild, ruins, outpost or metropolis\n"
         "  --portrait-first N    in the portrait scene, the figure of the cast that stands first in the row\n"
         "                      (default: wormhole-xtrem/settings.txt in your configuration directory)\n"
-        "  --menu NAME         for scripted checks: start with a menu open (title, main, audio, keys, galaxy, multiplayer, bookmarks, tutorial or tutorial:N;\n"
+        "  --lesson N          play lesson N of the tutorial (1 to 6)\n"
+        "  --menu NAME         for scripted checks: start with a menu open (title, main, audio, keys, galaxy, multiplayer, bookmarks, tutorial, guide or guide:N;\n"
         "                      hud-bookmarks: the bookmarks list of the HUD)\n"
         "  --panels LIST       for scripted checks: start with these panels shown, separated by commas:\n"
         "                      help, details, directory, chat (a sample conversation), console (on foot),\n"
@@ -165,6 +167,7 @@ int main(int argc, char** argv) {
         else if (a == "--save-at") opt.saveAt = std::atof(value().c_str());
         else if (a == "--walk") opt.walkMS = std::atof(value().c_str());
         else if (a == "--menu") opt.menu = value();
+        else if (a == "--lesson") opt.lesson = std::atoi(value().c_str());
         else if (a == "--panels") opt.panels = value();
         else if (a == "--settings-file") opt.settingsFile = value();
         else if (a == "--bookmarks-file") opt.bookmarksFile = value();
@@ -177,7 +180,7 @@ int main(int argc, char** argv) {
                 wx::Options::KeyPress press;
                 const size_t at = one.find('@'), plus = one.find('+', at == std::string::npos ? 0 : at);
                 press.action = one.substr(0, at);
-                bool known = press.action == "click";
+                bool known = press.action == "click" || press.action == "enter" || (press.action.rfind("key:", 0) == 0 && press.action.size() == 5);
                 for (int i = 0; i < wx::kActionCount; ++i) known = known || press.action == wx::actionInfo(wx::Action(i)).id;
                 if (at == std::string::npos || !known) { std::fprintf(stderr, "--press expects action@seconds[+held], with the actions of the settings file: '%s'\n", one.c_str()); return 2; }
                 press.at = std::atof(one.c_str() + at + 1);

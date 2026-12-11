@@ -15,8 +15,8 @@ void Scanner::script(int scans, int firstStep) {
 void Scanner::update(double dt, const ScanSituation& at) {
     // The worlds of another universe have the same keys: their locks are not these.
     if (lockSeed_ != at.seed) {
-        galacticScanner_.reset();
-        systemScanner_.reset();
+        galacticScanner_.restore(host_.locks(ScanScale::Galactic));
+        systemScanner_.restore(host_.locks(ScanScale::System));
         lockSeed_ = at.seed;
     }
     // The directional scanner looks again once a second, and every frame while it has cells to look at.
@@ -204,6 +204,12 @@ void Scanner::recall(const std::string& why) {
     if (!why.empty()) host_.notify(why);
 }
 
+void Scanner::startOver() {
+    recall("");
+    dscanOpen_ = false;
+    lockSeed_.reset();
+}
+
 void Scanner::startScan() {
     if (!probes_.out) {
         host_.notify("No probes out  -  " + host_.keyName(Action::Probes) + " launches them");
@@ -231,6 +237,7 @@ void Scanner::finishScan(const ScanSituation& at) {
     for (const Signature& s : sigs)
         if (s.category != SignatureCategory::World && probeScanner().best(s.key, s.category) >= 100) had.push_back(s);
     std::vector<ScanResult> results = probeScanner().scan(probes_.f, probes_.scale, sigs);
+    host_.keepLocks(probes_.scale, probeScanner().locks());
     int locked = 0;
     std::string lastLocked;
     std::optional<Signature> firstLocked;
@@ -253,7 +260,13 @@ void Scanner::finishScan(const ScanSituation& at) {
             r.uncertainty = 0;
         }
     std::stable_sort(results.begin(), results.end(), [](const ScanResult& a, const ScanResult& b) { return a.lockPct > b.lockPct; });
-    // The formation stays centred on the same signature in the new list.
+    // Nothing within reach: what the scan before found stays listed, for the probes to go back to.
+    if (results.empty() && !probes_.results.empty()) {
+        host_.notify("Nothing within reach  -  " + host_.keyName(Action::ProbeWider) + ": wider radius");
+        host_.sound(Sound::Click);
+        return;
+    }
+    // The formation stays centred on the same signature in the new list, where it is now placed.
     Signature selected;
     const bool hadSelection = probes_.selected >= 0 && probes_.selected < int(probes_.results.size());
     if (hadSelection) selected = probes_.results[size_t(probes_.selected)].sig;
@@ -261,7 +274,10 @@ void Scanner::finishScan(const ScanSituation& at) {
     probes_.selected = -1;
     if (hadSelection)
         for (size_t i = 0; i < probes_.results.size(); ++i)
-            if (probes_.results[i].sig.same(selected)) probes_.selected = int(i);
+            if (probes_.results[i].sig.same(selected)) {
+                probes_.selected = int(i);
+                probes_.f.centre = probes_.results[i].estimate;
+            }
     // What was just locked is chosen and handed to the game, which targets it.
     if (firstLocked) {
         for (size_t i = 0; i < probes_.results.size(); ++i)

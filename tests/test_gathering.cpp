@@ -42,6 +42,8 @@ public:
     GroundSpot stand(const ResourceNode& node, double) const override {
         return {node.dir, system->planets[size_t(node.planet)].radiusKm, node.dir};       // a smooth ball
     }
+    NodeNotes kept;
+    NodeNotes& notes() override { return kept; }
     Hold& hold() override { return held; }
     void holdChanged() override { ++changes; }
     std::string keyName(Action) const override { return "E"; }
@@ -119,6 +121,26 @@ int main() {
     at.pilotKm = at.pilotKm * 1.5;
     g.update(0.1, at);
     CHECK(g.nodes()[size_t(first)].located);           // still known from afar
+
+    // Solid: feet put in a node come out of it on the side they were on, and others stay where they are.
+    {
+        const GroundNode& n = g.nodes()[size_t(first)];
+        standBy(at, n, 0.2);
+        const dvec3 out = g.pushWalkerOut(at.pilotKm, n.node.planet, 0.4);
+        const double away = length(out - n.atKm()) * 1000.0;
+        CHECK(away > n.sizeM * 0.8 + 0.4 - 1e-6 && away < play::kReachM && dot(out - n.atKm(), at.pilotKm - n.atKm()) > 0);
+        CHECK(length(g.pushWalkerOut(n.atKm(), n.node.planet, 0.4) - n.atKm()) > 0);
+        standBy(at, n, 4.0);
+        CHECK(length(g.pushWalkerOut(at.pilotKm, n.node.planet, 0.4) - at.pilotKm) == 0);
+        CHECK(length(g.pushWalkerOut(n.atKm(), n.node.planet + 1, 0.4) - n.atKm()) == 0);
+    }
+    // What was seen is in the notes: another session finds it.
+    {
+        Gathering later(game);
+        at.pilotKm = at.pilotKm * 1.5;
+        later.update(0.1, at);
+        CHECK(later.nodes()[size_t(first)].located);
+    }
 
     // Picking up: in reach only, not when the ship is nearer, and no more than the hold takes.
     standBy(at, g.nodes()[size_t(first)], play::kReachM + g.nodes()[size_t(first)].sizeM + 0.3);

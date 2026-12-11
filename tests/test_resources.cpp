@@ -151,6 +151,9 @@ int main() {
             wall.yaw = 0.7f;
             wall.ownerId = 1;
             p.here().bases[gate] = {{land}, {wall}};
+            p.here().notes[gate][101] = {true, 12.25};
+            p.here().notes[gate][102] = {};
+            p.here().locks[1] = {{gate, SignatureCategory::Energy, 100, {1.5, -2.0, 0.25}, 0.0}};
             p.follow(7, {});
             p.here().world.install(gate, "Bo", 5);
             p.touch();
@@ -174,6 +177,10 @@ int main() {
             CHECK(length(base.parcels[0].anchorDir - normalize(dvec3(0.3, -0.5, 0.7))) == 0.0);
             CHECK(base.structures[0].prefabId == 2 && base.structures[0].x == 1.1f && base.structures[0].yaw == 0.7f && base.structures[0].parcelId == 100000);
         }
+        CHECK(p.here().notes[gate][101].seen && p.here().notes[gate][101].left == 12.25 && p.here().notes[gate].size() == 1);
+        const std::vector<ScanLock>& locks = p.here().locks[1];
+        CHECK(p.here().locks[0].empty() && locks.size() == 1 && locks[0].key == gate && locks[0].category == SignatureCategory::Energy &&
+              locks[0].lock == 100 && length(locks[0].estimate - dvec3(1.5, -2.0, 0.25)) == 0.0);
         p.follow(7, {});
         CHECK(!p.here().world.lit(gate) && p.here().world.coresSet(gate) == 1);
         CHECK(p.here().hold.fuel == play::kTank && !p.name(gate));

@@ -1,4 +1,5 @@
-// What a pilot has gathered and changed, kept from one session to the next: what the ship holds, and,
+// What a pilot has gathered and changed, kept from one session to the next: what the ship holds, what its
+// probes locked and what he left of a deposit, and,
 // for the universes played alone, the gates lit, the resources taken, the worlds named and the
 // bases built. On a
 // server the gates, the resources and the names are the server's; the hold stays the pilot's.
@@ -6,12 +7,14 @@
 // One small text file beside the save holds every universe, one named value per line. A line that is
 // not understood is skipped, so that an older game still reads the file of a newer one.
 #pragma once
+#include <array>
 #include <cstdint>
 #include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "scan/probes.h"
 #include "world/gate_state.h"
 #include "world/resources.h"
 #include "world/types.h"
@@ -30,6 +33,8 @@ struct UniverseProgress {
     WorldLedger world;         // played alone
     std::unordered_map<PlanetKey, DiscoveryRecord, PlanetKeyHash> names;
     std::unordered_map<PlanetKey, WorldBase, PlanetKeyHash> bases;
+    NodeNotes notes;                         // of what lies on the ground
+    std::array<std::vector<ScanLock>, 2> locks;   // of the probes, by ScanScale
 };
 
 class Progress {

@@ -11,6 +11,7 @@
 
 #include "core/paths.h"
 #include "game/savegame.h"
+#include "world/gameplay.h"
 
 namespace wx {
 
@@ -124,6 +125,32 @@ bool Progress::save(std::string& error, uint64_t now) {
                 writeKey(out, d.planet);
                 out << ' ' << d.discoveredAt << ' ' << oneLine(d.customName) << " | " << oneLine(d.discovererName) << "\n";
             }
+            struct Noted {
+                PlanetKey key;
+                uint32_t id;
+                NodeNote note;
+            };
+            std::vector<Noted> notes;
+            for (const auto& [key, ofWorld] : u.notes)
+                for (const auto& [id, note] : ofWorld)
+                    if (!note.blank()) notes.push_back({key, id, note});
+            std::sort(notes.begin(), notes.end(), [](const Noted& a, const Noted& b) { return earlier(a.key, b.key) || (a.key == b.key && a.id < b.id); });
+            for (const Noted& n : notes) {
+                out << "node";
+                writeKey(out, n.key);
+                out << ' ' << n.id << ' ' << int(n.note.seen) << ' ' << n.note.left << "\n";
+            }
+            for (size_t scale = 0; scale < u.locks.size(); ++scale) {
+                std::vector<ScanLock> locks = u.locks[scale];
+                std::sort(locks.begin(), locks.end(), [](const ScanLock& a, const ScanLock& b) {
+                    return earlier(a.key, b.key) || (a.key == b.key && a.category < b.category);
+                });
+                for (const ScanLock& l : locks) {
+                    out << "lock " << scale;
+                    writeKey(out, l.key);
+                    out << ' ' << int(l.category) << ' ' << l.lock << ' ' << l.estimate.x << ' ' << l.estimate.y << ' ' << l.estimate.z << ' ' << l.uncertainty << "\n";
+                }
+            }
             std::vector<PlanetKey> worlds;
             for (const auto& [key, base] : u.bases) worlds.push_back(key);
             std::sort(worlds.begin(), worlds.end(), earlier);
@@ -197,6 +224,24 @@ void Progress::read() {
             d.customName = rest.substr(0, bar);
             d.discovererName = rest.substr(bar + 3);
             u->names.emplace(d.planet, d);
+        } else if (word == "node") {
+            PlanetKey key;
+            uint32_t id = 0;
+            int seen = 0;
+            NodeNote note;
+            if (!readKey(f, key) || !(f >> id >> seen >> note.left) || !(note.left <= play::kDeposit)) continue;
+            note.seen = seen != 0;
+            if (note.left <= 0) note.left = -1;
+            u->notes[key][id] = note;
+        } else if (word == "lock") {
+            size_t scale = 0;
+            int category = 0;
+            ScanLock l;
+            if (!(f >> scale) || scale >= u->locks.size() || !readKey(f, l.key)) continue;
+            if (!(f >> category >> l.lock >> l.estimate.x >> l.estimate.y >> l.estimate.z >> l.uncertainty)) continue;
+            if (category < 0 || category > int(SignatureCategory::Mineral) || l.lock < 1 || l.lock > 100) continue;
+            l.category = SignatureCategory(category);
+            u->locks[scale].push_back(l);
         } else if (word == "parcel") {
             ParcelRecord p;
             if (!readKey(f, p.planet) || !(f >> p.id >> p.ownerId >> p.anchorDir.x >> p.anchorDir.y >> p.anchorDir.z >> p.anchorHeightKm >> p.radiusM >> p.flags >> p.createdAt)) continue;

@@ -4,6 +4,7 @@
 // WorldLedger. Also what jumps cost in fuel, and the modules in materials.
 #pragma once
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 #include "core/math.h"
@@ -28,6 +29,15 @@ inline constexpr uint32_t kFirstDepositId = 100;
 
 // Everything that lies in a system. `lit`: its gate was lit from the start, and it holds no cores.
 std::vector<ResourceNode> systemResources(const StarSystem& system, const GalaxyCell& galaxy, const PlanetKey& hub, bool lit);
+
+// What a pilot remembers of a node: that he has been near enough to see it, and what he left of a
+// deposit he began to mine.
+struct NodeNote {
+    bool seen = false;
+    double left = -1;          // units; negative: untouched
+    bool blank() const { return !seen && left < 0; }
+};
+using NodeNotes = std::unordered_map<PlanetKey, std::unordered_map<uint32_t, NodeNote>, PlanetKeyHash>;
 
 // Fuel for a jump of that length; inside a system the length does not count.
 double jumpFuel(double distanceLy, bool insideSystem);

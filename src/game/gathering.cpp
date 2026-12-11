@@ -17,6 +17,8 @@ constexpr double kClusterM = 400.0;        // nodes of a kind this near to each 
 constexpr double kEachM = 700.0;           // nearer than this to a cluster, each of its nodes is marked
 constexpr double kMarkRadii = 40.0;        // no markers further than this from the planet's centre, in radii
 constexpr double kHorizonSlackKm = 0.05;   // of the relief: the planet hides what lies this far under the straight line
+constexpr double kSolidShare = 0.85;        // of the radius of a node: its edge is stones a walker steps over
+constexpr double kSolidHeights = 1.6;       // how tall a node is, in radii, with some room
 constexpr double kNothing = 1e-6;          // units
 
 // How far what lies on the ground is from feet on the same ground. A step up or down does not count.
@@ -60,7 +62,6 @@ void Gathering::follow(const GatherSituation& at) {
         return;
     }
     if (following_ && seed_ == at.seed && galaxy_ == at.galaxy && system_ == at.system->id && hub_ == at.hub) return;
-    if (seed_ != at.seed) memory_.clear();      // another universe has the same keys
     following_ = true;
     seed_ = at.seed;
     galaxy_ = at.galaxy;
@@ -90,13 +91,15 @@ void Gathering::look(const GatherSituation& at) {
     left_.clear();
     for (GroundNode& n : nodes_) {
         const PlanetKey world = worldOf(n);
-        auto& ofWorld = memory_[world];
-        Memory& memory = ofWorld[n.node.id];
+        NodeNote& note = host_.notes()[world][n.node.id];
         n.gone = host_.taken(world, n.node.id, at.now);
-        if (n.gone) memory.left = -1;           // whole again when it comes back
-        n.left = memory.left >= 0 ? memory.left : play::kDeposit;
-        if (n.node.planet == at.nearPlanet && length(at.pilotKm - n.atKm()) * 1000.0 < kSeeM) memory.seen = true;
-        n.seen = memory.seen;
+        if (n.gone) note.left = -1;             // whole again when it comes back
+        n.left = note.left >= 0 ? note.left : play::kDeposit;
+        if (n.node.planet == at.nearPlanet && !note.seen && length(at.pilotKm - n.atKm()) * 1000.0 < kSeeM) {
+            note.seen = true;
+            host_.holdChanged();
+        }
+        n.seen = note.seen;
         n.located = n.seen || host_.probed(world, n.node.core());
         if (n.gone) continue;
         auto r = std::find_if(left_.begin(), left_.end(), [&](const WorldResources& w) { return w.planet == n.node.planet; });
@@ -119,6 +122,23 @@ int Gathering::usable(const GatherSituation& at) const {
         best = int(i);
     }
     return best;
+}
+
+dvec3 Gathering::pushWalkerOut(const dvec3& feetKm, int planet, double radiusM) const {
+    dvec3 feet = feetKm;
+    for (const GroundNode& n : nodes_) {
+        if (n.gone || n.node.planet != planet) continue;
+        const dvec3 off = (feet - n.atKm()) * 1000.0;
+        const double up = dot(off, n.spot.dir), keep = kSolidShare * n.sizeM + radiusM;
+        if (std::fabs(up) > kSolidHeights * n.sizeM) continue;      // he passes above
+        const dvec3 flat = off - n.spot.dir * up;
+        const double away = length(flat);
+        if (away >= keep) continue;
+        // In the very middle no side is nearer than another: any will do.
+        const dvec3 out = away > 1e-3 ? flat / away : normalize(cross(n.spot.dir, std::fabs(n.spot.dir.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0)));
+        feet += out * ((keep - away) / 1000.0);
+    }
+    return feet;
 }
 
 bool Gathering::interact(const GatherSituation& at) {
@@ -159,7 +179,7 @@ void Gathering::mine(double dt, const GatherSituation& at) {
     const double units = std::max(0.0, std::min({play::kMinePerS * dt, n.left, play::kMaterialsHeld - hold.materials}));
     hold.materials += units;
     n.left -= units;
-    memory_[worldOf(n)][n.node.id].left = n.left;
+    host_.notes()[worldOf(n)][n.node.id].left = n.left;
     if (units > 0) host_.holdChanged();
     mined_ += units;
     if (mined_ >= 1.0) {
@@ -168,7 +188,7 @@ void Gathering::mine(double dt, const GatherSituation& at) {
     }
     if (n.left <= kNothing) {
         n.gone = true;
-        memory_[worldOf(n)][n.node.id].left = -1;       // whole again when it comes back
+        host_.notes()[worldOf(n)][n.node.id].left = -1;       // whole again when it comes back
         host_.take(worldOf(n), n.node.id);
         host_.sound(Sound::Target);
         host_.notify(fmt("Nothing is left here  -  %.0f units of materials in the hold", hold.materials));

@@ -9,7 +9,6 @@
 
 #include <cstdint>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "audio/synth.h"
@@ -73,8 +72,9 @@ public:
     virtual bool probed(const PlanetKey& planet, bool cores) const = 0;   // locked at 100 %
     // Where a node of the current system stands: on the ground, clear of what is solid.
     virtual GroundSpot stand(const ResourceNode& node, double radiusM) const = 0;
+    virtual NodeNotes& notes() = 0;               // what is remembered of the nodes of this universe
     virtual Hold& hold() = 0;
-    virtual void holdChanged() = 0;
+    virtual void holdChanged() = 0;               // or the notes
     virtual std::string keyName(Action action) const = 0;
     virtual void notify(const std::string& text) = 0;
     virtual void sound(Sound sound) = 0;
@@ -100,6 +100,8 @@ public:
 
     const std::vector<GroundNode>& nodes() const { return nodes_; }
     bool mining() const { return mining_; }
+    // Out of the way of what is solid: where feet that would stand there are put, beside the rocks.
+    dvec3 pushWalkerOut(const dvec3& feetKm, int planet, double radiusM) const;
     // What is left on each world that holds something, for the scanner.
     const std::vector<WorldResources>& left() const { return left_; }
     // The located nodes of the world the pilot is near: each when he is near them, a cluster as one
@@ -113,12 +115,6 @@ private:
     int usable(const GatherSituation& at) const;       // the node Interact would use: its index, or -1
     PlanetKey worldOf(const GroundNode& n) const { return {galaxy_, system_, n.node.planet}; }
 
-    // What is remembered of a node for the session, whatever system the ship goes to.
-    struct Memory {
-        bool seen = false;
-        double left = -1;      // negative: untouched
-    };
-
     GatherHost& host_;
     bool following_ = false;
     uint64_t seed_ = 0;
@@ -127,7 +123,6 @@ private:
     PlanetKey hub_;
     std::vector<GroundNode> nodes_;
     std::vector<WorldResources> left_;
-    std::unordered_map<PlanetKey, std::unordered_map<uint32_t, Memory>, PlanetKeyHash> memory_;
     bool mining_ = false;      // the key went down on a deposit and is still held
     double mined_ = 0;         // units since the last sound of the pick
 };

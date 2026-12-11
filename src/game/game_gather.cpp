@@ -44,7 +44,7 @@ GatherSituation Game::gatherSituation() const {
         if (away < kConsoleRangeM) at.otherM = std::min(at.otherM, away);
     }
     if (shipIsHere()) {
-        const double away = length(parked_.posKm - sysKm_) * 1000.0;
+        const double away = shipAwayM();
         if (away < kBoardRangeM) at.otherM = std::min(at.otherM, away);
     }
     return at;
@@ -95,6 +95,8 @@ GroundSpot Game::GatherLink::stand(const ResourceNode& node, double radiusM) con
     return spot;
 }
 
+NodeNotes& Game::GatherLink::notes() { return game_.progress_.here().notes; }
+
 Hold& Game::GatherLink::hold() { return game_.hold(); }
 
 void Game::GatherLink::holdChanged() { game_.progress_.touch(); }
@@ -106,6 +108,35 @@ void Game::GatherLink::notify(const std::string& text) { game_.notify(text); }
 void Game::GatherLink::sound(Sound sound) { game_.synth_->trigger(sound); }
 
 // ---- Drawing -----------------------------------------------------------------------------------
+
+// The view of what stands by itself on the ground of a world, with its origin at a point of that
+// ground given from the planet's centre in its own turning frame.
+SiteView Game::wildView(int planet, const dvec3& groundKm, const dvec3& camKm, const Mat4& viewProj) const {
+    const Planet& p = system_.planets[size_t(planet)];
+    const Quat turned = spin(planet);
+    SiteView v;
+    v.originKm = p.posKm + turned.rotate(groundKm) - camKm;
+    const dvec3 up = normalize(groundKm), east = normalize(cross(std::fabs(up.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0), up));
+    v.up = turned.rotate(up);
+    v.east = turned.rotate(east);
+    v.north = cross(v.up, v.east);
+    v.viewProj = viewProj;
+    v.sunDir = normalize(-p.posKm);
+    // The light of the star and of the air, as for the site and the parcels.
+    float rgb[3];
+    temperatureToRgb(system_.star.temp, rgb);
+    const bool dusty = p.type == PlanetType::Desert;
+    const float air[3] = {dusty ? 0.85f : 0.35f, dusty ? 0.62f : 0.55f, dusty ? 0.45f : 1.0f};
+    const double day = smoothstep(-0.15, 0.25, dot(v.up, v.sunDir));
+    for (int i = 0; i < 3; ++i) {
+        v.sunColor[i] = 0.6f + 0.4f * rgb[i];
+        v.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
+    }
+    v.time = time_;
+    v.planetRadiusM = length(groundKm) * 1000.0;
+    v.cameraM = dvec3(dot(v.originKm, v.east), dot(v.originKm, v.up), dot(v.originKm, v.north)) * -1000.0;
+    return v;
+}
 
 // The things near the camera, and the view they are drawn with: that of the gate site when they lie
 // by it, else one of their own, on the ground under the nearest.
@@ -129,24 +160,7 @@ std::optional<SiteView> Game::resourceView(const dvec3& camKm, const Mat4& viewP
     if (site && nearPlanet_ == sitePlanet_ && length(fromCamera(*nearest) - site->originKm) * 1000.0 < kSiteFrameM) {
         v = *site;
     } else {
-        v.originKm = fromCamera(*nearest);
-        const dvec3 up = nearest->spot.dir, east = normalize(cross(std::fabs(up.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0), up));
-        v.up = turned.rotate(up);
-        v.east = turned.rotate(east);
-        v.north = cross(v.up, v.east);
-        v.viewProj = viewProj;
-        v.sunDir = normalize(-p.posKm);
-        // The light of the star and of the air, as for the site and the parcels.
-        float rgb[3];
-        temperatureToRgb(system_.star.temp, rgb);
-        const bool dusty = p.type == PlanetType::Desert;
-        const float air[3] = {dusty ? 0.85f : 0.35f, dusty ? 0.62f : 0.55f, dusty ? 0.45f : 1.0f};
-        const double day = smoothstep(-0.15, 0.25, dot(v.up, v.sunDir));
-        for (int i = 0; i < 3; ++i) {
-            v.sunColor[i] = 0.6f + 0.4f * rgb[i];
-            v.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
-        }
-        v.time = time_;
+        v = wildView(nearPlanet_, nearest->atKm(), camKm, viewProj);
     }
     for (const GroundNode& n : gathering_.nodes()) {
         if (n.gone || n.node.planet != nearPlanet_ || length(n.atKm() - cam) * 1000.0 > kDrawM) continue;

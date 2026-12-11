@@ -133,6 +133,15 @@ std::string signatureName(const Signature& sig);
 // What the directional scanner says of a signature it sees: "Strong EM emission", "Biosphere + Thermal".
 std::string rawSignalText(const Signature& sig);
 
+// A lock worth keeping from one session to the next.
+struct ScanLock {
+    PlanetKey key;
+    SignatureCategory category = SignatureCategory::World;
+    int lock = 0;            // 1..100
+    dvec3 estimate;          // in the scale's unit and frame
+    double uncertainty = 0;
+};
+
 // Keeps the best lock of every signature of a scale between scans, until reset, with the surest
 // place a scan gave it (that of the scan with the smallest sphere of uncertainty).
 class ProbeScanner {
@@ -145,6 +154,8 @@ public:
     bool bestOf(const PlanetKey& key, int& lock, dvec3& estimate, double& uncertainty,
                 SignatureCategory category = SignatureCategory::World) const;
     void reset();
+    std::vector<ScanLock> locks() const;                  // all of them, in no order
+    void restore(const std::vector<ScanLock>& locks);     // in place of those it has
     size_t tracked() const { return best_.size(); }
 
 private:

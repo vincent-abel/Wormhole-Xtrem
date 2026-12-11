@@ -574,6 +574,7 @@ void Game::render() {
                 }
                 sv.cameraM = toSiteM(view.camKm);
                 sv.portrait = portrait_;
+                sv.pilots = pilotsOnSite(sv);
                 siteView = sv;
             }
         }
@@ -715,6 +716,7 @@ void Game::render() {
             if (onSite) resourceView->cityHeightTex = siteRenderer_->cityHeightTex();
             resourceRenderer_->draw(*resourceView, resources, !onSite || !sunShadowState().on);
         }
+        drawPilotsInTheWild(view.camKm, viewProj, siteView);
         // A black hole near enough to bend the light of the stars behind it by a part of a pixel is drawn
         // by following the light round it; from further, like any star, as a point of light with its glare.
         const dvec3 toStar = -(sysKm_ + cameraOffsetKm);
@@ -796,28 +798,20 @@ void Game::render() {
             ship->bloom = bloom;
             ship_->draw(*ship);
         }
-        if (!net_.online() || !inSystem_) return;
-        for (const RemotePlayerState& rp : net_.remotePlayers()) {
-            if (rp.zone.galaxy != frame_.cell || !rp.zone.inSystem || !(rp.zone.star == system_.id)) continue;
-            dvec3 rpSysKm = rp.posKm;
-            Quat rpRot = rp.rot;
-            if (rp.zone.planet >= 0 && rp.zone.planet < int(system_.planets.size())) {
-                // Near a planet a player is placed in that planet's own frame: out of it, as it stands now.
-                const Quat turned = spin(rp.zone.planet);
-                rpSysKm = system_.planets[size_t(rp.zone.planet)].posKm + turned.rotate(rp.posKm);
-                rpRot = (turned * rp.rot).normalized();
-            }
+        for (const OtherPlayer& other : otherPlayers()) {
+            const RemotePlayerState& rp = other.state;
+            const dvec3& rpSysKm = other.shipKm;
             const dvec3 relKm = rpSysKm - (sysKm_ + cameraOffsetKm);
-            if (length(relKm) >= 50000.0) continue;
+            if (!other.hasShip || length(relKm) >= 50000.0) continue;
             ShipView rship;
             rship.positionKm = relKm;
-            rship.ship = basisFromQuat(rpRot);
+            rship.ship = basisFromQuat(other.shipRot);
             rship.viewProj = viewProj;
             float rgb[3] = {1.0f, 0.93f, 0.85f};
             temperatureToRgb(system_.star.temp, rgb);
             for (int i = 0; i < 3; ++i) rship.sunColor[i] = float(0.5 + 0.5 * rgb[i]);
             rship.sunDir = normalize(-rpSysKm);
-            rship.thrust = rp.thrust;
+            rship.thrust = rp.onFoot ? 0.0f : rp.thrust;
             rship.hyperspace = false;
             rship.gear = rp.gear;
             rship.ramp = rp.onFoot ? 1.0 : 0.0;

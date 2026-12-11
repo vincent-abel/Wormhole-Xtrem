@@ -28,6 +28,7 @@ MenuSituation Game::menuSituation() const {
     at.online = net_.active();
     at.seed = universe_.seed();
     at.time = glfwGetTime();
+    if (training_.active()) at.lesson = int(training_.lesson());
     if (inWorld_) {
         at.serverStatus = net_.status();
         const bool listed = menu_.page() == MenuPage::Bookmarks;
@@ -69,6 +70,11 @@ void Game::carryOut(const MenuResult& result) {
             connectToServer();
             break;
         case MenuCommand::Disconnect: disconnectFromServer(); break;
+        case MenuCommand::StartLesson: startLesson(Lesson(result.lesson)); break;
+        case MenuCommand::LeaveTutorial:
+            closeMenu();
+            endTutorial();
+            break;
         case MenuCommand::NewUniverse:
             startWorld();
             closeMenu();
@@ -106,6 +112,7 @@ void Game::drawMenu() { wx::drawMenu(*ui_, menu_, menuSituation(), fbW_, fbH_, u
 
 // A new universe from a seed: the ship starts in its home galaxy, where it starts a new game.
 void Game::newUniverse(uint64_t seed) {
+    endTutorial();
     SaveGame s;
     s.seed = seed;
     const double radius = Universe(seed).home().params.radius;

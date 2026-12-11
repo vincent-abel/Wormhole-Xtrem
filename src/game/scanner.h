@@ -56,6 +56,9 @@ public:
     virtual bool knows(const PlanetKey& place) const = 0;       // a world, or a system when planet is -1
     virtual bool learn(const PlanetKey& place) = 0;              // true when it was not known before
     virtual void discovered(const PlanetKey& place) = 0;         // a probe has just locked this world at 100 %
+    // The locks of the probes, kept from one session to the next for the universe the ship is in.
+    virtual const std::vector<ScanLock>& locks(ScanScale scale) const = 0;
+    virtual void keepLocks(ScanScale scale, std::vector<ScanLock> locks) = 0;
     virtual void lockedFirst(const ScanResult& result) = 0;      // the first world a scan locked
     virtual CivilizationProfile civilization(int planetIndex) const = 0;   // of a world of the current system
     virtual std::string keyName(Action action) const = 0;
@@ -100,6 +103,8 @@ public:
     void changeRadius(int delta);                   // in radius steps; positive tightens
     void centreOnNext();                            // on the next signature found, the best lock first
     void toggleFormation();
+    // What is kept of the locks is no longer what it has: the probes come back and it is read again.
+    void startOver();
 
     // What is shown.
     bool dscanOpen() const { return dscanOpen_; }

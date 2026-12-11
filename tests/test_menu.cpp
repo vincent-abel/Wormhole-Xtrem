@@ -6,6 +6,7 @@
 
 #include "core/paths.h"
 #include "game/menu.h"
+#include "game/training.h"
 
 using namespace wx;
 
@@ -201,23 +202,45 @@ void testBookmarks() {
 void testTutorial() {
     Settings settings;
     Menu menu(settings);
+    MenuSituation at;
+    menu.open(MenuPage::Tutorial, at);
+    CHECK(int(menu.rows(at).size()) == kLessonCount + 2);       // the lessons, the guide, back
+    menu.key(kDown, at);
+    MenuResult r = menu.key(kEnter, at);
+    CHECK(r.command == MenuCommand::StartLesson && r.lesson == 1);
+    // While a lesson is played there is a way out of it.
+    at.inWorld = true;
+    at.lesson = 1;
+    CHECK(int(menu.rows(at).size()) == kLessonCount + 3);
+    CHECK(menu.click(kLessonCount, 0, at).command == MenuCommand::LeaveTutorial);
+    menu.click(kLessonCount + 1, 0, at);
+    CHECK(menu.page() == MenuPage::Guide);
+    menu.key(kEscape, at);
+    CHECK(menu.page() == MenuPage::Tutorial);
+    menu.key(kEscape, at);
+    CHECK(menu.page() == MenuPage::Main);
+}
+
+void testGuide() {
+    Settings settings;
+    Menu menu(settings);
     const MenuSituation title;
-    const int pages = int(tutorialPages(settings).size());
+    const int pages = int(guidePages(settings).size());
     CHECK(pages >= 2);
-    menu.setTutorialPage(100);
-    CHECK(menu.tutorialPage() == pages - 1);
-    menu.setTutorialPage(0);
-    menu.open(MenuPage::Tutorial, title);
-    CHECK(menu.key(kRight, title).click && menu.tutorialPage() == 1);
+    menu.setGuidePage(100);
+    CHECK(menu.guidePage() == pages - 1);
+    menu.setGuidePage(0);
+    menu.open(MenuPage::Guide, title);
+    CHECK(menu.key(kRight, title).click && menu.guidePage() == 1);
     menu.key(kLeft, title);
     menu.key(kLeft, title);
-    CHECK(menu.tutorialPage() == 0);
+    CHECK(menu.guidePage() == 0);
     menu.key(kEnter, title);                         // Next page
-    CHECK(menu.tutorialPage() == 1 && menu.rows(title)[0].value == "2 / " + std::to_string(pages));
+    CHECK(menu.guidePage() == 1 && menu.rows(title)[0].value == "2 / " + std::to_string(pages));
     // The pages show the player's own keys.
     settings.key[int(Action::Jump)] = 'K';
     bool named = false;
-    for (const TutorialPage& page : tutorialPages(settings))
+    for (const GuidePage& page : guidePages(settings))
         for (const std::string& line : page.lines) named = named || line.find("K: jump through hyperspace") != std::string::npos;
     CHECK(named);
 }
@@ -236,6 +259,7 @@ int main() {
     testMultiplayer();
     testBookmarks();
     testTutorial();
+    testGuide();
     std::filesystem::remove_all(dir);
     if (failures) {
         std::printf("%d failure(s)\n", failures);

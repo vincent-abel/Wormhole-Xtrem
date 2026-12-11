@@ -734,11 +734,18 @@ void writeLooks(float* out, Rng& rng, int variant, double x, double groundY, dou
     std::copy(looks, looks + 24, out);
 }
 
+// One bone, as three texels.
+float* writeBone(float* out, const BoneTransform& b) {
+    const float m[12] = {float(b.x.x), float(b.y.x), float(b.z.x), float(b.t.x), float(b.x.y), float(b.y.y), float(b.z.y), float(b.t.y),
+                         float(b.x.z), float(b.y.z), float(b.z.z), float(b.t.z)};
+    return std::copy(m, m + 12, out);
+}
+
 }  // namespace
 
 // Works out where everyone near the camera is and what each bone does, and writes one row of the bone
 // texture per person, grouped by kind of figure and level of detail.
-void CrowdRenderer::updatePeople(const SiteView& view) {
+void CrowdRenderer::updatePeople(const SiteView& view, bool crowd) {
     struct Entry {
         int variant, lod;
         float row[kRowTexels * 4];
@@ -769,7 +776,7 @@ void CrowdRenderer::updatePeople(const SiteView& view) {
         return std::pair<double, double>(x, z);
     };
     for (const Walker& w : site_.walkers) {
-        if (int(entries.size()) >= kMaxPeople) break;
+        if (!crowd || int(entries.size()) >= kMaxPeople) break;
         WalkerState state, ahead;
         const auto [x, z] = placeOf(w, view.time, state);
         const double away = std::hypot(x - view.cameraM.x, z - view.cameraM.z);
@@ -815,12 +822,34 @@ void CrowdRenderer::updatePeople(const SiteView& view) {
         }
         const FigurePose pose = figurePose(motion);
         float* out = e.row;
-        for (const BoneTransform& b : pose.bones) {
-            const float m[12] = {float(b.x.x), float(b.y.x), float(b.z.x), float(b.t.x), float(b.x.y), float(b.y.y), float(b.z.y), float(b.t.y),
-                                 float(b.x.z), float(b.y.z), float(b.z.z), float(b.t.z)};
-            out = std::copy(m, m + 12, out);
-        }
+        for (const BoneTransform& b : pose.bones) out = writeBone(out, b);
         writeLooks(out, rng, cast_ ? 0 : e.variant, x, -(x * x + z * z) / (2.0 * view.planetRadiusM), z, heading, scale, girth, cast_ ? ages_[size_t(e.variant)] : -1.0, cast_ && darkHair_[size_t(e.variant)]);
+        entries.push_back(e);
+    }
+    // The other players.
+    for (const PilotFigure& p : view.pilots) {
+        if (int(entries.size()) >= kMaxPeople) break;
+        const double dist = length(p.atM + dvec3(0, 1.2, 0) - view.cameraM);
+        if (dist > kLodM[kFigureLods - 1]) continue;
+        Rng rng(hashCombine(uint64_t(p.seed), 0x50494C4Full));
+        Entry e;
+        e.variant = rng.rangeInt(0, kinds - 1);
+        e.lod = dist < kLodM[0] ? 0 : (dist < kLodM[1] ? 1 : (dist < kLodM[2] ? 2 : 3));
+        const double scale = (women_[size_t(e.variant)] ? rng.range(1.60, 1.74) : rng.range(1.70, 1.86)) / 1.75;
+        const double girth = rng.range(0.92, 1.12);
+        FigureMotion motion;
+        motion.moving = smoothstep(0.05, 1.2, p.paceMS);
+        motion.act = motion.moving > 0.02 ? FigureAct::Walks : FigureAct::Watches;
+        motion.walked = p.walked / scale;
+        motion.pace = clampd(p.paceMS, 1.2, 6.0) / scale;
+        motion.time = view.time + double(p.seed % 97u);
+        motion.seed = p.seed;
+        motion.lookPitch = clampd(p.lookPitch, -0.7, 0.7);
+        motion.looking = 1.0;
+        const FigurePose pose = figurePose(motion);
+        float* out = e.row;
+        for (const BoneTransform& b : pose.bones) out = writeBone(out, b);
+        writeLooks(out, rng, cast_ ? 0 : e.variant, p.atM.x, p.atM.y, p.atM.z, p.heading, scale, girth, cast_ ? ages_[size_t(e.variant)] : -1.0, cast_ && darkHair_[size_t(e.variant)]);
         entries.push_back(e);
     }
     // The portrait scene: one figure of each kind in a row, turning their heads slowly; who they are
@@ -846,11 +875,7 @@ void CrowdRenderer::updatePeople(const SiteView& view) {
             motion.looking = 1.0;
             const FigurePose pose = figurePose(motion);
             float* out = e.row;
-            for (const BoneTransform& b : pose.bones) {
-                const float m[12] = {float(b.x.x), float(b.y.x), float(b.z.x), float(b.t.x), float(b.x.y), float(b.y.y), float(b.z.y), float(b.t.y),
-                                     float(b.x.z), float(b.y.z), float(b.z.z), float(b.t.z)};
-                out = std::copy(m, m + 12, out);
-            }
+            for (const BoneTransform& b : pose.bones) out = writeBone(out, b);
             writeLooks(out, rng, cast_ ? 0 : e.variant, x, -(x * x + z * z) / (2.0 * view.planetRadiusM), z, h, scale, girth, cast_ ? ages_[size_t(e.variant)] : -1.0, cast_ && darkHair_[size_t(e.variant)]);
             entries.push_back(e);
         }
@@ -916,6 +941,32 @@ void CrowdRenderer::drawPeople(const SiteView& view, bool shadows, bool coarse) 
     glBindVertexArray(0);
 }
 
+template <typename Casters>
+void CrowdRenderer::drawFlatShadows(const SiteView& view, const Casters& casters) {
+    // The flattened casters mark the pixels they cover in the alpha channel, with how much
+    // light is left there; then the whole picture is multiplied by its alpha.
+    if (shadowLight(view) >= 0.995 || sunShadowState().on) return;      // the shadow maps hold them already
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(screenProgram_);
+    glBindVertexArray(emptyVao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glEnable(GL_DEPTH_TEST);
+    casters();
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ZERO, GL_DST_ALPHA);
+    glUseProgram(screenProgram_);
+    glBindVertexArray(emptyVao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDisable(GL_BLEND);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+}
+
 void CrowdRenderer::draw(const SiteView& view) {
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_GREATER);
@@ -924,14 +975,14 @@ void CrowdRenderer::draw(const SiteView& view) {
     glDisable(GL_CULL_FACE);
     if (sunShadowState().drawing) {
         // Into the sun's shadow maps: everyone as they stood at the last frame, in a simple mesh.
-        if (site_.city && peopleDrawn_ > 0) drawPeople(view, false, true);
+        if (peopleDrawn_ > 0) drawPeople(view, false, true);
         traffic_->draw(view, false);
         life_->draw(view, false);
         return;
     }
-    if (site_.city) {
+    if (site_.city || !view.pilots.empty()) {
         WX_TRACE("people");
-        updatePeople(view);
+        updatePeople(view, site_.city);
         drawPeople(view, false);
     } else {
         peopleDrawn_ = 0;
@@ -945,34 +996,26 @@ void CrowdRenderer::draw(const SiteView& view) {
         life_->draw(view, false);
     }
 
-    // Shadows. The flattened casters mark the pixels they cover in the alpha channel, with how much
-    // light is left there; then the whole picture is multiplied by its alpha.
-    // The flattened shadows, unless the sun's shadow maps already hold them.
-    if (shadowLight(view) < 0.995 && !sunShadowState().on) {
-        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
-        glDepthMask(GL_FALSE);
-        glDisable(GL_DEPTH_TEST);
-        glUseProgram(screenProgram_);
-        glBindVertexArray(emptyVao_);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-        glEnable(GL_DEPTH_TEST);
-        if (site_.city) drawPeople(view, true);
+    drawFlatShadows(view, [&] {
+        drawPeople(view, true);
         traffic_->draw(view, true);
         life_->draw(view, true);
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
-        glDisable(GL_DEPTH_TEST);
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_ZERO, GL_DST_ALPHA);
-        glUseProgram(screenProgram_);
-        glBindVertexArray(emptyVao_);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-        glDisable(GL_BLEND);
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glEnable(GL_DEPTH_TEST);
-        glDepthMask(GL_TRUE);
-    }
+    });
     // What is blended over the rest: the water of the fountains and the like.
     life_->drawBlended(view);
+    glBindVertexArray(0);
+}
+
+void CrowdRenderer::drawPilots(const SiteView& view) {
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_GREATER);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    updatePeople(view, false);
+    drawPeople(view, false);
+    drawFlatShadows(view, [&] { drawPeople(view, true); });
+    peopleDrawn_ = 0;       // they are not of the site: none of them in its next shadow maps
     glBindVertexArray(0);
 }
 

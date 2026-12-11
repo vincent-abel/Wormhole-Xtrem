@@ -28,6 +28,8 @@ public:
     // `dressing`: the buildings drawn from models instead of the built-in shapes.
     void setSite(const Site& site, const model::SiteDressing& dressing = {});
     void draw(const SiteView& view);
+    // The people of `view.pilots` alone, away from the site.
+    void drawPilots(const SiteView& view) { crowd_.drawPilots(view); }
     // The map of the city's roof heights that the shadows read, or 0 when the site has no city.
     GLuint cityHeightTex() const { return site_.city ? cityHeight_ : 0; }
 

@@ -65,6 +65,13 @@ void Game::ScanLink::discovered(const PlanetKey& place) {
     game_.naming_.propose(place);
 }
 
+const std::vector<ScanLock>& Game::ScanLink::locks(ScanScale scale) const { return game_.progress_.here().locks[size_t(scale)]; }
+
+void Game::ScanLink::keepLocks(ScanScale scale, std::vector<ScanLock> locks) {
+    game_.progress_.here().locks[size_t(scale)] = std::move(locks);
+    game_.progress_.touch();
+}
+
 // What a scan has just locked is targeted: the jump key goes there, the bookmark key keeps it.
 void Game::ScanLink::lockedFirst(const ScanResult& result) {
     if (game_.hyperdrive_.phase() == Drive::Normal) game_.targetPlace(game_.scanPlace(result));

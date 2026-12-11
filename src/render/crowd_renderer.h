@@ -30,6 +30,8 @@ public:
     void setSite(const Site& site, const model::SiteDressing& dressing = {});
     // Expects the depth test set up by the caller (see SiteRenderer::draw).
     void draw(const SiteView& view);
+    // The people of `view.pilots` alone, away from any city.
+    void drawPilots(const SiteView& view);
 
 private:
     struct FigureBuffers {
@@ -40,7 +42,9 @@ private:
         int row0 = 0, count = 0;
     };
     void addFigure(const FigureMesh lods[kFigureLods], bool woman);
-    void updatePeople(const SiteView& view);
+    void updatePeople(const SiteView& view, bool crowd);
+    template <typename Casters>
+    void drawFlatShadows(const SiteView& view, const Casters& casters);
     // `shadows`: flattened on the ground; `coarse`: a simpler mesh, for the sun's shadow maps.
     void drawPeople(const SiteView& view, bool shadows, bool coarse = false);
 

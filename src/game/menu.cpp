@@ -9,6 +9,7 @@
 
 #include "core/format.h"
 #include "core/math.h"
+#include "game/training.h"
 
 namespace wx {
 
@@ -21,7 +22,7 @@ constexpr int kSpace = 32, kDigit0 = 48, kDigit9 = 57, kEscape = 256, kEnter = 2
 
 }  // namespace
 
-std::vector<TutorialPage> tutorialPages(const Settings& settings) {
+std::vector<GuidePage> guidePages(const Settings& settings) {
     auto k = [&](Action a) { return keyName(settings.key[int(a)]); };
     const std::string move = k(Action::Forward) + " " + k(Action::Left) + " " + k(Action::Back) + " " + k(Action::Right);
     return {
@@ -29,7 +30,8 @@ std::vector<TutorialPage> tutorialPages(const Settings& settings) {
          {"Wormhole Xtrem is a whole universe to fly through: galaxies, stars, planets,",
           "black holes, and on some worlds a city round a ring gate.",
           "",
-          "Play puts you aboard your ship, in your home galaxy.",
+          "Play puts you aboard your ship, in your home galaxy. The lessons of the tutorial",
+          "have you do all of this yourself, away from your own game.",
           "Esc opens the menu at any time and pauses the game.",
           k(Action::Help) + " shows every control on the screen, " + k(Action::Details) + " the flight details.",
           "These pages show your own keys: change them in Key bindings."}},
@@ -147,9 +149,9 @@ void Menu::close() {
     rebind_ = -1;
 }
 
-void Menu::setTutorialPage(int page) {
-    const int pages = int(tutorialPages(settings_).size());
-    tutorialPage_ = std::clamp(page, 0, pages - 1);
+void Menu::setGuidePage(int page) {
+    const int pages = int(guidePages(settings_).size());
+    guidePage_ = std::clamp(page, 0, pages - 1);
 }
 
 std::string Menu::sharedWith(int action) const {
@@ -204,8 +206,17 @@ std::vector<MenuRow> Menu::rows(const MenuSituation& at) const {
             return rows;
         }
         case MenuPage::Tutorial: {
-            const int pages = int(tutorialPages(settings_).size());
-            return {{"Next page", fmt("%d / %d", tutorialPage_ + 1, pages), Kind::Button, 0},
+            std::vector<MenuRow> rows;
+            for (int i = 0; i < kLessonCount; ++i)
+                rows.push_back({fmt("%d. %s", i + 1, lessonTitle(Lesson(i))), at.lesson == i ? "start again" : lessonAbout(Lesson(i)), Kind::Button, 0});
+            if (at.lesson >= 0) rows.push_back({"Leave the tutorial", "back to your game", Kind::Button, 0});
+            rows.push_back({"The guide", "to read", Kind::Button, 0});
+            rows.push_back({"Back", "", Kind::Button, 0});
+            return rows;
+        }
+        case MenuPage::Guide: {
+            const int pages = int(guidePages(settings_).size());
+            return {{"Next page", fmt("%d / %d", guidePage_ + 1, pages), Kind::Button, 0},
                     {"Previous page", "", Kind::Button, 0},
                     {"Back", "", Kind::Button, 0}};
         }
@@ -231,7 +242,7 @@ MenuResult Menu::activate(int row, const MenuSituation& at) {
     if (row < 0 || row >= int(rows.size())) return result;
     result.click = true;
     if (rows[size_t(row)].label == "Back") {
-        open(MenuPage::Main, at);
+        open(page_ == MenuPage::Guide ? MenuPage::Tutorial : MenuPage::Main, at);
         return result;
     }
     switch (page_) {
@@ -279,10 +290,20 @@ MenuResult Menu::activate(int row, const MenuSituation& at) {
                 result.command = MenuCommand::Disconnect;
             }
             break;
-        case MenuPage::Tutorial: {
-            const int pages = int(tutorialPages(settings_).size());
-            if (row == 0) tutorialPage_ = std::min(tutorialPage_ + 1, pages - 1);
-            else if (row == 1) tutorialPage_ = std::max(tutorialPage_ - 1, 0);
+        case MenuPage::Tutorial:
+            if (row < kLessonCount) {
+                result.command = MenuCommand::StartLesson;
+                result.lesson = row;
+            } else if (rows[size_t(row)].label == "The guide") {
+                open(MenuPage::Guide, at);
+            } else {
+                result.command = MenuCommand::LeaveTutorial;
+            }
+            break;
+        case MenuPage::Guide: {
+            const int pages = int(guidePages(settings_).size());
+            if (row == 0) guidePage_ = std::min(guidePage_ + 1, pages - 1);
+            else if (row == 1) guidePage_ = std::max(guidePage_ - 1, 0);
             break;
         }
         case MenuPage::Keys:
@@ -336,9 +357,9 @@ MenuResult Menu::key(int key, const MenuSituation& at) {
             return result;
         }
     }
-    if (page_ == MenuPage::Tutorial && (key == kLeft || key == kRight)) {
-        const int pages = int(tutorialPages(settings_).size());
-        tutorialPage_ = std::clamp(tutorialPage_ + (key == kRight ? 1 : -1), 0, pages - 1);
+    if (page_ == MenuPage::Guide && (key == kLeft || key == kRight)) {
+        const int pages = int(guidePages(settings_).size());
+        guidePage_ = std::clamp(guidePage_ + (key == kRight ? 1 : -1), 0, pages - 1);
         result.click = true;
         return result;
     }
@@ -352,7 +373,7 @@ MenuResult Menu::key(int key, const MenuSituation& at) {
     switch (key) {
         case kEscape:
             if (page_ == MenuPage::Main) result.command = MenuCommand::Close;
-            else open(MenuPage::Main, at);
+            else open(page_ == MenuPage::Guide ? MenuPage::Tutorial : MenuPage::Main, at);
             break;
         case kTab: item_ = (item_ + 1) % count; break;
         case kUp: item_ = (item_ + count - 1) % count; break;

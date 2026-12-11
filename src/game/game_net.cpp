@@ -17,6 +17,7 @@ void Game::connectToServer(bool fromCommandLine) {
         notify("No server address");
         return;
     }
+    endTutorial();
     net_.disconnect();
     opt_.serverHost = host;
     opt_.serverPort = port;
@@ -63,7 +64,7 @@ NetSituation Game::netSituation() const {
     RemotePlayerState& ps = at.self;
     ps.zone = at.zone;
     ps.rot = rot_;
-    ps.velKmS = shipVelDir_ * speedKmS_;
+    ps.velKmS = onFoot_ ? footVelKmS_ : shipVelDir_ * speedKmS_;
     if (inSystem_ && nearPlanet_ >= 0) {
         // Near a planet: in that planet's own frame, which turns with it, so that the others see
         // this player on the same ground whatever their clock reads.
@@ -79,7 +80,13 @@ NetSituation Game::netSituation() const {
     ps.onFoot = onFoot_;
     ps.thrust = float(thrust_);
     ps.gear = float(onFoot_ ? 1.0 : (inSystem_ && nearPlanet_ >= 0 ? 1.0 - smoothstep(0.02, 0.08, altitudeKm_) : 0.0));
-    ps.walked = float(stepDistance_);
+    ps.walked = float(std::fmod(walkedM_, 100000.0));
+    if (onFoot_ && shipIsHere() && nearPlanet_ >= 0 && parked_.planet == nearPlanet_) {
+        const Quat toBody = spin(nearPlanet_).conjugate();
+        ps.shipHere = true;
+        ps.shipKm = toBody.rotate(parked_.posKm - system_.planets[size_t(nearPlanet_)].posKm);
+        ps.shipRot = (toBody * parked_.rot).normalized();
+    }
     return at;
 }
 
@@ -167,20 +174,85 @@ void Game::NetLink::takeRefused(const PlanetKey&, uint32_t resource, const std::
 
 void Game::NetLink::claimParcel(const std::string& title) { game_.builder_.claim(title, game_.buildSituation()); }
 
+std::vector<Game::OtherPlayer> Game::otherPlayers() const {
+    std::vector<OtherPlayer> out;
+    if (!net_.online() || !inSystem_) return out;
+    for (const RemotePlayerState& rp : net_.remotePlayers()) {
+        if (rp.zone.galaxy != frame_.cell || !rp.zone.inSystem || !(rp.zone.star == system_.id)) continue;
+        OtherPlayer o;
+        o.state = rp;
+        o.posKm = rp.posKm;
+        o.rot = rp.rot;
+        o.shipKm = rp.onFoot ? rp.shipKm : rp.posKm;
+        o.shipRot = rp.onFoot ? rp.shipRot : rp.rot;
+        o.hasShip = !rp.onFoot || rp.shipHere;
+        if (rp.zone.planet >= 0 && rp.zone.planet < int(system_.planets.size())) {
+            // Near a planet a player is placed in that planet's own frame: out of it, as it stands now.
+            const Quat turned = spin(rp.zone.planet);
+            const dvec3& centre = system_.planets[size_t(rp.zone.planet)].posKm;
+            o.posKm = centre + turned.rotate(o.posKm);
+            o.rot = (turned * o.rot).normalized();
+            o.shipKm = centre + turned.rotate(o.shipKm);
+            o.shipRot = (turned * o.shipRot).normalized();
+        }
+        out.push_back(o);
+    }
+    return out;
+}
+
+namespace {
+
+constexpr double kOnSiteKm = 3.0;        // nearer than this to a gate a player on foot is drawn with its site
+constexpr double kPilotSeenKm = 0.45;    // further, a person is too small to see
+
+// A player on foot as a person standing in a view, from where his eyes are from the camera.
+PilotFigure figureOf(const RemotePlayerState& s, const dvec3& eyesKm, const Quat& rot, const SiteView& v) {
+    const dvec3 m = (eyesKm - v.originKm) * 1000.0, fwd = basisFromQuat(rot).fwd;
+    PilotFigure f;
+    f.atM = {dot(m, v.east), dot(m, v.up) - kEyeM, dot(m, v.north)};
+    f.heading = std::atan2(dot(fwd, v.east), dot(fwd, v.north));
+    f.lookPitch = std::asin(clampd(dot(fwd, v.up), -1.0, 1.0));
+    f.walked = s.walked;
+    f.paceMS = length(s.velKmS) * 1000.0;
+    for (const char* c = s.name; *c && c < s.name + sizeof(s.name); ++c) f.seed = uint32_t(hashCombine(uint64_t(f.seed), uint64_t(uint8_t(*c))));
+    return f;
+}
+
+}  // namespace
+
+std::vector<PilotFigure> Game::pilotsOnSite(const SiteView& site) const {
+    std::vector<PilotFigure> out;
+    const dvec3 camKm = sysKm_ + cameraOffsetKm_;
+    for (const OtherPlayer& o : otherPlayers())
+        if (o.state.onFoot && o.state.zone.planet == sitePlanet_ && length(o.posKm - camKm - site.originKm) < kOnSiteKm) out.push_back(figureOf(o.state, o.posKm - camKm, o.rot, site));
+    return out;
+}
+
+// Those far from any gate, each in a view of his own.
+void Game::drawPilotsInTheWild(const dvec3& camKm, const Mat4& viewProj, const std::optional<SiteView>& site) {
+    for (const OtherPlayer& o : otherPlayers()) {
+        const int planet = o.state.zone.planet;
+        if (!o.state.onFoot || planet < 0 || planet >= int(system_.planets.size())) continue;
+        if (length(o.posKm - camKm) > kPilotSeenKm) continue;
+        if (site && planet == sitePlanet_ && length(o.posKm - camKm - site->originKm) < kOnSiteKm) continue;
+        dvec3 feet = spin(planet).conjugate().rotate(o.posKm - system_.planets[size_t(planet)].posKm);
+        feet -= normalize(feet) * (kEyeM / 1000.0);
+        SiteView v = wildView(planet, feet, camKm, viewProj);
+        v.pilots.push_back(figureOf(o.state, o.posKm - camKm, o.rot, v));
+        siteRenderer_->drawPilots(v);
+    }
+}
+
 void Game::drawMultiplayerOverlay() {
     ui::Canvas& ui = *ui_;
     using ui::Tone;
     using ui::Type;
     const float W = float(fbW_), H = float(fbH_), lh = ui.lineHeight();
 
-    if (net_.online() && inSystem_) {
-        for (const RemotePlayerState& rp : net_.remotePlayers()) {
-            if (rp.zone.galaxy != frame_.cell || !rp.zone.inSystem || !(rp.zone.star == system_.id)) continue;
-            dvec3 rpSysKm = rp.posKm;
-            if (rp.zone.planet >= 0 && rp.zone.planet < int(system_.planets.size())) {
-                rpSysKm = system_.planets[size_t(rp.zone.planet)].posKm + spin(rp.zone.planet).rotate(rp.posKm);
-            }
-            const dvec3 relKm = rpSysKm - sysKm_;
+    if (gate_.transit() <= 0) {
+        for (const OtherPlayer& other : otherPlayers()) {
+            const RemotePlayerState& rp = other.state;
+            const dvec3 relKm = other.posKm - sysKm_ - cameraOffsetKm_;
             const double distKm = length(relKm);
             if (distKm > 50000.0) continue;
             float x = 0, y = 0;
@@ -198,6 +270,7 @@ void Game::drawMultiplayerOverlay() {
 
     if (net_.directoryOpen()) drawDirectory(ui, directoryView(), W, H);
     drawNaming();
+    drawTutorial();
 }
 
 // The server's directory, or alone the worlds the pilot named and the gates he lit.

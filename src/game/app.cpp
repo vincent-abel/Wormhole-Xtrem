@@ -10,7 +10,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     // (a scene, a position, a save, a recording...) goes straight into the world as before.
     const bool asked = !opt_.scene.empty() || opt_.load || opt_.hasPosition || opt_.hasGalaxy || opt_.hasJump || opt_.hasJumpGalaxy ||
                        !opt_.record.empty() || !opt_.serverHost.empty() ||
-                       (!opt_.menu.empty() && opt_.menu != "title" && opt_.menu.rfind("tutorial", 0) != 0);
+                       (!opt_.menu.empty() && opt_.menu != "title" && opt_.menu != "tutorial" && opt_.menu.rfind("guide", 0) != 0);
     if (!asked) {
         // While the window opens and the player is on the title menu, the galaxy Play starts in is
         // made on other threads.
@@ -103,13 +103,15 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     else if (opt_.menu == "multiplayer") openMenu(MenuPage::Multiplayer);
     else if (opt_.menu == "bookmarks") openMenu(MenuPage::Bookmarks);
     else if (opt_.menu == "hud-bookmarks") setBookmarkPanel(true);
-    else if (opt_.menu.rfind("tutorial", 0) == 0) {
-        // "tutorial" opens its first page, "tutorial:N" its page N.
-        const size_t colon = opt_.menu.find(':');
-        if (colon != std::string::npos) menu_.setTutorialPage(std::atoi(opt_.menu.c_str() + colon + 1) - 1);
+    else if (opt_.menu == "tutorial") {
         openMenu(MenuPage::Tutorial);
+    } else if (opt_.menu.rfind("guide", 0) == 0) {
+        // "guide" opens its first page, "guide:N" its page N.
+        const size_t colon = opt_.menu.find(':');
+        if (colon != std::string::npos) menu_.setGuidePage(std::atoi(opt_.menu.c_str() + colon + 1) - 1);
+        openMenu(MenuPage::Guide);
     } else if (!opt_.menu.empty() && opt_.menu != "title")
-        throw std::runtime_error("unknown menu '" + opt_.menu + "' (expected title, main, audio, keys, galaxy, multiplayer, bookmarks, hud-bookmarks or tutorial[:page])");
+        throw std::runtime_error("unknown menu '" + opt_.menu + "' (expected title, main, audio, keys, galaxy, multiplayer, bookmarks, hud-bookmarks, tutorial or guide[:page])");
     // For scripted checks: panels that a key would open, shown from the start.
     showHelp_ = opt_.panels.find("help") != std::string::npos;
     showDetails_ = opt_.panels.find("details") != std::string::npos;
@@ -139,6 +141,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     chaseView_ = !opt_.cockpit;
     camYaw_ = opt_.lookYaw * kPi / 180.0;
     camPitch_ = clampd(opt_.lookPitch * kPi / 180.0, -1.45, 1.45);
+    if (opt_.lesson > 0) startLesson(Lesson(std::min(opt_.lesson, kLessonCount) - 1));
 }
 
 // While startWorld() works, the window shows a line saying so rather than the last frame, frozen.
@@ -440,6 +443,7 @@ int Game::run() {
             gathering_.update(dt, gatherSituation());
             scanner_.update(dt, scanSituation());
             naming_.update(dt);
+            updateTraining(dt);
             if (opt_.tracePlace) tracePlace();
         }
         if (net_.active()) net_.update(dt, netSituation());
@@ -518,7 +522,7 @@ int Game::run() {
                 rateFrom = elapsed;
                 rateFrames = frameCount_;
             }
-            if (due || elapsed > 60.0) {
+            if (due || elapsed > std::max(opt_.screenshotAt, 60.0)) {
                 saveScreenshot(opt_.screenshot);
                 const double rate = rateFrom >= 0.0 && elapsed > rateFrom ? double(frameCount_ - rateFrames) / (elapsed - rateFrom) : 0.0;
                 std::printf("screenshot written to %s after %.1f s (%llu frames, %.1f fps over the second half)\n", opt_.screenshot.c_str(), elapsed,

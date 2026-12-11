@@ -45,6 +45,7 @@ add_library(wx_core STATIC
   src/world/resources.cpp
   src/game/progress.cpp
   src/game/world_naming.cpp
+  src/game/training.cpp
   src/scan/probes.cpp
   src/world/arch_mesh.cpp
   src/planet/city_parts.cpp
@@ -174,6 +175,7 @@ if(WX_BUILD_GAME)
     src/game/game_input.cpp
     src/game/game_menu.cpp
     src/game/game_naming.cpp
+    src/game/game_training.cpp
     src/game/game_net.cpp
     src/game/game_progress.cpp
     src/game/game_render.cpp
@@ -187,6 +189,7 @@ if(WX_BUILD_GAME)
     src/game/menu_view.cpp
     src/game/net_session_view.cpp
     src/game/world_naming_view.cpp
+    src/game/training_view.cpp
     src/game/main.cpp)
   target_link_libraries(wormhole PRIVATE wx_net wx_image PkgConfig::GLFW PkgConfig::EPOXY Threads::Threads ${CMAKE_DL_LIBS})
   if(WIN32)
@@ -289,6 +292,10 @@ add_test(NAME bookmarks COMMAND test_bookmarks)
 add_executable(test_world_naming tests/test_world_naming.cpp)
 target_link_libraries(test_world_naming PRIVATE wx_core)
 add_test(NAME world_naming COMMAND test_world_naming)
+
+add_executable(test_training tests/test_training.cpp)
+target_link_libraries(test_training PRIVATE wx_core)
+add_test(NAME training COMMAND test_training)
 
 add_executable(test_input_focus tests/test_input_focus.cpp)
 target_link_libraries(test_input_focus PRIVATE wx_core)

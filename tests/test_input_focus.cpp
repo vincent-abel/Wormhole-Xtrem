@@ -21,6 +21,7 @@ int main() {
     check(keyFocus({.console = true, .build = true, .bookmarkList = true}) == KeyFocus::Console, "the console before build mode");
     // A line being typed takes every key, whatever else is open.
     check(keyFocus({.chat = true, .menu = true, .console = true, .build = true, .bookmarkList = true}) == KeyFocus::Chat, "chat first");
+    check(keyFocus({.console = true, .build = true, .bookmarkList = true, .naming = true}) == KeyFocus::Naming, "the name of a world takes every key");
     check(keyFocus({.menu = true, .build = true, .bookmarkList = true}) == KeyFocus::Menu, "the menu before the game");
 
     const int closeKey = 'E';

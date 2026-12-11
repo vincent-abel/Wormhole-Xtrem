@@ -12,7 +12,6 @@ uint64_t Game::localOwnerId() const {
 
 void Game::syncCurrentPlanetState() {
     if (!builder_.follow(inSystem_ ? nearPlanet_ : -1)) return;
-    planetDiscovery_.reset();
     net_.resubscribe();
 }
 

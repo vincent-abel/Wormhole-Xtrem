@@ -92,6 +92,8 @@ std::vector<std::string> Game::planetLines(const Planet& p, double distKm) const
     if (known) {
         lines.push_back(formatDisplayAddress(planetDisplayName(p), pCode));
         lines.push_back(fmt("Code         %s", pCode.c_str()));
+        if (const DiscoveryRecord* given = worldName(pk)) lines.push_back("Discovered   by " + given->discovererName);
+        else if (nameState(pk) == NameState::Free) lines.push_back("Name         none yet, " + keyName(settings_.key[int(Action::NameWorld)]) + " near it gives one");
         lines.push_back(fmt("Civilization %s (%s)", civilizationEraName(civ.era), settlementStateName(civ.state)));
     } else {
         lines.push_back(planetDisplayName(p));
@@ -328,7 +330,8 @@ void Game::drawHud() {
             double pixels = p->radiusKm / dist * fbH_ / (2.0 * std::tan(fovY() * 0.5));
             if (pixels > fbH_ * 0.2) continue;
             place(x, y - float(pixels) - lh - ui.px(10), true, p->index < 9 ? std::to_string(p->index + 1) : std::string(),
-                  planetShortLabel(system_.name, *p), formatDistanceKm(dist), isLandable(p->type) ? Tone::Text : Tone::Dim);
+                  planetKnown(p->index) && worldName({frame_.cell, system_.id, p->index}) ? planetDisplayName(*p) : planetShortLabel(system_.name, *p),
+                  formatDistanceKm(dist), isLandable(p->type) ? Tone::Text : Tone::Dim);
         }
         if (project(-sysKm_, x, y)) place(x + ui.px(14), y + ui.px(10), false, "0", system_.name, "", Tone::Dim);
     }

@@ -10,6 +10,7 @@ bool NetSession::connect(const std::string& host, uint16_t port, const std::stri
     serverHost_ = host;
     playerName_ = playerName;
     client_ = std::make_unique<net::NetClient>();
+    lastState_ = net::ConnectionState::Disconnected;
     std::string err;
     if (client_->connect(host, port, playerName, 0, err)) return true;
     host_.notify("Offline: " + err);
@@ -26,6 +27,11 @@ void NetSession::close() {
     if (!client_) return;
     client_->disconnect();
     client_.reset();
+    dropRequests();
+    publishRequests_.clear();
+    names_.clear();
+    directory_.clear();
+    leaderboard_.clear();
 }
 
 std::string NetSession::status() const {
@@ -56,11 +62,14 @@ void NetSession::update(double dt, const NetSituation& at) {
     if (st != lastState_) {
         if (st == net::ConnectionState::Connected) {
             host_.notify("Connected to " + serverHost_ + " as " + playerName_);
+            host_.worldBegins();
             client_->requestDirectory(kDirectoryEntries);
+            if (directoryOpen_ && directoryTab_ == DirectoryTab::Discoverers) requestLeaderboard();
             subscribed_ = false;
         } else if (st == net::ConnectionState::Failed) {
             host_.notify("Server disconnected: " + client_->lastError());
         }
+        if (lastState_ == net::ConnectionState::Connected) dropRequests();
         lastState_ = st;
     }
     if (st != net::ConnectionState::Connected) return;
@@ -95,11 +104,19 @@ void NetSession::sendState(double dt, const NetSituation& at) {
 void NetSession::receive(const NetSituation& at) {
     for (const net::GateEventMsg& e : client_->drainGateEvents()) host_.gateEvent(e);
     for (ChatMessage& m : client_->drainChat()) addChatLine(m.senderName, m.text, m.global);
-    // What is kept of the planet the ship is near, and nothing of the others (left behind since).
+    for (const net::WorldUpdateMsg& m : client_->drainWorldUpdates()) {
+        for (const GateRecord& g : m.gates) host_.gateChanged(g);
+        for (const TakenRecord& t : m.taken) host_.resourceTaken(t);
+    }
+    // What is kept of the planet the ship is near, and of the others (left behind since) only the name.
     const std::optional<PlanetKey> planet = at.planet();
-    for (const net::PlanetSnapshotMsg& snap : client_->drainSnapshots())
+    for (const net::PlanetSnapshotMsg& snap : client_->drainSnapshots()) {
+        if (snap.hasDiscovery) names_.insert_or_assign(snap.planet, snap.discovery);
         if (planet && snap.planet == *planet) host_.planetSnapshot(snap);
+    }
     std::vector<net::DeltaBroadcastMsg> deltas = client_->drainDeltas();
+    for (const net::DeltaBroadcastMsg& d : deltas)
+        if (d.kind == net::DeltaKind::DiscoveryAdded) names_.insert_or_assign(d.planet, d.discovery);
     std::erase_if(deltas, [&](const net::DeltaBroadcastMsg& d) { return !planet || d.planet != *planet; });
     if (!deltas.empty()) host_.planetDeltas(deltas);
     for (const net::ActionResultMsg& r : client_->drainActionResults()) {
@@ -109,6 +126,7 @@ void NetSession::receive(const NetSituation& at) {
             if (r.error == ActionError::Ok) host_.notify(r.message);
             continue;
         }
+        if (answered(r)) continue;
         if (r.error != ActionError::Ok) host_.notify("Action failed: " + r.message);
         else if (!r.message.empty()) host_.notify(r.message);
     }
@@ -118,7 +136,49 @@ void NetSession::receive(const NetSituation& at) {
         // What the directory lists was shared: its worlds are known.
         for (const BeaconRecord& b : directory_)
             if (b.planet.planet >= 0 && at.seed == client_->universeSeed()) host_.learn(b.planet);
+        for (const BeaconRecord& b : directory_)
+            if (!b.worldName.empty()) names_.insert_or_assign(b.planet, DiscoveryRecord{b.planet, b.worldName, b.discoveredBy, 0});
     }
+    auto boards = client_->drainLeaderboards();
+    if (!boards.empty()) leaderboard_ = std::move(boards.back().rows);
+}
+
+bool NetSession::answered(const net::ActionResultMsg& r) {
+    const bool ok = r.error == ActionError::Ok;
+    for (auto it = coreRequests_.begin(); it != coreRequests_.end(); ++it) {
+        if (it->first != r.requestId) continue;
+        const PlanetKey gate = it->second;
+        coreRequests_.erase(it);
+        host_.coreAnswered(gate, ok, r.message);
+        return true;
+    }
+    for (auto it = takeRequests_.begin(); it != takeRequests_.end(); ++it) {
+        if (it->id != r.requestId) continue;
+        const TakeRequest request = *it;
+        takeRequests_.erase(it);
+        if (!ok) host_.takeRefused(request.planet, request.resource, r.message);
+        return true;
+    }
+    for (auto it = nameRequests_.begin(); it != nameRequests_.end(); ++it) {
+        if (it->id != r.requestId) continue;
+        if (ok) {
+            names_.insert_or_assign(it->planet, DiscoveryRecord{it->planet, it->name, playerName_, 0});
+            // The directory shown has changed with it.
+            if (directoryOpen_) setDirectoryOpen(true, directoryTab_);
+        }
+        nameRequests_.erase(it);
+        host_.notify(ok ? r.message : "Not named: " + r.message);
+        return true;
+    }
+    return false;
+}
+
+void NetSession::dropRequests() {
+    const std::string why = "the connection to the server was lost";
+    // Taken out first: the game may ask for something else while it is told.
+    for (const auto& [id, gate] : std::exchange(coreRequests_, {})) host_.coreAnswered(gate, false, why);
+    for (const TakeRequest& t : std::exchange(takeRequests_, {})) host_.takeRefused(t.planet, t.resource, why);
+    nameRequests_.clear();
 }
 
 bool applyPlanetDelta(const net::DeltaBroadcastMsg& d, std::optional<DiscoveryRecord>& discovery,
@@ -168,6 +228,29 @@ void NetSession::publishScan(const PlanetKey& planet) {
     if (const uint32_t id = client_->publishScan(planet)) publishRequests_.push_back(id);
 }
 
+bool NetSession::installCore(const PlanetKey& gate) {
+    const uint32_t id = online() ? client_->installCore(gate) : 0;
+    if (id) coreRequests_.emplace_back(id, gate);
+    return id != 0;
+}
+
+bool NetSession::takeResource(const PlanetKey& planet, uint32_t resource) {
+    const uint32_t id = online() ? client_->takeResource(planet, resource) : 0;
+    if (id) takeRequests_.push_back({id, planet, resource});
+    return id != 0;
+}
+
+void NetSession::nameWorld(const PlanetKey& planet, const std::string& name) {
+    if (!online()) return;
+    const std::string clean = cleanWorldName(name);
+    if (const uint32_t id = client_->claimPlanet(planet, clean)) nameRequests_.push_back({id, planet, clean});
+}
+
+const DiscoveryRecord* NetSession::nameOf(const PlanetKey& planet) const {
+    const auto it = names_.find(planet);
+    return it == names_.end() ? nullptr : &it->second;
+}
+
 // ---- The chat ------------------------------------------------------------------------------------
 
 void NetSession::openChat() {
@@ -205,22 +288,21 @@ void NetSession::submit(const NetSituation& at) {
         return;
     }
     if (chatDraft_.rfind("/claim ", 0) == 0) {
-        const std::string name = chatDraft_.substr(7, kMaxTitleLen);
+        const std::string name = cleanWorldName(chatDraft_.substr(7));
         const std::optional<PlanetKey> planet = at.planet();
         if (!planet) {
             host_.notify("Fly near a planet to claim it");
             return;
         }
         if (name.empty()) {
-            host_.notify("Usage: /claim <planet name>");
+            host_.notify("Usage: /claim <planet name>, of letters, digits, spaces and hyphens");
             return;
         }
         if (on) {
-            client_->claimPlanet(*planet, name);
+            nameWorld(*planet, name);
             host_.notify("Claiming planet as " + name);
         } else {
             host_.namePlanet(DiscoveryRecord{*planet, name, at.playerName, 0});
-            host_.notify("Named planet: " + name);
         }
         return;
     }
@@ -245,9 +327,21 @@ void NetSession::addChatLine(const std::string& sender, const std::string& text,
 
 // ---- The directory -------------------------------------------------------------------------------
 
-void NetSession::setDirectoryOpen(bool open) {
+void NetSession::setDirectoryOpen(bool open, DirectoryTab tab) {
     directoryOpen_ = open;
-    if (open && online()) client_->requestDirectory(kDirectoryEntries);
+    directoryTab_ = tab;
+    if (!open || !online()) return;
+    if (tab == DirectoryTab::Discoverers) requestLeaderboard();
+    else client_->requestDirectory(kDirectoryEntries);
+}
+
+void NetSession::nextDirectoryTab() {
+    if (!directoryOpen_) setDirectoryOpen(true);
+    else setDirectoryOpen(directoryTab_ == DirectoryTab::Worlds, DirectoryTab::Discoverers);
+}
+
+void NetSession::requestLeaderboard() {
+    if (online()) client_->requestLeaderboard(kLeaderboardRows);
 }
 
 }  // namespace wx

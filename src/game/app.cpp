@@ -110,6 +110,12 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     showHelp_ = opt_.panels.find("help") != std::string::npos;
     showDetails_ = opt_.panels.find("details") != std::string::npos;
     net_.setDirectoryOpen(opt_.panels.find("directory") != std::string::npos);
+    if (opt_.panels.find("discoverers") != std::string::npos) net_.setDirectoryOpen(true, NetSession::DirectoryTab::Discoverers);
+    if (opt_.panels.find("naming") != std::string::npos && inWorld_) {
+        noteVisits();
+        openNaming();
+        for (const char c : std::string("New Terra")) naming_.type(uint32_t(c));
+    }
     if (opt_.panels.find("dscan") != std::string::npos) scanner_.toggleDScan();
     scanner_.script(opt_.probeScans, opt_.probeStep);
     if (net_.directoryOpen()) bookmarks_.close();    // as with the keys: they share the right of the screen
@@ -422,6 +428,7 @@ int Game::run() {
             noteVisits();
             saveProgress(false);
             scanner_.update(dt, scanSituation());
+            naming_.update(dt);
             if (opt_.tracePlace) tracePlace();
         }
         if (net_.active()) net_.update(dt, netSituation());

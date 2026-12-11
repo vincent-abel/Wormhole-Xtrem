@@ -37,7 +37,18 @@ black holes.
   (`host` or `host:port`, port 7777 by default) and your name, then Connect; Disconnect leaves the
   server and you keep playing alone. A server is started with
   `./build/wormhole-server --port 7777 --db wormhole-server.db`; it and the players must use the
-  same seed (42 unless `--seed` is given to both).
+  same seed (42 unless `--seed` is given to both), and be of the same version. The server keeps the
+  names of the worlds, the gates lit and the resources taken (gone for everyone for a day), and tells
+  every player at once; what you did alone stays in your own file and is not sent to it. There are no
+  accounts yet: the server trusts the name a player gives, and what he says his ship carries. It
+  checks that a gate or a resource exists and was not lit or taken before, but not that the core
+  set in a gate was ever picked up, so a modified game can cheat. Play with people you trust.
+- Name the worlds you find. When a probe locks a world nobody has named, the HUD proposes it for a
+  while; `F3` opens a field for the name (32 letters, digits, spaces or hyphens), Enter gives it, Esc
+  leaves. Later, `F3` near a known world without a name does the same, and so does `/claim NAME` in
+  the chat. The first name stays, and is shown beside the code, which never changes: `New Terra
+  [K49X-2M7Q]`. The planets of Sol keep theirs. `L` opens the directory: the worlds, with who
+  discovered them and who relit their gate, then at a second press the table of the discoverers.
 - Bookmark the system or the planet you are at with `N`. The BOOKMARKS tab at the top right of the
   HUD (or `O`) opens the list beside the view, without pausing the game: each bookmark with how far
   it is (the one of the place you are at in amber), Go and x (remove) buttons, and "Add this place".
@@ -230,7 +241,7 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--gate-view E,N,YAW,PITCH` | In the scenes on foot, stand E metres east and N metres north of the gate, looking YAW degrees east of north and PITCH degrees up. |
 | `--settings-file PATH` | File where the sound levels and the keys are kept. Default: `wormhole-xtrem/settings.txt` in your configuration directory (`$XDG_CONFIG_HOME`, or `~/.config`). |
 | `--menu NAME` | For scripted checks: start with a menu open (`title`, `main`, `audio`, `keys`, `galaxy`, `multiplayer`, `bookmarks`, `tutorial` or `tutorial:N`; `hud-bookmarks` opens the bookmarks list of the HUD). |
-| `--panels LIST` | For scripted checks: start with these panels shown, separated by commas: `help` (the controls), `details` (the flight details), `directory` (the public beacons), `chat` (a sample conversation), `console` (on foot: the dialling console) and `dscan` (the directional scanner). |
+| `--panels LIST` | For scripted checks: start with these panels shown, separated by commas: `help` (the controls), `details` (the flight details), `directory` (the public beacons), `discoverers` (its second tab), `naming` (the field that names the world the ship is near), `chat` (a sample conversation), `console` (on foot: the dialling console) and `dscan` (the directional scanner). |
 | `--known-file PATH` | File where the places you have found are kept. Default: `known.txt` beside the saved position (none with `--hidden`, unless given). |
 | `--progress-file PATH` | File where what you gathered and changed is kept: fuel, cores, materials, gates lit, worlds named. Default: `progress.txt` beside the saved position (none with `--hidden`, unless given). |
 | `--play-rules` | For scripted checks: a `--scene` plays by the rules (dormant gates, fuel, materials). Without it every gate is lit and nothing costs anything there. |
@@ -296,6 +307,8 @@ changed in the menu.
 | `,` / `.` | Probes: wider / tighter radius |
 | `/` | Probes: centre the formation on the next signature not yet locked |
 | `Z` | Probes: switch between Tetra 4 and Pinpoint 8 |
+| `F3` | Name the world the probes have just locked, or the one you are near, if it has no name |
+| `L` | Open the directory of the worlds, then its table of the discoverers, then close it |
 | `0` to `9` | In a system: target its star (`0`) or one of its planets (`1` for the first); `J` then jumps there |
 | `[` / `]` | Darker / brighter stars |
 | `V` | Switch between the chase view and the cockpit view |

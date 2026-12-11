@@ -177,7 +177,6 @@ void Game::leaveSystem() {
     hoverPlanet_ = -1;
     hole_.release();
     builder_.clear();
-    planetDiscovery_.reset();
     net_.resubscribe();
 }
 
@@ -232,10 +231,8 @@ CivilizationProfile Game::planetCivilization(int planetIndex) const {
 
 std::string Game::planetDisplayName(const Planet& p) const {
     const PlanetKey pk{frame_.cell, system_.id, p.index};
-    if (planetDiscovery_ && planetDiscovery_->planet == pk && !planetDiscovery_->customName.empty()) {
-        return planetDiscovery_->customName;
-    }
-    return p.name;
+    const DiscoveryRecord* given = worldName(pk);
+    return given ? given->customName : p.name;
 }
 
 // Where the ship is near its planet, for the carrying.

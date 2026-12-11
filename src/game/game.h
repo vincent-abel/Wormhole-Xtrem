@@ -69,6 +69,7 @@
 #include "game/scanner_view.h"
 #include "game/settings.h"
 #include "game/world_clock.h"
+#include "game/world_naming.h"
 #include "net/client.h"
 #include "net/protocol.h"
 #include "planet/civilization.h"
@@ -302,7 +303,7 @@ private:
     bool bookmarkListOpen() const { return bookmarks_.isOpen() && bookmarkHudShown(); }
     // Who the keys go to now (see game/input_focus.h).
     KeyFocus keyFocus() const {
-        return wx::keyFocus({net_.chatOpen(), menu_.isOpen(), dialUi_, builder_.building() && onFoot_, bookmarkListOpen()});
+        return wx::keyFocus({net_.chatOpen(), menu_.isOpen(), dialUi_, builder_.building() && onFoot_, bookmarkListOpen(), naming_.typing()});
     }
     void removeBookmark(size_t index);
     void setBookmarkPanel(bool open);
@@ -707,7 +708,6 @@ private:
     std::unique_ptr<build::BuildRenderer> buildRenderer_;
     uint64_t renderedParcelVersion_ = 0;     // what the build renderer was last given
     ParcelId renderedParcelId_ = 0;
-    std::optional<DiscoveryRecord> planetDiscovery_;
 
     // Multiplayer: the session on a server, its chat and the directory (game/net_session.h), and the
     // adapter through which it reports to the game.
@@ -719,6 +719,11 @@ private:
         void gateEvent(const net::GateEventMsg& event) override;
         void planetSnapshot(const net::PlanetSnapshotMsg& snapshot) override;
         void planetDeltas(const std::vector<net::DeltaBroadcastMsg>& deltas) override;
+        void worldBegins() override;
+        void gateChanged(const GateRecord& gate) override;
+        void resourceTaken(const TakenRecord& taken) override;
+        void coreAnswered(const PlanetKey& gate, bool accepted, const std::string& why) override;
+        void takeRefused(const PlanetKey& planet, uint32_t resource, const std::string& why) override;
         void namePlanet(const DiscoveryRecord& discovery) override;
         void claimParcel(const std::string& title) override;
 
@@ -728,6 +733,28 @@ private:
     NetLink netLink_{*this};
     NetSession net_{netLink_};
     NetSituation netSituation() const;       // where the player is, for the session
+    DirectoryView directoryView() const;     // what the directory shows: the server's, or the pilot's own
+
+    // The names of the worlds (game/world_naming.h, game_naming.cpp).
+    class NamingLink final : public NamingHost {
+    public:
+        explicit NamingLink(Game& game) : game_(game) {}
+        NameState nameState(const PlanetKey& world) const override;
+        void giveName(const PlanetKey& world, const std::string& name) override;
+        void notify(const std::string& text) override;
+
+    private:
+        Game& game_;
+    };
+    NamingLink namingLink_{*this};
+    WorldNaming naming_{namingLink_};
+    const DiscoveryRecord* worldName(const PlanetKey& world) const;    // and who gave it; null: none
+    NameState nameState(const PlanetKey& world) const;
+    void openNaming();
+    void handleNamingKey(int key);
+    void drawNaming();
+    // A line of text is being typed: the keys move nothing.
+    bool typing() const { return net_.chatOpen() || naming_.typing(); }
     bool swallowNextChar_ = false;
 };
 

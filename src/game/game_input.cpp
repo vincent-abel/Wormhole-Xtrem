@@ -11,6 +11,10 @@ void Game::onChar(GLFWwindow* w, unsigned int codepoint) {
         return;
     }
     if (g->menu_.character(codepoint)) return;     // a field of the menu being typed in
+    if (g->naming_.typing()) {
+        g->naming_.type(codepoint);
+        return;
+    }
     if (g->net_.chatOpen()) {
         if (!g->menu_.isOpen()) g->net_.type(codepoint);
         return;
@@ -55,7 +59,7 @@ void Game::readCursor(GLFWwindow* w, double& x, double& y) {
 void Game::onScroll(GLFWwindow* w, double, double dy) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
     ++g->inputEvents_;
-    if (g->menu_.isOpen() || g->net_.chatOpen()) return;
+    if (g->menu_.isOpen() || g->typing()) return;
     if (g->bookmarkListOpen() && g->overBookmarkHud(g->cursorX_, g->cursorY_)) {   // the wheel scrolls the list
         g->bookmarks_.scroll(dy);
         return;
@@ -93,7 +97,7 @@ Quat Game::viewRotation() const {
 void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {
     auto* g = static_cast<Game*>(glfwGetWindowUserPointer(w));
     ++g->inputEvents_;
-    if (g->net_.chatOpen()) return;
+    if (g->typing()) return;
     if (g->menu_.isOpen()) {
         if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) {
             g->menuPointer();
@@ -135,6 +139,10 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         if (action == GLFW_PRESS || action == GLFW_REPEAT) g->handleChatKey(key);
         return;
     }
+    if (g->naming_.typing()) {
+        if (action == GLFW_PRESS || action == GLFW_REPEAT) g->handleNamingKey(key);
+        return;
+    }
     if (action != GLFW_PRESS) return;
     if (g->menu_.isOpen()) {
         g->menuKey(key);
@@ -166,7 +174,7 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         return;
     }
     if (!g->dialUi_ && bound(Action::Directory)) {
-        g->net_.setDirectoryOpen(!g->net_.directoryOpen());
+        g->net_.nextDirectoryTab();
         if (g->net_.directoryOpen()) g->setBookmarkPanel(false);   // they share the right of the screen
         return;
     }
@@ -220,6 +228,7 @@ void Game::press(Action action) {
         case Action::ProbeTighter: if (!onFoot_ && !dialUi_) scanner_.changeRadius(1); break;
         case Action::ProbeNext: if (!onFoot_ && !dialUi_) scanner_.centreOnNext(); break;
         case Action::ProbeFormation: if (!onFoot_ && !dialUi_) scanner_.toggleFormation(); break;
+        case Action::NameWorld: if (!dialUi_) openNaming(); break;
         case Action::TargetCentre: if (!onFoot_ && !dialUi_) targetGalacticCentre(); break;
         case Action::View: chaseView_ = !chaseView_; break;
         case Action::MouseLook: setMouseLook(!mouseLook_); break;
@@ -249,7 +258,7 @@ void Game::press(Action action) {
 
 void Game::handleInput(double dt) {
     double x = winCursorX_, y = winCursorY_;
-    if (net_.chatOpen()) {
+    if (typing()) {
         lastX_ = x;
         lastY_ = y;
         return;

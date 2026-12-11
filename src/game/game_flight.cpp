@@ -168,7 +168,7 @@ void Game::updateShip(double dt) {
     const Basis b = basisFromQuat(rot_);
     auto down = [&](int key) { return glfwGetKey(window_, key) == GLFW_PRESS; };
     dvec3 dir;
-    if (!net_.chatOpen()) {
+    if (!typing()) {
         if (held(Action::Forward)) dir += b.fwd;
         if (held(Action::Back)) dir -= b.fwd;
         if (held(Action::Right)) dir += b.right;

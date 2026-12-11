@@ -10,6 +10,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "net/client.h"
@@ -42,6 +44,16 @@ public:
     // in order (see applyPlanetDelta).
     virtual void planetSnapshot(const net::PlanetSnapshotMsg& snapshot) = 0;
     virtual void planetDeltas(const std::vector<net::DeltaBroadcastMsg>& deltas) = 0;
+    // What travellers have changed in the server's universe (world/gate_state.h). worldBegins(): the
+    // server was joined, nothing is known of it yet; all it keeps follows, then each change of anyone,
+    // this player included.
+    virtual void worldBegins() = 0;
+    virtual void gateChanged(const GateRecord& gate) = 0;
+    virtual void resourceTaken(const TakenRecord& taken) = 0;
+    // The answers to installCore() and takeResource(). What was accepted was told just before by
+    // gateChanged() or resourceTaken(); a connection lost before the answer counts as a refusal.
+    virtual void coreAnswered(const PlanetKey& gate, bool accepted, const std::string& why) = 0;
+    virtual void takeRefused(const PlanetKey& planet, uint32_t resource, const std::string& why) = 0;
     // Offline, the chat's commands act on the game alone: a planet named (/claim), a parcel claimed (/parcel).
     virtual void namePlanet(const DiscoveryRecord& discovery) = 0;
     virtual void claimParcel(const std::string& title) = 0;
@@ -59,6 +71,7 @@ class NetSession {
 public:
     static constexpr size_t kChatKept = 40;            // lines of chat kept
     static constexpr uint32_t kDirectoryEntries = 24;  // beacons asked of the directory
+    static constexpr uint32_t kLeaderboardRows = 20;   // discoverers asked of the server
 
     explicit NetSession(NetHost& host) : host_(host) {}
     ~NetSession() { close(); }
@@ -76,6 +89,7 @@ public:
     // What the server gave on joining (only while online).
     PlayerId localPlayerId() const { return client_->localPlayerId(); }
     PlanetKey hubPlanet() const { return client_->hubPlanet(); }
+    uint64_t universeSeed() const { return client_->universeSeed(); }
     double worldClock() const { return client_->worldClock(); }
     std::vector<RemotePlayerState> remotePlayers() const;    // none unless online
 
@@ -93,6 +107,16 @@ public:
     void sendGateEvent(const net::GateEventMsg& event);
     // Lists a world a probe locked in the public directory; that someone was first is no failure.
     void publishScan(const PlanetKey& planet);
+    // An energy core set in a gate; answered by NetHost::coreAnswered. False when nothing was sent (not online).
+    bool installCore(const PlanetKey& gate);
+    // A resource picked up (ResourceNode::id). Someone else may have been quicker: NetHost::takeRefused
+    // says so, and no answer is good news. False when nothing was sent (not online).
+    bool takeResource(const PlanetKey& planet, uint32_t resource);
+
+    // The names of the worlds, the first given to each staying. nameOf(): what the server has said of
+    // it so far (the worlds flown near, locked by a probe or in the directory); null when it has none.
+    void nameWorld(const PlanetKey& planet, const std::string& name);
+    const DiscoveryRecord* nameOf(const PlanetKey& planet) const;
 
     // The chat: a log, and a line being typed. A line starting with /g goes to everyone, /claim names
     // the planet the ship is near, /parcel claims a parcel where the pilot stands.
@@ -107,15 +131,23 @@ public:
     const std::vector<ChatMessage>& chatLog() const { return chatLog_; }
     const std::string& chatDraft() const { return chatDraft_; }
 
-    // The galactic directory: the public beacons, asked for again each time it opens.
+    // The galactic directory: the public beacons, and in a second tab the table of the discoverers.
+    // Each is asked for again when it is shown.
+    enum class DirectoryTab { Worlds, Discoverers };
     bool directoryOpen() const { return directoryOpen_; }
-    void setDirectoryOpen(bool open);
+    DirectoryTab directoryTab() const { return directoryTab_; }
+    void setDirectoryOpen(bool open, DirectoryTab tab = DirectoryTab::Worlds);
+    void nextDirectoryTab();         // closed, the worlds, the discoverers, closed
     const std::vector<BeaconRecord>& directory() const { return directory_; }
+    void requestLeaderboard();
+    const std::vector<DiscovererRecord>& leaderboard() const { return leaderboard_; }   // the first one first
 
 private:
     void submit(const NetSituation& at);
     void sendState(double dt, const NetSituation& at);
     void receive(const NetSituation& at);
+    bool answered(const net::ActionResultMsg& result);      // true when it was to a request kept below
+    void dropRequests();                                    // the connection is gone: they are refused
 
     NetHost& host_;
     std::unique_ptr<net::NetClient> client_;
@@ -128,8 +160,25 @@ private:
     std::vector<ChatMessage> chatLog_;
     bool chatInput_ = false;
     std::string chatDraft_;
+    // Requests waiting for their answer, by request id.
+    struct NameRequest {
+        uint32_t id;
+        PlanetKey planet;
+        std::string name;
+    };
+    struct TakeRequest {
+        uint32_t id;
+        PlanetKey planet;
+        uint32_t resource;
+    };
+    std::vector<std::pair<uint32_t, PlanetKey>> coreRequests_;
+    std::vector<TakeRequest> takeRequests_;
+    std::vector<NameRequest> nameRequests_;
+    std::unordered_map<PlanetKey, DiscoveryRecord, PlanetKeyHash> names_;
     bool directoryOpen_ = false;
+    DirectoryTab directoryTab_ = DirectoryTab::Worlds;
     std::vector<BeaconRecord> directory_;
+    std::vector<DiscovererRecord> leaderboard_;
 };
 
 }  // namespace wx

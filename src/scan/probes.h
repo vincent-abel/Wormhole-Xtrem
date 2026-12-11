@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "core/hash.h"
 #include "core/math.h"
 #include "galaxy/galaxy.h"
 #include "galaxy/system.h"
@@ -63,12 +64,19 @@ enum class SignatureKind : uint8_t {
     Medieval,      // a kingdom of stone towns
     Industrial,    // factories and smoke
     SciFi,         // towers, aircars and radio
+    Energy,        // energy cores lying on the ground
+    Mineral,       // deposits of materials, or the debris of a dead city
 };
 const char* signatureKindName(SignatureKind kind);
+
+// A world gives at most one signature of each category: its own, with what lives and stands on it, and
+// those of what lies there for a pilot to take. They are scanned and locked apart.
+enum class SignatureCategory : uint8_t { World, Energy, Mineral };
 
 struct Signature {
     uint32_t number = 0;     // the anonymous number shown before it is identified: SIG-104
     PlanetKey key;           // the world it comes from (for a whole system, its strongest world)
+    SignatureCategory category = SignatureCategory::World;
     dvec3 pos;               // in the scale's unit and frame
     SignalProfile signal;
     SignalBand band = SignalBand::Gravitic;   // the strongest band
@@ -80,11 +88,16 @@ struct Signature {
     SettlementState state = SettlementState::Wild;
     bool gate = false;
     std::string place;       // the star or planet's name, shown from 75 %
+    bool same(const Signature& o) const { return key == o.key && category == o.category; }
 };
 
 // The signature a world gives, if it gives one: a world with a gate, or with a civilization, living
 // or dead. `key` names the world.
 bool planetSignature(const Planet& planet, const PlanetKey& key, const CivilizationProfile& civ, Signature& out);
+
+// The signature of the energy cores or of the materials lying on a world. It says nothing of the rest
+// of that world: locking it does not make the world known. Only found inside a system.
+Signature resourceSignature(const Planet& planet, const PlanetKey& key, SignatureCategory category);
 
 // The signatures of the galaxy within `rangeLy` of a point: the gate systems (the first star of each
 // 64-light-year cell) whose worlds give a signature, one per system, at the star's position.
@@ -113,7 +126,7 @@ void scanEstimate(const Signature& sig, ScanScale scale, int lockPct, double for
 enum class LockTier : uint8_t { Red, Yellow, Amber, Green };
 LockTier lockTier(int lockPct);
 // What the HUD says of a result at its lock: the band only (< 25 %), the kind (< 75 %), the place too
-// (< 100 %), then the immutable code.
+// (< 100 %), then the immutable code. A resource says what it is from the start, and never the code.
 std::string scanResultLabel(const ScanResult& r, const GalaxyCell& relativeTo);
 // The anonymous name of a signature: "SIG-104".
 std::string signatureName(const Signature& sig);
@@ -127,9 +140,10 @@ public:
     // Runs one scan of the formation over the signatures and returns the results of those it reached
     // or reached before, best lock first.
     std::vector<ScanResult> scan(const ProbeFormation& f, ScanScale scale, const std::vector<Signature>& sigs);
-    int best(const PlanetKey& key) const;    // 0 when never reached
+    int best(const PlanetKey& key, SignatureCategory category = SignatureCategory::World) const;    // 0 when never reached
     // The best lock of a signature and where that scan placed it; false when never reached.
-    bool bestOf(const PlanetKey& key, int& lock, dvec3& estimate, double& uncertainty) const;
+    bool bestOf(const PlanetKey& key, int& lock, dvec3& estimate, double& uncertainty,
+                SignatureCategory category = SignatureCategory::World) const;
     void reset();
     size_t tracked() const { return best_.size(); }
 
@@ -140,7 +154,15 @@ private:
         dvec3 estimate;
         double uncertainty = 0;
     };
-    std::unordered_map<PlanetKey, Best, PlanetKeyHash> best_;
+    struct Id {
+        PlanetKey key;
+        SignatureCategory category = SignatureCategory::World;
+        bool operator==(const Id& o) const { return key == o.key && category == o.category; }
+    };
+    struct IdHash {
+        size_t operator()(const Id& id) const { return size_t(hashCombine(uint64_t(PlanetKeyHash{}(id.key)), uint64_t(id.category))); }
+    };
+    std::unordered_map<Id, Best, IdHash> best_;
 };
 
 }  // namespace wx

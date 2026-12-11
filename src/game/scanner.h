@@ -23,12 +23,20 @@
 
 namespace wx {
 
+// What is left to take on a world of the current system, in nodes (game/gathering.h).
+struct WorldResources {
+    int planet = 0;
+    int cores = 0;
+    int minerals = 0;          // deposits and debris
+};
+
 // Where the ship is, as the scanner needs to know it.
 struct ScanSituation {
     uint64_t seed = 0;                     // of the universe
     GalaxyCell galaxy;                     // the galaxy the ship is in
     const Galaxy* galaxyModel = nullptr;
     const StarSystem* system = nullptr;    // the system the ship is in; null between the stars
+    const std::vector<WorldResources>* resources = nullptr;   // of that system; null when nothing lies there
     dvec3 galLy;                           // where the ship is in its galaxy
     dvec3 sysKm;                           // and in its system
     PlanetKey hub;                         // the world new players start on (scan/probes.h)
@@ -102,6 +110,8 @@ public:
     const ScanResult* lockedChoice() const;
     // What is known of a signature: its best lock (100 once its world is known) and where it was placed.
     ScanResult view(const Signature& sig, const ScanSituation& at) const;
+    // Whether a scan has locked, since the game started, the cores or the materials of a world.
+    bool located(const PlanetKey& world, SignatureCategory category) const { return systemScanner_.best(world, category) >= 100; }
     // A distance in the unit of the scale the ship is at.
     static std::string distanceText(const dvec3& from, const dvec3& to, ScanScale scale);
     // A point of a scale, from the camera, in km.
@@ -129,6 +139,7 @@ private:
     GalaxyCell sigCellsGalaxy_;
     uint64_t sigCellsSeed_ = 0;
     ProbeScanner galacticScanner_, systemScanner_;
+    std::optional<uint64_t> lockSeed_;     // the universe the locks were made in
     Probes probes_;
     int scriptScans_ = 0, scriptStep_ = 0;
     int scriptedScans_ = 0;                // scans started by the script so far

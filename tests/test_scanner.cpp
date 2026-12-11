@@ -124,6 +124,83 @@ void testScriptedScansInSol() {
     CHECK(!scanner.probes().out && game.told("Probes recalled: out of range"));
 }
 
+// The cores and the materials of a world: signatures of their own, locked apart from the world's and
+// from each other, that tell where they lie but discover nothing; gone once all is taken.
+void testResources() {
+    const Galaxy galaxy(42);
+    const StarSystem sol = generateSystem(galaxy, kSolStarId, galaxy.generateCell(kSolCell)[0]);
+    const PlanetKey mars{{0, 0, 0}, sol.id, 3}, earth{{0, 0, 0}, sol.id, 2};
+    FakeGame game;
+    game.system = &sol;
+    game.hub = kEarthPlanetKey;
+    Scanner scanner(game);
+    std::vector<WorldResources> left = {{3, 2, 4}, {2, 0, 5}};
+    ScanSituation at;
+    at.seed = 42;
+    at.galaxyModel = &galaxy;
+    at.system = &sol;
+    at.sysKm = sol.planets[3].posKm;
+    at.hub = kEarthPlanetKey;
+    at.inWorld = true;
+    auto seen = [&](const PlanetKey& world, SignatureCategory c) {
+        int n = 0;
+        for (const Signature& s : scanner.dscan()) n += s.key == world && s.category == c;
+        return n;
+    };
+    auto look = [&] {
+        at.time += 2.0;
+        scanner.update(0.01, at);
+    };
+    scanner.toggleDScan();
+    look();
+    const size_t worldsOnly = scanner.dscan().size();
+    at.resources = &left;
+    look();
+    CHECK(scanner.dscan().size() == worldsOnly + 3);
+    CHECK(seen(mars, SignatureCategory::Energy) == 1 && seen(mars, SignatureCategory::Mineral) == 1);
+    CHECK(seen(earth, SignatureCategory::Energy) == 0 && seen(earth, SignatureCategory::Mineral) == 1 && seen(earth, SignatureCategory::World) == 1);
+    for (const Signature& s : scanner.dscan())
+        if (s.category == SignatureCategory::Energy) CHECK(rawSignalText(s) == "Energy signature");
+
+    // The probes round Mars, tightened until its cores are locked: the ore takes another step.
+    scanner.toggleProbes(at);
+    auto scan = [&] {
+        scanner.startScan();
+        for (int i = 0; i < 40; ++i) {
+            at.time += 0.1;
+            scanner.update(0.1, at);
+        }
+    };
+    for (int i = 0; i < 20 && !scanner.located(mars, SignatureCategory::Energy); ++i) {
+        scan();
+        if (!scanner.located(mars, SignatureCategory::Energy)) scanner.changeRadius(1);
+    }
+    CHECK(scanner.located(mars, SignatureCategory::Energy) && !scanner.located(mars, SignatureCategory::Mineral));
+    CHECK(game.told("Locked: ") && game.lockedFirstCalls == 1);
+    CHECK(scanner.lockedChoice() && scanner.lockedChoice()->sig.category == SignatureCategory::Energy);
+    CHECK(scanResultLabel(*scanner.lockedChoice(), {}) == "Energy signature, " + sol.planets[3].name);
+    const size_t notices = game.notices.size();
+    scan();
+    CHECK(game.lockedFirstCalls == 1 && game.notices.size() == notices + 1 && game.notices.back().rfind("Locked", 0) != 0);   // no news twice
+    for (int i = 0; i < 8; ++i) {
+        scanner.changeRadius(1);
+        scan();
+    }
+    CHECK(scanner.located(mars, SignatureCategory::Mineral) && !scanner.located(earth, SignatureCategory::Mineral));
+    Signature own;      // Mars is learnt by its own signature, if it gives one, and by nothing else
+    CHECK(game.known.count(mars) == (planetSignature(sol.planets[3], mars, game.civilization(3), own) ? 1u : 0u));
+    CHECK(game.discoveries == game.known);
+
+    // All the cores are taken: only the ore is left.
+    left[0].cores = 0;
+    look();
+    CHECK(seen(mars, SignatureCategory::Energy) == 0 && seen(mars, SignatureCategory::Mineral) == 1);
+    // Another universe: nothing is located there.
+    at.seed = 43;
+    look();
+    CHECK(!scanner.located(mars, SignatureCategory::Energy));
+}
+
 // Between the stars, the directional scanner fills its list over a few frames, nearest first.
 void testDScan() {
     const Galaxy galaxy(42);
@@ -155,6 +232,7 @@ void testDScan() {
 int main() {
     testLaunch();
     testScriptedScansInSol();
+    testResources();
     testDScan();
     if (failures) {
         std::printf("%d check(s) failed\n", failures);

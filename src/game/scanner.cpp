@@ -13,6 +13,12 @@ void Scanner::script(int scans, int firstStep) {
 }
 
 void Scanner::update(double dt, const ScanSituation& at) {
+    // The worlds of another universe have the same keys: their locks are not these.
+    if (lockSeed_ != at.seed) {
+        galacticScanner_.reset();
+        systemScanner_.reset();
+        lockSeed_ = at.seed;
+    }
     // The directional scanner looks again once a second, and every frame while it has cells to look at.
     if (dscanOpen_) {
         if (at.onFoot || !at.inWorld) {
@@ -117,6 +123,14 @@ std::vector<Signature> Scanner::systemSignaturesHere(const ScanSituation& at) co
         Signature sig;
         if (planetSignature(p, PlanetKey{at.galaxy, at.system->id, p.index}, host_.civilization(p.index), sig)) out.push_back(sig);
     }
+    if (!at.resources) return out;
+    for (const WorldResources& r : *at.resources) {
+        if (r.planet < 0 || r.planet >= int(at.system->planets.size())) continue;
+        const Planet& p = at.system->planets[size_t(r.planet)];
+        const PlanetKey key{at.galaxy, at.system->id, r.planet};
+        if (r.cores > 0) out.push_back(resourceSignature(p, key, SignatureCategory::Energy));
+        if (r.minerals > 0) out.push_back(resourceSignature(p, key, SignatureCategory::Mineral));
+    }
     return out;
 }
 
@@ -133,13 +147,13 @@ ScanResult Scanner::view(const Signature& sig, const ScanSituation& at) const {
     ScanResult r;
     r.sig = sig;
     r.estimate = sig.pos;
-    if (host_.knows(sig.key)) {
+    if (sig.category == SignatureCategory::World && host_.knows(sig.key)) {
         r.lockPct = 100;
         return r;
     }
     const ProbeScanner& scanner = at.scale() == ScanScale::Galactic ? galacticScanner_ : systemScanner_;
     int lock = 0;
-    if (scanner.bestOf(sig.key, lock, r.estimate, r.uncertainty)) r.lockPct = lock;
+    if (scanner.bestOf(sig.key, lock, r.estimate, r.uncertainty, sig.category)) r.lockPct = lock;
     return r;
 }
 
@@ -201,7 +215,8 @@ void Scanner::startScan() {
 }
 
 // The end of a scan: the formation's lock on every signature it can reach. A signature locked at 100 %
-// is known from then on.
+// is known from then on; that of a world's cores or materials shows where they lie, and tells nothing
+// else of the world: it is no discovery.
 void Scanner::finishScan(const ScanSituation& at) {
     const double radius = scanRadius(probes_.scale, probes_.f.step);
     int missing = 0;
@@ -211,38 +226,46 @@ void Scanner::finishScan(const ScanSituation& at) {
         return;
     }
     probes_.waiting = false;
+    // The resources locked before this scan are no news.
+    std::vector<Signature> had;
+    for (const Signature& s : sigs)
+        if (s.category != SignatureCategory::World && probeScanner().best(s.key, s.category) >= 100) had.push_back(s);
     std::vector<ScanResult> results = probeScanner().scan(probes_.f, probes_.scale, sigs);
     int locked = 0;
     std::string lastLocked;
-    std::optional<PlanetKey> firstLocked;
-    for (const ScanResult& r : results)
-        if (r.lockPct >= 100 && !host_.knows(r.sig.key) && host_.learn(r.sig.key)) {
-            ++locked;
-            lastLocked = signatureName(r.sig) + "  " + scanResultLabel(r, at.galaxy);
-            if (!firstLocked) firstLocked = r.sig.key;
-            host_.discovered(r.sig.key);
-        }
+    std::optional<Signature> firstLocked;
+    for (const ScanResult& r : results) {
+        if (r.lockPct < 100) continue;
+        const bool world = r.sig.category == SignatureCategory::World;
+        if (world ? host_.knows(r.sig.key) || !host_.learn(r.sig.key)
+                  : std::any_of(had.begin(), had.end(), [&](const Signature& s) { return s.same(r.sig); }))
+            continue;
+        ++locked;
+        lastLocked = signatureName(r.sig) + "  " + scanResultLabel(r, at.galaxy);
+        if (!firstLocked) firstLocked = r.sig;
+        if (world) host_.discovered(r.sig.key);
+    }
     // A signature whose world was already known is shown as locked.
     for (ScanResult& r : results)
-        if (r.lockPct < 100 && host_.knows(r.sig.key)) {
+        if (r.lockPct < 100 && r.sig.category == SignatureCategory::World && host_.knows(r.sig.key)) {
             r.lockPct = 100;
             r.estimate = r.sig.pos;
             r.uncertainty = 0;
         }
     std::stable_sort(results.begin(), results.end(), [](const ScanResult& a, const ScanResult& b) { return a.lockPct > b.lockPct; });
     // The formation stays centred on the same signature in the new list.
-    PlanetKey selectedKey;
+    Signature selected;
     const bool hadSelection = probes_.selected >= 0 && probes_.selected < int(probes_.results.size());
-    if (hadSelection) selectedKey = probes_.results[size_t(probes_.selected)].sig.key;
+    if (hadSelection) selected = probes_.results[size_t(probes_.selected)].sig;
     probes_.results = std::move(results);
     probes_.selected = -1;
     if (hadSelection)
         for (size_t i = 0; i < probes_.results.size(); ++i)
-            if (probes_.results[i].sig.key == selectedKey) probes_.selected = int(i);
+            if (probes_.results[i].sig.same(selected)) probes_.selected = int(i);
     // What was just locked is chosen and handed to the game, which targets it.
     if (firstLocked) {
         for (size_t i = 0; i < probes_.results.size(); ++i)
-            if (probes_.results[i].sig.key == *firstLocked) {
+            if (probes_.results[i].sig.same(*firstLocked)) {
                 probes_.selected = int(i);
                 host_.lockedFirst(probes_.results[i]);
             }

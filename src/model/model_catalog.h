@@ -84,9 +84,12 @@ void buildModels(const GltfFile& file, const std::string& origin, ModelCatalog& 
 // Sorts, adds the implicit prefabs, places nested prefabs among the parts of those that hold them, drops
 // the prefabs that cannot be built, takes the fingerprint.
 void finishCatalog(ModelCatalog& cat);
-// Eight equal bands of the model's height; in each, the box round the triangles of that band that are
-// neither see-through (BLEND) nor only light (emissive with a black base), grown by 0.1 m and kept
-// within the model's bounds. Empty bands give no box.
+// Eight equal bands of the model's height; in each, a box from the model's foot up to the band's top, round
+// the triangles of that band that are neither see-through (BLEND) nor only light (emissive with a black
+// base), grown by 0.1 m and kept within the model's bounds. Empty bands give no box.
+// When the model is really open below (a person can walk or a ship fly under a bridge, an arch, a deep
+// canopy), the bands are divided into several boxes that leave that way free, and what hangs over it
+// gets raised ones. (auto_colliders.cpp)
 std::vector<Box> autoColliders(const Model& m, const std::vector<ModelMaterial>& materials);
 
 // One line per model and prefab, for the checker and the log.

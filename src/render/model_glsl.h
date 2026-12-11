@@ -13,7 +13,7 @@ struct ModelMaterial {
     vec4 coat;            // clearcoat, its roughness; z: 1 tinted; w: 1 takes the built material
     vec4 place[5];        // per picture: offset, scale
     vec4 turn;            // rotations of the first four
-    vec4 info;            // rotation of the fifth; y: bits, pictures present; z: bits, pictures on the second UVs; w: 0 opaque, 1 cut out, 2 see-through
+    vec4 info;            // rotation of the fifth; y: bits, pictures present, then 32 for glazing with rooms lit at night; z: bits, pictures on the second UVs; w: 0 opaque, 1 cut out, 2 see-through
 };
 layout(std430, binding = 7) readonly buffer ModelMaterials { ModelMaterial uMaterials[]; };
 uniform int uMaterial;
@@ -22,6 +22,7 @@ layout(binding = 8) uniform sampler2D uMetalRoughTex;
 layout(binding = 9) uniform sampler2D uNormalTex;
 layout(binding = 10) uniform sampler2D uOcclusionTex;
 layout(binding = 11) uniform sampler2D uEmissiveTex;
+bool hasRooms(ModelMaterial m) { return (int(m.info.y) & 32) != 0; }
 bool hasPicture(ModelMaterial m, int i) { return (int(m.info.y) >> i & 1) != 0; }
 // Where a picture is read: KHR_texture_transform (scale, then turn, then offset).
 vec2 pictureUv(ModelMaterial m, int i, vec2 uv0, vec2 uv1) {
@@ -49,11 +50,13 @@ out vec3 vN;
 out vec4 vT;
 out vec3 vObj;                          // in the model's axes but at its true size, and the normal there
 out vec3 vObjN;
+out vec3 vOwn;                          // in the model's own metres, whatever its scale
 out vec2 vUv0;
 out vec2 vUv1;
 out vec4 vColour;
 flat out vec4 vLook;
 flat out float vMirrored;
+flat out float vSeed;                   // 0..1, its own for each place on the site
 void main() {
     vec4 p = vec4(aPos, 1.0);
     vLocal = vec3(dot(aRow0, p), dot(aRow1, p), dot(aRow2, p));
@@ -63,6 +66,8 @@ void main() {
     vT = vec4(turn * aTangent.xyz, aTangent.w * hand);
     vObj = aPos * length(turn[0]);
     vObjN = aNormal.xyz;
+    vOwn = aPos;
+    vSeed = fract(sin(dot(floor(vec2(aRow0.w, aRow2.w) + 0.5), vec2(12.9898, 78.233))) * 4375.5453);
     vUv0 = aUv0;
     vUv1 = aUv1;
     vColour = aColour;
@@ -93,11 +98,13 @@ in vec3 vN;
 in vec4 vT;
 in vec3 vObj;
 in vec3 vObjN;
+in vec3 vOwn;
 in vec2 vUv0;
 in vec2 vUv1;
 in vec4 vColour;
 flat in vec4 vLook;
 flat in float vMirrored;
+flat in float vSeed;
 uniform mat3 uAxesF;
 uniform float uTiles[9];
 uniform int uGhost;             // 0: the model; 1 or 2: a piece being placed, where it can or cannot stand
@@ -110,8 +117,36 @@ vec3 modelLight(vec3 albedo, float metal, float rough, vec3 n, vec3 toEye, float
          + pbrAmbient(albedo, metal, rough, n, toEye, ao, vec3(0.0, 1.0, 0.0), skyAbove(), skyBelow());
 }
 
+// The lights of the rooms behind glazing, as behind the windows of the city's own towers: about half of
+// the rooms are lit at night, each in its own warm or cool tone. A room is 3 m wide and 3.5 m high.
+const vec2 kRoomM = vec2(3.0, 3.5);
+const float kRoomsLit = 0.55;
+vec3 roomLight(vec2 cell, float key) {
+    float chance = hash(cell + key);
+    if (chance <= 1.0 - kRoomsLit * uNight) return vec3(0.0);
+    float tone = hash(cell * 1.7 + key * 0.37), bright = hash(cell * 2.3 + key * 0.71);
+    vec3 lamp = tone > 0.72 ? vec3(0.45, 0.85, 1.0) : (tone > 0.30 ? vec3(1.0, 0.90, 0.74) : vec3(1.0, 0.74, 0.46));
+    return lamp * (0.45 + 1.25 * bright * bright);
+}
+// `at`: the place on the wall in rooms; `wide`: how many rooms a pixel covers. The edges of the rooms are
+// as soft as a pixel, and where rooms are smaller than that their mean stands for them: nothing shimmers.
+vec3 roomLights(vec2 at, vec2 wide, float key) {
+    const vec3 kMean = vec3(0.846, 0.838, 0.725) * 0.867;
+    float far = smoothstep(0.4, 1.2, max(wide.x, wide.y));
+    vec3 mean = kMean * kRoomsLit * uNight;
+    if (far >= 1.0) return mean;
+    vec2 p = at - 0.5, cell = floor(p);
+    vec2 w = clamp((p - cell - 0.5) / max(wide, vec2(1e-4)) + 0.5, 0.0, 1.0);
+    vec3 low = mix(roomLight(cell, key), roomLight(cell + vec2(1.0, 0.0), key), w.x);
+    vec3 high = mix(roomLight(cell + vec2(0.0, 1.0), key), roomLight(cell + vec2(1.0, 1.0), key), w.x);
+    return mix(mix(low, high, w.y), mean, far);
+}
+
 void main() {
     ModelMaterial m = uMaterials[uMaterial];
+    // The room behind this point, on the side of the model that the face looks to.
+    vec2 room = vec2(abs(vObjN.x) > abs(vObjN.z) ? vOwn.z : vOwn.x, vOwn.y) / kRoomM;
+    vec2 roomWide = fwidth(room);
     vec3 toEye = -normalize(vRel * uAxesF);
     // Seen from behind, a face is lit as its other side. (A site's axes, east, up and north, turn the
     // other way round from the world's: what is clockwise on the screen is the front.)
@@ -191,6 +226,18 @@ void main() {
         vec3 gloss = pbrLight(vec3(0.0), 0.0, coatRough, N, toEye, uSunSite, sun) * m.coat.x
                    + pbrSky(reflect(-toEye, N), vec3(0.0, 1.0, 0.0), mix(skyAbove(), uSky, glazing), skyBelow(), coatRough) * f * ao;
         col = col * (1.0 - f) + gloss;
+        if (uNight > 0.0 && hasRooms(m) && abs(normalize(vObjN).y) < 0.7) {
+            // Through the panes only: the frames and the edges of the floors are rougher in the model's picture.
+            // Without such a picture, the rooms are kept apart by a floor and a wall of their own.
+            float pane = 1.0 - smoothstep(0.06, 0.26, rough);
+            if (!hasPicture(m, 1)) {
+                vec2 edge = min(fract(room), 1.0 - fract(room)) * kRoomM, soft = roomWide * kRoomM + 0.02;
+                vec2 open = smoothstep(vec2(0.06, 0.35) - soft, vec2(0.06, 0.35) + soft, edge);
+                pane = mix(open.x * open.y, 0.77, smoothstep(0.3, 0.9, max(roomWide.x, roomWide.y)));
+            }
+            float side = abs(vObjN.x) > abs(vObjN.z) ? (vObjN.x > 0.0 ? 1.0 : 2.0) : (vObjN.z > 0.0 ? 3.0 : 4.0);
+            col += roomLights(room, roomWide, floor(vSeed * 997.0) + side * 17.0) * pane * glazing * 0.34 * (1.0 - f);
+        }
     }
     vec3 glow = m.emissive.rgb;
     if (hasPicture(m, 4)) glow *= texture(uEmissiveTex, pictureUv(m, 4, vUv0, vUv1)).rgb;

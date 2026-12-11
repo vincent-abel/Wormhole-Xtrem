@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <vector>
 
+#include "model/site_dressing.h"
 #include "planet/collision.h"
 
 using namespace wx;
@@ -19,6 +20,72 @@ static int failures = 0;
 // Distance from a point to a box's footprint: 0 inside it.
 static double toFootprint(const SolidBox& b, double x, double z) {
     return std::hypot(std::fmax(std::fabs(x - b.x) - b.halfW, 0.0), std::fmax(std::fabs(z - b.z) - b.halfD, 0.0));
+}
+
+// A building drawn from a model that has a slab 10 x 10 m from 4 to 6 m up, a low one, and a pillar.
+static void testRaisedBoxes() {
+    Site site;
+    site.city = true;
+    site.era = CivilizationEra::SciFi;
+    Building b{};
+    b.x = 256;
+    b.z = 256;
+    b.halfW = b.halfD = 25;
+    b.height = 30;
+    site.buildings = {b};
+    model::SiteDressing dressing;
+    dressing.byBuilding = {0};
+    dressing.dressed.resize(1);
+    dressing.dressed[0].building = 0;
+    // centre, bottom and top, half sizes
+    dressing.dressed[0].solids = {{256, 256, 4, 6, 5, 5}, {276, 256, 1.5f, 3, 4, 4}, {256, 276, 0.3f, 8, 3, 3}};
+    const SiteCollision solid(site, false, &dressing);
+    const double radius = 0.4, kStep = SiteCollision::kStepM;
+
+    // He walks under the slab from side to side, and the ground carries him there.
+    dvec3 walker{248.0, 0.0, 256.0};
+    for (int i = 0; i < 200; ++i) {
+        walker.x += 0.08;
+        const dvec3 out = solid.pushWalkerOut(walker, radius);
+        CHECK(out.x == walker.x && out.z == walker.z);
+        CHECK(solid.floorUnder(out.x, out.z, 0.0) == 0.0);
+    }
+    // In a jump his head touches it: he is not shoved aside.
+    for (double feet : {0.5, 1.5, 2.1, 2.5, 3.5}) {
+        const dvec3 out = solid.pushWalkerOut({253.0, feet, 257.0}, radius);
+        CHECK(out.x == 253.0 && out.z == 257.0);
+    }
+    // At its own height it is a wall, and its top a roof.
+    const dvec3 level = solid.pushWalkerOut({251.5, 4.5, 256.0}, radius);
+    CHECK(level.x <= 251.0 - radius + 1e-9);
+    CHECK(solid.floorUnder(256, 256, 6.0) == 6.0 && solid.floorUnder(256, 256, 6.0 - 0.5 * kStep) == 6.0 && solid.floorUnder(256, 256, 4.0) == 0.0);
+    const dvec3 onTop = solid.pushWalkerOut({256.0, 6.0, 256.0}, radius);
+    CHECK(onTop.x == 256.0 && onTop.z == 256.0);
+    // Under the low one a person has no room, and a gap of a step is no gap.
+    CHECK(solid.pushWalkerOut({278.0, 0.0, 256.0}, radius).x >= 280.0 + radius - 1e-9);
+    CHECK(solid.pushWalkerOut({256.0, 0.0, 274.0}, radius).z < 273.0);
+    dvec3 low{256.0, 1.0, 272.8};
+    CHECK(solid.pushBallOut(low, 0.5) && low.y == 1.0 && low.z <= 272.5 + 1e-9);
+
+    // A ball passes under, is stopped from below by the underside, and rests on the top.
+    dvec3 normal, ball{256.0, 2.0, 256.0};
+    CHECK(!solid.pushBallOut(ball, 1.5));
+    ball = {256.0, 3.0, 256.0};
+    CHECK(solid.pushBallOut(ball, 1.5, &normal) && normal.y == -1.0 && std::fabs(ball.y - 2.5) < 1e-9);
+    ball = {256.0, 4.5, 256.0};       // its centre inside: out by the nearest face
+    CHECK(solid.pushBallOut(ball, 1.5, &normal) && normal.y == -1.0 && std::fabs(ball.y - 2.5) < 1e-9);
+    ball = {256.0, 5.5, 256.0};
+    CHECK(solid.pushBallOut(ball, 1.5, &normal) && normal.y == 1.0 && std::fabs(ball.y - 7.5) < 1e-9);
+    const std::vector<BodyBall> hull = {{{0, 0, 0}, 1.5}};
+    bool hit = true;
+    const dvec3 through = solid.moveBody({240, 2, 256}, {266, 2, 256}, hull, &hit);
+    CHECK(!hit && through.x == 266);
+    const dvec3 up = solid.moveBody({256, 2, 256}, {256, 60, 256}, hull, &hit, &normal);
+    CHECK(hit && normal.y == -1.0 && up.y <= 2.5 + 1e-6);
+    // The camera sees through under it and not across it; the roof is as high as ever for a flight.
+    CHECK(solid.freeFraction({240, 2, 256}, {266, 2, 256}, 1.0) == 1.0);
+    CHECK(solid.freeFraction({240, 5, 256}, {266, 5, 256}, 1.0) < 0.5);
+    CHECK(solid.highestWithin(256, 256, 1.0) == 6.0);
 }
 
 int main() {
@@ -143,6 +210,8 @@ int main() {
     CHECK(lonely.floorUnder(0.0, 0.0, 0.0) == kGatePlatformM);
     const dvec3 free = lonely.pushWalkerOut({200.0, 0.0, 300.0}, radius);
     CHECK(free.x == 200.0 && free.z == 300.0);
+
+    testRaisedBoxes();
 
     if (failures == 0) std::printf("collision: all checks passed\n");
     return failures == 0 ? 0 : 1;

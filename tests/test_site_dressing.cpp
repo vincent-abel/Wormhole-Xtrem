@@ -157,6 +157,48 @@ int main() {
         CHECK(std::fabs(solid.floorUnder(q.x, q.z, 500.0) - q.top) < 1e-3);
         CHECK(solid.floorUnder(q.x, q.z, 0.0) == gatePlatformHeightM(q.x, q.z));
     }
+    // Raised boxes keep their bottom in a city, scaled and turned: from a .wxprefab file, from col_ objects, and
+    // worked out from the triangles. Three times a gate of two legs 10 m wide and a deck from 20 m up.
+    {
+        fake::FileMaker bare, boxed;
+        for (fake::FileMaker* f : {&bare, &boxed}) {
+            const int gate = f->node("scifi_gate", -1, 0, 0, 0, f->boxMesh(15, 5, 12, 25));
+            f->node("left", gate, -10, 0, 0, f->boxMesh(5, 10, 12, 10));
+            f->node("right", gate, 10, 0, 0, f->boxMesh(5, 10, 12, 10));
+            if (f != &boxed) continue;
+            f->node("col_deck", gate, 0, 25, 0, f->boxMesh(15, 5, 12));
+            f->node("col_left", gate, -10, 10, 0, f->boxMesh(5, 10, 12));
+            f->node("col_right", gate, 10, 10, 0, f->boxMesh(5, 10, 12));
+        }
+        const std::string head = "wxprefab 1\nprefab city:scifi_gate\n use city scifi\n share 1000\n scale 0.6 1.4\n height 0.1 9\n part scifi_gate\n";
+        const ModelCatalog kinds[3] = {fake::catalogue({{"g.glb", bare.f}}, {head + " collide 0 0 20 30 15 12\n collide -10 0 0 20 5 12\n collide 10 0 0 20 5 12\nend\n"}),
+                                       fake::catalogue({{"g.glb", boxed.f}}, {head + "end\n"}), fake::catalogue({{"g.glb", bare.f}}, {head + "end\n"})};
+        for (const ModelCatalog& kind : kinds) {
+            const SiteDressing gates = dressSite(site, kind);
+            CHECK(gates.dressed.size() > 20);
+            const SiteCollision city(site, false, &gates);
+            for (const DressedBuilding& q : gates.dressed) {
+                // Through the middle, from front to back, then into a leg and onto the deck.
+                for (float z = -11; z <= 11; z += 1) {
+                    const float p[3] = {0, 0, z};
+                    float at[3];
+                    dressedPoint(q, p, at);
+                    const dvec3 in(at[0], 0.0, at[2]), out = city.pushWalkerOut(in, 0.4);
+                    CHECK(out.x == in.x && out.z == in.z);
+                    dvec3 ball(at[0], 8.0 * q.scale, at[2]);
+                    CHECK(!city.pushBallOut(ball, 2.0));
+                }
+                const float leg[3] = {10, 0, 0};
+                float at[3];
+                dressedPoint(q, leg, at);
+                const dvec3 out = city.pushWalkerOut({at[0], 0.0, at[2]}, 0.4);
+                CHECK(out.x != at[0] || out.z != at[2]);
+                CHECK(std::fabs(city.floorUnder(q.x, q.z, 500.0) - 30.0 * q.scale) < 1e-3);
+                dvec3 below(q.x, 19.0 * q.scale, q.z), normal;
+                CHECK(city.pushBallOut(below, 2.0, &normal) && normal.y == -1.0);
+            }
+        }
+    }
     // The procedural parts of those buildings are gone, and the skybridges that reached them.
     const std::vector<ArchPart> dressedParts = cityParts(site, &d);
     for (const ArchPart& p : dressedParts) CHECK(p.building < 0 || !d.of(size_t(p.building)));

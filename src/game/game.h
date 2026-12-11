@@ -530,6 +530,7 @@ private:
         dvec3 originKm;            // the ground at the gate, relative to the star
         dvec3 east, up, north;
     };
+    std::future<model::ModelCatalog> modelsLoading_;   // read on other threads from the start, until the world opens
     model::ModelCatalog models_;             // the models and prefabs of the assets; often empty
     std::shared_ptr<ModelGpu> modelGpu_;     // what they put on the card; absent without models
     void loadModels();

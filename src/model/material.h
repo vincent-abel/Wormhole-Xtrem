@@ -30,7 +30,16 @@ struct ModelMaterial {
     float clearcoat = 0, clearcoatRoughness = 0;   // KHR_materials_clearcoat (factors only)
     bool tint = false;                    // named tint_*: baseColor times the instance's tint
     bool built = false;                   // named built_*: takes the material the player chose
+    bool dark = false;                    // named dark_*, before those two: its windows stay dark at night
     TexRef base, metalRough, normal, occlusion, emissiveTex;
 };
+
+// Whether the game lights rooms behind it at night: opaque glazing (a smooth clear coat), unless its
+// name says dark_ or it brings an emission of its own.
+inline bool hasNightRooms(const ModelMaterial& m) {
+    const bool glazing = m.alpha != AlphaMode::Blend && m.clearcoat > 0.0f && m.clearcoatRoughness < 0.25f;
+    const bool ownLight = m.emissiveTex.present() || (m.emissive[0] + m.emissive[1] + m.emissive[2]) * m.emissiveStrength > 0.0f;
+    return glazing && !m.dark && !ownLight;
+}
 
 }  // namespace wx::model

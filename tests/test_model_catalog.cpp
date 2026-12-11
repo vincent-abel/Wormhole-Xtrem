@@ -151,8 +151,9 @@ void testAutoColliders() {
     float top = 0;
     for (const Box& b : boxes) {
         top = std::max(top, b.top);
-        if (b.bottom < 19) CHECK(near(b.halfW, 5) && b.halfD <= 5.06f);           // the balcony does not widen it
-        if (b.bottom > 21) CHECK(near(b.halfW, 2.1f));                             // 0.1 m of slack
+        CHECK(b.bottom == t.lo[1]);                                                // a ledge is not a way through
+        if (b.top < 23) CHECK(near(b.halfW, 5) && b.halfD <= 5.06f);              // the balcony does not widen it
+        if (b.top > 25) CHECK(near(b.halfW, 2.1f));                                // 0.1 m of slack
     }
     CHECK(near(top, t.hi[1]));
     // Every solid vertex of the model lies in a box.
@@ -168,6 +169,77 @@ void testAutoColliders() {
                 CHECK(in);
             }
         }
+}
+
+// Whether a point is in one of the boxes.
+bool solidAt(const std::vector<Box>& boxes, float x, float y, float z) {
+    for (const Box& b : boxes)
+        if (std::fabs(x - b.cx) < b.halfW && std::fabs(z - b.cz) < b.halfD && y > b.bottom && y < b.top) return true;
+    return false;
+}
+
+// What is really open below stays open.
+void testRaisedColliders() {
+    const auto boxesOf = [](fake::FileMaker& m) {
+        ModelCatalog cat;
+        std::vector<std::string> warnings;
+        buildModels(m.f, "t.glb", cat, warnings);
+        CHECK(cat.models.size() == 1);
+        return cat.models.empty() ? std::vector<Box>{} : cat.models[0].autoColliders;
+    };
+    {
+        // Two towers on a podium, 10 m apart, with a bridge at 30 m.
+        fake::FileMaker m;
+        const int root = m.node("twins", -1, 0, 0, 0, m.boxMesh(20, 4, 10, 4));
+        m.node("west", root, -12, 0, 0, m.boxMesh(7, 30, 8, 30));
+        m.node("east", root, 12, 0, 0, m.boxMesh(7, 30, 8, 30));
+        m.node("bridge", root, 0, 32, 0, m.boxMesh(6, 2, 2));
+        const std::vector<Box> boxes = boxesOf(m);
+        CHECK(solidAt(boxes, 0, 4, 0) && solidAt(boxes, -12, 20, 0) && solidAt(boxes, 12, 50, 0));
+        CHECK(solidAt(boxes, 0, 31, 0) && solidAt(boxes, 0, 33, 1));
+        for (float y = 9; y < 29.5f; y += 1) CHECK(!solidAt(boxes, 0, y, 0) && !solidAt(boxes, 3, y, 7));
+        for (float y = 35; y < 60; y += 1) CHECK(!solidAt(boxes, 0, y, 0));
+        for (const Box& b : boxes)
+            if (b.bottom > 0) CHECK(b.bottom > 29.5f && b.top < 34.5f);
+    }
+    {
+        // A block with a passage 4 m wide and 4 m high through it, with a thin floor all the way.
+        fake::FileMaker m;
+        const int root = m.node("arch", -1, 0, 0, 0, m.boxMesh(15, 0.1f, 10, 0.1f));
+        m.node("left", root, -8.5f, 0, 0, m.boxMesh(6.5f, 8, 10, 8));
+        m.node("right", root, 8.5f, 0, 0, m.boxMesh(6.5f, 8, 10, 8));
+        m.node("over", root, 0, 10, 0, m.boxMesh(2, 6, 10));
+        const std::vector<Box> boxes = boxesOf(m);
+        for (float z = -9; z <= 9; z += 1) {
+            CHECK(!solidAt(boxes, 0, 1, z) && !solidAt(boxes, 1, 3, z) && solidAt(boxes, 0, 5, z) && solidAt(boxes, 0, 15, z));
+            CHECK(solidAt(boxes, 8, 1, z) && solidAt(boxes, -8, 1, z));
+        }
+        // The floor is stepped on at its own height.
+        for (const Box& b : boxes)
+            if (std::fabs(b.cx) < b.halfW && b.bottom <= 0) CHECK(b.top < 0.25f);
+    }
+    {
+        // A porch in the front of a block: closed on three sides.
+        fake::FileMaker m;
+        const int root = m.node("porch", -1, 0, 0, 0, m.boxMesh(15, 8, 6, 8));
+        m.node("left", root, -9.5f, 0, 9, m.boxMesh(5.5f, 8, 3, 8));
+        m.node("right", root, 9.5f, 0, 9, m.boxMesh(5.5f, 8, 3, 8));
+        m.node("over", root, 0, 10, 9, m.boxMesh(4, 6, 3));
+        const std::vector<Box> boxes = boxesOf(m);
+        CHECK(!solidAt(boxes, 0, 1, 9) && !solidAt(boxes, 3, 2, 11) && solidAt(boxes, 0, 1, 5) && solidAt(boxes, 10, 1, 9) && solidAt(boxes, 0, 9, 9));
+    }
+    {
+        // A room with a roof and no door, and one closed by glass: nobody gets in, so they are solid.
+        fake::FileMaker m;
+        const int glass = m.material("Glass");
+        m.f.materials[size_t(glass)].alpha = AlphaMode::Blend;
+        const int root = m.node("lobby", -1, 0, 0, 0, m.boxMesh(10, 1, 10, 9));
+        for (float side : {-1.0f, 1.0f}) {
+            m.node("wall", root, side * 9.9f, 0, 0, m.boxMesh(0.1f, 4, 10, 4));
+            m.node("pane", root, 0, 0, side * 9.9f, m.boxMesh(10, 4, 0.1f, 4, glass));
+        }
+        for (const Box& b : boxesOf(m)) CHECK(b.bottom <= 0);
+    }
 }
 
 void testBlenderPrefabs() {
@@ -419,6 +491,27 @@ void testFolderScan() {
         }
         CHECK(optional == 1 && oneOf == 2);
     }
+    // The files are read several at a time: the result is the same every time, and the materials of each still go
+    // with its own models.
+    copy("materials.glb", dir / "y_materials.glb");
+    const ModelCatalog several = loadModelCatalog(utf8Path(dir));
+    const std::string described = describeCatalog(several, true);
+    for (int i = 0; i < 10; ++i) CHECK(describeCatalog(loadModelCatalog(utf8Path(dir)), true) == described);
+    const ModelCatalog alone = loadModelCatalog(std::string(), {utf8Path(dir / "y_materials.glb")});
+    CHECK(!alone.models.empty() && alone.materials.size() < several.materials.size());
+    for (const Model& m : alone.models) {
+        const Model* same = several.find(m.name);
+        CHECK(same && same->prims.size() == m.prims.size());
+        if (!same || same->prims.size() != m.prims.size()) continue;
+        for (size_t i = 0; i < m.prims.size(); ++i) {
+            const int x = m.prims[i].material, y = same->prims[i].material;
+            CHECK((x < 0) == (y < 0));
+            if (x < 0 || y < 0) continue;
+            const ModelMaterial &p = alone.materials[size_t(x)], &q = several.materials[size_t(y)];
+            CHECK(p.name == q.name && p.base.present() == q.base.present());
+            if (p.base.present() && q.base.present()) CHECK(alone.images[size_t(p.base.image)].digest == several.images[size_t(q.base.image)].digest);
+        }
+    }
     CHECK(loadModelCatalog(utf8Path(dir / "missing")).empty());
     CHECK(loadModelCatalog(std::string()).models.empty());
     const ModelCatalog extra = loadModelCatalog(std::string(), {utf8Path(dir / "a.GLB")});
@@ -468,6 +561,7 @@ int main() {
     testNames();
     testModelsFromFiles();
     testAutoColliders();
+    testRaisedColliders();
     testBlenderPrefabs();
     testPrefabMeshes();
     testNamelessObjects();

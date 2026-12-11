@@ -5,11 +5,16 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <map>
+#include <new>
 #include <numbers>
 #include <set>
+#include <thread>
 
+#include "core/disk_cache.h"
 #include "core/hash.h"
+#include "core/jobs.h"
 #include "core/paths.h"
 #include "model/build_catalog.h"
 #include "model/tangents.h"
@@ -374,7 +379,10 @@ struct Builder {
             }
             cat.materials.push_back(std::move(m));
         }
-        for (const GltfImage& im : f.images) cat.images.push_back(im);
+        for (const GltfImage& im : f.images) {
+            cat.images.push_back(im);
+            cat.images.back().digest = checksum(im.bytes.data(), im.bytes.size());
+        }
         for (const GltfSampler& s : f.samplers) cat.samplers.push_back(s);
 
         std::vector<Model> lods;
@@ -618,6 +626,56 @@ bool flattenPrefab(const ModelCatalog& cat, const Prefab& p, Prefab& out, int de
     return true;
 }
 
+// Reads one file into a catalogue of its own.
+void readPart(const std::string& rel, const std::string& full, ModelCatalog& part) {
+    if (lower(utf8Path(fsPath(full).extension())) == ".wxprefab") {
+        std::vector<uint8_t> bytes;
+        std::string error;
+        if (!readWholeFile(full, bytes, error, size_t(4) << 20)) {
+            part.warnings.push_back("models: " + rel + ": " + error + "; skipped");
+            return;
+        }
+        std::vector<std::string> warnings;
+        parsePrefabText(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), rel, part.prefabs, warnings);
+        for (const std::string& w : warnings) part.warnings.push_back("models: " + w);
+        return;
+    }
+    GltfFile file;
+    std::string error;
+    std::vector<std::string> warnings;
+    if (!readGltf(full, file, error, warnings)) {
+        part.warnings.push_back("models: " + rel + ": " + error + "; skipped");
+        return;
+    }
+    for (const std::string& w : warnings) part.warnings.push_back("models: " + rel + ": " + w);
+    buildModels(file, rel, part, part.warnings);
+}
+
+// Adds what one file holds after what is already there. Of two models of the same name, the first stays.
+void append(ModelCatalog&& part, ModelCatalog& into) {
+    const int materials = int(into.materials.size()), images = int(into.images.size()), samplers = int(into.samplers.size());
+    for (ModelMaterial& m : part.materials) {
+        for (TexRef* t : {&m.base, &m.metalRough, &m.normal, &m.occlusion, &m.emissiveTex}) {
+            if (t->image >= 0) t->image += images;
+            if (t->sampler >= 0) t->sampler += samplers;
+        }
+        into.materials.push_back(std::move(m));
+    }
+    std::move(part.images.begin(), part.images.end(), std::back_inserter(into.images));
+    std::move(part.samplers.begin(), part.samplers.end(), std::back_inserter(into.samplers));
+    std::move(part.warnings.begin(), part.warnings.end(), std::back_inserter(into.warnings));
+    for (Model& m : part.models) {
+        if (const Model* first = into.find(m.name)) {
+            into.warnings.push_back("models: " + m.file + ": model '" + m.name + "' already comes from " + first->file + "; this one is skipped");
+            continue;
+        }
+        for (ModelPrim& p : m.prims)
+            if (p.material >= 0) p.material += materials;
+        into.models.push_back(std::move(m));
+    }
+    std::move(part.prefabs.begin(), part.prefabs.end(), std::back_inserter(into.prefabs));
+}
+
 // The fingerprint of the catalogue: see ModelCatalog::fingerprint.
 uint64_t fingerprintOf(const ModelCatalog& cat) {
     uint64_t h = 0x4D4F44454C53ull;
@@ -701,63 +759,6 @@ std::vector<int> ModelCatalog::candidates(const PrefabRef& ref) const {
     if (ref.exact) return named >= 0 ? std::vector<int>{named} : std::vector<int>{};
     if (named >= 0 && !models[size_t(named)].variant.empty()) return {named};
     return family(ref.model);
-}
-
-std::vector<Box> autoColliders(const Model& m, const std::vector<ModelMaterial>& materials) {
-    constexpr int kBands = 8;
-    const float lo = m.lo[1], hi = m.hi[1];
-    const float band = (hi - lo) / kBands;
-    if (!(band > 0.0f)) return {};
-    float bx0[kBands], bx1[kBands], bz0[kBands], bz1[kBands];
-    bool any[kBands] = {};
-    for (const ModelPart& part : m.parts) {
-        if (part.lod != 0) continue;
-        for (int pi : part.prims) {
-            const ModelPrim& p = m.prims[size_t(pi)];
-            if (p.material >= 0) {
-                const ModelMaterial& mat = materials[size_t(p.material)];
-                if (mat.alpha == AlphaMode::Blend) continue;
-                const bool lightOnly = (mat.emissive[0] + mat.emissive[1] + mat.emissive[2]) > 0.0f &&
-                                       (mat.baseColor[0] + mat.baseColor[1] + mat.baseColor[2]) < 0.05f;
-                if (lightOnly) continue;
-            }
-            for (size_t t = 0; t + 2 < p.idx.size(); t += 3) {
-                float y0 = 1e30f, y1 = -1e30f, x0 = 1e30f, x1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
-                for (int k = 0; k < 3; ++k) {
-                    const float* v = &p.pos[size_t(p.idx[t + size_t(k)]) * 3];
-                    x0 = std::min(x0, v[0]); x1 = std::max(x1, v[0]);
-                    y0 = std::min(y0, v[1]); y1 = std::max(y1, v[1]);
-                    z0 = std::min(z0, v[2]); z1 = std::max(z1, v[2]);
-                }
-                const int b0 = std::clamp(int((y0 - lo) / band), 0, kBands - 1);
-                const int b1 = std::clamp(int((y1 - lo) / band), 0, kBands - 1);
-                for (int b = b0; b <= b1; ++b) {
-                    if (!any[b]) {
-                        bx0[b] = x0; bx1[b] = x1; bz0[b] = z0; bz1[b] = z1;
-                        any[b] = true;
-                    } else {
-                        bx0[b] = std::min(bx0[b], x0); bx1[b] = std::max(bx1[b], x1);
-                        bz0[b] = std::min(bz0[b], z0); bz1[b] = std::max(bz1[b], z1);
-                    }
-                }
-            }
-        }
-    }
-    std::vector<Box> out;
-    for (int b = 0; b < kBands; ++b) {
-        if (!any[b]) continue;
-        const float x0 = std::max(bx0[b] - 0.1f, m.lo[0]), x1 = std::min(bx1[b] + 0.1f, m.hi[0]);
-        const float z0 = std::max(bz0[b] - 0.1f, m.lo[2]), z1 = std::min(bz1[b] + 0.1f, m.hi[2]);
-        Box box;
-        box.cx = 0.5f * (x0 + x1);
-        box.cz = 0.5f * (z0 + z1);
-        box.halfW = 0.5f * (x1 - x0);
-        box.halfD = 0.5f * (z1 - z0);
-        box.bottom = b == 0 ? lo : lo + band * float(b);
-        box.top = b == kBands - 1 ? hi : lo + band * float(b + 1);
-        out.push_back(box);
-    }
-    return out;
 }
 
 void buildModels(const GltfFile& file, const std::string& origin, ModelCatalog& into, std::vector<std::string>& warnings) {
@@ -865,32 +866,24 @@ ModelCatalog loadModelCatalog(const std::string& modelsDir, const std::vector<st
         for (const std::string& extra : extraFiles) given = given || std::filesystem::equivalent(fsPath(extra), fsPath(file.second), ec);
         if (!given) all.push_back(file);
     }
-    for (const auto& [rel, full] : all) {
-        const std::string ext = lower(utf8Path(fsPath(full).extension()));
-        if (ext == ".wxprefab") {
-            std::vector<uint8_t> bytes;
-            std::string error;
-            if (!readWholeFile(full, bytes, error, size_t(4) << 20)) {
-                cat.warnings.push_back("models: " + rel + ": " + error + "; skipped");
-                continue;
-            }
-            std::vector<Prefab> prefabs;
-            std::vector<std::string> warnings;
-            parsePrefabText(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), rel, prefabs, warnings);
-            for (std::string& w : warnings) cat.warnings.push_back("models: " + w);
-            for (Prefab& p : prefabs) cat.prefabs.push_back(std::move(p));
-            continue;
-        }
-        GltfFile file;
-        std::string error;
-        std::vector<std::string> warnings;
-        if (!readGltf(full, file, error, warnings)) {
-            cat.warnings.push_back("models: " + rel + ": " + error + "; skipped");
-            continue;
-        }
-        for (const std::string& w : warnings) cat.warnings.push_back("models: " + rel + ": " + w);
-        buildModels(file, rel, cat, cat.warnings);
+    // Each file on its own, several at a time, then put together in their order: the result does not depend
+    // on which was read first.
+    std::vector<ModelCatalog> parts(all.size());
+    {
+        const size_t threads = std::min<size_t>(all.size(), std::clamp(std::thread::hardware_concurrency(), 1u, 8u));
+        JobSystem readers{unsigned(threads)};   // its end waits for them all
+        for (size_t i = 0; i < all.size(); ++i)
+            readers.submit([&parts, &all, i] {
+                const auto& [rel, full] = all[i];
+                try {
+                    readPart(rel, full, parts[i]);
+                } catch (const std::bad_alloc&) {
+                    parts[i] = ModelCatalog();
+                    parts[i].warnings.push_back("models: " + rel + ": not enough memory to read it; skipped");
+                }
+            });
     }
+    for (ModelCatalog& part : parts) append(std::move(part), cat);
     finishCatalog(cat);
     return cat;
 }
@@ -931,8 +924,14 @@ std::string describeCatalog(const ModelCatalog& cat, bool details) {
                           double(b.halfW), double(b.halfD));
             s += buf;
         }
-        std::snprintf(buf, sizeof buf, "  %zu auto collider bands\n", m.autoColliders.size());
+        std::snprintf(buf, sizeof buf, "  %zu auto collider boxes\n", m.autoColliders.size());
         s += buf;
+        for (const Box& b : m.autoColliders) {
+            if (b.bottom <= m.lo[1]) continue;
+            std::snprintf(buf, sizeof buf, "    raised: centre (%.2f, %.2f) y %.2f..%.2f half %.2f x %.2f\n", double(b.cx), double(b.cz), double(b.bottom), double(b.top),
+                          double(b.halfW), double(b.halfD));
+            s += buf;
+        }
         for (const Socket& k : m.sockets) {
             std::snprintf(buf, sizeof buf, "  socket %s at (%.2f, %.2f, %.2f) yaw %.1f deg\n", k.name.c_str(), double(k.x), double(k.y), double(k.z),
                           double(k.yaw) * 180.0 / std::numbers::pi);
@@ -943,10 +942,10 @@ std::string describeCatalog(const ModelCatalog& cat, bool details) {
         const ModelMaterial& m = cat.materials[i];
         const char* alpha = m.alpha == AlphaMode::Blend ? "BLEND" : m.alpha == AlphaMode::Mask ? "MASK" : "OPAQUE";
         std::snprintf(buf, sizeof buf,
-                      "material %zu %s: base (%.3f %.3f %.3f %.3f) metal %.3f rough %.3f emissive (%.3f %.3f %.3f) x%.2f clearcoat %.2f/%.2f %s%s%s%s\n", i,
+                      "material %zu %s: base (%.3f %.3f %.3f %.3f) metal %.3f rough %.3f emissive (%.3f %.3f %.3f) x%.2f clearcoat %.2f/%.2f %s%s%s%s%s\n", i,
                       m.name.c_str(), double(m.baseColor[0]), double(m.baseColor[1]), double(m.baseColor[2]), double(m.baseColor[3]), double(m.metallic),
                       double(m.roughness), double(m.emissive[0]), double(m.emissive[1]), double(m.emissive[2]), double(m.emissiveStrength), double(m.clearcoat),
-                      double(m.clearcoatRoughness), alpha, m.doubleSided ? " double-sided" : "", m.tint ? " tint" : "", m.built ? " built" : "");
+                      double(m.clearcoatRoughness), alpha, m.doubleSided ? " double-sided" : "", m.tint ? " tint" : "", m.built ? " built" : "", hasNightRooms(m) ? " lit-at-night" : "");
         s += buf;
         const std::pair<const char*, const TexRef*> texs[] = {{"base", &m.base}, {"metal-rough", &m.metalRough}, {"normal", &m.normal},
                                                              {"occlusion", &m.occlusion}, {"emissive", &m.emissiveTex}};

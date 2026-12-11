@@ -68,7 +68,17 @@ another, and the rest of the model stays. A `_lod1` child that bears the name of
 replaces the whole model; one that bears no name of its neighbours is ignored, with a warning.
 
 Without `col_` children, the solid boxes are worked out from the triangles: eight bands of the
-model's height, each the box round what is in it (what is see-through or only glows is left out).
+model's height, each a box from the ground up round what is in it (what is see-through or only glows is
+left out).
+
+A model that is really open below is told apart: a bridge between two towers, an arch, a canopy on
+pillars. There the bands are divided into several boxes, so that one walks or flies through, and what
+hangs over the way is solid from its underside only. An opening counts from 1.5 m wide and 2.2 m
+high, under a roof that reaches 2 m out or more, give or take the small cells it is measured
+in (0.25 m, or 1/160 of the width of a large model); narrower ledges are solid down to the ground.
+See-through glass closes an opening, so a lobby behind panes stays shut; in such a model it is solid.
+When the result does not suit, give `col_` boxes: they are taken as they are. `wx_model_check` lists the
+raised boxes.
 
 ## 4. Variants and prefabs in Blender
 
@@ -126,7 +136,7 @@ A prefab is declared without `pf_` (it is dropped when written); names follow se
 | `part <model> [at x y z] [yaw deg] [scale s] [mirror] [optional <permille>] [group <g> [weight w]]` | What it is made of. `part pf_<prefab>` puts another prefab in, as in section 4; only its parts, boxes and sockets count there. |
 | `tint #rrggbb ...` | The palette of the `tint_` materials. |
 | `collide auto` | Solid where the models are (default). |
-| `collide <x> <z> <bottom> <top> <halfW> <halfD>` | Solid boxes of your own instead of those of everything in the prefab, repeatable. In a city every box is solid from the ground up, whatever its `<bottom>`: nobody walks under an arch or an overhang. The boxes that the game works out by itself, and `col_` boxes, are treated the same way. |
+| `collide <x> <z> <bottom> <top> <halfW> <halfD>` | Solid boxes of your own instead of those of everything in the prefab, repeatable. What is below `<bottom>` is free: one walks under it when it is 1.8 m or more above the floor, and the ship flies under it when it fits. A bottom up to 0.6 m counts as the ground. `col_` boxes work the same way. |
 | `socket <name> <x> <y> <z> [yaw deg]` | A named place, repeatable. |
 
 Positions are in the model's metres: z towards the front, y up, and x to the left of someone looking
@@ -161,10 +171,22 @@ game was built with libjpeg.
 
 - `tint_<name>`: the base colour is multiplied by the building's tint (see `tint` above).
 - `built_<name>`: takes the material the player chose (construction pieces).
+- `dark_<name>`: glazing without lights at night (see below). Comes first: `dark_tint_glass`.
 
 A smooth clearcoat (roughness under 0.1) is taken for glazing, and mirrors the sky as the windows of
-the city do: give it to opaque glass facades. Windows do not light up at night by themselves; what
-must glow at night needs an emission of its own.
+the city do: give it to opaque glass facades.
+
+At night the game lights rooms behind such glazing, as in the city's own towers: a little over half of
+them, warm or cool, drawn for each building from where it stands. A room is 3 m wide and 3.5 m high in
+the model's own axes and metres, from its origin. A light shows where the metallic-roughness
+picture is smooth (roughness under 0.06, fading out to 0.26), so that frames and floors stay dark;
+without that picture, the game draws a floor and a thin wall between the rooms. Faces that look up or
+down, see-through glass (BLEND) and all other materials get no light, and by day there is none.
+
+- To keep a facade dark, name its material `dark_<name>`.
+- To light it your own way, give the material an emission: any emissive picture, or an emissive colour
+  that is not black, takes the place of the game's rooms. It glows by day too.
+- `wx_model_check` says `lit-at-night` beside the materials that get the game's rooms.
 
 Limits: reflections show the sky, not the other buildings; the clearcoat is an approximation; glass
 is drawn with its alpha (transmission and volume are not read).

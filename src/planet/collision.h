@@ -15,9 +15,11 @@ struct SiteDressing;
 
 namespace wx {
 
-// A box standing on the ground, up to `top`: one tier of a building.
+// A box up to `top`: one tier of a building. It stands on the ground unless it has a `bottom` above it: then
+// it is an overhang, the span of an arch, a bridge, and what is under it is free.
 struct SolidBox {
     double x, z, halfW, halfD, top;
+    double bottom = 0;
 };
 
 // The tiers a building is made of: a tall one is a podium that fills its lot, then a stack of boxes,
@@ -42,7 +44,7 @@ class SiteCollision {
 public:
     SiteCollision() = default;
     // `trees`: the plaza and the avenue of this city are planted (green worlds only). A building that
-    // `dressing` draws from a model is solid where its model is (its boxes from the ground up) instead
+    // `dressing` draws from a model is solid where its model is (its boxes, raised ones too) instead
     // of its tiers; a null or empty dressing changes nothing.
     explicit SiteCollision(const Site& site, bool trees = false, const model::SiteDressing* dressing = nullptr);
 
@@ -52,7 +54,8 @@ public:
     double floorUnder(double x, double z, double feetY) const;
 
     // Moves a walker out of what is solid. He is an upright cylinder of the given radius whose feet
-    // are at pos.y; only x and z change. `ship`, if given, is the parked ship.
+    // are at pos.y; only x and z change. `ship`, if given, is the parked ship. He goes under a raised box
+    // when a person can stand there, also while his feet are off the ground and his head touches it.
     dvec3 pushWalkerOut(dvec3 pos, double radius, const ShipFootprint* ship = nullptr) const;
 
     // Moves a ball out of the buildings, the platform and the ring. Returns true when it touched
@@ -65,7 +68,7 @@ public:
     dvec3 moveBody(const dvec3& from, const dvec3& to, const std::vector<BodyBall>& balls, bool* hit = nullptr, dvec3* normal = nullptr) const;
 
     // Height of the highest roof within `radius` of a point, 0 over open ground. For a flight that
-    // must stay above what it passes over.
+    // must stay above what it passes over: the roof of a raised box counts as any other.
     double highestWithin(double x, double z, double radius) const;
 
     // How far a ball can go from one point towards another before it meets something solid: 1 when
@@ -74,6 +77,8 @@ public:
 
     // Height by which feet may rise in one step: kerbs, steps and the edge of a roof one lands on.
     static constexpr double kStepM = 0.6;
+    // Height of a walker, head included.
+    static constexpr double kWalkerM = 1.8;
 
 private:
     template <typename Fn>

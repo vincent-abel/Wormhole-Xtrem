@@ -261,5 +261,19 @@ built-in boxes, whatever their look, so a player without the models can build wi
 `assets/models/samples`: two variants of a kiosk with optional parts, a prefab made in Blender, a
 watchtower for the construction piece of that name, and `samples.wxprefab`.
 
+The cities of three eras have generators of their own, which write six detailed buildings each, with
+their previews, into a folder of your choice (Blender 5, with numpy and Pillow):
+
+```bash
+blender -b --python tools/build_prehistoric_buildings.py -- /path/to/models/prehistoric
+blender -b --python tools/build_medieval_buildings.py -- /path/to/models/medieval
+blender -b --python tools/build_industrial_buildings.py -- /path/to/models/industrial
+```
+
+Put the folders in `assets/models` (or link them there) and add a `.wxprefab` beside each to say how
+common each building is: with `share 1000` on all of them and a `weight` per building, every lot of
+that era takes one, the houses often and the landmarks rarely. Each generator also accepts the names of
+some of its buildings, and `--no-preview`.
+
 Only use models that you made, or CC0 ones; keep their source beside them. Model files are never
 committed to Git, except the small test fixtures in `tests/fixtures/models`, made by the same script.

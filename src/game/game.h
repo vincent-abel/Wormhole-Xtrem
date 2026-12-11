@@ -45,6 +45,7 @@
 #include "render/ground_textures.h"
 #include "render/nebula_renderer.h"
 #include "render/planet_renderer.h"
+#include "render/resource_renderer.h"
 #include "render/environment.h"
 #include "render/post_effects.h"
 #include "render/shadow_map.h"
@@ -57,6 +58,7 @@
 #include "game/hyperdrive.h"
 #include "game/input_focus.h"
 #include "game/gate_ring.h"
+#include "game/gathering.h"
 #include "game/gate_tunnel.h"
 #include "game/menu.h"
 #include "game/menu_view.h"
@@ -251,6 +253,32 @@ private:
     ScanLink scanLink_{*this};
     Scanner scanner_{scanLink_};
     ScanSituation scanSituation() const;     // where the ship is, for the scanner
+    // What lies on the ground to be taken (game/gathering.h) and what it asks of the game (game_gather.cpp).
+    class GatherLink final : public GatherHost {
+    public:
+        explicit GatherLink(Game& game) : game_(game) {}
+        bool taken(const PlanetKey& planet, uint32_t id, uint64_t now) const override;
+        void take(const PlanetKey& planet, uint32_t id) override;
+        bool probed(const PlanetKey& planet, bool cores) const override;
+        GroundSpot stand(const ResourceNode& node, double radiusM) const override;
+        Hold& hold() override;
+        void holdChanged() override;
+        std::string keyName(Action action) const override;
+        void notify(const std::string& text) override;
+        void sound(Sound sound) override;
+
+    private:
+        Game& game_;
+    };
+    GatherLink gatherLink_{*this};
+    Gathering gathering_{gatherLink_};
+    GatherSituation gatherSituation() const;
+    void takeResource(const PlanetKey& planet, uint32_t id);   // everything taken from the ground goes through here
+    std::unique_ptr<ResourceRenderer> resourceRenderer_;
+    std::optional<SiteView> resourceView(const dvec3& camKm, const Mat4& viewProj, const std::optional<SiteView>& site, std::vector<ResourceItem>& items) const;
+    void drawResourceMarkers();
+    void placeResourceScene(ResourceKind kind);      // the `resource` scenes
+    dvec3 cameraOffsetKm_;                           // of the last picture: the camera from the ship or the eyes
     Bookmark scanPlace(const ScanResult& r) const;   // the world a result stands for, as a bookmark
     // The centre of the current system's city (its gate) in system km, when there is one and it is known.
     std::optional<dvec3> citySiteKm() const;

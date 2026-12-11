@@ -439,6 +439,8 @@ void Game::render() {
         cameraOffsetKm = (shipBasis.right * eye.x + shipBasis.up * eye.y - shipBasis.fwd * eye.z) / 1000.0;
     }
 
+    cameraOffsetKm_ = cameraOffsetKm;
+
     shadowTex_ = 0;
     GLuint scene = hdrColor_;
     const bool parkedInSight = onFoot_ && shipIsHere();
@@ -588,6 +590,9 @@ void Game::render() {
                 parcelViews.emplace_back(idx, bv);
             }
         }
+        // What lies on the ground to be taken.
+        std::vector<ResourceItem> resources;
+        std::optional<SiteView> resourceView = this->resourceView(view.camKm, viewProj, siteView, resources);
         auto drawParcels = [&](const Mat4* caster) {
             if (parcelViews.empty()) return;
             glEnable(GL_DEPTH_TEST);
@@ -622,8 +627,8 @@ void Game::render() {
             else if (!parcelViews.empty()) {
                 const build::BuildView& bv = parcelViews.front().second;
                 frameSun(bv.sunDir, bv.east, bv.up, bv.north);
-            }
-            if ((siteView || !parcelViews.empty()) && nearPlanet_ >= 0 && system_.planets[size_t(nearPlanet_)].atmosphere) {
+            } else if (resourceView) frameSun(resourceView->sunDir, resourceView->east, resourceView->up, resourceView->north);
+            if ((siteView || !parcelViews.empty() || resourceView) && nearPlanet_ >= 0 && system_.planets[size_t(nearPlanet_)].atmosphere) {
                 strength = 1.0;
                 night = 1.0 - smoothstep(-0.10, 0.15, sunSite.y);
             }
@@ -658,6 +663,11 @@ void Game::render() {
                         siteRenderer_->draw(sv);
                     }
                     drawParcels(&sunShadows_->caster(i));
+                    if (resourceView) {
+                        SiteView rv = *resourceView;
+                        rv.viewProj = sunShadows_->caster(i);
+                        resourceRenderer_->draw(rv, resources, false);
+                    }
                     if (ship) {
                         ship->viewProj = sunShadows_->caster(i);
                         ship_->draw(*ship);
@@ -682,6 +692,12 @@ void Game::render() {
             shadowTex_ = siteRenderer_->cityHeightTex();
         }
         drawParcels(nullptr);
+        if (resourceView) {
+            // The ground of a site takes shadows from the maps, when they are on.
+            const bool onSite = siteView && length(siteView->originKm - resourceView->originKm) < 1e-9;
+            if (onSite) resourceView->cityHeightTex = siteRenderer_->cityHeightTex();
+            resourceRenderer_->draw(*resourceView, resources, !onSite || !sunShadowState().on);
+        }
         // A black hole near enough to bend the light of the stars behind it by a part of a pixel is drawn
         // by following the light round it; from further, like any star, as a point of light with its glare.
         const dvec3 toStar = -(sysKm_ + cameraOffsetKm);

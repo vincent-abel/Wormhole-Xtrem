@@ -318,6 +318,77 @@ void Game::placeModelScene() {
     eyeHeld_ = true;
 }
 
+// The `resource` scenes: on foot a few steps from energy cores, a deposit or debris, on a world of one
+// of the gate systems nearest to the starting place (to Sol, in the Milky Way). They are played by the
+// rules, without which nothing lies on the ground.
+void Game::placeResourceScene(ResourceKind kind) {
+    opt_.playRules = true;
+    const CellKey from = galaxy_->params().isMilkyWay ? kSolStarId.cell : Galaxy::cellAt(1, startPosition());
+    static const char* const names[] = {"lava", "barren", "desert", "terran", "ocean", "ice"};
+    int best = 0;
+    StarHit hit{};
+    ResourceNode chosen;
+    for (int ring = 1; ring <= 8 && best < 3; ++ring)
+        for (int dx = -ring; dx <= ring && best < 3; ++dx)
+            for (int dz = -ring; dz <= ring && best < 3; ++dz) {
+                if (std::max(std::abs(dx), std::abs(dz)) != ring) continue;
+                GateWorld gate;
+                if (!gateWorldOfCell(*galaxy_, {1, from.x + dx, from.y, from.z + dz}, gate)) continue;
+                const StarSystem sys = generateSystem(*galaxy_, gate.star, gate.starData);
+                if (gateLitAtStart(universe_.seed(), {frame_.cell, sys.id, gate.planet}, hubPlanetKey())) continue;
+                for (const ResourceNode& n : systemResources(sys, frame_.cell, hubPlanetKey(), false)) {
+                    const Planet& p = sys.planets[size_t(n.planet)];
+                    if (n.kind != kind || !std::isfinite(solarDaySeconds(p))) continue;
+                    if (!opt_.planetType.empty() && (int(p.type) >= 6 || opt_.planetType != names[int(p.type)])) continue;
+                    // One where the sun climbs, and best under a sky.
+                    double lowest = 0, highest = 0;
+                    sunHeightRange(p, n.dir, lowest, highest);
+                    const int rank = highest < 0.5 ? 1 : p.atmosphere ? 3 : 2;
+                    if (rank <= best) continue;
+                    best = rank;
+                    hit = {gate.star, gate.starData, sys.starPos, 0.0, 0.0};
+                    chosen = n;
+                }
+            }
+    if (best == 0) throw std::runtime_error("nothing of that kind lies near the starting point for this seed");
+    gal_ = hit.pos;
+    enterSystem(hit);
+    nearPlanet_ = chosen.planet;
+    gathering_.update(0.0, gatherSituation());
+    // The one chosen and the middle of its cluster, behind it as the pilot sees it.
+    dvec3 one, middle;
+    int count = 0;
+    for (const GroundNode& n : gathering_.nodes()) {
+        if (n.node.planet != chosen.planet || n.node.kind != kind) continue;
+        if (n.node.id == chosen.id) one = n.atKm();
+        middle += n.atKm();
+        ++count;
+    }
+    middle = middle / std::max(count, 1);
+    const Planet& p = system_.planets[size_t(chosen.planet)];
+    const Quat turned = spin(chosen.planet);
+    dvec3 up = normalize(one);
+    auto level = [](const dvec3& v, const dvec3& n) { return v - n * dot(v, n); };
+    dvec3 outwards = level(one - middle, up);
+    outwards = length(outwards) > 1e-6 ? normalize(outwards) : normalize(cross(up, dvec3(0.3, 0.9, 0.2)));
+    outwards = Quat::axisAngle(up, 0.35).rotate(outwards);        // a little aside, so that none hides another
+    auto standing = [&](const dvec3& bodyKm, double aboveKm) {
+        const dvec3 dir = normalize(turned.rotate(bodyKm));
+        return p.posKm + dir * (p.radiusKm + planets_->ground(chosen.planet)->surfaceHeight(dir) + aboveKm);
+    };
+    sysKm_ = standing(one + outwards * 0.008, kEyeM / 1000.0);
+    up = normalize(sysKm_ - p.posKm);
+    footHeading_ = normalize(level(turned.rotate(-outwards), up));
+    footPitch_ = -0.12;
+    const dvec3 aside = normalize(cross(normalize(one), outwards));
+    parked_ = {true, frame_.cell, system_.id, chosen.planet, standing(one + outwards * 0.045 + aside * 0.02, kEyeHeightKm), quatLookAt(footHeading_, up)};
+    rampDown_ = 1.0;
+    onFoot_ = true;
+    altitudeKm_ = kEyeM / 1000.0;
+    gal_ = system_.starPos + sysKm_ / kLyKm;
+    syncCurrentPlanetState();
+}
+
 void Game::placeScene(const std::string& scene) {
     const double radius = galaxy_->radius();
     if (scene == "far") {
@@ -562,11 +633,15 @@ void Game::placeScene(const std::string& scene) {
         altitudeKm_ = kEyeM / 1000.0;
         return;
     }
+    if (scene == "resource" || scene == "resource-ore" || scene == "resource-debris") {
+        placeResourceScene(scene == "resource" ? ResourceKind::Core : scene == "resource-ore" ? ResourceKind::Deposit : ResourceKind::Debris);
+        return;
+    }
     const bool footScene = scene == "city" || scene == "gate" || scene == "gatetour" || scene == "ship" || scene == "portrait" || scene == "model";
     // The scenes on foot need a world with a gate and a city, and the tour ends on one.
     if ((footScene || scene == "tour") && opt_.planetType.empty()) opt_.planetType = "city";
     if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour" && !footScene)
-        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, star, orbit, surface, tour, city, gate, gatetour, ship, portrait, outpost, outpost-night, nebula, blackhole, stellarhole, activehole, capture, intergalactic or model)");
+        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, star, orbit, surface, tour, city, gate, gatetour, ship, portrait, outpost, outpost-night, resource, resource-ore, resource-debris, nebula, blackhole, stellarhole, activehole, capture, intergalactic or model)");
     StarHit hit;
     int planetIndex = 0;
     if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no suitable planet found near the starting point for this seed");

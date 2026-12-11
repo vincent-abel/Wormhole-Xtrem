@@ -42,6 +42,7 @@ ScanSituation Game::scanSituation() const {
     at.galaxy = frame_.cell;
     at.galaxyModel = galaxy_.get();
     at.system = inSystem_ ? &system_ : nullptr;
+    at.resources = inSystem_ ? &gathering_.left() : nullptr;
     at.galLy = gal_;
     at.sysKm = sysKm_;
     at.hub = hubPlanetKey();

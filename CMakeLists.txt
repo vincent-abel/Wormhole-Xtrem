@@ -152,6 +152,7 @@ if(WX_BUILD_GAME)
     src/render/scan_renderer.cpp
     src/render/arch_meshes.cpp
     src/render/build_renderer.cpp
+    src/render/resource_renderer.cpp
     src/render/shadow_map.cpp
     src/render/post_effects.cpp
     src/render/environment.cpp
@@ -166,6 +167,7 @@ if(WX_BUILD_GAME)
     src/game/game_flight.cpp
     src/game/game_foot.cpp
     src/game/game_gate.cpp
+    src/game/game_gather.cpp
     src/game/game_hud.cpp
     src/game/game_input.cpp
     src/game/game_menu.cpp

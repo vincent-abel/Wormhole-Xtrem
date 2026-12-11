@@ -212,7 +212,7 @@ void ModelGpu::uploadMaterials() {
             std::copy_n(place, 4, g.place[i]);
             (i < 4 ? g.turn[i] : g.info[0]) = t.rotation;
         }
-        g.info[1] = float(present);
+        g.info[1] = float(present | (model::hasNightRooms(m) ? 1 << kModelTextures : 0));
         g.info[2] = float(second);
         g.info[3] = m.alpha == AlphaMode::Mask ? 1.0f : (m.alpha == AlphaMode::Blend ? 2.0f : 0.0f);
         out.push_back(g);

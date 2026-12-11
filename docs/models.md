@@ -161,10 +161,22 @@ game was built with libjpeg.
 
 - `tint_<name>`: the base colour is multiplied by the building's tint (see `tint` above).
 - `built_<name>`: takes the material the player chose (construction pieces).
+- `dark_<name>`: glazing without lights at night (see below). Comes first: `dark_tint_glass`.
 
 A smooth clearcoat (roughness under 0.1) is taken for glazing, and mirrors the sky as the windows of
-the city do: give it to opaque glass facades. Windows do not light up at night by themselves; what
-must glow at night needs an emission of its own.
+the city do: give it to opaque glass facades.
+
+At night the game lights rooms behind such glazing, as in the city's own towers: a little over half of
+them, warm or cool, drawn for each building from where it stands. A room is 3 m wide and 3.5 m high in
+the model's own axes and metres, from its origin. A light shows where the metallic-roughness
+picture is smooth (roughness under 0.06, fading out to 0.26), so that frames and floors stay dark;
+without that picture, the game draws a floor and a thin wall between the rooms. Faces that look up or
+down, see-through glass (BLEND) and all other materials get no light, and by day there is none.
+
+- To keep a facade dark, name its material `dark_<name>`.
+- To light it your own way, give the material an emission: any emissive picture, or an emissive colour
+  that is not black, takes the place of the game's rooms. It glows by day too.
+- `wx_model_check` says `lit-at-night` beside the materials that get the game's rooms.
 
 Limits: reflections show the sky, not the other buildings; the clearcoat is an approximation; glass
 is drawn with its alpha (transmission and volume are not read).

@@ -447,7 +447,9 @@ private:
                     if (const Json* v = cc->find("clearcoatRoughnessFactor")) mat.clearcoatRoughness = float(v->number(0));
                 }
             }
-            const std::string n = normName(mat.name);
+            std::string n = normName(mat.name);
+            mat.dark = n.rfind("dark_", 0) == 0;
+            if (mat.dark) n = n.substr(5);
             mat.tint = n.rfind("tint_", 0) == 0;
             mat.built = n.rfind("built_", 0) == 0;
             out_.materials.push_back(std::move(mat));

@@ -943,10 +943,10 @@ std::string describeCatalog(const ModelCatalog& cat, bool details) {
         const ModelMaterial& m = cat.materials[i];
         const char* alpha = m.alpha == AlphaMode::Blend ? "BLEND" : m.alpha == AlphaMode::Mask ? "MASK" : "OPAQUE";
         std::snprintf(buf, sizeof buf,
-                      "material %zu %s: base (%.3f %.3f %.3f %.3f) metal %.3f rough %.3f emissive (%.3f %.3f %.3f) x%.2f clearcoat %.2f/%.2f %s%s%s%s\n", i,
+                      "material %zu %s: base (%.3f %.3f %.3f %.3f) metal %.3f rough %.3f emissive (%.3f %.3f %.3f) x%.2f clearcoat %.2f/%.2f %s%s%s%s%s\n", i,
                       m.name.c_str(), double(m.baseColor[0]), double(m.baseColor[1]), double(m.baseColor[2]), double(m.baseColor[3]), double(m.metallic),
                       double(m.roughness), double(m.emissive[0]), double(m.emissive[1]), double(m.emissive[2]), double(m.emissiveStrength), double(m.clearcoat),
-                      double(m.clearcoatRoughness), alpha, m.doubleSided ? " double-sided" : "", m.tint ? " tint" : "", m.built ? " built" : "");
+                      double(m.clearcoatRoughness), alpha, m.doubleSided ? " double-sided" : "", m.tint ? " tint" : "", m.built ? " built" : "", hasNightRooms(m) ? " lit-at-night" : "");
         s += buf;
         const std::pair<const char*, const TexRef*> texs[] = {{"base", &m.base}, {"metal-rough", &m.metalRough}, {"normal", &m.normal},
                                                              {"occlusion", &m.occlusion}, {"emissive", &m.emissiveTex}};

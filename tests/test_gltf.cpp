@@ -159,6 +159,29 @@ int main() {
         Image im;
         CHECK(!f.images.empty() && decodeImage(f.images[0].bytes, f.images[0].mime, im, error) && im.width == 2 && im.rgba[4] == 0 && im.rgba[6] == 255);
     }
+    // Which materials get rooms lit at night: opaque glazing without a light of its own, unless told not to.
+    {
+        ModelMaterial m;
+        CHECK(!hasNightRooms(m));                    // no clear coat: not glazing
+        m.clearcoat = 0.8f;
+        CHECK(hasNightRooms(m));
+        ModelMaterial matt = m, clear = m, glowing = m, pictured = m, dark = m;
+        matt.clearcoatRoughness = 0.5f;
+        clear.alpha = AlphaMode::Blend;
+        glowing.emissive[1] = 0.2f;
+        pictured.emissiveTex.image = 0;
+        dark.dark = true;
+        CHECK(!hasNightRooms(matt) && !hasNightRooms(clear) && !hasNightRooms(glowing) && !hasNightRooms(pictured) && !hasNightRooms(dark));
+        glowing.emissiveStrength = 0.0f;             // Blender's way of writing no emission
+        CHECK(hasNightRooms(glowing));
+
+        GltfFile f;
+        std::string error;
+        std::vector<std::string> warnings;
+        const std::string text = R"({"asset":{"version":"2.0"},"materials":[{"name":"Dark_Tint_Glass"},{"name":"Darkish"}]})";
+        CHECK(readGltfMemory(std::vector<uint8_t>(text.begin(), text.end()), f, error, warnings) && f.materials.size() == 2);
+        if (f.materials.size() == 2) CHECK(f.materials[0].dark && f.materials[0].tint && !f.materials[1].dark);
+    }
     // What is skipped inside a good file, with a warning.
     {
         GltfFile f;

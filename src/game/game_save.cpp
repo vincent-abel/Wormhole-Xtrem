@@ -41,7 +41,7 @@ bool Game::applySave(const SaveGame& s, std::string& error) {
 
     // Whatever was going on stops.
     tour_ = Tour::Off;
-    hyperdrive_.reset();
+    hyperdrive_.halt();
     hole_.reset();
     if (inSystem_) leaveSystem();
     onFoot_ = false;
@@ -50,8 +50,7 @@ bool Game::applySave(const SaveGame& s, std::string& error) {
     hoverGalaxy_.reset();
     hoverNebula_.reset();
     nearestStar_.reset();
-    if (loading_) abandoned_.push_back(std::move(loading_->future));
-    loading_.reset();
+    abandonLoad();
 
     if (r.newUniverse) {
         universe_ = r.universe;

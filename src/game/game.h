@@ -243,6 +243,7 @@ private:
     public:
         explicit DriveLink(Game& game) : game_(game) {}
         void loadGalaxy(const GalaxyDesc& desc) override;
+        void forgetGalaxy() override;
         bool enterGalaxy() override;
         void move(const dvec3& ly) override;
         void turn(const Quat& rot) override;
@@ -337,6 +338,7 @@ private:
     void startJump();
     void startJumpBy(const dvec3& vectorLy, const std::string& label, bool forced = false, const std::optional<GalaxyDesc>& galaxy = {});
     void beginLoad(const GalaxyDesc& desc);
+    void abandonLoad();
     bool loadReady() const;
     void switchGalaxy();
     dvec3 startPosition() const;

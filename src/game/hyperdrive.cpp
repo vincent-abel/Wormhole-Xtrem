@@ -10,21 +10,18 @@ JumpVerdict Hyperdrive::jump(const DriveSituation& at, const JumpAim& aim) {
     if (at.falling) return JumpVerdict::DrivesDead;
     const double dist = length(aim.toLy);
     if (dist <= std::max(aim.stopLy * 1.05, aim.closeLy)) return JumpVerdict::Arrived;
-    if (aim.galaxy) {
-        galaxy_ = aim.galaxy;
-        host_.loadGalaxy(*aim.galaxy);
-    }
+    galaxy_ = aim.galaxy;
+    if (galaxy_) host_.loadGalaxy(*galaxy_);
     engage(aim.stopLy > 0 ? aim.toLy / dist * (dist - aim.stopLy) : aim.toLy, aim.label, false);
     facingCity_ = aim.facingCity;
     return JumpVerdict::Accepted;
 }
 
 JumpVerdict Hyperdrive::wormhole(const dvec3& vectorLy, const std::string& label, const std::optional<GalaxyDesc>& galaxy) {
-    if (galaxy) {
-        galaxy_ = galaxy;
-        host_.loadGalaxy(*galaxy);
-    }
     if (length(vectorLy) <= 0) return JumpVerdict::Arrived;
+    halt();   // a jump that was charging gives way
+    galaxy_ = galaxy;
+    if (galaxy_) host_.loadGalaxy(*galaxy_);
     engage(vectorLy, label, true);
     return JumpVerdict::Accepted;
 }
@@ -66,7 +63,7 @@ void Hyperdrive::update(double dt, const DriveSituation& at) {
     } else if (at.falling) {
         // Captured by a black hole: the drive is dead.
     } else if (phase_ == Drive::Charging && at.steering) {
-        phase_ = Drive::Normal;   // touching the controls cancels the jump
+        halt();   // touching the controls cancels the jump
     } else if (phase_ == Drive::Charging) {
         time_ += dt;
         const Basis b = basisFromQuat(at.rot);
@@ -82,16 +79,16 @@ void Hyperdrive::update(double dt, const DriveSituation& at) {
 
 void Hyperdrive::abort() {
     if (phase_ == Drive::Normal || forced_) return;
-    phase_ = Drive::Normal;
-    galaxy_.reset();
+    halt();
 }
 
-void Hyperdrive::halt() { phase_ = Drive::Normal; }
-
-void Hyperdrive::reset() {
+void Hyperdrive::halt() {
     phase_ = Drive::Normal;
-    galaxy_.reset();
     forced_ = false;
+    if (!galaxy_) return;
+    // Or the next jump, even to a nearby star, would change galaxy at mid-course.
+    galaxy_.reset();
+    host_.forgetGalaxy();
 }
 
 void Hyperdrive::changeFrame(const GalaxyDesc& from, const GalaxyDesc& to) {

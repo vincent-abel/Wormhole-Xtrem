@@ -28,10 +28,12 @@ public:
     bool galaxyGenerated = false;
     std::vector<GalaxyDesc> loads;
     int switches = 0;
+    int forgotten = 0;
     std::vector<int> arrivals;
     std::vector<Sound> sounds;
 
     void loadGalaxy(const GalaxyDesc& desc) override { loads.push_back(desc); }
+    void forgetGalaxy() override { ++forgotten; }
     bool enterGalaxy() override {
         if (!galaxyGenerated) return false;
         const GalaxyDesc to = loads.back();
@@ -169,7 +171,7 @@ int main() {
         CHECK(game.heard(Sound::GateTravel));
         drive.abort();
         CHECK(drive.phase() == Drive::Hyper);
-        drive.reset();
+        drive.halt();
         CHECK(drive.phase() == Drive::Normal && !drive.forced());
     }
     // A jump to another galaxy: generated while the ship flies, the frame changes at mid-course, and
@@ -202,6 +204,35 @@ int main() {
         const dvec3 endOld = dvec3(Universe::kCellLy - 1000.0, 0, 0);
         const dvec3 endNew = Universe::convertPoint(GalaxyDesc{}, there, endOld);
         CHECK(near(game.posLy, endNew, 1e-3));
+    }
+    // A jump to another galaxy that ends before its time (its charge cancelled by the controls, the ship
+    // halted, or the pilot dropping out of the tunnel) is forgotten, and so is the galaxy being generated:
+    // the next jump, to a star, stays in this one.
+    enum class End { Steered, Halted, Aborted };
+    for (const End end : {End::Steered, End::Halted, End::Aborted}) {
+        FakeGame game;
+        Hyperdrive drive(game);
+        game.drive = &drive;
+        game.galaxyGenerated = true;
+        GalaxyDesc there;
+        there.cell = {1, 0, 0};
+        JumpAim aim = aimAt({Universe::kCellLy, 0, 0}, 1000.0);
+        aim.galaxy = there;
+        CHECK(drive.jump(game.at(), aim) == JumpVerdict::Accepted);
+        if (end == End::Aborted) {
+            drive.update(2.0, game.at());
+            CHECK(drive.phase() == Drive::Hyper);
+        }
+        if (end == End::Steered) drive.update(0.1, game.at(true));
+        else if (end == End::Halted) drive.halt();
+        else drive.abort();
+        CHECK(drive.phase() == Drive::Normal);
+        CHECK(!drive.destinationGalaxy());
+        CHECK(game.forgotten == 1);
+        CHECK(drive.jump(game.at(), aimAt({0, 0, 10.0})) == JumpVerdict::Accepted);
+        fly(game, drive);
+        CHECK(game.switches == 0 && game.forgotten == 1);
+        CHECK(near(game.posLy, {0, 0, 10.0}, 1e-9));
     }
     // A jump to a city comes out facing it; aiming again moves the end of the jump.
     {

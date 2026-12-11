@@ -9,10 +9,16 @@ namespace wx {
 // Starts generating a galaxy on worker threads.
 void Game::beginLoad(const GalaxyDesc& desc) {
     if (loading_ && loading_->desc.cell == desc.cell) return;
-    if (loading_) abandoned_.push_back(std::move(loading_->future));
+    abandonLoad();
     loading_ = Loading{desc, std::async(std::launch::async, [params = desc.params] {
                            return buildGalaxyData(std::make_shared<const Galaxy>(params));
                        })};
+}
+
+// Forgets the galaxy being generated; its worker ends on its own.
+void Game::abandonLoad() {
+    if (loading_) abandoned_.push_back(std::move(loading_->future));
+    loading_.reset();
 }
 
 bool Game::loadReady() const {
@@ -155,6 +161,8 @@ void Game::startJumpBy(const dvec3& vectorLy, const std::string& label, bool for
 // ---- What the hyperdrive asks of the game ------------------------------------------------------
 
 void Game::DriveLink::loadGalaxy(const GalaxyDesc& desc) { game_.beginLoad(desc); }
+
+void Game::DriveLink::forgetGalaxy() { game_.abandonLoad(); }
 
 bool Game::DriveLink::enterGalaxy() {
     if (!game_.loadReady()) return false;

@@ -54,6 +54,7 @@ enum class JumpVerdict {
 class DriveHost {
 public:
     virtual void loadGalaxy(const GalaxyDesc& desc) = 0;   // start generating the galaxy a jump goes to
+    virtual void forgetGalaxy() = 0;   // the jump ended before its mid-course: that galaxy is not wanted any more
     // At mid-course, make that galaxy the current one; false while it is still being generated. The
     // game re-expresses the drive in the new frame (Hyperdrive::changeFrame) before it returns.
     virtual bool enterGalaxy() = 0;
@@ -81,8 +82,9 @@ public:
     void update(double dt, const DriveSituation& at);
 
     void abort();       // drop out of hyperspace where the ship is; a wormhole cannot be left
-    void halt();        // back to normal space at once (the ship captured, or left on foot)
-    void reset();       // a saved game is loaded: whatever was going on stops
+    // Back to normal space at once, forgetting where the jump went (the ship captured, or left on foot,
+    // or a saved game loaded).
+    void halt();
     // The galaxy has changed: the jump's vector is re-expressed in the new one, and a jump to it is there.
     void changeFrame(const GalaxyDesc& from, const GalaxyDesc& to);
 

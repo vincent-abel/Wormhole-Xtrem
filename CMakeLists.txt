@@ -58,6 +58,7 @@ add_library(wx_core STATIC
   src/game/gate_ring.cpp
   src/game/gate_tunnel.cpp
   src/game/builder.cpp
+  src/game/gathering.cpp
   src/game/black_hole_fall.cpp
   src/game/menu.cpp
   src/game/hyperdrive.cpp
@@ -249,6 +250,10 @@ add_test(NAME hyperdrive COMMAND test_hyperdrive)
 add_executable(test_resources tests/test_resources.cpp)
 target_link_libraries(test_resources PRIVATE wx_core)
 add_test(NAME resources COMMAND test_resources)
+
+add_executable(test_gathering tests/test_gathering.cpp)
+target_link_libraries(test_gathering PRIVATE wx_core)
+add_test(NAME gathering COMMAND test_gathering)
 
 add_executable(test_build tests/test_build.cpp)
 target_link_libraries(test_build PRIVATE wx_core)

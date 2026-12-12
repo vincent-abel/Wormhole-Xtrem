@@ -44,6 +44,7 @@ double Game::groundRadiusKm(int planet, const dvec3& posKm) const {
             }
         }
     }
+    if (planet == nearPlanet_) radius = std::max(radius, bridgeRadiusKm(posKm));
     return radius;
 }
 
@@ -130,6 +131,11 @@ void Game::collideShip(const dvec3& beforeKm) {
                 anyHit = true;
             }
         }
+    }
+    if (!bridges_.empty()) {
+        std::vector<std::pair<dvec3, double>> hull;
+        for (const auto& ball : kHull) hull.emplace_back(b.right * ball[0] + b.up * ball[1] - b.fwd * ball[2], ball[3]);
+        anyHit = collideBridges(beforeKm, hull) || anyHit;
     }
     if (anyHit && !shipTouching_) synth_->trigger(Sound::Land);
     shipTouching_ = anyHit;

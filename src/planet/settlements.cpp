@@ -107,7 +107,7 @@ double settlementRadiusM(SettlementKind kind, CivilizationEra era) {
     return 100.0;
 }
 
-std::vector<Settlement> planSettlements(const Planet& planet, double radiusKm, bool sea, const Settlement* gate, const GroundHeight& height) {
+std::vector<Settlement> planSettlements(const Planet& planet, double radiusKm, bool sea, const Settlement* gate, const GroundHeight& height, const std::vector<Ford>& fords) {
     std::vector<Settlement> out;
     if (!isLandable(planet.type)) return out;
     // A gate world carries a civilization when it carries a city; any other world as classifyPlanet says.
@@ -233,6 +233,22 @@ std::vector<Settlement> planSettlements(const Planet& planet, double radiusKm, b
     for (int k = 4; k >= 0; --k) {
         const SettlementKind kind = SettlementKind(k);
         int placed = 0;
+        // People settle where a river can be crossed, on both its banks: a village on one, a hamlet on the other.
+        if (kind == SettlementKind::Village && !harsh)
+            for (const Ford& ford : fords) {
+                bool village = false;
+                for (const std::vector<dvec3>& bank : ford.banks) {
+                    bool stands = false;
+                    for (int size = village ? 0 : 1; size >= 0 && !stands; --size)
+                        for (const dvec3& d : bank)
+                            if (tryPlace(d, SettlementKind(size))) {
+                                stands = true;
+                                village = village || size == 1;
+                                break;
+                            }
+                    if (!stands) break;
+                }
+            }
         if (kind >= SettlementKind::City)
             for (size_t c = gate ? 1 : 0; c < centres.size() && placed < wanted[k]; ++c)
                 for (int attempt = 0; attempt < 40; ++attempt)
@@ -344,8 +360,8 @@ SettlementGround SettlementMap::groundAt(const dvec3& dir) const {
     return countryRoadM(dir) < 1.5 ? SettlementGround::Road : SettlementGround::Wild;
 }
 
-SettlementMap::SettlementMap(std::vector<Settlement> list, double radiusKm, GroundHeight height, bool sea, WaterNear water)
-    : list_(std::move(list)), radiusKm_(radiusKm), height_(std::move(height)), sea_(sea), water_(std::move(water)) {
+SettlementMap::SettlementMap(std::vector<Settlement> list, double radiusKm, GroundHeight height, bool sea, WaterNear water, BridgeFinder finder)
+    : list_(std::move(list)), radiusKm_(radiusKm), height_(std::move(height)), sea_(sea), water_(std::move(water)), finder_(std::move(finder)) {
     joinNeighbours();
     // Each settlement goes into every cell its eased ground or its fields reach.
     for (uint32_t index = 0; index < list_.size(); ++index) {

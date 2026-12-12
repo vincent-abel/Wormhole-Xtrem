@@ -287,6 +287,61 @@ int main() {
         std::printf("%zu roads, %zu of them to the gate city; of the places with another within 9 km, %zu are joined and %zu are not\n", map.roads().size(), toGate,
                     joined, alone);
         CHECK(map.roads().size() > 300);
+        // Where a road crosses a river it does so on a bridge, from bank to bank and square to the river; there
+        // are not too many of them, and none near another.
+        {
+            CHECK(map.bridges().size() >= 5 && map.bridges().size() <= kMostBridges);
+            size_t used = 0;
+            double longest = 0;
+            for (const RoadLink& link : map.roads()) used += link.bridge >= 0;
+            CHECK(used == map.bridges().size());
+            const double metre = 1.0 / radiusM;
+            for (size_t k = 0; k < map.bridges().size(); ++k) {
+                const Bridge& b = map.bridges()[k];
+                for (size_t j = 0; j < k; ++j) CHECK(length(map.bridges()[j].a - b.a) * terrain.radiusKm() > kBridgesApartKm);
+                longest = std::max(longest, b.bankB - b.bankA);
+                CHECK(std::fabs(length(b.b - b.a) * radiusM - b.length) < 0.1 && b.bankB - b.bankA <= kLongestBridgeM);
+                double water;
+                auto at = [&](double along) { return normalize(b.a + (b.b - b.a) * (along / b.length)); };
+                // Dry ground under both ends, at the level of the deck, and water from one bank to the other.
+                for (double end : {0.0, b.length}) {
+                    const double ground = terrain.rawHeight(at(end), kMaxOctaves, water);
+                    CHECK(ground > water);
+                    CHECK(std::fabs((ground - b.waterKm) * 1000.0 - b.deckAt(end)) < 1.5);
+                }
+                for (double along = b.bankA + 6.0; along < b.bankB - 6.0; along += 6.0) {
+                    const double ground = terrain.rawHeight(at(along), kMaxOctaves, water);
+                    CHECK(ground < water && std::fabs(water - b.waterKm) < 0.0015);
+                    CHECK(b.deckAt(along) > 4.0);
+                    CHECK(terrain.waterDepth(at(along)) > 0.0);
+                }
+                for (double along = 0; along < b.length; along += 2.0) CHECK(std::fabs(b.deckAt(along + 2.0) - b.deckAt(along)) < 0.5);
+                // Square to the river: along its middle, the distance to it grows straight down the bridge.
+                double half, before, after, aside, level;
+                const dvec3 middle = at(0.5 * (b.bankA + b.bankB)), over = normalize(b.b - b.a), along = cross(over, middle);
+                CHECK(terrain.waterAt(normalize(middle + over * (-30 * metre)), half, before, level));
+                CHECK(terrain.waterAt(normalize(middle + over * (30 * metre)), half, after, level));
+                CHECK(terrain.waterAt(normalize(middle + along * (30 * metre)), half, aside, level));
+                const double slope = (after - before) / 2.0, drift = aside - 0.5 * (before + after);
+                CHECK(std::fabs(drift) < 0.35 * std::fabs(slope));
+            }
+            // The road runs over its deck, and the walker's water is the river's.
+            for (size_t r = 0; r < map.roads().size(); ++r) {
+                if (map.roads()[r].bridge < 0) continue;
+                const Bridge& b = map.bridges()[size_t(map.roads()[r].bridge)];
+                size_t over = 0, wet = 0;
+                for (const RoadPoint& q : map.road(r).points) {
+                    double water;
+                    const double ground = terrain.rawHeight(q.dir, kMaxOctaves, water);
+                    if (q.bridge) ++over;
+                    wet += !q.bridge && ground < water;
+                    if (q.bridge) CHECK(q.heightKm > b.waterKm);
+                }
+                CHECK(over > 5);
+                CHECK(wet == 0);
+            }
+            std::printf("%zu bridges, over %.0f m of water at most\n", map.bridges().size(), longest);
+        }
         CHECK(joined > 12 * alone);
         bool reach = true, steps = true, dry = true, under = true;
         double worstMs = 0, allMs = 0, lengthM = 0, straightM = 0, steep = 0, steepStraight = 0;
@@ -329,7 +384,7 @@ int main() {
                 }
             }
             straightM += length(b - a) * radiusM;
-            under = under && std::fabs(path.points[path.points.size() / 2].heightKm - terrain.rawHeight(path.points[path.points.size() / 2].dir, kMaxOctaves)) < 1e-6;
+            if (link.bridge < 0) under = under && std::fabs(path.points[path.points.size() / 2].heightKm - terrain.rawHeight(path.points[path.points.size() / 2].dir, kMaxOctaves)) < 1e-6;
             // The ground as it is drawn: the finest mesh follows the road closely, the coarser ones less and less.
             if (r % 5 == 0) {
                 DrawnGround drawn(terrain);

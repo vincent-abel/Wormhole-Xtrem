@@ -71,11 +71,11 @@ constexpr int kDetailOctaves = 24;
 constexpr double kDetailBaseKm = 0.002;
 
 const char* kTerrainVs = R"(#version 450 core
-layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(location=2) in vec4 aCol; layout(location=3) in vec2 aHeight; layout(location=4) in float aParentSlope; layout(location=5) in vec2 aCover; layout(location=6) in float aWater;
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(location=2) in vec4 aCol; layout(location=3) in vec2 aHeight; layout(location=4) in float aParentSlope; layout(location=5) in vec3 aCover; layout(location=6) in float aWater;
 uniform mat4 uViewProj;
 uniform vec3 uOffset;
 uniform float uMorph;        // 1 / the distance at which the chunk's parent would be drawn in its place
-out vec3 vRel; out vec3 vLocal; out vec3 vNormal; out vec4 vCol; out float vHeight, vSlope, vWater; out vec2 vCover;
+out vec3 vRel; out vec3 vLocal; out vec3 vNormal; out vec4 vCol; out float vHeight, vSlope, vWater; out vec3 vCover;
 void main() {
     vRel = aPos + uOffset;
     vLocal = aPos;
@@ -91,7 +91,7 @@ void main() {
     gl_Position = uViewProj * vec4(vRel, 1.0);
 })";
 const char* kTerrainFsHead = R"(#version 450 core
-in vec3 vRel; in vec3 vLocal; in vec3 vNormal; in vec4 vCol; in float vHeight, vSlope, vWater; in vec2 vCover;
+in vec3 vRel; in vec3 vLocal; in vec3 vNormal; in vec4 vCol; in float vHeight, vSlope, vWater; in vec3 vCover;
 uniform vec3 uSunColor;
 uniform float uEmissive;
 uniform sampler3D uNoise;
@@ -156,6 +156,22 @@ float heightDetail(float dist) {
         sum += n * w * uDetailKm * pow(size, 0.69);
     }
     return sum;
+}
+// The faces of bare rock, broken at sizes too small for the mesh: from a pixel or two to some fifteen of
+// them, whatever the distance, by the slope of the noise. Two sizes of it take over from each other.
+vec3 brokenRock(vec3 n, float dist, float share) {
+    float level = clamp(log2(64.0 * dist * uPixelSize / (4.0 * kDetailBaseKm)), 0.0, 22.0), mixed = smoothstep(0.6, 1.0, fract(level));
+    vec3 tilt = vec3(0.0);
+    for (int i = 0; i < (mixed > 0.0 ? 2 : 1); ++i) {
+        int o = int(level) + i;
+        vec3 p = vLocal * (0.25 / (kDetailBaseKm * exp2(float(o)))) + uDetailTile[o];
+        const vec2 e = vec2(1.25 / 64.0, 0.0);
+        float lod = max(level - float(o), 0.0), here = textureLod(uNoise, p, lod).r;
+        vec3 beside = vec3(textureLod(uNoise, p + e.xyy, lod).r, textureLod(uNoise, p + e.yxy, lod).r, textureLod(uNoise, p + e.yyx, lod).r);
+        tilt += (i == 0 ? 1.0 - mixed : mixed) * (beside - here) / e.x;
+    }
+    tilt -= n * dot(tilt, n);
+    return normalize(n - tilt * 0.22 * share);
 }
 // The thickness of the clouds over a point (Q: its direction, scaled and drifting with the wind).
 float cloudField(vec3 q) { return noise(q) * 0.6 + noise(q * 2.7 + 0.4) * 0.3 + noise(q * 7.9 + 0.8) * 0.15 + noise(q * 23.0) * 0.07; }
@@ -333,7 +349,17 @@ void main() {
         // their shaded sides, and the valleys between them read from orbit as they would by eye.
         float relief = 1.0 + 1.4 * smoothstep(4.0, 80.0, dist) + 1.6 * smoothstep(800.0, 6000.0, dist);
         float up = dot(n, dir);
+        // A pixel holds the whole cliff of a mesa with its shadow: the ground that falls away from the sun
+        // there is darkened by it, the other side lit.
+        vec3 downhill = n - dir * up, sunward = uSunDir - dir * dot(uSunDir, dir);
+        float cliffs = vCover.z * smoothstep(60.0, 700.0, dist);
+        if (cliffs > 0.0) {
+            float lit = dot(downhill / max(length(downhill), 1e-5), sunward) * smoothstep(0.0, 0.0006, length(downhill));
+            sunColor *= 1.0 + cliffs * (lit > 0.0 ? 0.15 : 0.6) * lit;
+        }
         n = normalize(dir * up + (n - dir * up) * relief);
+        float rocky = smoothstep(0.6 * uRockSlope.x, uRockSlope.y, vSlope) * (1.0 - smoothstep(40.0, 120.0, dist));
+        if (rocky > 0.0 && above0 > 0.0) n = brokenRock(n, dist, rocky);
         col = vec3(0.0);
         if (sea < 1.0) col = shadeLand(n, dist, view, point, dir, h, above0, inland, fw, lat, fine, blotch, sunColor);
         if (sea > 0.0) col = mix(col, shadeSea(dist, view, point, dir, h, above0, inland, fw, lat, fine, blotch, sunColor), sea);
@@ -923,6 +949,12 @@ void PlanetRenderer::setSystem(const StarSystem* system) {
     system_ = *system;
     for (const Planet& p : system_.planets) {
         terrains_.push_back(std::make_shared<Terrain>(p));
+        // Its rivers, settlements and vista take up to a second the first time they are asked for: worked out
+        // here in the background, so that the picture does not freeze on the way to it.
+        if (terrains_.back()->solid())
+            jobs_.submit([later = std::weak_ptr<const Terrain>(terrains_.back())] {
+                if (const auto terrain = later.lock()) terrain->vista();
+            });
         GLuint tex = 0;
         if (p.rings.present()) {
             // The radial profile of the rings, with its mipmaps for when they are seen from far.
@@ -1038,7 +1070,7 @@ void PlanetRenderer::collectResults() {
             glEnableVertexAttribArray(4);
             glVertexAttribPointer(4, 1, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, parentSlope)));
             glEnableVertexAttribArray(5);
-            glVertexAttribPointer(5, 2, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, dry)));
+            glVertexAttribPointer(5, 3, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, dry)));
             glEnableVertexAttribArray(6);
             glVertexAttribPointer(6, 1, GL_FLOAT, GL_FALSE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, water)));
             glBindVertexArray(0);

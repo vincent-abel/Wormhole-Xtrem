@@ -211,6 +211,7 @@ void Game::updateSettlements() {
         while (!towns_.empty()) dropTown(towns_.size() - 1);
         settlementPlanet_ = settlementIndex_ = -1;
         placesNear_.clear();
+        bridges_.clear();
         placesPlanet_ = -1;
         settlementsPending_ = false;
         return;
@@ -348,6 +349,7 @@ void Game::updatePlaces(const Terrain& terrain, const CivilizationProfile& civ) 
         std::unordered_set<int> keptPlaces(placesNear_.begin(), placesNear_.end()), keptRoads;
         for (int i : placesNear_)
             for (uint32_t link : map.roadsOf(size_t(i))) keptRoads.insert(int(link));
+        updateBridges(map, civ, key, cam, spin(nearPlanet_).conjugate().rotate(sysKm_ - p.posKm));
         farSettlements_->keep([&](int id) { return keptPlaces.count(id) > 0; }, [&](int id) { return keptRoads.count(id) > 0; });
     }
     // The patches of ground stand in for every place further than the first that is not drawn as blocks.
@@ -438,9 +440,8 @@ void Game::addFarWalkers(SettlementView& v, const FrameView& view) const {
     }
 }
 
-void Game::drawSettlements(const FrameView& view) {
-    if (!farSettlements_ || !inSystem_ || nearPlanet_ < 0 || nearPlanet_ != placesPlanet_) return;
-    WX_TRACE("settlements");
+std::optional<SettlementView> Game::settlementView(const FrameView& view) const {
+    if (!farSettlements_ || !inSystem_ || nearPlanet_ < 0 || nearPlanet_ != placesPlanet_) return std::nullopt;
     const Planet& p = system_.planets[size_t(nearPlanet_)];
     const std::vector<Settlement>& list = planets_->terrain(nearPlanet_)->settlements().list();
     SettlementView v;
@@ -474,7 +475,16 @@ void Game::drawSettlements(const FrameView& view) {
         v.places.push_back({index, v.centreKm + v.spin.rotate(s.dir) * (p.radiusKm + s.heightKm), v.spin.rotate(east), v.spin.rotate(s.dir), v.spin.rotate(north), full});
     }
     addFarWalkers(v, view);
-    farSettlements_->draw(v);
+    const CivilizationProfile civ = planetCivilization(nearPlanet_);
+    v.era = civ.era;
+    v.ruins = civ.state == SettlementState::Ruins;
+    return v;
+}
+
+void Game::drawSettlements(const SettlementView& view) {
+    WX_TRACE("settlements");
+    farSettlements_->draw(view);
+    bridgeRenderer_->draw(view);       // over the line of their roads
 }
 
 bool Game::castsShadows(const Town& town, const SiteView& view) const {
@@ -547,11 +557,12 @@ std::vector<std::pair<Game::Town*, SiteView>> Game::settlementViews(const FrameV
 // to the gate city, looking at it.
 void Game::placeSettlementScene() {
     if (sitePlanet_ < 0) throw std::runtime_error("the planet found has no gate");
+    if (opt_.settlement == "bridge" || opt_.settlement == "bridge-foot") return placeBridgeScene(opt_.settlement == "bridge-foot");
     SettlementKind kind = SettlementKind::Village;
     const bool cluster = opt_.settlement == "cluster";   // the place with the most others near it
     const bool gateCity = opt_.settlement == "gate";
     if (!cluster && !gateCity && !parseSettlementKind(opt_.settlement.c_str(), kind))
-        throw std::runtime_error("unknown settlement kind '" + opt_.settlement + "' (expected hamlet, village, town, city, metropolis, cluster or gate)");
+        throw std::runtime_error("unknown settlement kind '" + opt_.settlement + "' (expected hamlet, village, town, city, metropolis, cluster, gate, bridge or bridge-foot)");
     const Terrain* terrain = planets_->terrain(sitePlanet_);
     const std::vector<Settlement>& list = terrain->settlements().list();
     int best = -1;

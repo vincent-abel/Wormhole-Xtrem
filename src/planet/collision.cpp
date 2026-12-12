@@ -59,13 +59,17 @@ std::vector<SolidBox> buildingTiers(const Building& b, CivilizationEra era) {
     return tiers;
 }
 
+void SiteCollision::file(const SolidBox& box) {
+    for (int lx = lotOf(box.x - box.reachX()); lx <= lotOf(box.x + box.reachX()); ++lx)
+        for (int lz = lotOf(box.z - box.reachZ()); lz <= lotOf(box.z + box.reachZ()); ++lz) lots_[lotKey(lx, lz)].push_back(uint32_t(boxes_.size()));
+    boxes_.push_back(box);
+}
+
+SiteCollision::SiteCollision(const std::vector<SolidBox>& boxes) : gate_(false) {
+    for (const SolidBox& box : boxes) file(box);
+}
+
 SiteCollision::SiteCollision(const Site& site, bool trees, const model::SiteDressing* dressing) : city_(site.city), gate_(site.gate) {
-    // A box goes into every lot its footprint reaches, so that one may stand across the edge of a lot.
-    auto file = [&](const SolidBox& box) {
-        for (int lx = lotOf(box.x - box.reachX()); lx <= lotOf(box.x + box.reachX()); ++lx)
-            for (int lz = lotOf(box.z - box.reachZ()); lz <= lotOf(box.z + box.reachZ()); ++lz) lots_[lotKey(lx, lz)].push_back(uint32_t(boxes_.size()));
-        boxes_.push_back(box);
-    };
     // What stands on the plaza of a city: a walker goes round the basin, the planter, the pole, the
     // channel or the bench; the ship meets the basin's rim, the tree's crown or the pole.
     if (hasFormalPlaza(site))

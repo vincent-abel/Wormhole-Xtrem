@@ -39,10 +39,12 @@ add_library(wx_core STATIC
   src/galaxy/path_stars.cpp
   src/planet/terrain.cpp
   src/planet/drawn_ground.cpp
+  src/planet/rivers.cpp
   src/planet/wild_cover.cpp
   src/planet/site.cpp
   src/planet/settlements.cpp
   src/planet/settlement_roads.cpp
+  src/planet/bridges.cpp
   src/planet/village_layout.cpp
   src/planet/collision.cpp
   src/planet/civilization.cpp
@@ -154,6 +156,8 @@ if(WX_BUILD_GAME)
     src/render/texture_synth.cpp
     src/render/site_renderer.cpp
     src/render/settlement_renderer.cpp
+    src/render/bridge_mesh.cpp
+    src/render/bridge_renderer.cpp
     src/render/gate_renderer.cpp
     src/render/gate_textures.cpp
     src/render/crowd_renderer.cpp
@@ -192,6 +196,7 @@ if(WX_BUILD_GAME)
     src/game/game_wild.cpp
     src/game/game_water.cpp
     src/game/game_settlements.cpp
+    src/game/game_bridges.cpp
     src/game/game_net.cpp
     src/game/game_progress.cpp
     src/game/game_render.cpp

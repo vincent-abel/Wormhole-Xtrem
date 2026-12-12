@@ -1,0 +1,29 @@
+// What a bridge is built of, by the era of its people: a trestle of logs, arches of stone, a truss of
+// steel on piers, or a white deck hung from a slender arch.
+#pragma once
+#include <cstdint>
+#include <vector>
+
+#include "planet/bridges.h"
+#include "planet/civilization.h"
+#include "planet/collision.h"
+
+namespace wx {
+
+enum class BridgeMaterial : uint8_t { Log = 0, Planks, Stone, Cobbles, Steel, Concrete, Asphalt, Shell, Glow };
+
+struct BridgeVertex {
+    float x, y, z;         // metres in Bridge::frame
+    float nx, ny, nz;
+    float material;        // BridgeMaterial
+    float tone;            // 0..1, differs from a piece to the next
+};
+
+// The triangles of the bridge.
+std::vector<BridgeVertex> buildBridge(const Bridge& b, CivilizationEra era, bool ruins);
+
+// What of it stops the ship: the deck, its sides and, of a newer one, the arch, as boxes whose x and z are
+// those of the frame.
+std::vector<SolidBox> bridgeSolids(const Bridge& b, CivilizationEra era);
+
+}  // namespace wx

@@ -16,6 +16,7 @@
 
 #include "core/math.h"
 #include "galaxy/system.h"
+#include "planet/bridges.h"
 #include "planet/civilization.h"
 
 namespace wx {
@@ -110,16 +111,23 @@ using WaterNear = std::function<WaterSide(const dvec3& dir)>;
 struct RoadLink {
     uint32_t a = 0, b = 0;         // indices into SettlementMap::list()
     int exitA = -1, exitB = -1;    // the exit of each it leaves by; -1 for the gate city
+    int bridge = -1;               // the bridge it crosses a river by (SettlementMap::bridges), or -1
 };
 struct RoadPoint {
     dvec3 dir;                     // unit vector from the planet's centre
-    double heightKm = 0;           // of the ground there
+    double heightKm = 0;           // of the ground there, or of the deck
+    bool bridge = false;           // on a bridge
 };
 struct RoadPath {
     std::vector<RoadPoint> points;     // every kRoadStepM metres or so
     double halfWidthA = 2, halfWidthB = 2;   // metres, at each end
 };
 constexpr double kRoadStepM = 15.0;
+// Finds a place for a bridge between two points with a river between them, at most `asideKm` from the
+// straight line (findBridge).
+using BridgeFinder = std::function<bool(const dvec3& from, const dvec3& to, double asideKm, double halfWidthM, Bridge& out)>;
+constexpr size_t kMostBridges = 90;        // on a planet,
+constexpr double kBridgesApartKm = 4.0;    // and no nearer to each other than this
 
 // Every settlement of a planet besides the gate city: none on a world without a civilization. A
 // terran world that has one gets a couple of thousand, most of them villages and hamlets, gathered
@@ -129,7 +137,12 @@ constexpr double kRoadStepM = 15.0;
 // its ground. They keep to dry land (`sea`: the world has a sea at
 // height 0), off the poles, off steep slopes, and apart from each other and from `gate` (if any:
 // the gate city, as levelled by Terrain).
-std::vector<Settlement> planSettlements(const Planet& planet, double radiusKm, bool sea, const Settlement* gate, const GroundHeight& height);
+// `fords`: where a river can be bridged, each with the spots on either bank a hamlet or a village may
+// stand on to have the bridge between them.
+struct Ford {
+    std::vector<dvec3> banks[2];
+};
+std::vector<Settlement> planSettlements(const Planet& planet, double radiusKm, bool sea, const Settlement* gate, const GroundHeight& height, const std::vector<Ford>& fords = {});
 
 // The plan of a planet, with a grid to find in constant time the settlement whose levelled ground
 // is under a point.
@@ -138,8 +151,8 @@ public:
     SettlementMap() = default;
     // `height`: the ground before the settlements are levelled (the gate's site already is), to find
     // the way of the roads; without it no road goes past the fields. `water`: the rivers, if there are any;
-    // the roads stay on their side of them.
-    SettlementMap(std::vector<Settlement> list, double radiusKm, GroundHeight height = {}, bool sea = false, WaterNear water = {});
+    // the roads stay on their side of them, or cross them where `finder` finds room for a bridge.
+    SettlementMap(std::vector<Settlement> list, double radiusKm, GroundHeight height = {}, bool sea = false, WaterNear water = {}, BridgeFinder finder = {});
 
     const std::vector<Settlement>& list() const { return list_; }
     bool empty() const { return list_.empty(); }
@@ -177,6 +190,7 @@ public:
     // for (a few milliseconds, on any thread) and kept.
     const std::vector<RoadLink>& roads() const { return links_; }
     const RoadPath& road(size_t link) const;
+    const std::vector<Bridge>& bridges() const { return bridges_; }
     // The roads that leave a settlement.
     const std::vector<uint32_t>& roadsOf(size_t settlement) const { return linksOf_[settlement]; }
     // Distance (metres) from a direction to the edge of the nearest of these roads, when one passes
@@ -200,6 +214,8 @@ private:
     GroundHeight height_;
     bool sea_ = false;
     WaterNear water_;
+    BridgeFinder finder_;
+    std::vector<Bridge> bridges_;
     bool parted(const dvec3& a, const dvec3& b) const;   // whether a river runs between two places
     std::vector<RoadLink> links_;
     std::vector<std::vector<uint32_t>> linksOf_;

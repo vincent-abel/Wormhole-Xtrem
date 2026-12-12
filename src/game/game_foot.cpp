@@ -267,6 +267,7 @@ void Game::updateOnFoot(double dt) {
             wanted = fromSettlementM(m);
         }
     }
+    wanted = bridgeWalkerOut(wanted);
     if (leavingShip_ <= 0) {
         // The rocks and the crystals that lie about.
         const Quat turned = spin(nearPlanet_);

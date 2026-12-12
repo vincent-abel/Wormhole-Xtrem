@@ -41,6 +41,7 @@ Game::~Game() {
     townPool_.clear();
     townCrowd_.reset();
     farSettlements_.reset();
+    bridgeRenderer_.reset();
     modelGpu_.reset();
     cockpit_.reset();
     ship_.reset();

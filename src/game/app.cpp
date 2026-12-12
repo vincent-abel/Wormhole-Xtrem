@@ -198,6 +198,7 @@ void Game::startWorld() {
     for (int i = 0; i < kTownPool; ++i) townPool_.push_back(std::make_unique<SiteRenderer>(std::string(), modelGpu_, false, false));
     townCrowd_ = std::make_unique<CrowdRenderer>(findAssetsDirectory(opt_.assetsDir));
     farSettlements_ = std::make_unique<SettlementRenderer>();
+    bridgeRenderer_ = std::make_unique<BridgeRenderer>();
     buildRenderer_ = std::make_unique<build::BuildRenderer>(modelGpu_);
     resourceRenderer_ = std::make_unique<ResourceRenderer>();
     environment_ = std::make_unique<Environment>(findAssetsDirectory(opt_.assetsDir));

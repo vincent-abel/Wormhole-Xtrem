@@ -413,9 +413,9 @@ void Game::placeWaterScene(const std::string& scene) {
         return m;
     };
     const bool sea = scene == "sea";
-    for (int i = 0; i < 400000; ++i) {
-        // A spiral outwards, a point for about every third of a square kilometre.
-        const double r = 0.6 * std::sqrt(double(i)), a = double(i) * 2.399963229728653;
+    for (int i = 0; i < 700000; ++i) {
+        // A spiral outwards, a point for about every square kilometre, and wider ones past 380 km.
+        const double r = i < 400000 ? 0.6 * std::sqrt(double(i)) : 1.6 * std::sqrt(double(i) - 343750.0), a = double(i) * 2.399963229728653;
         if (r > 0.9 * p.radiusKm) break;
         const dvec3 dir = normalize(from + (east * std::cos(a) + north * std::sin(a)) * (r / p.radiusKm));
         if (!sea && !land.nearWater(dir, 0.0)) continue;

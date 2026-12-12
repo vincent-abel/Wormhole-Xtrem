@@ -8,6 +8,7 @@
 
 #include "core/math.h"
 #include "galaxy/system.h"
+#include "planet/rivers.h"
 #include "planet/settlements.h"
 
 namespace wx {
@@ -47,6 +48,13 @@ public:
     double rawHeight(const dvec3& dir, int octaves, double& waterKm) const;
     // Whether a river or a lake (not the sea) lies within about that many km: up to twice as far or half.
     bool nearWater(const dvec3& dir, double withinKm) const;
+    // Half the width of the water there at its narrowest, of the river or the lake nearest to a place, and
+    // the distance to its middle, negative on one side of it; about, as nearWater tells. False where there
+    // is none within some kilometres.
+    bool waterAt(const dvec3& dir, double& halfKm, double& middleKm, double& levelKm) const;
+    // The rivers of the planet, each from its spring to the lake or the sea it ends in. Worked out the first
+    // time they are needed, on any thread (up to about a second on a large world with much land).
+    const RiverMap& rivers() const;
     // The same for several numbers of octaves at once (each out[i] for octaves[i]), for the cost of
     // the largest alone. The valleys of the rivers are in all of them as the largest has them.
     void rawHeights(const dvec3& dir, const int* octaves, int count, double* out) const;
@@ -151,16 +159,26 @@ private:
         double mountains = 0, hills = 0, plateau = 0, canyon = 0;
         double moisture = 0;       // -1 dry to 1 wet
         double special = 0;        // the kind's own region: sand seas, glaciers, crater fields, lava plains
-        double river = 0;          // the land of rivers, 0 far from any of them
+        double river = 0;          // the valley of a river, 0 far from any of them and above their springs
+        double riverHalf = 0;      // half the width of the river, km
+        double riverLevel = 0;     // where its water stands, km
         double riverKm = 0;        // distance to the middle of the river, negative on one side of it
+        double wet = 0;            // 0 where no water runs in the valley: a line too near another river to have its own
         double lake = 0;           // how much the river widens into a lake there
         // Worked out with the heights of the point (naturalHeights):
         double valley = 0;         // the floor of the valley of a river
+        double scree = 0;          // fallen stones at the foot of its walls
         double water = 0;          // level of the water, km
         double terrace = 0;        // steps of the plateaus and mesas below the point
+        double foot = 0, rim = 0;  // how near a cliff of theirs is, above the point and below it
     };
     static Shape landShape(PlanetType type, uint64_t seed);
     Regions regionsAt(const dvec3& dir) const;
+    // Where the rivers are worked out from: the lines along which a noise crosses zero.
+    RiverGround riverGround(const dvec3& dir) const;
+    std::vector<Ford> findFords(const BridgeFinder& finder) const;     // where people may settle to bridge a river
+    double riverDistance(const dvec3& q, double beyondKm) const;   // from Regions::q; 1e9 when further than that
+    dvec3 warpAt(const dvec3& p) const;
     void naturalHeights(const dvec3& dir, const int* octaves, int count, double* out) const;
     // The same with the regions of the point already worked out.
     void naturalHeights(const dvec3& dir, Regions& r, const int* octaves, int count, double* out) const;
@@ -204,6 +222,8 @@ private:
     double siteHeight_ = 0, siteFlatKm_ = 0, siteBlendKm_ = 0;
     struct SettlementPlan;
     std::shared_ptr<SettlementPlan> settlements_;   // shared by the copies of this terrain
+    struct RiverPlan;
+    std::shared_ptr<RiverPlan> rivers_;             // worked out the first time it is needed
     struct VistaPlan;
     std::shared_ptr<VistaPlan> vista_;              // found the first time it is asked for
     Vista findVista() const;
@@ -226,7 +246,7 @@ struct ChunkVertex {
     // nothing jumps when it replaces its parent.
     uint8_t slope, parentSlope;
     uint8_t dry, bare;        // Terrain::Cover, 0 to 255
-    uint8_t pad;
+    uint8_t cliff;            // how near the cliff of a mesa is, 0 to 255: seen from orbit, it is shaded with its shadow
     float height, parentHeight;
     float water;              // level of the water there in km, above the ground where it is covered
 };

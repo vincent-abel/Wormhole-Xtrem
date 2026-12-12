@@ -1,0 +1,239 @@
+#include "render/bridge_renderer.h"
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+#include "render/bridge_mesh.h"
+#include "render/gl_util.h"
+#include "render/shadow_map.h"
+
+namespace wx {
+
+namespace {
+
+constexpr double kCastWithinKm = 0.7;      // a bridge this near the camera throws the sun's shadow
+
+const char* kVs = R"(#version 450 core
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec2 aLook;     // material, tone
+uniform mat4 uViewProj;
+uniform mat3 uAxes;                   // columns: along, up, across
+uniform vec3 uOrigin;                 // km from the camera
+uniform int uCasting;
+out vec3 vRel, vPos, vNormal;
+flat out vec2 vLook;
+void main() {
+    vRel = uOrigin + uAxes * (aPos * 0.001);
+    vPos = aPos;
+    vNormal = aNormal;
+    vLook = aLook;
+    vec3 at = vRel;
+    // Beyond a couple of kilometres it is drawn clear of the coarse far terrain, as the roads are.
+    float dist = length(vRel), down = max(-dot(vRel, uAxes[1]) / max(dist, 1e-4), 0.02);
+    if (uCasting == 0) at *= 1.0 - min(smoothstep(1.2, 3.0, dist) * (0.003 + 0.0052 * dist) / down / max(dist, 1e-4), 0.45);
+    gl_Position = uViewProj * vec4(at, 1.0);
+}
+)";
+
+const char* kFs = R"(
+in vec3 vRel, vPos, vNormal;
+flat in vec2 vLook;
+uniform mat3 uAxes;
+uniform vec3 uSunDir, uSunColor, uSky;
+uniform float uAir, uAlt, uShell, uNight;
+uniform int uCasting, uRuins, uLit;
+uniform sampler3D uNoise;
+out vec4 oCol;
+float n3(vec3 p) { return clamp((texture(uNoise, p).r - 0.5) * 2.4 + 0.5, 0.0, 1.0); }
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// Courses of blocks: the tone of each, and the joint between them.
+vec2 courses(vec2 p, vec2 size) {
+    float w = max(fwidth(p.x) + fwidth(p.y), 1e-4), row = floor(p.y / size.y);
+    p.x += size.x * (0.5 * mod(row, 2.0) + 0.3 * hash(vec2(row, 3.0)));
+    vec2 cell = vec2(floor(p.x / size.x), row), in_ = fract(p / size) * size;
+    vec2 edge = min(in_, size - in_);
+    float joint = 1.0 - smoothstep(0.015, 0.03 + w, min(edge.x, edge.y));
+    return vec2(hash(cell), joint * (1.0 - smoothstep(0.08, 0.3, w)));
+}
+void main() {
+    if (uCasting == 1) { oCol = vec4(1.0); return; }
+    vec3 n = normalize(uAxes * vNormal), up = uAxes[1];
+    float dist = length(vRel);
+    if (dot(n, vRel) > 0.0) n = -n;       // thin things are seen from both sides
+    int material = int(vLook.x + 0.5);
+    // The face it is on, in metres along it.
+    vec3 a = abs(vNormal);
+    vec2 face = a.y > 0.7 ? vPos.xz : a.z > a.x ? vPos.xy : vPos.zy;
+    float grain = n3(vPos * 0.11), fine = n3(vPos * 0.9);
+    vec3 albedo;
+    float shine = 0.0, rough = 40.0;
+    if (material == 0) {
+        albedo = mix(vec3(0.15, 0.105, 0.07), vec3(0.27, 0.205, 0.14), 0.6 * vLook.y + 0.4 * n3(vPos * vec3(0.5, 0.5, 2.5)));
+    } else if (material == 1) {
+        albedo = mix(vec3(0.24, 0.185, 0.125), vec3(0.40, 0.325, 0.235), vLook.y) * (0.75 + 0.5 * n3(vPos * vec3(2.6, 2.6, 0.25)));
+    } else if (material == 2) {
+        vec2 c = courses(face, vec2(0.95, 0.42));
+        albedo = mix(vec3(0.34, 0.315, 0.27), vec3(0.50, 0.465, 0.40), 0.55 * c.x + 0.45 * grain) * (0.82 + 0.3 * fine) * (0.8 + 0.4 * vLook.y);
+        albedo *= 1.0 - 0.55 * c.y;
+        // Damp and green where the water reaches.
+        albedo = mix(albedo, vec3(0.10, 0.115, 0.06), 0.75 * smoothstep(1.5, 0.2, vPos.y + grain));
+    } else if (material == 3) {
+        vec2 c = courses(vPos.xz, vec2(0.34, 0.24));
+        albedo = mix(vec3(0.25, 0.235, 0.21), vec3(0.40, 0.375, 0.33), 0.6 * c.x + 0.4 * grain) * (1.0 - 0.5 * c.y);
+        // Worn by the wheels.
+        albedo *= 0.88 + 0.2 * smoothstep(0.5, 0.2, abs(abs(vPos.z) - 0.9));
+    } else if (material == 4) {
+        // Painted steel, rust coming through.
+        float rust = smoothstep(0.52, 0.75, grain * 0.7 + fine * 0.4 + (uRuins == 1 ? 0.25 : 0.0));
+        albedo = mix(vec3(0.17, 0.235, 0.215), vec3(0.28, 0.135, 0.07), rust);
+        if (uLit == 2) albedo = vec3(0.55, 0.57, 0.6);
+        shine = 0.35 * (1.0 - rust);
+    } else if (material == 5) {
+        albedo = vec3(0.43, 0.42, 0.39) * (0.78 + 0.4 * grain) * (0.94 + 0.12 * step(0.06, fract(vPos.y / 1.2)));
+        albedo = mix(albedo, vec3(0.13, 0.135, 0.09), 0.7 * smoothstep(1.2, 0.2, vPos.y + grain));
+    } else if (material == 6) {
+        albedo = vec3(0.12, 0.12, 0.125) * (0.8 + 0.4 * fine);
+        // A dashed line down the middle.
+        float w = fwidth(vPos.z) + 1e-4;
+        albedo = mix(albedo, vec3(0.62, 0.60, 0.52), (1.0 - smoothstep(0.06, 0.06 + w, abs(vPos.z))) * step(fract(vPos.x / 6.0), 0.5) * clamp(0.12 / w, 0.0, 1.0));
+    } else if (material == 7) {
+        float seam = 1.0 - smoothstep(0.015, 0.03 + fwidth(vPos.x), abs(fract(vPos.x / 8.0) - 0.5) * 8.0 * 0.5);
+        albedo = vec3(0.74, 0.76, 0.78) * (0.93 + 0.1 * grain) * (uRuins == 1 ? 0.6 : 1.0) * (1.0 - 0.25 * seam);
+        if (a.y > 0.7 && vNormal.y > 0.0 && abs(vPos.z) < 6.0) albedo *= 0.72;
+        shine = 0.25;
+    } else {
+        albedo = vec3(0.8);
+    }
+    if (uRuins == 1) albedo *= 0.8;
+    float fade, sun = sunShadowAt(vRel, fade);
+    sun = sun < 0.0 ? 1.0 : mix(sun, 1.0, fade);
+    // Under the deck, which keeps the light of the sky off.
+    float upward = 0.5 + 0.5 * dot(n, up), open = vNormal.y < -0.5 ? 0.45 : 1.0;
+    float grey = dot(uSky, vec3(0.3, 0.5, 0.2)) * uAir;
+    vec3 ambient = mix(vec3(grey), uSky * uAir, 0.45) * (0.22 + 0.30 * upward) * open + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward) + 0.015;
+    vec3 col = albedo * (max(dot(n, uSunDir), 0.0) * sun * uSunColor + ambient);
+    if (shine > 0.0) {
+        vec3 h = normalize(uSunDir - normalize(vRel));
+        col += uSunColor * sun * shine * pow(max(dot(n, h), 0.0), rough);
+    }
+    if (material == 8 && uRuins == 0) {
+        vec3 lamp = uLit == 2 ? vec3(0.55, 0.85, 1.0) : vec3(1.0, 0.68, 0.36);
+        col = mix(col, lamp * 3.0, 0.15 + 0.85 * uNight);
+    }
+    float sinDown = max(-dot(vRel, up) / max(dist, 1e-4), 0.0);
+    float path = min(dist, uShell / max(sinDown, 0.05)), weight = max(exp(-uAlt * 3.0 / uShell), 0.06);
+    col = mix(col, uSky, (1.0 - exp(-path * weight * 0.22 / uShell)) * min(uAir, 1.0));
+    oCol = vec4(col, 1.0);
+}
+)";
+
+}  // namespace
+
+BridgeRenderer::BridgeRenderer() {
+    program_ = makeProgram("bridges", kVs, (std::string("#version 450 core\n") + kSunShadowGlsl + kFs).c_str());
+    noise_ = makeNoiseTexture3D();
+}
+
+BridgeRenderer::~BridgeRenderer() {
+    for (auto& [id, m] : meshes_) release(m);
+    glDeleteProgram(program_);
+    glDeleteTextures(1, &noise_);
+}
+
+void BridgeRenderer::release(Mesh& m) {
+    glDeleteVertexArrays(1, &m.vao);
+    glDeleteBuffers(1, &m.vbo);
+}
+
+void BridgeRenderer::setBridges(uint64_t key, const std::vector<Bridge>& all, const std::vector<int>& near, double radiusKm, CivilizationEra era, bool ruins) {
+    for (auto it = meshes_.begin(); it != meshes_.end();)
+        if (key != key_ || std::find(near.begin(), near.end(), it->first) == near.end()) {
+            release(it->second);
+            it = meshes_.erase(it);
+        } else {
+            ++it;
+        }
+    key_ = key;
+    int built = 0;
+    for (int id : near) {
+        if (meshes_.count(id) || built >= 2) continue;        // no more at once: each takes a millisecond or two
+        ++built;
+        const Bridge& b = all[size_t(id)];
+        const std::vector<BridgeVertex> data = buildBridge(b, era, ruins);
+        Mesh m;
+        m.frame = b.frame(radiusKm);
+        m.lengthM = b.length;
+        m.vertices = GLsizei(data.size());
+        glGenVertexArrays(1, &m.vao);
+        glGenBuffers(1, &m.vbo);
+        glBindVertexArray(m.vao);
+        glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(data.size() * sizeof(BridgeVertex)), data.data(), GL_STATIC_DRAW);
+        const struct { GLuint index; GLint size; size_t at; } parts[3] = {{0, 3, 0}, {1, 3, 3}, {2, 2, 6}};
+        for (const auto& p : parts) {
+            glEnableVertexAttribArray(p.index);
+            glVertexAttribPointer(p.index, p.size, GL_FLOAT, GL_FALSE, sizeof(BridgeVertex), reinterpret_cast<const void*>(p.at * sizeof(float)));
+        }
+        glBindVertexArray(0);
+        meshes_.emplace(id, m);
+    }
+}
+
+const Bridge::Frame* BridgeRenderer::casting(const SettlementView& view) const {
+    const Bridge::Frame* best = nullptr;
+    double nearest = kCastWithinKm;
+    for (const auto& [id, m] : meshes_) {
+        const double km = length(view.centreKm + view.spin.rotate(m.frame.origin));
+        if (km < nearest) nearest = km, best = &m.frame;
+    }
+    return best;
+}
+
+void BridgeRenderer::draw(const SettlementView& view) {
+    if (meshes_.empty()) return;
+    const bool casting = sunShadowState().drawing;
+    if (!casting) {
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_GREATER);
+        glDepthMask(GL_TRUE);
+    }
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glUseProgram(program_);
+    setMat4(program_, "uViewProj", view.viewProj);
+    setVec3(program_, "uSunDir", view.sunDir);
+    glUniform3f(glGetUniformLocation(program_, "uSunColor"), view.sunColor[0], view.sunColor[1], view.sunColor[2]);
+    glUniform3f(glGetUniformLocation(program_, "uSky"), view.skyColor[0], view.skyColor[1], view.skyColor[2]);
+    setFloat(program_, "uAir", view.atmosphere ? 1.0 : 0.0);
+    setFloat(program_, "uAlt", std::max(length(view.centreKm) - view.planetRadiusKm, 0.0));
+    setFloat(program_, "uShell", view.planetRadiusKm * 0.014);
+    setInt(program_, "uCasting", casting ? 1 : 0);
+    setInt(program_, "uRuins", view.ruins ? 1 : 0);
+    setInt(program_, "uLit", view.era == CivilizationEra::SciFi ? 2 : 1);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_3D, noise_);
+    setInt(program_, "uNoise", 0);
+    for (const auto& [id, m] : meshes_) {
+        const dvec3 origin = view.centreKm + view.spin.rotate(m.frame.origin);
+        const double km = length(origin);
+        if (casting && km > kCastWithinKm + 0.3) continue;
+        // Beyond this it is a few pixels of the road's own line.
+        if (m.lengthM / 1000.0 / km * view.pixelsPerRadian < 6.0) continue;
+        const dvec3 x = view.spin.rotate(m.frame.x), y = view.spin.rotate(m.frame.y), z = view.spin.rotate(m.frame.z);
+        const float axes[9] = {float(x.x), float(x.y), float(x.z), float(y.x), float(y.y), float(y.z), float(z.x), float(z.y), float(z.z)};
+        glUniformMatrix3fv(glGetUniformLocation(program_, "uAxes"), 1, GL_FALSE, axes);
+        setVec3(program_, "uOrigin", origin);
+        setFloat(program_, "uNight", 1.0 - smoothstep(-0.10, 0.12, dot(y, view.sunDir)));
+        if (!casting) bindSunShadows(program_, origin, x, y, z);
+        glBindVertexArray(m.vao);
+        glDrawArrays(GL_TRIANGLES, 0, m.vertices);
+    }
+    glBindVertexArray(0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_3D, 0);
+    if (!casting) glDisable(GL_DEPTH_TEST);
+}
+
+}  // namespace wx

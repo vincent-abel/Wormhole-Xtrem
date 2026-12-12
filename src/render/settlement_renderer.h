@@ -91,6 +91,8 @@ struct SettlementView {
     double time = 0;             // seconds, moves the clouds
     uint64_t cloudSeed = 0;      // the planet's seed
     bool clouds = false;
+    CivilizationEra era = CivilizationEra::Medieval;
+    bool ruins = false;
     // The places are drawn as houses and fields up to this distance from the camera, where the patches
     // of tinted ground have taken over; the gate city, drawn by its own renderer, up to the other.
     double farKm = 50, gateFarKm = 75;

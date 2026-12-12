@@ -833,6 +833,19 @@ RoadRibbon roadRibbon(const RoadPath& path, const Terrain& land) {
             out.vertices.push_back(v);
         }
     }
+    // Over a bridge the road leaves the ground: it goes from the height drawn on one bank to that on the other.
+    for (size_t i = 1; i + 1 < p.size(); ++i) {
+        if (!p[i].bridge) continue;
+        size_t end = i;
+        while (end + 1 < p.size() && p[end].bridge) ++end;
+        for (size_t at = i; at < end; ++at)
+            for (int k = 0; k < kDrawnLevels; ++k) {
+                const double across = double(at - i + 1) / double(end - i + 1);
+                const float off = float(lerp(double(out.vertices[2 * i - 2].drawnM[k]), double(out.vertices[2 * end].drawnM[k]), across));
+                out.vertices[2 * at].drawnM[k] = out.vertices[2 * at + 1].drawnM[k] = off;
+            }
+        i = end;
+    }
     return out;
 }
 

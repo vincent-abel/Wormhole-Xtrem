@@ -1,0 +1,136 @@
+// The bridges near the ship or the walker: which are drawn, and what they carry and stop.
+#include "game/game.h"
+#include "render/bridge_mesh.h"
+
+namespace wx {
+
+namespace {
+constexpr double kDrawnWithinKm = 30.0;
+constexpr size_t kDrawnAtOnce = 12;
+constexpr double kSolidWithinKm = 1.5;
+}  // namespace
+
+void Game::updateBridges(const SettlementMap& map, const CivilizationProfile& civ, uint64_t key, const dvec3& camKm, const dvec3& shipKm) {
+    const Planet& p = system_.planets[size_t(nearPlanet_)];
+    const std::vector<Bridge>& all = map.bridges();
+    std::vector<std::pair<double, int>> near;
+    for (size_t i = 0; i < all.size(); ++i) {
+        const dvec3 at = normalize(all[i].a + all[i].b) * (p.radiusKm + all[i].waterKm);
+        const double km = std::min(length(camKm - at), length(shipKm - at));
+        if (km < kDrawnWithinKm) near.emplace_back(km, int(i));
+    }
+    std::sort(near.begin(), near.end());
+    if (near.size() > kDrawnAtOnce) near.resize(kDrawnAtOnce);
+    std::vector<int> drawn;
+    for (const auto& [km, i] : near) drawn.push_back(i);
+    if (bridgeRenderer_) bridgeRenderer_->setBridges(key, all, drawn, p.radiusKm, civ.era, civ.state == SettlementState::Ruins);
+    std::erase_if(bridges_, [&](const NearBridge& b) { return b.key != key || std::none_of(near.begin(), near.end(), [&](const auto& n) { return n.second == b.index && n.first < kSolidWithinKm; }); });
+    for (const auto& [km, i] : near) {
+        if (km >= kSolidWithinKm) break;
+        if (std::any_of(bridges_.begin(), bridges_.end(), [&, index = i](const NearBridge& b) { return b.index == index; })) continue;
+        const Bridge& b = all[size_t(i)];
+        bridges_.push_back({key, i, b, b.frame(p.radiusKm), SiteCollision(bridgeSolids(b, civ.era))});
+    }
+}
+
+// Height of the deck under the feet, in km from the planet's centre, or 0 where there is none.
+double Game::bridgeRadiusKm(const dvec3& posKm) const {
+    if (bridges_.empty() || nearPlanet_ < 0) return 0.0;
+    const Planet& p = system_.planets[size_t(nearPlanet_)];
+    const dvec3 body = spin(nearPlanet_).conjugate().rotate(posKm - p.posKm);
+    double best = 0;
+    for (const NearBridge& b : bridges_) {
+        const dvec3 m = b.frame.local(body);
+        const double along = m.x + b.shape.length * 0.5;
+        if (along < 0 || along > b.shape.length || std::fabs(m.z) > b.shape.halfWidth + 0.3) continue;
+        const double deck = b.shape.deckAt(along);
+        if (m.y - kEyeM + 0.8 < deck) continue;      // under it
+        best = std::max(best, length(body) + (deck - m.y) / 1000.0);
+    }
+    return best;
+}
+
+// The sides of the deck keep a walker on it, and those of its ramps in his way.
+dvec3 Game::bridgeWalkerOut(const dvec3& posKm) const {
+    if (bridges_.empty() || nearPlanet_ < 0) return posKm;
+    const Planet& p = system_.planets[size_t(nearPlanet_)];
+    const Quat turned = spin(nearPlanet_);
+    dvec3 body = turned.conjugate().rotate(posKm - p.posKm);
+    bool moved = false;
+    for (const NearBridge& b : bridges_) {
+        const dvec3 m = b.frame.local(body);
+        const double along = m.x + b.shape.length * 0.5, half = b.shape.halfWidth;
+        if (along < 1.5 || along > b.shape.length - 1.5 || std::fabs(m.z) > half + 0.9) continue;
+        const double deck = b.shape.deckAt(along), over = m.y - kEyeM - deck, side = m.z < 0 ? -1.0 : 1.0;
+        double z = m.z;
+        if (over > -0.8 && over < 1.0 && std::fabs(m.z) < half + 0.3) z = side * std::min(std::fabs(m.z), half - 0.45);
+        else if (over <= -0.8 && (along < b.shape.bankA || along > b.shape.bankB)) z = side * (half + 0.9);
+        if (z == m.z) continue;
+        body = body + b.frame.z * ((z - m.z) / 1000.0);
+        moved = true;
+    }
+    return moved ? p.posKm + turned.rotate(body) : posKm;
+}
+
+// The ship against the bridges, as against the buildings.
+bool Game::collideBridges(const dvec3& beforeKm, const std::vector<std::pair<dvec3, double>>& hull) {
+    if (bridges_.empty() || nearPlanet_ < 0) return false;
+    const Planet& p = system_.planets[size_t(nearPlanet_)];
+    const Quat turned = spin(nearPlanet_), back = turned.conjugate();
+    bool any = false;
+    for (const NearBridge& b : bridges_) {
+        const dvec3 to = b.frame.local(back.rotate(sysKm_ - p.posKm));
+        if (length(to) > b.shape.length + 200.0) continue;
+        dvec3 from = b.frame.local(back.rotate(beforeKm - p.posKm));
+        if (length(to - from) > 5000.0) from = to;
+        std::vector<BodyBall> balls;
+        for (const auto& [offset, radius] : hull) {
+            const dvec3 w = back.rotate(offset);
+            balls.push_back({{dot(w, b.frame.x), dot(w, b.frame.y), dot(w, b.frame.z)}, radius});
+        }
+        bool hit = false;
+        dvec3 normal;
+        const dvec3 end = b.solid.moveBody(from, to, balls, &hit, &normal);
+        if (!hit) continue;
+        sysKm_ = p.posKm + turned.rotate(b.frame.origin + (b.frame.x * end.x + b.frame.y * end.y + b.frame.z * end.z) / 1000.0);
+        altitudeKm_ = std::min(altitudeKm_, planets_->altitude(nearPlanet_, sysKm_));
+        if (normal.y > 0.7) landed_ = true;
+        any = true;
+    }
+    return any;
+}
+
+// The `settlement` scene at a bridge: the ship hovers beside the one nearest to the gate city, or the pilot
+// stands on the road at its near end.
+void Game::placeBridgeScene(bool onFoot) {
+    const Terrain* terrain = planets_->terrain(sitePlanet_);
+    const std::vector<Bridge>& all = terrain->settlements().bridges();
+    if (all.empty()) throw std::runtime_error("the city world found has no bridge");
+    const Bridge* best = &all[0];
+    for (const Bridge& b : all)
+        if (length(b.a - terrain->siteDir()) < length(best->a - terrain->siteDir())) best = &b;
+    const Planet& p = system_.planets[size_t(sitePlanet_)];
+    nearPlanet_ = sitePlanet_;
+    const Quat turned = spin(sitePlanet_);
+    const Bridge::Frame f = best->frame(p.radiusKm);
+    const dvec3 centre = p.posKm + turned.rotate(f.origin), along = turned.rotate(f.x), up = turned.rotate(f.y), across = turned.rotate(f.z);
+    if (onFoot) {
+        const dvec3 end = turned.rotate(best->a);
+        onFoot_ = true;
+        sysKm_ = p.posKm + end * (p.radiusKm + best->waterKm + (best->groundA + kEyeM + 0.2) / 1000.0);
+        footHeading_ = along;
+        footPitch_ = 0.0;
+        rot_ = quatLookAt(along, up);
+    } else {
+        const double away = opt_.settlementViewM > 0 ? opt_.settlementViewM : 0.55 * best->length;
+        const double high = opt_.settlementViewHeightM > 0 ? opt_.settlementViewHeightM : 28.0;
+        sysKm_ = centre + (normalize(across * 0.8 - along * 0.6) * away + up * high) / 1000.0;
+        rot_ = quatLookAt(centre + up * 0.003 - sysKm_, up);
+    }
+    lastRot_ = rot_;
+    gal_ = system_.starPos + sysKm_ / kLyKm;
+    referenceDistanceLy(&nearPlanet_, &altitudeKm_);
+    syncCurrentPlanetState();
+}
+
+}  // namespace wx

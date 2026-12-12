@@ -182,6 +182,7 @@ static void testVista() {
 struct LandingView {
     double skyline = -90;
     int water = 0;
+    double waterKm = 1e9;          // to the nearest of it in sight
 };
 static LandingView landingView(const Terrain& t) {
     const Terrain::Vista v = t.vista();
@@ -199,7 +200,9 @@ static LandingView landingView(const Terrain& t) {
             const double angle = std::atan2(std::max(h, water) - eye - km * km / (2 * radius), km) * 180 / kPi;
             if (angle < hidden) continue;
             hidden = angle;
-            wet = wet || (km < 15 && (h < water || (t.type() == PlanetType::Lava && cover.dry > 0.4f)));
+            if (km >= 15 || (h >= water && !(t.type() == PlanetType::Lava && cover.dry > 0.4f))) continue;
+            wet = true;
+            out.waterKm = std::min(out.waterKm, km);
         }
         out.skyline = std::max(out.skyline, hidden);
         out.water += wet;
@@ -217,6 +220,7 @@ static void testLandingViews() {
             const LandingView view = landingView(Terrain(p));
             watered += view.water > 0;
             if (type == PlanetType::Terran) CHECK(view.skyline > 10.0);
+            if (type == PlanetType::Ocean) CHECK(view.water >= 12 && view.waterKm < 0.8);      // a wide sea, close by
             if (type == PlanetType::Lava) CHECK(view.skyline > 8.0 && view.water > 0);
         }
         CHECK(watered >= (type == PlanetType::Terran ? 8 : 10));
@@ -290,7 +294,7 @@ static void testInlandWater() {
                         const double a = 2 * kPi * k / 24;
                         double water;
                         const double h = t.rawHeight(normalize(s.dir + (east * std::cos(a) + north * std::sin(a)) * (r * reachKm / p.radiusKm)), 16, water);
-                        dry = dry && (h >= water || water < 0.01);       // the sea may reach the last fields
+                dry = dry && (h >= water || water < 0.01);       // the sea may reach the last fields
                     }
                 ++places;
             }
@@ -317,6 +321,7 @@ static void testInlandWater() {
             const SettlementMap& map = t.settlements();
             for (size_t r = 0; r < map.roads().size(); r += 12)
                 for (const RoadPoint& q : map.road(r).points) {
+                    if (q.bridge) continue;
                     double water;
                     const double h = t.rawHeight(q.dir, kMaxOctaves, water);
                     ++points;
@@ -326,6 +331,76 @@ static void testInlandWater() {
             CHECK(points > 1000 && wet * 500 < points);
         }
     CHECK(worlds > 0 && places > 1000);
+}
+
+// The rivers: each falls from its spring to a lake or the sea, and its water, as the ground has it, never
+// climbs on the way, never stops on dry land and starts no wider than a brook.
+static void testRiversRunDown() {
+    for (PlanetType type : {PlanetType::Terran, PlanetType::Ocean, PlanetType::Lava})
+        for (uint64_t seed : {7ull, 42ull, 1234ull}) {
+            Planet p;
+            p.type = type; p.seed = seed; p.radiusKm = type == PlanetType::Ocean ? 5000 : 6000; p.tempK = 285;
+            const Terrain t(p), again(p);
+            const RiverMap& map = t.rivers();
+            const std::vector<RiverPoint>& at = map.points();
+            CHECK(map.rivers().size() == again.rivers().rivers().size() && at.size() == again.rivers().points().size());
+            int toSea = 0, toLake = 0, climbs = 0, dry = 0, badEnd = 0, wideSpring = 0, tried = 0, lost = 0;
+            double worst = 0, fall = 0;
+            for (size_t n = 0; n < map.rivers().size(); ++n) {
+                const River& r = map.rivers()[n];
+                const RiverPoint &spring = at[r.first], &end = at[r.first + r.count - 1];
+                for (uint32_t i = r.first; i + 1 < r.first + r.count; ++i) climbs += at[i + 1].levelKm > at[i].levelKm;
+                (r.toSea ? toSea : toLake)++;
+                fall += double(spring.levelKm - end.levelKm);
+                float lake = 0;
+                for (uint32_t i = r.first + r.count - std::min(r.count, 8u); i < r.first + r.count; ++i) lake = std::max(lake, at[i].lake);
+                badEnd += r.toSea ? end.levelKm > 1e-6f : lake < 0.9f;
+                wideSpring += spring.halfKm > 0.0f || spring.valley > 0.0f;
+                if (n % 9) continue;
+                // The ground as it is drawn, every few hundred metres along the middle of the water.
+                double before = 1e9;
+                for (uint32_t i = r.first; i + 1 < r.first + r.count; ++i)
+                    for (double u : {0.0, 0.25, 0.5, 0.75}) {
+                        const dvec3 from = normalize(at[i].dir + (at[i + 1].dir - at[i].dir) * u);
+                        dvec3 d = from;
+                        double half, middle, level;
+                        if (!t.waterAt(d, half, middle, level) || half < 0.03) continue;
+                        // Onto the middle of the river from the line between two of its points.
+                        const dvec3 east = normalize(cross(dvec3(0, 1, 0), d)), north = cross(d, east);
+                        for (int pass = 0; pass < 3; ++pass) {
+                            double h, e, w, l;
+                            const double km = 0.05 / p.radiusKm;
+                            if (!t.waterAt(normalize(d + east * km), h, e, l) || !t.waterAt(normalize(d + north * km), h, w, l)) break;
+                            const dvec3 slope = (east * (e - middle) + north * (w - middle)) / 0.05;
+                            if (dot(slope, slope) < 0.01) break;
+                            d = normalize(d - slope * (middle / dot(slope, slope) / p.radiusKm));
+                            if (!t.waterAt(d, half, middle, level)) break;
+                        }
+                        double water;
+                        const double ground = t.rawHeight(d, kMaxOctaves, water);
+                        if (water <= 0.0 || t.settlements().flatten(d, 1e6) != 1e6) continue;
+                        if (at[i].valley < 1.0f) continue;
+                        ++tried;
+                        // Not found where the map has it, or the next river instead of this one.
+                        if (std::fabs(middle) > 0.2 * half || length(d - from) * p.radiusKm > 0.5) {
+                            ++lost;
+                            continue;
+                        }
+                        dry += ground >= water;
+                        if (water > before) worst = std::max(worst, water - before);
+                        before = std::min(before, water);
+                    }
+            }
+            std::printf("rivers, type %d seed %d: %zu, %d to the sea, %d to a lake, %.0f m of fall on average; %d places on the water, %d dry, %d lost, highest climb %.2f m\n", int(type), int(seed),
+                        map.rivers().size(), toSea, toLake, 1000.0 * fall / std::max<size_t>(map.rivers().size(), 1), tried, dry, lost, worst * 1000.0);
+            CHECK(climbs == 0);
+            CHECK(badEnd == 0);
+            CHECK(wideSpring == 0);
+            CHECK(dry * 500 <= tried);
+            CHECK(lost * 200 <= tried);
+            CHECK(worst < 0.001);
+            if (type != PlanetType::Ocean) CHECK(toSea > 20 && toLake > 20 && tried > 1000);
+        }
 }
 
 static void testChunksShareBorders() {
@@ -729,6 +804,7 @@ int main() {
     testVista();
     testLandingViews();
     testInlandWater();
+    testRiversRunDown();
     testChunksShareBorders();
     testUniverse();
     testGalaxyShapes();

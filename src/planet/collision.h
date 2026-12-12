@@ -64,6 +64,9 @@ public:
     // of its tiers; a null or empty dressing changes nothing.
     explicit SiteCollision(const Site& site, bool trees = false, const model::SiteDressing* dressing = nullptr);
 
+    // Boxes alone, with no gate nor plaza.
+    explicit SiteCollision(const std::vector<SolidBox>& boxes);
+
     // Height of what carries a walker whose feet are at `feetY` over (x, z): the ground, a step of
     // the gate's platform, or a roof that he is on or above. A roof more than a step above his feet
     // does not carry him: it belongs to a wall in his way.
@@ -97,6 +100,7 @@ public:
     static constexpr double kWalkerM = 1.8;
 
 private:
+    void file(const SolidBox& box);      // in every lot its footprint reaches, so that one may stand across the edge of a lot
     template <typename Fn>
     void forBoxesNear(double x, double z, double reach, Fn&& fn) const;
 

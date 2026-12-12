@@ -88,6 +88,7 @@
 #include "render/ripple_renderer.h"
 #include "render/scan_renderer.h"
 #include "render/site_renderer.h"
+#include "render/bridge_renderer.h"
 #include "render/settlement_renderer.h"
 #include "render/starfield.h"
 #include "render/text.h"
@@ -781,6 +782,21 @@ private:
     std::unique_ptr<CrowdRenderer> townCrowd_;               // the people of the one nearest the camera
     int crowdPlanet_ = -1, crowdIndex_ = -1;
     std::unique_ptr<SettlementRenderer> farSettlements_;
+    // The bridges of the roads near the ship (game_bridges.cpp).
+    struct NearBridge {
+        uint64_t key;                  // of the planet, as SettlementRenderer::planetKey()
+        int index;                     // into SettlementMap::bridges()
+        Bridge shape;
+        Bridge::Frame frame;
+        SiteCollision solid;
+    };
+    std::vector<NearBridge> bridges_;
+    std::unique_ptr<BridgeRenderer> bridgeRenderer_;
+    void updateBridges(const SettlementMap& map, const CivilizationProfile& civ, uint64_t key, const dvec3& camKm, const dvec3& shipKm);
+    double bridgeRadiusKm(const dvec3& posKm) const;
+    dvec3 bridgeWalkerOut(const dvec3& posKm) const;
+    bool collideBridges(const dvec3& beforeKm, const std::vector<std::pair<dvec3, double>>& hull);
+    void placeBridgeScene(bool onFoot);
     int settlementPlanet_ = -1, settlementIndex_ = -1;   // the town nearest the ship: index into Terrain::settlements()
     std::future<SettlementLoad> settlementLoading_;
     int loadingPlanet_ = -1, loadingIndex_ = -1;
@@ -802,7 +818,8 @@ private:
     void addFarWalkers(SettlementView& v, const FrameView& view) const;
     bool castsShadows(const Town& town, const SiteView& view) const;
     void updateSettlements();
-    void drawSettlements(const FrameView& view);
+    std::optional<SettlementView> settlementView(const FrameView& view) const;
+    void drawSettlements(const SettlementView& view);
     // The towns drawn in full this frame and their views, the one nearest the ship first.
     std::vector<std::pair<Town*, SiteView>> settlementViews(const FrameView& view);
     SiteView townView(const Town& town, const FrameView& view) const;

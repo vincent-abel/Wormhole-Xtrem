@@ -16,6 +16,7 @@
 #include "planet/civilization.h"
 #include "planet/settlements.h"
 #include "planet/site.h"
+#include "planet/terrain.h"
 
 namespace wx {
 
@@ -62,12 +63,14 @@ struct RoadVertex {
     float halfM = 2;                  // half its width
     float alongM = 0;
     float dry = 1;                    // 0 under the sea
+    float drawnM[8] = {};             // how much higher the ground is drawn there at each level of detail (DrawnGround)
 };
 struct RoadRibbon {
     dvec3 anchorKm;                   // from the planet's centre, in its own frame
+    double coarsestKm = 100;          // the distance of the first of these levels
     std::vector<RoadVertex> vertices;
 };
-RoadRibbon roadRibbon(const RoadPath& path, double planetRadiusKm, bool sea);
+RoadRibbon roadRibbon(const RoadPath& path, const Terrain& land);
 
 // Somebody too far from the camera to be drawn as a figure.
 struct FarWalker {
@@ -141,6 +144,7 @@ private:
         GLuint vao = 0, vbo = 0;
         GLsizei vertices = 0;
         dvec3 anchorKm;
+        double coarsestKm = 100;
     };
     void release(Place& p);
     void release(Road& r);

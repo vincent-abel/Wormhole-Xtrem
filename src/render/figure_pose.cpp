@@ -79,11 +79,62 @@ struct Arm {
     double forward = 0, out = 0, twist = 0, bend = 0.15;
 };
 
+// Somebody in deep water: stretched out on it in a crawl, or upright, treading it. The whole body
+// tilts about the neck, which the water holds just over its surface.
+FigurePose swimPose(const FigureMotion& m) {
+    FigurePose pose;
+    const double flat = smoothstep(0.0, 1.0, m.stroking), tilt = lerp(0.16, 1.45, flat);
+    // The +x arm is the one on the right hand side of somebody seen from behind (see figure_mesh.h).
+    const double roll = 0.42 * std::sin(m.stroke) * flat;
+    const double scull = std::sin(m.time * 2.6), kick = m.time * 3.4;
+    const Turn body = aboutX(tilt), trunk = body * aboutY(roll * 0.75), shoulders = body * aboutY(roll) * aboutX(-0.14 * flat);
+    pose.bones[kPelvis] = bone(trunk, kFigureJoints[kPelvis], dvec3());
+    pose.bones[kChest] = bone(shoulders, kFigureJoints[kChest], pose.bones[kPelvis].apply(kFigureJoints[kChest]));
+    // The face looks where one goes, and turns aside to breathe with every other stroke.
+    const double breathe = std::pow(std::max(0.0, std::sin(m.stroke - 0.5)), 3.0) * flat;
+    pose.bones[kHead] = bone(aboutY(0.75 * breathe) * aboutX(lerp(-0.05 - 0.5 * clampd(m.lookPitch, -0.5, 0.5), 0.45, flat)), kFigureJoints[kHead],
+                             pose.bones[kChest].apply(kFigureJoints[kHead]));
+    for (int side = 0; side < 2; ++side) {
+        const double sx = side == 0 ? 1.0 : -1.0, phase = std::fmod(m.stroke + (side == 0 ? 0.0 : kPi), 2.0 * kPi);
+        // The arm turns right round: in ahead over the head, down through the water to the hip, and back
+        // over the surface with the elbow high.
+        const bool pulls = phase < kPi * 1.1;
+        const double round = pulls ? lerp(2.95, -0.25, smoothstep(0.0, 1.0, phase / (kPi * 1.1))) : lerp(-0.25, 2.95 - 2.0 * kPi, (phase - kPi * 1.1) / (kPi * 0.9));
+        const double lifted = pulls ? 0.0 : std::sin(kPi * (phase - kPi * 1.1) / (kPi * 0.9));
+        Arm crawl, tread;
+        crawl.forward = round;
+        crawl.out = 0.10 + 0.40 * lifted;
+        crawl.bend = pulls ? 0.15 + 0.65 * std::sin(kPi * phase / (kPi * 1.1)) : 0.15 + 1.0 * lifted;
+        tread.forward = 0.75 + 0.15 * scull;
+        tread.out = 0.65 + 0.28 * std::sin(m.time * 2.6 + 0.6);
+        tread.twist = 0.5 * scull;
+        tread.bend = 0.75;
+        const double swung = lerp(tread.forward, round < -kPi * 0.6 && flat < 0.5 ? round + 2.0 * kPi : round, flat);
+        const Turn upper = shoulders * aboutX(-swung) * aboutZ(sx * lerp(tread.out, crawl.out, flat)) * aboutY(-sx * lerp(tread.twist, 0.0, flat));
+        pose.bones[kUpperArmL + side] = bone(upper, kFigureJoints[kUpperArmL + side], pose.bones[kChest].apply(kFigureJoints[kUpperArmL + side]));
+        pose.bones[kForearmL + side] = bone(upper * aboutX(-lerp(tread.bend, crawl.bend, flat)), kFigureJoints[kForearmL + side],
+                                            pose.bones[kUpperArmL + side].apply(kFigureJoints[kForearmL + side]));
+        // A quick flutter of the legs, or a slow scissor under an upright body.
+        const double flutter = 0.24 * std::sin(3.0 * m.stroke + (side == 0 ? 0.0 : kPi)), pedal = 0.45 + 0.35 * std::sin(kick + (side == 0 ? 0.0 : kPi));
+        const double thigh = lerp(pedal, flutter, flat), knee = lerp(0.75 - 0.35 * std::sin(kick + 0.8 + (side == 0 ? 0.0 : kPi)), 0.22 - 0.5 * flutter, flat);
+        const Turn upperLeg = trunk * aboutX(-thigh) * aboutZ(sx * lerp(0.12, 0.03, flat)), lowerLeg = upperLeg * aboutX(std::max(knee, 0.0));
+        pose.bones[kThighL + side] = bone(upperLeg, kFigureJoints[kThighL + side], pose.bones[kPelvis].apply(kFigureJoints[kThighL + side]));
+        pose.bones[kShinL + side] = bone(lowerLeg, kFigureJoints[kShinL + side], pose.bones[kThighL + side].apply(kFigureJoints[kShinL + side]));
+        pose.bones[kFootL + side] = bone(lowerLeg * aboutX(lerp(0.4, 1.0, flat)), kFigureJoints[kFootL + side], pose.bones[kShinL + side].apply(kFigureJoints[kFootL + side]));
+    }
+    // The neck over the place, at the height the water holds it.
+    const dvec3 neck = pose.bones[kHead].apply(kFigureJoints[kHead]);
+    const dvec3 shift(-neck.x, m.waterM + lerp(0.14, 0.07, flat) - neck.y, -neck.z);
+    for (BoneTransform& b : pose.bones) b.t += shift;
+    return pose;
+}
+
 }  // namespace
 
 double figureStepLength(double pace) { return 0.46 + 0.10 * pace; }
 
 FigurePose figurePose(const FigureMotion& m) {
+    if (m.swimming > 0.5) return swimPose(m);
     FigurePose pose;
     const double step = figureStepLength(m.pace);
     const double go = ease(0.0, 0.7, m.moving);        // how much of the walk shows

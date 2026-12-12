@@ -415,6 +415,7 @@ void Game::drawHud() {
 
     // On foot: no flight instruments, just where one is and what can be done.
     if (onFoot_) {
+        drawUnderwater();
         const Planet& p = system_.planets[size_t(nearPlanet_)];
         std::string pCode;
         encodePlanetCode({frame_.cell, system_.id, nearPlanet_}, frame_.cell, pCode);
@@ -436,6 +437,7 @@ void Game::drawHud() {
             ui.panel(bar, 0.68f);
             ui.hints(cx, bar.y + ui.px(10), prompt, Align::Centre);
         }
+        drawWading(cx, H - lhSmall - ui.px(20) - ui.px(18) - ui.px(8));
         drawHold(ui.px(12), ui.px(14));
         ui.notice(cx, H * 0.16f, gateMessage_, noticeTone(gateMessage_), noticeVisible(time_ - gateMessageTime_, 4.0));
         drawResourceMarkers();

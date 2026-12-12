@@ -394,6 +394,62 @@ void Game::placeResourceScene(ResourceKind kind, int atLeast) {
     syncCurrentPlanetState();
 }
 
+// The `lake`, `river` and `sea` scenes: the pilot stands on the bank of the water of that kind nearest to
+// the landing place of the world, facing it, the ship behind him.
+void Game::placeWaterScene(const std::string& scene) {
+    const Planet& p = system_.planets[size_t(nearPlanet_)];
+    const Terrain& land = *planets_->terrain(nearPlanet_);
+    const dvec3 from = spin(nearPlanet_).conjugate().rotate(landingDirection(nearPlanet_));
+    dvec3 east, north;
+    settlementAxes(from, east, north);
+    auto beside = [&](const dvec3& dir, double angle, double metres) {
+        dvec3 e, n;
+        settlementAxes(dir, e, n);
+        return normalize(dir + (e * std::cos(angle) + n * std::sin(angle)) * (metres / (p.radiusKm * 1000.0)));
+    };
+    auto shoreM = [&](const dvec3& dir, double angle, double most) {       // how far the water goes that way
+        double m = 0;
+        while (m < most && land.waterDepth(beside(dir, angle, m + 4.0)) > 0) m += 4.0;
+        return m;
+    };
+    const bool sea = scene == "sea";
+    for (int i = 0; i < 400000; ++i) {
+        // A spiral outwards, a point for about every third of a square kilometre.
+        const double r = 0.6 * std::sqrt(double(i)), a = double(i) * 2.399963229728653;
+        if (r > 0.9 * p.radiusKm) break;
+        const dvec3 dir = normalize(from + (east * std::cos(a) + north * std::sin(a)) * (r / p.radiusKm));
+        if (!sea && !land.nearWater(dir, 0.0)) continue;
+        double water = 0;
+        const double h = land.rawHeight(dir, kMaxOctaves, water);
+        if (land.waterDepth(dir) < 0.0018 || (sea ? water > 0.001 || h < -0.05 : water < 0.003)) continue;
+        double least = 1e9, narrow = 1e9, bank = 0;
+        for (int k = 0; k < 16; ++k) {
+            const double m = shoreM(dir, k * kPi / 8, sea ? 1600.0 : 500.0);
+            if (m < least) least = m, bank = k * kPi / 8;
+            if (k < 8) narrow = std::min(narrow, m + shoreM(dir, k * kPi / 8 + kPi, 500.0));
+        }
+        if (sea ? least > 1500.0 : scene == "lake" ? narrow < 500.0 || least > 480.0 : narrow > 320.0) continue;
+        // On the bank, a few steps from the water, where it is not steep.
+        const dvec3 stand = beside(dir, bank, least + 12.0), ship = beside(dir, bank, least + 48.0);
+        const double level = std::max(water, 0.0), up = land.surfaceHeight(stand) - level;
+        if (land.waterDepth(stand) > 0 || land.waterDepth(ship) > 0 || up > 0.0025 || land.surfaceHeight(ship) - level > 0.006) continue;
+        const Quat turned = spin(nearPlanet_);
+        auto at = [&](const dvec3& d, double aboveKm) { return p.posKm + turned.rotate(d * (p.radiusKm + land.surfaceHeight(d) + aboveKm)); };
+        sysKm_ = at(stand, kEyeM / 1000.0);
+        const dvec3 vertical = turned.rotate(stand), ahead = turned.rotate(dir - stand);
+        footHeading_ = normalize(ahead - vertical * dot(ahead, vertical));
+        parked_ = {true, frame_.cell, system_.id, nearPlanet_, at(ship, kEyeHeightKm), quatLookAt(footHeading_, vertical)};
+        footHeading_ = normalize(Quat::axisAngle(vertical, opt_.lookYaw * kPi / 180.0).rotate(footHeading_));
+        footPitch_ = -0.06 + opt_.lookPitch * kPi / 180.0;
+        rampDown_ = 1.0;
+        onFoot_ = true;
+        altitudeKm_ = kEyeM / 1000.0;
+        std::printf("%s: %.0f m across at the narrowest, %.1f m deep, %.0f km from the landing place\n", scene.c_str(), narrow, land.waterDepth(dir) * 1000.0, r);
+        return;
+    }
+    throw std::runtime_error("this world has no water of the kind '" + scene + "' near its landing place");
+}
+
 void Game::placeScene(const std::string& scene) {
     const double radius = galaxy_->radius();
     if (scene == "far") {
@@ -645,9 +701,11 @@ void Game::placeScene(const std::string& scene) {
     }
     const bool footScene = scene == "city" || scene == "gate" || scene == "gatetour" || scene == "ship" || scene == "portrait" || scene == "model";
     // The scenes on foot need a world with a gate and a city, and the tour ends on one.
+    const bool waterScene = scene == "lake" || scene == "river" || scene == "sea";
+    if (waterScene && opt_.planetType.empty()) opt_.planetType = "terran";
     if ((footScene || scene == "tour" || scene == "settlement") && opt_.planetType.empty()) opt_.planetType = "city";
-    if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour" && scene != "settlement" && !footScene)
-        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, star, orbit, surface, tour, city, gate, gatetour, ship, portrait, settlement, outpost, outpost-night, resource, resource-ore, resource-debris, nebula, blackhole, stellarhole, activehole, capture, intergalactic or model)");
+    if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour" && scene != "settlement" && !footScene && !waterScene)
+        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, star, orbit, surface, tour, city, gate, gatetour, ship, portrait, settlement, lake, river, sea, outpost, outpost-night, resource, resource-ore, resource-debris, nebula, blackhole, stellarhole, activehole, capture, intergalactic or model)");
     StarHit hit;
     int planetIndex = 0;
     if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no suitable planet found near the starting point for this seed");
@@ -662,6 +720,13 @@ void Game::placeScene(const std::string& scene) {
         return;
     }
     enterSystem(hit);
+    if (waterScene) {
+        nearPlanet_ = planetIndex;
+        placeWaterScene(scene);
+        gal_ = system_.starPos + sysKm_ / kLyKm;
+        syncCurrentPlanetState();
+        return;
+    }
     if (scene == "settlement") {
         placeSettlementScene();
         return;

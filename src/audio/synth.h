@@ -20,19 +20,22 @@ struct AudioState {
     float danger = 0;      // closeness of a black hole
     float gate = 0;        // an open gate nearby
     float gateTurn = 0;    // the band of signs of a gate turning
+    float water = 0;       // water lapping round a walker who stands or swims in it
+    float under = 0;       // the ears under water: everything is muffled
     float music = 1;       // music level
     float effects = 1;     // level of everything that is not music (the player's setting)
     float master = 1;      // level of the whole (the player's setting)
 };
 
-enum class Sound { Click, Target, JumpStart, JumpEnd, Land, Step, Board, GateLock, GateOpen, GateFail, GateTravel, Capture, Warning, GateClose, Ping };
+enum class Sound { Click, Target, JumpStart, JumpEnd, Land, Step, Board, GateLock, GateOpen, GateFail, GateTravel, Capture, Warning, GateClose, Ping,
+                   Wade, Stroke, Splash, Drip };   // of a walker in the water
 
 class Synth {
 public:
     explicit Synth(uint64_t seed, int sampleRate = 48000);
 
     void setState(const AudioState& state);
-    void trigger(Sound sound);
+    void trigger(Sound sound, float level = 1);
     // Writes `frames` stereo frames (left, right, left, ...) in -1..1. Called from the audio thread.
     void render(float* out, int frames);
     int sampleRate() const { return rate_; }
@@ -43,6 +46,8 @@ private:
         double time = 0;
         float pan = 0;
         float pitch = 1;
+        float level = 1;
+        float low[3] = {};         // filter memories of its own
     };
     struct Bell {
         double freq, time, pan;
@@ -62,6 +67,7 @@ private:
     double time_ = 0, nextBell_ = 3.0;
     double phase_[16] = {};          // oscillators of the continuous sounds
     float filter_[16] = {};          // one-pole filter memories
+    float muffle_[4] = {};           // those of the water over the ears, two for each side
     std::vector<float> delayL_, delayR_;
     size_t delayPos_ = 0;
 };

@@ -81,6 +81,30 @@ int main() {
                 CHECK(head.y > 1.45 && head.y < 1.72 && std::fabs(head.x) < 0.12);
             }
 
+    // Swimming: the limbs hold together, the head is at the surface, and who swims the crawl lies on it.
+    for (double crawl : {0.0, 1.0})
+        for (double stroke = 0; stroke < 6.28; stroke += 0.21) {
+            FigureMotion m;
+            m.act = FigureAct::Walks;
+            m.time = stroke * 1.7;
+            m.swimming = 1;
+            m.waterM = 1.3;
+            m.stroke = stroke;
+            m.stroking = crawl;
+            const FigurePose pose = figurePose(m);
+            for (const BoneTransform& b : pose.bones)
+                CHECK(std::fabs(length(b.x) - 1) < 1e-6 && std::fabs(dot(b.x, b.y)) < 1e-6 && std::isfinite(b.t.x + b.t.y + b.t.z));
+            for (int side = 0; side < 2; ++side) {
+                const dvec3 ankle = kFigureJoints[kFootL + side], knee = kFigureJoints[kShinL + side];
+                CHECK(length(pose.bones[kShinL + side].apply(ankle) - pose.bones[kFootL + side].apply(ankle)) < 2e-3);
+                CHECK(length(pose.bones[kThighL + side].apply(knee) - pose.bones[kShinL + side].apply(knee)) < 2e-3);
+            }
+            const dvec3 head = pose.bones[kHead].apply(kFigureHeadCentre), foot = pose.bones[kFootL].apply(kFigureJoints[kFootL]);
+            CHECK(head.y > 1.25 && head.y < 1.75);
+            if (crawl > 0.5) CHECK(head.z - foot.z > 1.0 && foot.y > 0.8);
+            else CHECK(foot.y < 0.8);
+        }
+
     // Walking: while a foot is flat on the ground it does not slide. The figure moves forward by the
     // distance walked, so the foot's place in the world is that distance plus its place under the body.
     for (double pace : {0.95, 1.2, 1.45}) {

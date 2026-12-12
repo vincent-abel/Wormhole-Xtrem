@@ -30,6 +30,10 @@ struct FigureMotion {
     double lookYaw = 0;      // where the eyes go, from straight ahead: to the right, and up
     double lookPitch = 0;
     double looking = 0;      // 0 looks ahead .. 1 looks there
+    // In deep water: 0 on one's feet .. 1 swimming, with its surface `waterM` over the feet; where one is in
+    // the crawl (radians: the right hand goes in at 0, the left one at pi) and how much of it shows, 0 for
+    // somebody upright who treads water .. 1 for somebody stretched out on it.
+    double swimming = 0, waterM = 1.3, stroke = 0, stroking = 0;
 };
 
 // Length of one step, heel to heel, of a person 1.75 m tall walking at that pace.

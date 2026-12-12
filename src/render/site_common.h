@@ -39,7 +39,13 @@ struct PilotFigure {
     double walked = 0;        // metres
     double paceMS = 0;        // how fast they go now
     uint32_t seed = 0;        // tells one from another: the same person for everyone
+    // In water: how high its surface is over the feet (metres), how much he swims (0 on his feet .. 1),
+    // where he is in his strokes (radians) and how much of them shows (0 treading water .. 1).
+    double waterM = 0, swimming = 0, stroke = 0, stroking = 0;
 };
+
+// How bright the lamps of a city are together from tens of kilometres: still short of white.
+inline constexpr double kGateGlow = 0.75;
 
 struct SiteView {
     dvec3 originKm;           // the ground at the gate, relative to the camera
@@ -84,6 +90,7 @@ struct SiteView {
     int era = 0;                  // its civilization, as CivilizationEra
     int lampEra = 0;              // the civilization that lights it; 0 for none, as in ruins
     double afar = 0;              // 1 from so far that its houses are seen as one patch, its lamps as one pool of light
+    double cityKm = 1;            // the radius of the city
     SitePortrait portrait;
     std::vector<PilotFigure> pilots;
 };
@@ -105,6 +112,8 @@ uniform float uTime;
 uniform float uHazeKm;
 uniform vec3 uLightsAfar, uRoofsAfar;
 uniform float uAfar;
+uniform mat3 uToPlan;        // from a pixel to the ground of the site: its place there over the radius of the city
+uniform float uCityKm;
 uniform sampler3D uNoise;
 // Sunlight, the light of the sky (stronger on what faces up) and a little warm light thrown back by
 // the ground, so that walls in the shade keep their own colour.
@@ -122,8 +131,21 @@ vec3 haze(vec3 col, float distKm) {
     float veil = 1.0 - exp(-max(distKm - 0.12, 0.0) / (uHazeKm > 0.0 ? uHazeKm : 2.6));
     // From tens of kilometres its houses and streets are less than a pixel: it takes the colour of their
     // mass, as its patch of ground has it, and its lamps and windows add up to one light.
-    if (uAfar > 0.0) col = mix(col, lit(uRoofsAfar, uAxesUp), 0.8 * uAfar);
-    return mix(col, uSky * (1.0 - uNight) * 1.1, veil) + uLightsAfar * uNight;
+    vec3 lights = vec3(0.0);
+    if (uAfar > 0.0) {
+        vec3 at = uToPlan * vec3(gl_FragCoord.xy, 1.0);
+        vec2 plan = at.xy / at.z;
+        float quarter = texture(uNoise, vec3(plan * 0.9, 0.37)).r * 0.6 + texture(uNoise, vec3(plan * 2.6, 0.71)).r * 0.4;
+        col = mix(col, lit(uRoofsAfar * (0.75 + 0.5 * quarter), uAxesUp), 0.92 * uAfar);
+        // Bright in the middle and dim towards its edge, some quarters more than others; what stands out
+        // is the net of its avenues, as long as it is wider than a pixel.
+        vec2 net = plan * uCityKm / 0.55, across = abs(fract(net) - 0.5), wide = max(fwidth(net), vec2(0.05));
+        vec2 lamps = (1.0 - smoothstep(wide * 0.5, wide * 1.2, across)) * (1.0 - smoothstep(0.25, 0.6, fwidth(net)));
+        float share = 0.75 + 0.55 * max(lamps.x, lamps.y);
+        lights = uLightsAfar * uNight * (0.12 + exp(-3.0 * dot(plan, plan))) * (0.35 + 1.1 * quarter) * share;
+        col *= 1.0 - 0.5 * uAfar * uNight;       // its own lamps are in that light
+    }
+    return mix(col, uSky * (1.0 - uNight) * 1.1, veil) + lights;
 }
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 // Leaves out the pixels that the site's far blocks still hold (the same pattern as theirs).
@@ -237,12 +259,32 @@ inline void setSiteCommon(GLuint prog, const SiteView& view, GLuint noise) {
     setFloat(prog, "uNight", 1.0 - smoothstep(-0.10, 0.18, dot(view.up, view.sunDir)));
     setFloat(prog, "uTime", std::fmod(view.time, 3600.0));
     setFloat(prog, "uHazeKm", view.hazeKm);
-    static const dvec3 kRoofs[5] = {{0.60, 0.55, 0.50}, {0.46, 0.38, 0.24}, {0.58, 0.41, 0.30}, {0.56, 0.51, 0.45}, {0.62, 0.64, 0.67}};
-    setVec3(prog, "uRoofsAfar", kRoofs[std::clamp(view.era, 0, 4)] * (view.lampEra == 0 ? 0.7 : 1.0));
+    static const dvec3 kRoofs[5] = {{0.60, 0.55, 0.50}, {0.46, 0.38, 0.24}, {0.50, 0.38, 0.28}, {0.38, 0.34, 0.31}, {0.31, 0.35, 0.42}};
+    static const dvec3 kPatch[5] = {{0.60, 0.55, 0.50}, {0.46, 0.38, 0.24}, {0.58, 0.41, 0.30}, {0.56, 0.51, 0.45}, {0.62, 0.64, 0.67}};
+    // From further and further it takes the paler colour of its patch, which stands out through the mist.
+    const double out = smoothstep(32.0, 68.0, length(view.originKm));
+    setVec3(prog, "uRoofsAfar", (kRoofs[std::clamp(view.era, 0, 4)] * (1.0 - out) + kPatch[std::clamp(view.era, 0, 4)] * (1.2 * out)) * (view.lampEra == 0 ? 0.7 : 1.0));
     setFloat(prog, "uAfar", view.afar);
+    if (view.afar > 0.0) {
+        // The window's x, y and 1 as linear functions of a point of its ground, and back.
+        GLint port[4];
+        glGetIntegerv(GL_VIEWPORT, port);
+        const float* m = view.viewProj.m;
+        auto row = [&](int r) { return dvec3(double(m[r]), double(m[4 + r]), double(m[8 + r])); };
+        const double cityKm = std::max(view.cityKm, 0.05);
+        const dvec3 w = row(3), x = (row(0) + w) * (0.5 * port[2]) + w * double(port[0]), y = (row(1) + w) * (0.5 * port[3]) + w * double(port[1]);
+        const dvec3 e = view.east * cityKm, n = view.north * cityKm, o = view.originKm;
+        const dvec3 a(dot(x, e), dot(y, e), dot(w, e)), b(dot(x, n), dot(y, n), dot(w, n)), c(dot(x, o), dot(y, o), dot(w, o));
+        const dvec3 r0 = cross(b, c), r1 = cross(c, a), r2 = cross(a, b);        // the inverse but for a factor, which the division drops
+        const double k = 1.0 / std::max(length(r0) + length(r1) + length(r2), 1e-30);
+        const float back[9] = {float(r0.x * k), float(r1.x * k), float(r2.x * k), float(r0.y * k), float(r1.y * k), float(r2.y * k),
+                               float(r0.z * k), float(r1.z * k), float(r2.z * k)};
+        glUniformMatrix3fv(glGetUniformLocation(prog, "uToPlan"), 1, GL_FALSE, back);
+        setFloat(prog, "uCityKm", cityKm);
+    }
     // As bright as the middle of the pool of its patch (SettlementRenderer), which it stands in.
     static const dvec3 kLamp[5] = {{0, 0, 0}, dvec3(1.0, 0.45, 0.15) * 0.14, dvec3(1.0, 0.56, 0.23) * 0.34, dvec3(1.0, 0.66, 0.34) * 0.70, dvec3(0.85, 0.90, 1.0) * 0.85};
-    setVec3(prog, "uLightsAfar", kLamp[std::clamp(view.lampEra, 0, 4)] * (3.5 * view.afar));
+    setVec3(prog, "uLightsAfar", kLamp[std::clamp(view.lampEra, 0, 4)] * (kGateGlow * view.afar));
     setFloat(prog, "uDissolve", 1.0 - view.fade);
     setFloat(prog, "uCityTop", view.cityTopM);
     setVec3(prog, "uSunSite", dvec3(dot(view.sunDir, view.east), dot(view.sunDir, view.up), dot(view.sunDir, view.north)));

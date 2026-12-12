@@ -90,7 +90,7 @@ void Game::setMouseLook(bool on) {
 // The direction the picture is drawn along. In flight it is the ship's attitude turned by the angles
 // of the free look; on foot, the walker's look, rolling a little with the steps.
 Quat Game::viewRotation() const {
-    if (onFoot_) return (rot_ * Quat::axisAngle({0, 0, 1}, 0.006 * footBobAmount_ * std::sin(footBob_))).normalized();
+    if (onFoot_) return (rot_ * Quat::axisAngle({0, 0, 1}, 0.006 * footBobAmount_ * std::sin(footBob_) - wader_.rollRad())).normalized();
     return (rot_ * Quat::axisAngle({0, 1, 0}, camYaw_) * Quat::axisAngle({1, 0, 0}, camPitch_)).normalized();
 }
 

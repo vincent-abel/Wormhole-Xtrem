@@ -848,6 +848,10 @@ void CrowdRenderer::updatePeople(const SiteView& view, bool crowd) {
         motion.seed = p.seed;
         motion.lookPitch = clampd(p.lookPitch, -0.7, 0.7);
         motion.looking = 1.0;
+        motion.swimming = p.swimming;
+        motion.waterM = p.waterM / scale;
+        motion.stroke = p.stroke;
+        motion.stroking = p.stroking;
         const FigurePose pose = figurePose(motion);
         float* out = e.row;
         for (const BoneTransform& b : pose.bones) out = writeBone(out, b);

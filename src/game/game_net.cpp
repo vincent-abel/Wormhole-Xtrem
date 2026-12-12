@@ -230,7 +230,10 @@ std::vector<PilotFigure> Game::pilotsOnSite(const SiteView& site) const {
     std::vector<PilotFigure> out;
     const dvec3 camKm = sysKm_ + cameraOffsetKm_;
     for (const OtherPlayer& o : otherPlayers())
-        if (o.state.onFoot && o.state.zone.planet == sitePlanet_ && length(o.posKm - camKm - site.originKm) < kOnSiteKm) out.push_back(figureOf(o.state, o.posKm - camKm, o.rot, site));
+        if (o.state.onFoot && o.state.zone.planet == sitePlanet_ && length(o.posKm - camKm - site.originKm) < kOnSiteKm) {
+            out.push_back(figureOf(o.state, o.posKm - camKm, o.rot, site));
+            putInWater(out.back(), o.state.id);
+        }
     return out;
 }
 
@@ -245,6 +248,7 @@ void Game::drawPilotsInTheWild(const dvec3& camKm, const Mat4& viewProj, const s
         feet -= normalize(feet) * (kEyeM / 1000.0);
         SiteView v = wildView(planet, feet, camKm, viewProj);
         v.pilots.push_back(figureOf(o.state, o.posKm - camKm, o.rot, v));
+        putInWater(v.pilots.back(), o.state.id);
         siteRenderer_->drawPilots(v);
     }
 }

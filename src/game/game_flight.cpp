@@ -159,6 +159,7 @@ void Game::updateShip(double dt) {
     time_ += dt;
     advanceClock(dt);       // before anything looks at the ground: the planets turn, and carry what stands on them
     hole_.fade(dt);
+    updateWaders(dt);
     std::erase_if(abandoned_, [](auto& f) { return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
 
     // A ship that wandered into another galaxy without targeting it: load that galaxy, then move in.

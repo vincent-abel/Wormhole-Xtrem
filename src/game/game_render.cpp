@@ -359,7 +359,7 @@ void Game::render() {
     const double aspect = double(fbW_) / fbH_;
     const double tanHalf = std::tan(fovY() * 0.5);
     const double pixelsPerRadian = fbH_ / (2.0 * tanHalf);
-    const Mat4 viewProj = viewProjection(basis, fovY(), aspect, kNearKm);
+    const Mat4 viewProj = viewProjection(basis, fovY(), aspect, nearPlaneKm());
 
     // The eye takes about a second to close down in front of a sun, and longer to open again.
     {
@@ -408,6 +408,8 @@ void Game::render() {
         // The eyes dip and sway with each step.
         const double step = std::sin(footBob_);
         cameraOffsetKm = (basis.up * (-0.030 * step * step) + basis.right * (0.012 * std::sin(footBob_ * 0.5 + 0.4))) * (footBobAmount_ / 1000.0);
+        // In the water they ride on it with the strokes, and go under after a fall.
+        if (inSystem_ && nearPlanet_ >= 0) cameraOffsetKm += normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm) * (wader_.bobM() / 1000.0);
     } else if (chaseView_) {
         // Behind and above the ship along the view, so a free look turns round the ship; then the lag.
         cameraOffsetKm = basis.up * (camBackKm_ * kChaseUpKm / kChaseBackKm) - basis.fwd * camBackKm_ +
@@ -537,7 +539,8 @@ void Game::render() {
                 // A village of huts or a walled town has the clear air of the country round it.
                 const bool rural = civ.era == CivilizationEra::Prehistoric || civ.era == CivilizationEra::Medieval;
                 sv.hazeKm = float(lerp(2.6, p.radiusKm * 0.014 / 0.22, rural ? 1.0 : smoothstep(0.8, 5.0, length(origin))));
-                sv.afar = smoothstep(12.0, 50.0, length(origin));
+                sv.afar = smoothstep(11.0, 36.0, length(origin));
+                sv.cityKm = double(site_.cityRadius) / 1000.0;
                 sv.era = int(civ.era);
                 sv.lampEra = civ.state == SettlementState::Ruins || civ.state == SettlementState::Wild ? 0 : int(civ.era);
                 sv.time = time_;
@@ -765,6 +768,7 @@ void Game::render() {
         }
         drawWild(view.camKm, viewProj);
         drawPilotsInTheWild(view.camKm, viewProj, siteView);
+        drawRipples(view.camKm, basis, viewProj);
         // A black hole near enough to bend the light of the stars behind it by a part of a pixel is drawn
         // by following the light round it; from further, like any star, as a point of light with its glare.
         const dvec3 toStar = -(sysKm_ + cameraOffsetKm);
@@ -792,7 +796,7 @@ void Game::render() {
             v.fallSpeed = fallSpeed();
             v.whiteout = hole_.falling() ? hole_.flash() : 0.0;
             v.foregroundKm = std::max(length(toStar) - model.discOuter * rs, 0.0);
-            v.nearKm = kNearKm;
+            v.nearKm = nearPlaneKm();
             blackHole_->apply(hdrColor_, hdrDepth_, v);
             scene = lensColor_;
         }
@@ -885,7 +889,7 @@ void Game::render() {
         ao.camera = basis;
         ao.tanHalf = tanHalf;
         ao.aspect = aspect;
-        ao.nearKm = kNearKm;
+        ao.nearKm = nearPlaneKm();
         ao.sunDir = inSystem_ ? normalize(-(sysKm_ + cameraOffsetKm)) : dvec3(0, 1, 0);
         ao.day = surfaceDay;
         ao.strength = nearGround;
@@ -1045,7 +1049,11 @@ void Game::render() {
                 static const float dust[8][3] = {{0.20f, 0.14f, 0.12f}, {0.50f, 0.48f, 0.46f}, {0.72f, 0.58f, 0.40f}, {0.60f, 0.56f, 0.50f},
                                                  {0.80f, 0.84f, 0.86f}, {0.88f, 0.90f, 0.92f}, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}};
                 const double day = 0.08 + 0.92 * smoothstep(-0.10, 0.25, dot(ev.up, normalize(-p.posKm)));
-                for (int i = 0; i < 3; ++i) ev.dustColor[i] = float(std::min(1.0, dust[int(p.type) % 8][i] * 1.2) * day);
+                // Over water it is spray they raise, thinner than dust.
+                static const float spray[3] = {0.62f, 0.68f, 0.72f};
+                const bool wet = ev.dust > 0.0 && planets_->ground(nearPlanet_)->waterDepth(ev.up) > 0.0;
+                if (wet) ev.dust *= 0.6;
+                for (int i = 0; i < 3; ++i) ev.dustColor[i] = float(std::min(1.0f, (wet ? spray : dust[int(p.type) % 8])[i] * 1.2f) * day);
             }
         }
         WX_TRACE("effects");

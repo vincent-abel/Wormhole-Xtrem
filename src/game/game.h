@@ -73,6 +73,7 @@
 #include "game/scanner_view.h"
 #include "game/training.h"
 #include "game/training_view.h"
+#include "game/wading.h"
 #include "game/settings.h"
 #include "game/world_clock.h"
 #include "game/world_naming.h"
@@ -84,6 +85,7 @@
 #include "render/ship_renderer.h"
 #include "render/cockpit_renderer.h"
 #include "render/effects_renderer.h"
+#include "render/ripple_renderer.h"
 #include "render/scan_renderer.h"
 #include "render/site_renderer.h"
 #include "render/settlement_renderer.h"
@@ -125,7 +127,6 @@ inline constexpr double kArriveSeconds = 8.0;                          // the fl
 inline constexpr double kDescentSeconds = 24.0;
 // On foot.
 inline constexpr double kEyeM = 1.7, kWalkMS = 5.0, kRunMS = 11.0;
-inline constexpr double kFloatM = 1.3;      // water deeper than this carries the walker, his eyes just over it
 inline constexpr double kBoardRangeM = 14.0, kConsoleRangeM = 4.5;
 // How long "You have arrived" stays at the bottom once out of the gate.
 inline constexpr double kArrivedNoticeSeconds = 4.0;
@@ -306,6 +307,7 @@ private:
     std::optional<SiteView> resourceView(const dvec3& camKm, const Mat4& viewProj, const std::optional<SiteView>& site, std::vector<ResourceItem>& items) const;
     SiteView wildView(int planet, const dvec3& groundKm, const dvec3& camKm, const Mat4& viewProj) const;
     void drawResourceMarkers();
+    void placeWaterScene(const std::string& scene);      // the `lake`, `river` and `sea` scenes
     void placeResourceScene(ResourceKind kind, int atLeast = 1);   // the `resource` scenes; `atLeast`: so many on that world
     dvec3 cameraOffsetKm_;                           // of the last picture: the camera from the ship or the eyes
     Bookmark scanPlace(const ScanResult& r) const;   // the world a result stands for, as a bookmark
@@ -546,6 +548,7 @@ private:
     std::unique_ptr<ShipRenderer> ship_;
     std::unique_ptr<CockpitRenderer> cockpit_;
     std::unique_ptr<EffectsRenderer> effects_;
+    std::unique_ptr<RippleRenderer> ripplesRenderer_;
     std::unique_ptr<ScanRenderer> scanRenderer_;
     std::unique_ptr<Synth> synth_;
     std::unique_ptr<AudioOutput> audio_;        // absent when muted, hidden or without a sound library
@@ -828,7 +831,31 @@ private:
     double eye_ = 1.0;                  // 0..1, how much of the faint sky the eye lets through (1 in the dark)
     double eyeTime_ = -1e9;             // when it was last updated
     double tourClearKm_ = 0;            // height the demonstration's glide keeps, to pass over the roofs
-    double wadedM_ = 0;                 // how deep the walker stands in water, kFloatM when he swims
+    // Walkers in the water (game/wading.h, game_water.cpp): the pilot, the other players near him, and
+    // the marks they leave on the surface, each at a place of its planet (in its own frame).
+    Wader wader_;
+    Footing wadingShown_ = Footing::Dry;        // what the HUD said last, while it fades
+    struct WaterMark {
+        int planet = -1;
+        dvec3 bodyKm;
+        double at = 0;
+        float strength = 1, seed = 0;
+        bool splash = false;
+    };
+    std::vector<WaterMark> waterMarks_;
+    struct OtherWader {
+        Wader wader;
+        double walkedM = 0, seenAt = 0;
+    };
+    std::unordered_map<PlayerId, OtherWader> otherWaders_;
+    double waterDepthM(int planet, const dvec3& posKm, double standKm) const;
+    void stirWater(int planet, const dvec3& eyesKm, const dvec3& heading, const std::vector<WaterBeat>& beats, double speedMS, double loudness);
+    void updateWaders(double dt);
+    void putInWater(PilotFigure& f, PlayerId id) const;
+    void drawRipples(const dvec3& camKm, const Basis& camera, const Mat4& viewProj);
+    void drawWading(float cx, float bottom);
+    void drawUnderwater();
+    double nearPlaneKm() const;
     double fallMS_ = 0;                 // speed at which the walker is falling, metres per second
     bool shipTouching_ = false;         // the ship is against a building, the platform or the ring
     Settings settings_;                 // sound levels and keys, edited and stored by the menu

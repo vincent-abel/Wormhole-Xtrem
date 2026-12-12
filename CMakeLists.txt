@@ -33,10 +33,12 @@ add_library(wx_core STATIC
   src/galaxy/spin.cpp
   src/game/world_clock.cpp
   src/game/planet_carry.cpp
+  src/game/wading.cpp
   src/galaxy/real_stars.cpp
   src/galaxy/rings.cpp
   src/galaxy/path_stars.cpp
   src/planet/terrain.cpp
+  src/planet/drawn_ground.cpp
   src/planet/wild_cover.cpp
   src/planet/site.cpp
   src/planet/settlements.cpp
@@ -162,6 +164,7 @@ if(WX_BUILD_GAME)
     src/render/plaza_life_renderer.cpp
     src/render/prop_models.cpp
     src/render/effects_renderer.cpp
+    src/render/ripple_renderer.cpp
     src/render/scan_renderer.cpp
     src/render/arch_meshes.cpp
     src/render/build_renderer.cpp
@@ -187,6 +190,7 @@ if(WX_BUILD_GAME)
     src/game/game_naming.cpp
     src/game/game_training.cpp
     src/game/game_wild.cpp
+    src/game/game_water.cpp
     src/game/game_settlements.cpp
     src/game/game_net.cpp
     src/game/game_progress.cpp
@@ -219,6 +223,10 @@ add_test(NAME black_hole_fall COMMAND test_black_hole_fall)
 add_executable(test_generation tests/test_generation.cpp)
 target_link_libraries(test_generation PRIVATE wx_core)
 add_test(NAME generation COMMAND test_generation)
+add_executable(test_wading tests/test_wading.cpp)
+target_link_libraries(test_wading PRIVATE wx_core)
+add_test(NAME wading COMMAND test_wading)
+
 add_executable(test_audio tests/test_audio.cpp)
 target_link_libraries(test_audio PRIVATE wx_core)
 add_test(NAME audio COMMAND test_audio)

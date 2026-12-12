@@ -190,6 +190,7 @@ void Game::startWorld() {
     ship_ = std::make_unique<ShipRenderer>();
     cockpit_ = std::make_unique<CockpitRenderer>();
     effects_ = std::make_unique<EffectsRenderer>();
+    ripplesRenderer_ = std::make_unique<RippleRenderer>();
     scanRenderer_ = std::make_unique<ScanRenderer>();
     showLoading("Loading the cities");
     loadModels();
@@ -266,6 +267,10 @@ void Game::updateAudio() {
         const double nearness = saturate(1.0 - length(toSiteM(sysKm_)) / 120.0);
         a.gate = float(gate_.open() * nearness);
         a.gateTurn = float(saturate(gate_.bandSpeed() / 0.45) * nearness);
+    }
+    if (onFoot_ && wader_.footing() != Footing::Dry) {
+        a.water = float(std::min(0.25 + 0.75 * wader_.sunkM() / kFloatM, 1.0));
+        a.under = float(smoothstep(-0.05, 0.08, wader_.underM()));
     }
     a.music *= settings_.music;
     synth_->setState(a);

@@ -55,10 +55,11 @@ int main() {
     // Everything at once stays inside the range.
     Synth loud(42);
     AudioState s;
-    s.thrust = s.charge = s.tunnel = s.wind = s.danger = s.gate = s.gateTurn = 1.0f;
+    s.thrust = s.charge = s.tunnel = s.wind = s.danger = s.gate = s.gateTurn = s.water = 1.0f;
     loud.setState(s);
     for (Sound sound : {Sound::Click, Sound::Target, Sound::JumpStart, Sound::JumpEnd, Sound::Land, Sound::Step, Sound::Board, Sound::GateLock,
-                        Sound::GateOpen, Sound::GateClose, Sound::GateFail, Sound::GateTravel, Sound::Capture, Sound::Warning, Sound::Ping})
+                        Sound::GateOpen, Sound::GateClose, Sound::GateFail, Sound::GateTravel, Sound::Capture, Sound::Warning, Sound::Ping,
+                        Sound::Wade, Sound::Stroke, Sound::Splash, Sound::Drip})
         loud.trigger(sound);
     Level l = measure(renderSeconds(loud, 8.0));
     std::printf("everything: peak %.3f rms %.4f\n", l.peak, l.rms);
@@ -66,7 +67,8 @@ int main() {
 
     // Each effect makes a sound and ends.
     for (Sound sound : {Sound::Click, Sound::Target, Sound::JumpStart, Sound::JumpEnd, Sound::Land, Sound::Step, Sound::Board, Sound::GateLock,
-                        Sound::GateOpen, Sound::GateClose, Sound::GateFail, Sound::GateTravel, Sound::Capture, Sound::Warning, Sound::Ping}) {
+                        Sound::GateOpen, Sound::GateClose, Sound::GateFail, Sound::GateTravel, Sound::Capture, Sound::Warning, Sound::Ping,
+                        Sound::Wade, Sound::Stroke, Sound::Splash, Sound::Drip}) {
         Synth quiet(1);
         AudioState off;
         off.music = 0;
@@ -80,6 +82,40 @@ int main() {
         CHECK(during.peak > before.peak + 0.02);
         CHECK(after.peak < 0.01);
     }
+    // Water laps round who stands in it; with the ears under it the high notes are gone.
+    AudioState wet;
+    wet.music = 0;
+    wet.water = 1;
+    auto lapping = [&](float under) {
+        Synth sea(1);
+        AudioState s1 = wet;
+        s1.under = under;
+        sea.setState(s1);
+        renderSeconds(sea, 2.0);
+        sea.trigger(Sound::Splash);
+        return renderSeconds(sea, 2.0);
+    };
+    auto sharpness = [](const std::vector<float>& buf) {       // how much of the sound changes from one sample to the next
+        double change = 0, all = 0;
+        for (size_t i = 2; i < buf.size(); ++i) change += std::pow(double(buf[i]) - buf[i - 2], 2), all += double(buf[i]) * buf[i];
+        return change / all;
+    };
+    const auto over = lapping(0), under = lapping(1);
+    std::printf("splash: rms %.4f over the water, %.4f under it; sharpness %.5f and %.5f\n", measure(over).rms, measure(under).rms, sharpness(over), sharpness(under));
+    CHECK(measure(over).finite && measure(under).finite && measure(over).peak <= 1.0 && measure(under).rms > 0.003);
+    CHECK(sharpness(under) < 0.2 * sharpness(over));
+    // A fainter beat is a fainter sound.
+    auto stroke = [&](float level) {
+        Synth quiet(1);
+        AudioState off;
+        off.music = 0;
+        quiet.setState(off);
+        renderSeconds(quiet, 1.0);
+        quiet.trigger(Sound::Stroke, level);
+        return measure(renderSeconds(quiet, 1.0)).rms;
+    };
+    CHECK(stroke(0.3f) < 0.6 * stroke(1.0f));
+
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;

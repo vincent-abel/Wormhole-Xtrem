@@ -14,6 +14,7 @@
 #include "core/frame_trace.h"
 #include "core/hash.h"
 #include "galaxy/spin.h"
+#include "planet/drawn_ground.h"
 #include "render/gl_util.h"
 #include "render/shadow_map.h"
 #include "render/starfield.h"
@@ -27,7 +28,7 @@ constexpr size_t kMaxUploadsPerFrame = 24;
 constexpr double kUploadBudgetMs = 2.0;       // chunk uploads stop for the frame past this time
 constexpr size_t kPoolSize = 1024;            // spare chunk buffers kept; past it a few are freed a frame
 constexpr size_t kChunkCacheSize = 3000;
-constexpr double kSplitFactor = 8.0;        // split a chunk when closer than this many bounding radii
+constexpr double kSplitFactor = kChunkSplitFactor;
 constexpr double kTerrainRelief = 14.0;     // km: bound of the terrain height above or below the radius
 
 // Atmosphere maths shared by the sky and the terrain shaders. The camera sits at distance uCamR from

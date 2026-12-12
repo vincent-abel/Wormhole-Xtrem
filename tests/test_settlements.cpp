@@ -6,6 +6,7 @@
 
 #include "core/hash.h"
 #include "planet/collision.h"
+#include "planet/drawn_ground.h"
 #include "planet/settlements.h"
 #include "planet/site.h"
 #include "planet/terrain.h"
@@ -289,7 +290,8 @@ int main() {
         CHECK(joined > 12 * alone);
         bool reach = true, steps = true, dry = true, under = true;
         double worstMs = 0, allMs = 0, lengthM = 0, straightM = 0, steep = 0, steepStraight = 0;
-        size_t laid = 0;
+        size_t laid = 0, drawnAt = 0;
+        double drawnOff[kDrawnLevels] = {};
         for (size_t r = 0; r < map.roads().size(); r += map.roads().size() / 120 + 1) {
             const RoadLink& link = map.roads()[r];
             const auto from = std::chrono::steady_clock::now();
@@ -328,6 +330,17 @@ int main() {
             }
             straightM += length(b - a) * radiusM;
             under = under && std::fabs(path.points[path.points.size() / 2].heightKm - terrain.rawHeight(path.points[path.points.size() / 2].dir, kMaxOctaves)) < 1e-6;
+            // The ground as it is drawn: the finest mesh follows the road closely, the coarser ones less and less.
+            if (r % 5 == 0) {
+                DrawnGround drawn(terrain);
+                CHECK(drawn.coarsestKm(path.points.front().dir) > 55.0);      // further than roads are drawn
+                for (size_t k = 0; k < path.points.size(); k += 7) {
+                    double offsets[kDrawnLevels];
+                    drawn.offsets(path.points[k].dir, offsets);
+                    for (int l = 0; l < kDrawnLevels; ++l) drawnOff[l] += std::fabs(offsets[l]) * 1000.0;
+                    ++drawnAt;
+                }
+            }
             // Nothing wild on it, half way.
             if (r % 5 == 0) {
                 const dvec3 middle = path.points[path.points.size() / 2].dir;
@@ -341,6 +354,8 @@ int main() {
         }
         std::printf("%zu roads laid in %.1f ms each (%.1f at worst), %.2f times the straight line, with %.2f stretches a km steeper than 15%% against %.2f straight\n", laid, allMs / double(laid),
                     worstMs, lengthM / straightM, steep / lengthM * 1000.0, steepStraight / straightM * 1000.0);
+        std::printf("the ground is drawn %.1f m off the roads at the coarsest level, %.2f m at the finest\n", drawnOff[0] / double(drawnAt), drawnOff[kDrawnLevels - 1] / double(drawnAt));
+        CHECK(drawnOff[kDrawnLevels - 1] < 1.5 * double(drawnAt) && drawnOff[0] > 4.0 * drawnOff[kDrawnLevels - 1]);
         CHECK(reach);
         CHECK(steps);
         CHECK(dry);

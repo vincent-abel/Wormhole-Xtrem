@@ -36,9 +36,9 @@ void Synth::setState(const AudioState& state) {
     target_ = state;
 }
 
-void Synth::trigger(Sound sound) {
+void Synth::trigger(Sound sound, float level) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (voices_.size() < 32) voices_.push_back({sound, 0.0, float(rng_.range(-0.3, 0.3)), float(rng_.range(0.92, 1.08))});
+    if (voices_.size() < 32) voices_.push_back({sound, 0.0, float(rng_.range(-0.3, 0.3)), float(rng_.range(0.92, 1.08)), level, {}});
 }
 
 float Synth::noise() {
@@ -52,6 +52,15 @@ float Synth::oneShot(Voice& v, bool& alive) {
     v.time += dt_;
     auto sine = [&](double hz) { return float(std::sin(kTau * hz * v.pitch * t)); };
     auto decay = [&](double seconds) { return float(std::exp(-t / seconds)); };
+    // Noise between two pitches, the body of every sound of water; and a bubble, whose note rises.
+    auto water = [&](double top, double bottom) {
+        const float body = lowpass(v.low[0], noise(), top * v.pitch, dt_);
+        return body - lowpass(v.low[1], body, bottom, dt_);
+    };
+    auto bubble = [&](double at, double hz, double seconds) {
+        const double b = t - at;
+        return b > 0 ? float(std::sin(kTau * hz * v.pitch * b * (1.0 + 2.2 * b)) * std::exp(-b / seconds) * saturate(b * 500.0)) : 0.0f;
+    };
     alive = true;
     switch (v.sound) {
         case Sound::Click:
@@ -128,6 +137,37 @@ float Synth::oneShot(Voice& v, bool& alive) {
             alive = t < 5.5;
             return float(std::sin(kTau * (48.0 * t - 2.5 * t * t))) * float(saturate(t * 2.0)) * float(saturate((5.5 - t) * 0.6)) * 0.4f *
                    (0.7f + 0.3f * float(std::sin(kTau * 6.0 * t)));
+        case Sound::Wade: {
+            // A leg drawn through shallow water: it parts with a slosh, runs off and closes again.
+            alive = t < 0.75;
+            const float push = float(std::exp(-std::pow((t - 0.09) / 0.075, 2.0))), close = float(std::exp(-std::pow((t - 0.34) / 0.13, 2.0)));
+            return water(900.0 + 1700.0 * push, 260.0) * (push * 0.85f + close * 0.42f) + bubble(0.30, 420, 0.05) * 0.10f + bubble(0.43, 560, 0.04) * 0.07f;
+        }
+        case Sound::Stroke: {
+            // A hand that slaps the water, pulls through it, and the bubbles it dragged down.
+            alive = t < 1.1;
+            const float slap = decay(0.035) * float(saturate(t * 400.0)), pull = float(std::exp(-std::pow((t - 0.30) / 0.17, 2.0)));
+            return water(500.0 + 2600.0 * slap + 500.0 * pull, 180.0) * (slap * 0.8f + pull * 0.65f) + bubble(0.20, 330, 0.07) * 0.10f + bubble(0.37, 470, 0.05) * 0.08f +
+                   bubble(0.55, 390, 0.05) * 0.05f;
+        }
+        case Sound::Splash: {
+            // A body falls in: the crash of the water thrown up, the hollow that closes with a deep
+            // gulp, and the drops that rain back.
+            alive = t < 2.4;
+            const float crash = decay(0.16) * float(saturate(t * 300.0)), back = float(std::exp(-std::pow((t - 0.42) / 0.22, 2.0)));
+            const float rain = float(saturate((t - 0.3) * 4.0) * std::exp(-std::max(t - 0.5, 0.0) / 0.45));
+            const float gulp = t > 0.10 ? float(std::sin(kTau * (70.0 * (t - 0.10) + 130.0 * (t - 0.10) * (t - 0.10)))) * float(std::exp(-(t - 0.10) / 0.16)) : 0.0f;
+            const float drops = noise() > 0.985f ? rain : 0.0f;
+            return water(700.0 + 4200.0 * crash, 120.0) * (crash * 1.5f + back * 0.75f + rain * 0.14f) + gulp * 0.38f + lowpass(v.low[2], drops, 3000.0, dt_) * 1.3f +
+                   bubble(0.32, 260, 0.10) * 0.16f + bubble(0.52, 350, 0.08) * 0.12f + bubble(0.74, 300, 0.08) * 0.08f;
+        }
+        case Sound::Drip: {
+            // Out of the water: it streams off him, then drips.
+            alive = t < 1.7;
+            float drops = 0;
+            for (int i = 0; i < 6; ++i) drops += bubble(0.35 + 0.19 * i + 0.05 * ((i * 7) % 3), 900.0 + 170.0 * ((i * 5) % 4), 0.022) * (0.11f - 0.012f * float(i));
+            return water(1500.0, 420.0) * decay(0.38) * float(saturate(t * 12.0)) * 0.55f + drops;
+        }
         case Sound::Warning:
             alive = t < 0.5;
             return sine(660) * ((t < 0.14 || (t > 0.24 && t < 0.38)) ? 0.20f : 0.0f);
@@ -200,6 +240,8 @@ void Synth::render(float* out, int frames) {
         state_.danger += (target.danger - state_.danger) * ease;
         state_.gate += (target.gate - state_.gate) * ease;
         state_.gateTurn += (target.gateTurn - state_.gateTurn) * ease;
+        state_.water += (target.water - state_.water) * ease;
+        state_.under += (target.under - state_.under) * ease;
         state_.music += (target.music - state_.music) * ease;
         state_.effects += (target.effects - state_.effects) * ease;
         state_.master += (target.master - state_.master) * ease;
@@ -240,17 +282,30 @@ void Synth::render(float* out, int frames) {
         const float grind = (lowpass(filter_[10], white, 240.0, dt_) * 0.55f + float(std::sin(kTau * phase_[10])) * 0.10f + lowpass(filter_[11], tick, 2600.0, dt_)) *
                             state_.gateTurn;
 
-        const float centre = (engine + hyper + wind + rumble + gate + grind) * state_.effects;
+        // Water lapping round the body, in slow uneven waves; under it, a dull roar and a few bubbles.
+        const float swell = float(0.55 + 0.30 * std::sin(kTau * 0.43 * time_) + 0.15 * std::sin(kTau * 0.97 * time_ + 1.3));
+        const float lap = lowpass(filter_[12], white, 380.0 + 620.0 * swell, dt_);
+        phase_[12] += dt_ * (190.0 + 160.0 * std::sin(kTau * 2.3 * time_) * std::sin(kTau * 0.71 * time_));
+        const float deep = lowpass(filter_[13], white, 130.0, dt_) * 1.5f + float(std::sin(kTau * phase_[12])) * float(std::pow(saturate(std::sin(kTau * 1.9 * time_)), 6.0)) * 0.07f;
+        const float lapping = (lap - lowpass(filter_[14], lap, 150.0, dt_)) * swell * swell * state_.water * 0.50f;
+
+        const float centre = (engine + hyper + wind + rumble + gate + grind + lapping) * state_.effects;
         left += centre;
         right += centre;
 
         for (size_t v = 0; v < voices.size();) {
             bool alive = false;
-            const float s = oneShot(voices[v], alive);
+            const float s = oneShot(voices[v], alive) * voices[v].level;
             left += s * (0.5f - 0.5f * voices[v].pan) * 2.0f * state_.effects;
             right += s * (0.5f + 0.5f * voices[v].pan) * 2.0f * state_.effects;
             if (alive) ++v;
             else voices.erase(voices.begin() + long(v));
+        }
+        // Only the low notes of it all come through the water over the ears.
+        const float dullL = lowpass(muffle_[1], lowpass(muffle_[0], left, 420.0, dt_), 420.0, dt_), dullR = lowpass(muffle_[3], lowpass(muffle_[2], right, 420.0, dt_), 420.0, dt_);
+        if (state_.under > 1e-4f) {
+            left += (dullL - left) * state_.under + deep * state_.under * state_.effects;
+            right += (dullR - right) * state_.under + deep * state_.under * state_.effects;
         }
         left *= state_.master;
         right *= state_.master;

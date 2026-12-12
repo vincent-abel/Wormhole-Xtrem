@@ -406,7 +406,7 @@ void Game::updatePlaces(const Terrain& terrain, const CivilizationProfile& civ) 
             groundAround(land, s, double(shape.radiusM), place);
             load.places.emplace_back(i, std::move(place));
         }
-        for (int link : roads) load.roads.emplace_back(link, roadRibbon(plan.road(size_t(link)), planet.radiusKm, land.hasSea()));
+        for (int link : roads) load.roads.emplace_back(link, roadRibbon(plan.road(size_t(link)), land));
         return load;
     });
 }
@@ -549,14 +549,15 @@ void Game::placeSettlementScene() {
     if (sitePlanet_ < 0) throw std::runtime_error("the planet found has no gate");
     SettlementKind kind = SettlementKind::Village;
     const bool cluster = opt_.settlement == "cluster";   // the place with the most others near it
-    if (!cluster && !parseSettlementKind(opt_.settlement.c_str(), kind))
-        throw std::runtime_error("unknown settlement kind '" + opt_.settlement + "' (expected hamlet, village, town, city, metropolis or cluster)");
+    const bool gateCity = opt_.settlement == "gate";
+    if (!cluster && !gateCity && !parseSettlementKind(opt_.settlement.c_str(), kind))
+        throw std::runtime_error("unknown settlement kind '" + opt_.settlement + "' (expected hamlet, village, town, city, metropolis, cluster or gate)");
     const Terrain* terrain = planets_->terrain(sitePlanet_);
     const std::vector<Settlement>& list = terrain->settlements().list();
     int best = -1;
     double bestKm = 1e300;
     for (size_t i = 0; i < list.size(); ++i) {
-        if (list[i].gate || (!cluster && list[i].kind != kind)) continue;
+        if (list[i].gate != gateCity || (!cluster && !gateCity && list[i].kind != kind)) continue;
         double km = length(list[i].dir - terrain->siteDir());
         if (cluster) {
             int others = 0;

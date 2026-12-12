@@ -3,10 +3,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <string>
 
 #include "core/hash.h"
+#include "planet/drawn_ground.h"
 #include "render/gl_util.h"
+#include "render/site_common.h"
 
 namespace wx {
 
@@ -478,12 +481,22 @@ const char* kRoadVs = R"(
 layout(location=0) in vec4 aPos;      // km from the road's anchor, in the planet's own frame; w: side, -1 or 1
 layout(location=1) in vec4 aAcross;   // unit vector across the road; w: half width (metres)
 layout(location=2) in vec2 aAlong;    // metres from its start; 1 on dry ground, 0 in water
+layout(location=3) in vec4 aDrawn0;   // metres by which the mesh of the ground passes over it, for eight
+layout(location=4) in vec4 aDrawn1;   // levels of detail: that of the greatest distance first
 uniform mat4 uViewProj;
 uniform mat3 uSpin;
 uniform vec3 uAnchor;                 // km from the camera
 uniform vec3 uRoadUp, uRoadDir;       // the vertical at its anchor, in the system's frame and in the planet's
 uniform float uPpr, uFarKm;
 uniform vec2 uScreen;                 // pixels
+uniform float uCoarsestKm;            // the first level is drawn beyond this, each of the next from half as far
+float drawnOver(int level) { return level < 4 ? aDrawn0[max(level, 0)] : level < 8 ? aDrawn1[level - 4] : 0.0; }
+// A fold of the ground a few pixels high in front of it does not hide it, at any distance; a hill does.
+// So it is tested nearer than it is, by as much as puts it over such a fold, but never by much of the way.
+vec3 overRises(vec3 rel, vec3 up, float moreKm) {
+    float dist = max(length(rel), 1e-4), down = max(-dot(rel, up) / dist, 0.02);
+    return rel * (1.0 - min(max(0.018, (0.004 + 0.0080 * dist + moreKm) / down) / dist, dist < 0.2 ? 0.45 : 0.15));
+}
 out vec3 vRel;
 out vec2 vAt;                         // metres from the middle, along
 out float vPx;
@@ -495,11 +508,17 @@ void main() {
     vDry = aAlong.y;
     vCloud = cloudCover(uRoadDir);
     vRel = rel;
-    float lift = 0.0030 * max(length(rel) - 2.0, 0.0);      // clear of the coarse far terrain
-    vec4 middle = uViewProj * vec4(overGround(rel, uRoadUp, lift), 1.0);
-    vec4 beside = uViewProj * vec4(overGround(rel + across * 0.001 * aAcross.w, uRoadUp, lift), 1.0);
+    // It lies on the ground that is drawn at this distance, not on the real one. Where one level gives way
+    // to the next, a chunk may still be of either: there the road is drawn clear of both.
+    float level = log2(uCoarsestKm / max(length(rel), 1e-3)), change = floor(level + 0.5), past = level - change;
+    float before = drawnOver(int(change)), after = drawnOver(int(change) + 1);
+    rel += uRoadUp * (0.001 * mix(before, after, smoothstep(-0.3, 0.3, past)));
+    vRel = rel;
+    float lift = 0.001 * abs(before - after) * (1.0 - smoothstep(0.25, 0.45, abs(past)));
+    vec4 middle = uViewProj * vec4(overRises(rel, uRoadUp, lift), 1.0);
+    vec4 beside = uViewProj * vec4(overRises(rel + across * 0.001 * aAcross.w, uRoadUp, lift), 1.0);
     float px = length(rel) * 1000.0 / uPpr;                 // metres across it that a pixel spans
-    vec4 ahead = uViewProj * vec4(overGround(rel + normalize(cross(across, uRoadUp)) * 0.002, uRoadUp, lift), 1.0);
+    vec4 ahead = uViewProj * vec4(overRises(rel + normalize(cross(across, uRoadUp)) * 0.002, uRoadUp, lift), 1.0);
     bool thin = middle.w > 1e-5 && beside.w > 1e-5 && ahead.w > 1e-5;
     vec2 side = vec2(0.0, 1.0);                             // across it on the screen
     if (thin) {
@@ -518,7 +537,7 @@ void main() {
         gl_Position.xy += side * (aPos.w * reach / px) / (0.5 * uScreen) * middle.w;
     } else {
         vRel = rel + across * (aPos.w * reach * 0.001);
-        gl_Position = uViewProj * vec4(overGround(vRel, uRoadUp, lift), 1.0);
+        gl_Position = uViewProj * vec4(overRises(vRel, uRoadUp, lift), 1.0);
     }
     vPx = px;
     vAt = vec2(aPos.w * reach, aAlong.x);
@@ -576,6 +595,8 @@ flat out vec3 vUp;
 flat out vec4 vSize;                  // built radius, fields radius, where they start, lights
 flat out float vShare, vNight, vSeen, vGlow;      // vGlow: radius of the pool of its lights (metres)
 flat out uint vSeed;
+flat out float vGate;
+flat out float vGreat;                // 0 for a village .. 1 for a city
 void main() {
     vec3 up = normalize(aPos.xyz), centre = uCentre + uSpin * aPos.xyz;
     vUp = uSpin * up;
@@ -586,10 +607,15 @@ void main() {
     float sun = dot(vUp, uSunDir);
     vNight = 1.0 - smoothstep(-0.10, 0.06, sun);
     // Radii it keeps on the screen, in pixels, of its roofs and of its fields, and how far it is seen (km).
-    const float kRoofsPx[6] = float[6](0.8, 1.6, 4.2, 7.0, 9.0, 8.0), kFieldsPx[6] = float[6](2.0, 4.0, 13.0, 22.0, 28.0, 0.0);
+    const float kRoofsPx[6] = float[6](0.8, 1.6, 7.5, 18.0, 26.0, 18.0), kFieldsPx[6] = float[6](2.0, 4.0, 22.0, 50.0, 68.0, 0.0);
     const float kSeenKm[6] = float[6](260.0, 700.0, 1400.0, 2200.0, 3200.0, 3200.0);
     float seen = 1.0 - smoothstep(kSeenKm[kind] * 0.5, kSeenKm[kind], dist);
-    float built = max(aSize.x, kRoofsPx[kind] * px), fields = aPos.w > 0.0 ? max(aPos.w, kFieldsPx[kind] * px) : 0.0;
+    // From so high that a whole continent is in view they would crowd it: smaller again.
+    float own = mix(1.0, 0.45, smoothstep(500.0, 1800.0, dist));
+    float built = max(aSize.x, kRoofsPx[kind] * own * px), fields = aPos.w > 0.0 ? max(aPos.w, kFieldsPx[kind] * own * px) : 0.0;
+    vGreat = smoothstep(1.0, 3.0, float(kind));
+    // Where it takes over from the gate city it looks as that does (site_common.h), from orbit as the others do.
+    vGate = kind == 5 ? 1.0 - smoothstep(80.0, 260.0, dist) : 0.0;
     vShare = appears * (1.0 - cloudCover(up));
     vSeen = seen;
     // The lights of a hamlet are a spark, those of a city a pool with a wide halo, seen from much further.
@@ -616,6 +642,7 @@ flat in vec3 vUp;
 flat in vec4 vSize;
 flat in float vShare, vNight, vSeen, vGlow;
 flat in uint vSeed;
+flat in float vGreat, vGate;
 uniform int uEra, uFields, uRuins;
 uniform float uPpr;
 out vec4 oCol;                        // premultiplied
@@ -643,12 +670,17 @@ void main() {
         float mean = smoothstep(22.0, 60.0, px);
         // Darker and browner than the open country, round the paler roofs: that is what tells them both
         // from it. In lots of a few pixels, ploughed, ripe or green, and ragged at the edge.
-        vec2 lot = vSite / max(px * 2.6, 210.0) + shift;
-        float tone = vhash(floor(lot + 0.35 * vec2(vnoise(lot * 0.7), vnoise(lot.yx * 0.7 + 9.0))));
+        float lotM = max(px * mix(2.6, 6.0, vGreat), 210.0), bend = 0.006 * float(vSeed >> 22);
+        vec2 lot = mat2(cos(bend), sin(bend), -sin(bend), cos(bend)) * vSite / lotM * vec2(1.0, 1.6) + shift;
+        float tone = vhash(floor(lot + mix(0.35, 0.95, vGreat) * vec2(vnoise(lot * 0.8), vnoise(lot.yx * 0.8 + 9.0))));
         vec3 crop = tone < 0.4 ? vec3(0.115, 0.085, 0.050) : tone < 0.7 ? vec3(0.185, 0.145, 0.065) : vec3(0.070, 0.085, 0.034);
+        // Round a town or a city the ring of its fields is a patchwork that shows: ripe gold, dark
+        // green and turned earth side by side.
+        vec3 rich = tone < 0.34 ? vec3(0.075, 0.052, 0.030) : tone < 0.68 ? vec3(0.36, 0.275, 0.095) : vec3(0.040, 0.075, 0.022);
+        crop = mix(crop, rich, 0.70 * vGreat);
         if (uEra == 4) crop = mix(crop, vec3(0.075, 0.10, 0.040), 0.4);
         float ragged = vnoise(vSite / (fieldsM * 0.30) + shift.yx) - 0.5;
-        float a = 0.88 * (1.0 - smoothstep(0.55, 1.05, r / (fieldsM * wide) + ragged * 0.6 + (tone - 0.5) * 0.35));
+        float a = 0.88 * (1.0 - smoothstep(0.55, 1.05, r / (fieldsM * wide) + ragged * mix(0.6, 0.35, vGreat) + (tone - 0.5) * mix(0.35, 0.22, vGreat)));
         if (mean < 1.0) {
             float edge;
             vec2 centre, q;
@@ -666,6 +698,9 @@ void main() {
     if (uRuins == 1) roofs *= 0.7;
     float speck = vnoise(vSite / 26.0 + shift);
     roofs *= mix(0.55 + 0.9 * speck, 1.0, smoothstep(15.0, 60.0, px));
+    // From orbit the middle of a great place shines, its quarters of one tone each round it.
+    float quarter = vhash(floor(vSite / max(px * 2.2, 60.0) + shift));
+    roofs *= mix(1.0, (0.82 + 0.36 * quarter) * (1.20 + 0.55 * exp(-2.5 * r * r / (builtM * builtM))), vGreat * smoothstep(20.0, 70.0, px));
     core *= 0.92 * vSeen;
     ground = mix(ground, roofs, core / max(core + alpha * (1.0 - core), 1e-4));
     alpha = core + alpha * (1.0 - core);
@@ -674,7 +709,7 @@ void main() {
     float at = r / (vGlow * mix(1.0, arms, 0.45 * (1.0 - smoothstep(0.8, 3.0, r / vGlow))));
     float pool = (exp(-at * at) * mix(0.5 + speck, 1.0, smoothstep(15.0, 60.0, px)) * (0.75 + 0.5 * rough) + 0.10 * exp(-at * 1.3) * (1.0 - smoothstep(3.2, 4.4, at))) * vSize.w;
     vec3 lamp = uEra == 1 ? vec3(1.0, 0.45, 0.15) : uEra == 2 ? vec3(1.0, 0.56, 0.23) : uEra == 3 ? vec3(1.0, 0.66, 0.34) : vec3(0.85, 0.90, 1.0);
-    oCol = vec4((col * alpha + lamp * pool * 3.5) * vShare, alpha * vShare);
+    oCol = vec4((col * alpha + lamp * pool * mix(3.5, GATE_GLOW, vGate)) * vShare, alpha * vShare);
     if (max(oCol.a, max(oCol.r, oCol.g)) < 0.003) discard;
 })";
 
@@ -771,11 +806,16 @@ int lightsOf(const Settlement& s) {
 
 }  // namespace
 
-RoadRibbon roadRibbon(const RoadPath& path, double planetRadiusKm, bool sea) {
+RoadRibbon roadRibbon(const RoadPath& path, const Terrain& land) {
+    static_assert(kDrawnLevels == std::size(RoadVertex().drawnM));
+    const double planetRadiusKm = land.radiusKm();
+    const bool sea = land.hasSea();
+    DrawnGround drawn(land);
     RoadRibbon out;
     const std::vector<RoadPoint>& p = path.points;
     if (p.size() < 2) return out;
     out.anchorKm = p[p.size() / 2].dir * (planetRadiusKm + p[p.size() / 2].heightKm);
+    out.coarsestKm = drawn.coarsestKm(p[p.size() / 2].dir);
     out.vertices.reserve(p.size() * 2);
     double along = 0;
     for (size_t i = 0; i < p.size(); ++i) {
@@ -783,9 +823,15 @@ RoadRibbon roadRibbon(const RoadPath& path, double planetRadiusKm, bool sea) {
         const dvec3 at = p[i].dir * (planetRadiusKm + p[i].heightKm + 0.0003) - out.anchorKm;
         const double half = lerp(path.halfWidthA, path.halfWidthB, double(i) / double(p.size() - 1));
         if (i > 0) along += length(p[i].dir - p[i - 1].dir) * planetRadiusKm * 1000.0;
-        for (float side : {-1.0f, 1.0f})
-            out.vertices.push_back({float(at.x), float(at.y), float(at.z), side, float(across.x), float(across.y), float(across.z), float(half),
-                                    float(std::fmod(along, 4096.0)), sea && p[i].heightKm < 0.001 ? 0.0f : 1.0f});
+        RoadVertex v{float(at.x), float(at.y), float(at.z), 1, float(across.x), float(across.y), float(across.z), float(half),
+                     float(std::fmod(along, 4096.0)), sea && p[i].heightKm < 0.001 ? 0.0f : 1.0f};
+        double offsets[kDrawnLevels];
+        drawn.offsets(p[i].dir, offsets);
+        for (int k = 0; k < kDrawnLevels; ++k) v.drawnM[k] = float(offsets[k] * 1000.0);
+        for (float side : {-1.0f, 1.0f}) {
+            v.side = side;
+            out.vertices.push_back(v);
+        }
     }
     return out;
 }
@@ -815,8 +861,8 @@ SettlementRenderer::SettlementRenderer() {
     lightProgram_ = makeProgram("settlement lights", (air + kLightVs).c_str(), kLightFs);
     blockProgram_ = makeProgram("settlement blocks", (air + kOverGroundGlsl + kPlaceGlsl + kBlockVs).c_str(), (air + kDissolveGlsl + kBlockFs).c_str());
     patchProgram_ = makeProgram("settlement ground", (air + kOverGroundGlsl + kPlaceGlsl + kPatchVs).c_str(), (air + kPlaceGlsl + kGroundLayoutGlsl + kPatchFs).c_str());
-    roadProgram_ = makeProgram("settlement roads", (air + kOverGroundGlsl + kRoadVs).c_str(), (air + kGroundLayoutGlsl + kRoadFs).c_str());
-    farProgram_ = makeProgram("settlement patches", (air + kOverGroundGlsl + kFarVs).c_str(), (air + kGroundLayoutGlsl + kFarFs).c_str());
+    roadProgram_ = makeProgram("settlement roads", (air + kRoadVs).c_str(), (air + kGroundLayoutGlsl + kRoadFs).c_str());
+    farProgram_ = makeProgram("settlement patches", (air + kOverGroundGlsl + kFarVs).c_str(), (air + "#define GATE_GLOW " + std::to_string(kGateGlow) + "\n" + kGroundLayoutGlsl + kFarFs).c_str());
     folkProgram_ = makeProgram("settlement folk", (air + kFolkVs).c_str(), (air + kFolkFs).c_str());
     noise_ = makeNoiseTexture3D();
 
@@ -972,19 +1018,22 @@ void SettlementRenderer::addPlace(int id, const SettlementPlace& s) {
 }
 
 void SettlementRenderer::addRoad(int id, const RoadRibbon& ribbon) {
-    static_assert(sizeof(RoadVertex) == 10 * sizeof(float));
+    static_assert(sizeof(RoadVertex) == 18 * sizeof(float));
     Road& r = roads_[id];
     release(r);
     r.anchorKm = ribbon.anchorKm;
+    r.coarsestKm = ribbon.coarsestKm;
     r.vertices = GLsizei(ribbon.vertices.size());
     glGenVertexArrays(1, &r.vao);
     glGenBuffers(1, &r.vbo);
     glBindVertexArray(r.vao);
     glBindBuffer(GL_ARRAY_BUFFER, r.vbo);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(ribbon.vertices.size() * sizeof(RoadVertex)), ribbon.vertices.data(), GL_STATIC_DRAW);
-    attribute(0, 4, 10, 0);
-    attribute(1, 4, 10, 4);
-    attribute(2, 2, 10, 8);
+    attribute(0, 4, 18, 0);
+    attribute(1, 4, 18, 4);
+    attribute(2, 2, 18, 8);
+    attribute(3, 4, 18, 10);
+    attribute(4, 4, 18, 14);
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
@@ -1105,11 +1154,12 @@ void SettlementRenderer::draw(const SettlementView& view) {
         glGetIntegerv(GL_VIEWPORT, viewport);
         glUniform2f(glGetUniformLocation(roadProgram_, "uScreen"), float(viewport[2]), float(viewport[3]));
         const GLint anchor = glGetUniformLocation(roadProgram_, "uAnchor"), up = glGetUniformLocation(roadProgram_, "uRoadUp"),
-                    dir = glGetUniformLocation(roadProgram_, "uRoadDir");
+                    dir = glGetUniformLocation(roadProgram_, "uRoadDir"), coarsest = glGetUniformLocation(roadProgram_, "uCoarsestKm");
         for (const auto& [id, r] : roads_) {
             put(anchor, view.centreKm + view.spin.rotate(r.anchorKm));
             put(up, view.spin.rotate(normalize(r.anchorKm)));
             put(dir, normalize(r.anchorKm));
+            glUniform1f(coarsest, float(r.coarsestKm));
             glBindVertexArray(r.vao);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, r.vertices);
         }

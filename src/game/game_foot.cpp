@@ -3,6 +3,10 @@
 
 namespace wx {
 
+namespace {
+constexpr double kJumpMS = 5.5;      // into the water, from the height of the ship's door
+}
+
 void Game::leaveShip() {
     if (onFoot_ || !landed_ || nearPlanet_ < 0) return;
     const Basis b = basisFromQuat(rot_);
@@ -22,6 +26,7 @@ void Game::leaveShip() {
     footHeading_ = side;
     footPitch_ = -0.10;
     footBob_ = footBobAmount_ = 0;
+    wader_.reset();
     camYaw_ = camPitch_ = 0;
     onFoot_ = true;
     hyperdrive_.halt();
@@ -35,6 +40,7 @@ void Game::boardShip() {
     sysKm_ = parked_.posKm;
     rot_ = parked_.rot;
     onFoot_ = false;
+    wader_.reset();
     dialUi_ = false;
     builder_.stopBuilding();
     synth_->trigger(Sound::Board);
@@ -175,8 +181,8 @@ std::string Game::footPrompt() const {
     if (shipIsHere() && shipAwayM() < kBoardRangeM)
         return use + ": board the ship" + land;
     auto key = [&](Action a) { return keyName(settings_.key[int(a)]); };
-    return key(Action::Forward) + key(Action::Left) + key(Action::Back) + key(Action::Right) + ": walk    " + key(Action::Fast) +
-           ": run    " + key(Action::CallShip) + ": call ship    " + key(Action::ClaimParcel) + ": parcel    " +
+    return key(Action::Forward) + key(Action::Left) + key(Action::Back) + key(Action::Right) + (wader_.footing() == Footing::Swimming ? ": swim    " : ": walk    ") + key(Action::Fast) +
+           (wader_.footing() == Footing::Swimming ? ": faster    " : ": run    ") + key(Action::CallShip) + ": call ship    " + key(Action::ClaimParcel) + ": parcel    " +
            key(Action::BuildMode) + ": build    " + key(Action::Chat) + ": chat";
 }
 
@@ -200,7 +206,8 @@ void Game::updateOnFoot(double dt) {
 
     // Where the walker goes this frame. (The demonstration has already moved sysKm_ in updateTour.)
     dvec3 wanted = sysKm_;
-    if (leavingShip_ > 0) {
+    const bool leaving = leavingShip_ > 0;
+    if (leaving) {
         // Just out of the ship: a few steps away from the hull, turning to face forward.
         leavingShip_ = std::max(0.0, leavingShip_ - dt);
         const double u = 1.0 - leavingShip_ / kLeaveSeconds;
@@ -217,7 +224,7 @@ void Game::updateOnFoot(double dt) {
         if (held(Action::Left)) move -= side;
         // For scripted checks: the walker goes straight ahead at a set speed, as if a key were held.
         if (opt_.walkMS != 0 && !dialUi_ && !typing() && tour_ == Tour::Off) move += footHeading_ * (opt_.walkMS > 0 ? 1.0 : -1.0);
-        const double pace = opt_.walkMS != 0 ? std::fabs(opt_.walkMS) : (held(Action::Fast) ? kRunMS : kWalkMS) * (1.0 - 0.65 * std::min(wadedM_ / kFloatM, 1.0));      // water slows him
+        const double pace = opt_.walkMS != 0 ? std::fabs(opt_.walkMS) : (held(Action::Fast) ? kRunMS : kWalkMS) * (1.0 - 0.65 * wader_.sunkM() / kFloatM);      // water slows him
         if (length(move) > 0) wanted += normalize(move) * (pace * dt / 1000.0);
     }
     // Walls, the ring's sides, the console, the plaza's trees and fountains and the parked ship are
@@ -288,14 +295,15 @@ void Game::updateOnFoot(double dt) {
     // Feet on the ground, eyes above it; keep facing along the ground as the planet curves. Stepping
     // off a roof or a ledge, the walker falls instead of being put down at once.
     up = normalize(sysKm_ - p.posKm);
+    double depthM = 0, fellMS = 0;
     {
         // In a river, a lake or the sea he wades on its bed, and swims where he has no footing left; on a
         // roof or a deck over the water he stays dry.
-        const double standKm = groundRadiusKm(nearPlanet_, sysKm_), waterKm = p.radiusKm + planets_->ground(nearPlanet_)->surfaceHeight(up);
-        wadedM_ = standKm > waterKm + 1e-6 ? 0.0 : std::min(planets_->ground(nearPlanet_)->waterDepth(up) * 1000.0, kFloatM);
-        const double floorKm = standKm + (kEyeM - wadedM_) / 1000.0;
+        const double standKm = groundRadiusKm(nearPlanet_, sysKm_);
+        depthM = waterDepthM(nearPlanet_, sysKm_, standKm);
+        const double floorKm = standKm + (kEyeM - std::min(depthM, kFloatM)) / 1000.0;
         double heightKm = length(sysKm_ - p.posKm);
-        if (heightKm > floorKm + 0.0007 && leavingShip_ <= 0) {
+        if (heightKm > floorKm + 0.0007 && !leaving) {
             fallMS_ += 9.81 * dt;
             heightKm = std::max(floorKm, heightKm - fallMS_ * dt / 1000.0);
         } else if (floorKm > heightKm && floorKm - heightKm < 0.0006) {
@@ -305,9 +313,16 @@ void Game::updateOnFoot(double dt) {
         } else {
             heightKm = floorKm;
         }
-        if (heightKm <= floorKm) fallMS_ = 0;
+        if (heightKm <= floorKm) {
+            fellMS = fallMS_;
+            fallMS_ = 0;
+        } else if (heightKm > floorKm + 0.0002) {
+            depthM = 0;         // still over the water
+        }
         sysKm_ = p.posKm + up * heightKm;
     }
+    // From the stairs of a ship afloat he jumps in.
+    if (leaving && depthM > 0.8 && wader_.footing() == Footing::Dry) fellMS = kJumpMS;
     footHeading_ = normalize(footHeading_ - up * dot(footHeading_, up));
     rot_ = quatLookAt(normalize(footHeading_ * std::cos(footPitch_) + up * std::sin(footPitch_)), up);
     gal_ = system_.starPos + sysKm_ / kLyKm;
@@ -319,11 +334,13 @@ void Game::updateOnFoot(double dt) {
     footVelKmS_ = dt > 0 ? (sysKm_ - before) / dt : dvec3();
     // The view rises and falls with the steps, one step every 0.8 m like the sound of them.
     footBob_ = std::fmod(footBob_ + walked / 0.8 * kPi, 2.0 * kPi);
-    footBobAmount_ += ((dt > 0 && walked / dt > 0.4 ? 1.0 : 0.0) - footBobAmount_) * std::min(1.0, 6.0 * dt);
+    const bool steps = dt > 0 && walked / dt > 0.4 && wader_.footing() != Footing::Swimming;
+    footBobAmount_ += ((steps ? 1.0 + 0.8 * std::min(depthM, 1.0) : 0.0) - footBobAmount_) * std::min(1.0, 6.0 * dt);      // he rocks more in the water
     if (stepDistance_ > 0.8) {
         stepDistance_ = 0;
-        if (wadedM_ < 0.8) synth_->trigger(Sound::Step);
+        if (wader_.footing() == Footing::Dry) synth_->trigger(Sound::Step);
     }
+    if (dt > 0) stirWater(nearPlanet_, sysKm_, footHeading_, wader_.update({depthM, std::min(walked, 20.0 * dt), fellMS, dt}), std::min(walked / dt, 20.0), 1.0);
     altitudeKm_ = kEyeM / 1000.0;
     landed_ = false;
 

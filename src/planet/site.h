@@ -118,6 +118,10 @@ struct Site {
     std::vector<Lane> lanes;
     float organicRadius = 0;
 };
+// Where the old core of a town gives way to its newer quarters, in the direction `angle` (radians): an
+// uneven line round organicRadius, so that neither the houses nor the ground change along a circle.
+// The site's ground shader repeats it.
+double organicEdgeM(const Site& site, double angle);
 // Distance from a point to the middle of a lane, less its half width (negative on it).
 double laneDistance(const Lane& lane, double x, double z);
 // What makes a settlement other than the gate city: its kind, the radius of its built area and its

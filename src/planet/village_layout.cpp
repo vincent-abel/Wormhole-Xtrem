@@ -54,8 +54,11 @@ void layOutVillage(Site& site, const SiteShape& shape, bool metro) {
     const bool ruins = site.state == SettlementState::Ruins;
     const CivilizationEra era = site.era;
     const double R = double(site.cityRadius);
-    const double coreR = town ? R * 0.55 : R;
-    site.organicRadius = float(town ? coreR : R * 1.3);
+    // The older peoples never laid out blocks: their towns grew along the lanes to the last house. A
+    // later town has such a core in the middle of its newer quarters, into which its lanes run on.
+    const bool grown = town && era <= CivilizationEra::Medieval;
+    const double coreR = grown ? R * 0.92 : town ? R * 0.55 : R;
+    site.organicRadius = float(town && !grown ? coreR : R * 1.3);
     const double squareR = hamlet ? 0.0 : town ? rng.range(18.0, 26.0) : rng.range(10.0, 15.0);
     const double mainHalf = roadHalfWidthM(kind), laneHalf = town ? 2.3 : 1.7;
     const uint32_t seed = groundSeed(shape.seed);
@@ -98,7 +101,7 @@ void layOutVillage(Site& site, const SiteShape& shape, bool metro) {
             Polyline p;
             p.halfWidth = laneHalf;
             double x = squareR * 0.6 * std::cos(heading), z = squareR * 0.6 * std::sin(heading);
-            const double longest = coreR * (town ? rng.range(0.8, 0.95) : rng.range(0.45, 0.75));
+            const double longest = grown ? R * rng.range(0.7, 0.98) : town ? R * rng.range(0.6, 0.9) : coreR * rng.range(0.45, 0.75);
             for (double walked = 0; walked < longest; walked += 7.0) {
                 p.x.push_back(x);
                 p.z.push_back(z);
@@ -112,7 +115,7 @@ void layOutVillage(Site& site, const SiteShape& shape, bool metro) {
     const size_t roads = lines.size();
 
     // Lanes branching off the roads and off each other, wandering, ending where they meet another.
-    const int branches = hamlet ? rng.rangeInt(0, 1) : town ? 16 + rng.rangeInt(0, 6) : 3 + rng.rangeInt(0, 3);
+    const int branches = hamlet ? rng.rangeInt(0, 1) : grown ? 34 + rng.rangeInt(0, 8) : town ? 18 + rng.rangeInt(0, 6) : 3 + rng.rangeInt(0, 3);
     for (int b = 0, tries = 0; b < branches && tries < branches * 8; ++tries) {
         const size_t parent = (lines.size() > roads && rng.uniform() < 0.35) ? roads + size_t(rng.uniform() * double(lines.size() - roads)) : size_t(rng.uniform() * double(roads));
         const Polyline& from = lines[std::min(parent, lines.size() - 1)];
@@ -127,14 +130,14 @@ void layOutVillage(Site& site, const SiteShape& shape, bool metro) {
         double x = from.x[at], z = from.z[at];
         lane.x.push_back(x);
         lane.z.push_back(z);
-        const double longest = rng.range(40.0, std::max(60.0, coreR * 0.75));
+        const double longest = rng.range(40.0, std::max(60.0, coreR * (grown ? 0.5 : 0.75)));
         double walked = 0;
         while (walked < longest) {
             heading += rng.range(-0.22, 0.22);
             x += 7.0 * std::cos(heading);
             z += 7.0 * std::sin(heading);
             walked += 7.0;
-            if (std::hypot(x, z) > coreR * 0.95) break;
+            if (std::hypot(x, z) > coreR * (town && !grown ? 1.35 : 0.95)) break;
             lane.x.push_back(x);
             lane.z.push_back(z);
             // It ends where it meets another lane (a T junction), once clear of its own parent.
@@ -164,7 +167,7 @@ void layOutVillage(Site& site, const SiteShape& shape, bool metro) {
     auto clear = [&](const Building& b, double margin) {
         const double r = std::hypot(double(b.x), double(b.z));
         if (r + std::hypot(double(b.halfW), double(b.halfD)) > outline(b.x, b.z) + 6.0) return false;
-        if (town && r > coreR + 10.0) return false;
+        if (town && !grown && r > organicEdgeM(site, std::atan2(double(b.z), double(b.x))) + 10.0) return false;
         for (size_t i = firstHouse; i < site.buildings.size(); ++i)
             if (overlap(b, site.buildings[i], margin)) return false;
         // Off every lane: its corners and the middles of its sides.
@@ -253,11 +256,12 @@ void layOutVillage(Site& site, const SiteShape& shape, bool metro) {
                 const double len = std::max(at[seg + 1] - at[seg], 1e-6), f = std::clamp((s - at[seg]) / len, 0.0, 1.0);
                 const double tx = (p.x[seg + 1] - p.x[seg]) / len, tz = (p.z[seg + 1] - p.z[seg]) / len;
                 const double px = p.x[seg] + (p.x[seg + 1] - p.x[seg]) * f, pz = p.z[seg] + (p.z[seg + 1] - p.z[seg]) * f;
-                if (std::hypot(px, pz) > outline(px, pz) || (town && std::hypot(px, pz) > coreR)) {
+                if (std::hypot(px, pz) > outline(px, pz) || (town && !grown && std::hypot(px, pz) > organicEdgeM(site, std::atan2(pz, px)))) {
                     s += 6.0;
                     continue;
                 }
-                if (rng.uniform() < gardens) {
+                // More room between the houses of a grown town towards its last lanes.
+                if (rng.uniform() < gardens + (grown ? 0.25 * smoothstep(0.45, 0.95, std::hypot(px, pz) / R) : 0.0)) {
                     s += rng.range(6.0, 16.0);
                     continue;
                 }

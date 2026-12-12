@@ -78,6 +78,10 @@ float laneDist(vec2 p) {
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 99.0;
     return texture(uLaneMap, uv).r;
 }
+// Where the old core of a town ends in a direction (organicEdgeM).
+float organicEdge(float a) {
+    return uOrganic * (1.0 + 0.16 * sin(2.0 * a + uLobes.y) + 0.11 * sin(3.0 * a + uLobes.x) + 0.07 * sin(7.0 * a + uLobes.x * 1.7));
+}
 // How much of a lane covers a point, its edge frayed.
 float laneCover(vec2 p, float fray) { return 1.0 - smoothstep(-0.5, 0.9, laneDist(p) + fray); }
 void main() {
@@ -214,7 +218,10 @@ void main() {
         float along = d.y < d.x ? vSite.x : vSite.y;
         bool avenue = uGate > 0.5 && abs(vSite.x) < 40.0 && vSite.y < 0.0 && vSite.y > -min(420.0, uRadius * 0.55);
 
-        if (uBlock < 40.0 || (uLaneHalf > 0.0 && r < uOrganic)) {
+        // The ground of the core and that of the blocks run into each other in patches.
+        bool core = uLaneHalf > 0.0 && r < organicEdge(angle) + (stain - 0.5) * 60.0 + (coarse - 0.5) * 30.0;
+        bool grown = uLaneHalf > 0.0 && uOrganic > uRadius;     // it grew along its lanes to the last house
+        if (uBlock < 40.0 || core) {
             // A village, or the old core of a town: grass and gardens between the houses, crossed by
             // its winding lanes, beaten earth in the older eras, cobbles or paving in the later ones,
             // with a trodden yard here and there.
@@ -371,7 +378,7 @@ void main() {
             }
         }
 
-        if (uLaneHalf > 0.0 && r >= uOrganic && uBlock >= 40.0) {
+        if (uLaneHalf > 0.0 && !core && uBlock >= 40.0) {
             // The roads out of a town's old core cross its newer quarters.
             float road = laneCover(vSite, 0.0);
             float layer = uEra <= 2 ? 22.0 : uEra == 3 ? 13.0 : 4.0;
@@ -391,7 +398,13 @@ void main() {
         float rim = uRadius * (0.78 + 0.14 * sin(3.0 * angle + uLobes.x) + 0.08 * sin(5.0 * angle + uLobes.y));
         alpha = 1.0 - smoothstep(rim - 6.0, rim + 34.0, r + (coarse - 0.5) * 30.0);
         // The grass away from the lanes takes the colour of the country round it.
-        if (uLaneHalf > 0.0 && uBlock < 40.0) alpha *= 1.0 - 0.5 * smoothstep(3.0, 11.0, laneDist(vSite));
+        if (uLaneHalf > 0.0 && uBlock < 40.0) alpha *= 1.0 - 0.6 * smoothstep(3.0, 11.0, laneDist(vSite));
+        if (grown) {
+            // No edge of its own: trodden ground along the lanes, thinning out as they do.
+            float beside = 1.0 - smoothstep(6.0, 30.0, laneDist(vSite) + (coarse - 0.5) * 14.0);
+            float middle = 1.0 - smoothstep(0.35, 0.8, r / uRadius + (coarse - 0.5) * 0.2);
+            alpha = max(middle, beside * (1.0 - smoothstep(0.75, 1.05, r / uRadius + (stain - 0.5) * 0.2)));
+        }
         if (uLaneHalf > 0.0 && alpha < 1.0) {
             // Beyond the houses only the roads, until the fields take them over.
             float road = laneCover(vSite, (coarse - 0.5) * 1.2) * (1.0 - smoothstep(uRadius * 1.12, uRadius * 1.3, r));
@@ -414,7 +427,8 @@ void main() {
     float sun = cityShadow(p) * (1.0 - 0.85 * shade);
     float ao = cityOcclusion(p) * (1.0 - 0.45 * shade) * (1.0 - 0.5 * hollow);
     vec3 col = siteLight(albedo, metal, rough, n, toEye, ao, sun) + glow * (0.4 + 0.6 * albedo * 3.0);
-    oCol = vec4(haze(col, length(vRel)), alpha);
+    // The ground comes in first over that of the far blocks, which goes once it is there.
+    oCol = vec4(haze(col, length(vRel)), alpha * smoothstep(0.0, 0.5, 1.0 - uDissolve));
 })";
 
 const char* kBuildingVs = R"(
@@ -513,6 +527,7 @@ vec3 mirrored(vec3 d, float seed) {
 }
 
 void main() {
+    dissolve();
     int style = int(vInfo.x + 0.5);
     float seed = vInfo.y;
     int kind = int(vInfo.z + 0.5);
@@ -1080,7 +1095,7 @@ std::shared_ptr<SiteMesh> SiteRenderer::prepare(const Site& site, const model::S
         double reach = 0;
         for (const Lane& l : site.lanes) reach = std::max({reach, std::hypot(double(l.ax), double(l.az)), std::hypot(double(l.bx), double(l.bz))});
         m.laneHalfM = float(reach + 20.0);
-        const double cell = 2.0 * double(m.laneHalfM) / kLaneMapSize, far = 12.0;
+        const double cell = 2.0 * double(m.laneHalfM) / kLaneMapSize, far = 40.0;
         m.laneMap.assign(size_t(kLaneMapSize) * kLaneMapSize, float(far));
         for (const Lane& l : site.lanes) {
             const double grow = double(l.halfWidth) + far;

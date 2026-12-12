@@ -517,7 +517,7 @@ void Game::render() {
         if (sitePlanet_ >= 0) {
             const SiteFrame f = siteFrame();
             const dvec3 origin = f.originKm - view.camKm;
-            if (length(origin) < 80.0) {
+            if (length(origin) < kSiteWithinKm) {
                 const Planet& p = system_.planets[size_t(sitePlanet_)];
                 SiteView sv;
                 sv.originKm = origin;
@@ -560,6 +560,8 @@ void Game::render() {
                     sv.dome = 0.8 * sv.power * fade;
                     if (lamp >= 1.0 && lamp < 8.0) sv.wakeFlash = std::exp(-4.0 * (lamp - std::floor(lamp)) * kWakeStep * 2.0);
                 }
+                // From far above it dissolves into its patch of ground (drawSettlements).
+                sv.fade = 1.0 - smoothstep(kSiteWithinKm * 0.86, kSiteWithinKm * 0.99, length(sv.originKm));
                 sv.planetRadiusM = (p.radiusKm + planets_->terrain(sitePlanet_)->siteHeightKm()) * 1000.0;
                 sv.dial = gate_.state() == GateRing::State::Dialling ? 1.0 : 0.0;
                 sv.lockFlash = std::max(gate_.lockFlash(), sv.wakeFlash);
@@ -692,9 +694,12 @@ void Game::render() {
                         siteRenderer_->draw(sv);
                     }
                     if (townView) {
-                        SiteView tv = *townView;
-                        tv.viewProj = sunShadows_->caster(i);
-                        towns.front().first->renderer->draw(tv);
+                        for (const auto& [town, seen] : towns) {
+                            if (!castsShadows(*town, seen)) continue;
+                            SiteView tv = seen;
+                            tv.viewProj = sunShadows_->caster(i);
+                            town->renderer->draw(tv);
+                        }
                     }
                     drawParcels(&sunShadows_->caster(i));
                     if (resourceView) {
@@ -722,10 +727,11 @@ void Game::render() {
         drawSettlements(view);
         if (townView) {
             WX_TRACE("settlement");
-            Town* first = towns.front().first;
-            const bool peopled = first->planet == settlementPlanet_ && first->index == settlementIndex_;
-            first->renderer->draw(*townView, peopled ? townCrowd_.get() : nullptr);
-            for (size_t i = 1; i < towns.size(); ++i) towns[i].first->renderer->draw(towns[i].second);
+            towns.front().second = *townView;
+            for (const auto& [town, seen] : towns) {
+                const bool peopled = town->planet == crowdPlanet_ && town->index == crowdIndex_;
+                town->renderer->draw(seen, peopled ? townCrowd_.get() : nullptr);
+            }
         }
         if (siteView) {
             WX_TRACE("site");

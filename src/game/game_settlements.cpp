@@ -1,9 +1,10 @@
 // The settlements of the planet the ship is near, besides its gate city. The few nearest the ship
 // are made in full on another thread as it comes within a few kilometres of them, at most kTownPool
-// at once, and dropped when it leaves; each is drawn in full while the camera is near it and as blocks
-// from further, where its houses are a few pixels wide; the one nearest the ship is solid and peopled.
-// The others are drawn as blocks with their fields round them when near, and all of them as lights at
-// night.
+// at once, and dropped when it leaves; each is drawn in full while the camera is near it, and dissolves
+// into its blocks further off; the one nearest the ship is solid, the one nearest the camera peopled.
+// The others near the camera are drawn as blocks with their fields and the roads between them, worked
+// out on another thread too; the rest of the planet's as patches of ground, and all of them as lights
+// at night.
 #include "game/game.h"
 #include "model/site_dressing.h"
 
@@ -13,47 +14,82 @@ namespace {
 constexpr double kLoadWithinKm = 7.0;     // from the edge of the built area: it is made in full
 constexpr double kDropBeyondKm = 9.0;     // and dropped beyond this
 constexpr double kLoadBelowKm = 7.0;      // only below this altitude
-constexpr double kFullWithinKm = 6.0;     // a town made in full is drawn so when the camera is this near
-constexpr double kFullBeyondKm = 7.0;     // and as blocks beyond this (between, as it was)
-constexpr double kBlocksWithinKm = 60.0;  // settlements nearer than this are drawn as blocks
-constexpr double kBlocksBelowKm = 80.0;   // when the ship flies lower than this
-constexpr int kNewBlocksPerUpdate = 3;    // settlements whose buildings are worked out in one frame
+constexpr double kFullWithinKm = 4.2;     // a town made in full is drawn so when the camera is this near
+constexpr double kFullBeyondKm = 5.0;     // and as blocks beyond this (between, as it was), which read better
+                                          // where a house is only two or three pixels wide
+constexpr double kDissolveSeconds = 1.4;  // from one to the other
+constexpr double kPlacesWithinKm = 60.0;  // settlements nearer the camera than this are drawn as blocks,
+constexpr double kPatchesFromKm = 55.0;   // and dissolve into patches of ground at about this distance,
+constexpr int kPlaces = 64;               // or nearer where there are more of them than this
+constexpr int kPlacesKept = 84;           // kept in memory a little longer, while the ship comes and goes
+constexpr int kPlacesPerBatch = 6, kRoadsPerBatch = 10;   // worked out in one go on the other thread
+constexpr double kCastWithinM = 800.0;    // towns this near the camera throw the sun's shadows
+constexpr int kFarWalkers = 600;          // people drawn as small shapes, over all the towns
+constexpr double kFarWalkersM = 1600.0;   // as far as they are more than a pixel high
 
-// The ground round a settlement, following the relief: rings of points out to the edge of its fields.
-std::vector<PatchVertex> groundAround(const Terrain& terrain, const Settlement& s, double builtM, float& core) {
-    const double fieldsM = fieldsRadiusM(s.kind) + 60.0, radiusM = terrain.radiusKm() * 1000.0;
-    core = float(std::min(0.9, builtGroundM(builtM) / fieldsM));
-    constexpr int kRings = 10, kAround = 36;
-    double rings[kRings];
-    rings[0] = 0.0;
-    rings[1] = core * 0.5;
-    rings[2] = core;
-    for (int i = 3; i < kRings; ++i) rings[i] = core + (1 - core) * (i - 2) / double(kRings - 3);
+// The ground round a settlement, following the relief closely enough for its fields to lie on it:
+// rings of points out to the edge of the fields.
+void groundAround(const Terrain& terrain, const Settlement& s, double builtM, SettlementPlace& place) {
+    const double outer = std::max(fieldsRadiusM(s.kind), builtGroundM(builtM)) + 60.0, radiusM = terrain.radiusKm() * 1000.0;
+    const double flat = std::min(s.flatKm * 1000.0, outer * 0.8);
+    constexpr int kRings = 40, kAround = 120;
     dvec3 east, north;
     settlementAxes(s.dir, east, north);
-    std::vector<PatchVertex> points(size_t(kRings * kAround));
-    for (int i = 0; i < kRings; ++i)
+    std::vector<PatchVertex>& points = place.ground;
+    points.resize(size_t(kRings * kAround));
+    std::vector<Terrain::Cover> covers(points.size());
+    for (int i = 0; i < kRings; ++i) {
+        const double r = i == 0 ? 0.0 : i == 1 ? flat * 0.6 : flat + (outer - flat) * (i - 2) / double(kRings - 3);
         for (int j = 0; j < kAround; ++j) {
-            const double r = rings[i] * fieldsM, a = 2 * kPi * j / kAround;
+            const double a = 2 * kPi * j / kAround;
             const dvec3 dir = normalize(s.dir + (east * std::cos(a) + north * std::sin(a)) * (r / radiusM));
-            const double h = i == 0 || r < s.flatKm * 1000.0 ? s.heightKm : terrain.rawHeight(dir, 11);
+            const double h = i <= 2 ? s.heightKm : terrain.rawHeight(dir, 17);
             PatchVertex& v = points[size_t(i * kAround + j)];
             v.x = float(r * std::cos(a));
             v.z = float(r * std::sin(a));
             v.y = float((h - s.heightKm) * 1000.0 - r * r / (2.0 * radiusM));
-            v.edge = float(rings[i]);
-            v.core = core;
+            v.fertile = terrain.hasSea() && h < 0.0005 ? -1.0f : 1.0f - terrain.cover(dir, h).bare;
         }
-    std::vector<PatchVertex> triangles;
-    triangles.reserve(size_t((kRings - 1) * kAround * 6));
+    }
+    // Nothing is sown on the steep stretches, where the terrain shows its rock.
+    for (int i = 2; i + 1 < kRings; ++i)
+        for (int j = 0; j < kAround; ++j) {
+            auto at = [&](int ring, int k) { const PatchVertex& v = points[size_t(ring * kAround + (k + kAround) % kAround)]; return dvec3(v.x, v.y, v.z); };
+            const dvec3 n = normalize(cross(at(i, j + 1) - at(i, j - 1), at(i + 1, j) - at(i - 1, j)));
+            float& fertile = points[size_t(i * kAround + j)].fertile;
+            if (fertile > 0) fertile *= float(1.0 - smoothstep(0.02, 0.12, 1.0 - std::fabs(n.y)));
+        }
+    place.groundIndices.reserve(size_t((kRings - 1) * kAround * 6));
     for (int i = 0; i + 1 < kRings; ++i)
         for (int j = 0; j < kAround; ++j) {
-            const int k = (j + 1) % kAround;
-            const PatchVertex &a = points[size_t(i * kAround + j)], &b = points[size_t(i * kAround + k)];
-            const PatchVertex &c = points[size_t((i + 1) * kAround + j)], &d = points[size_t((i + 1) * kAround + k)];
-            triangles.insert(triangles.end(), {a, c, d, a, d, b});
+            const uint32_t k = uint32_t((j + 1) % kAround), in = uint32_t(i * kAround), out = in + kAround;
+            place.groundIndices.insert(place.groundIndices.end(), {in + uint32_t(j), out + uint32_t(j), out + k, in + uint32_t(j), out + k, in + k});
         }
-    return triangles;
+}
+
+// The buildings of a site as blocks. The church on the square of an old place, which is what one
+// looks for from afar, is its nave and its tower.
+std::vector<SettlementBlock> blocksOf(const Site& site) {
+    std::vector<SettlementBlock> out;
+    out.reserve(site.buildings.size() + 1);
+    for (const Building& b : site.buildings) {
+        SettlementBlock block{b.x, b.z, b.halfW, b.halfD, b.height, 0.0f, b.seed, b.yaw};
+        const bool church = site.era == CivilizationEra::Medieval && b.style == 3 && site.state != SettlementState::Ruins;
+        if (church) {
+            const float half = std::min(b.halfW, b.halfD) * 0.4f, back = b.halfD * 0.9f - half;
+            SettlementBlock tower = block;
+            tower.x = b.x + back * std::sin(b.yaw);
+            tower.z = b.z - back * std::cos(b.yaw);
+            tower.halfW = tower.halfD = half;
+            tower.height = b.height * 0.86f;
+            tower.spire = b.height * 0.14f + 14.0f;
+            out.push_back(tower);
+            block.height = b.height * 0.42f;
+            block.halfW *= 0.62f;
+        }
+        out.push_back(block);
+    }
+    return out;
 }
 }  // namespace
 
@@ -113,6 +149,7 @@ void Game::updateSettlements() {
             Town town;
             town.planet = loadingPlanet_;
             town.index = loadingIndex_;
+            town.madeAt = time_;
             town.renderer = std::move(townPool_.back());
             townPool_.pop_back();
             town.renderer->setSite(*load.mesh);
@@ -120,23 +157,19 @@ void Game::updateSettlements() {
             town.dressing = std::move(load.dressing);
             town.solid = std::move(load.solid);
             towns_.push_back(std::move(town));
-            blocksTime_ = -1e9;   // it leaves the blocks
         }
         loadingPlanet_ = loadingIndex_ = -1;
     }
     auto dropTown = [&](size_t i) {
         townPool_.push_back(std::move(towns_[i].renderer));
         towns_.erase(towns_.begin() + std::ptrdiff_t(i));
-        blocksTime_ = -1e9;
     };
     const Terrain* terrain = inSystem_ && nearPlanet_ >= 0 && planets_ ? planets_->terrain(nearPlanet_) : nullptr;
     if (!terrain || !terrain->solid() || terrain->settlements().empty()) {
         while (!towns_.empty()) dropTown(towns_.size() - 1);
         settlementPlanet_ = settlementIndex_ = -1;
-        if (!blockSlots_.empty() && farSettlements_) farSettlements_->setBlocks({}, {}, {}, CivilizationEra::None, SettlementState::Wild);
-        blockSlots_.clear();
-        blockBuildings_.clear();
-        blocksPlanet_ = -1;
+        placesNear_.clear();
+        placesPlanet_ = -1;
         settlementsPending_ = false;
         return;
     }
@@ -147,12 +180,6 @@ void Game::updateSettlements() {
     const dvec3 dir = normalize(turned.conjugate().rotate(sysKm_ - p.posKm));
     auto edgeKm = [&](const Settlement& s) { return length(dir - s.dir) * p.radiusKm - double(s.radiusM) / 1000.0; };
     const CivilizationProfile civ = planetCivilization(nearPlanet_);
-
-    // Their lights, for the whole planet.
-    if (farSettlements_) {
-        const uint64_t key = hashCombine(p.seed, uint64_t(civ.era), uint64_t(civ.state), 0x4C49474Bull);
-        if (farSettlements_->lightsKey() != key) farSettlements_->setLights(key, list, p.radiusKm, civ.era, civ.state);
-    }
 
     // The nearest settlements, which want to be made in full.
     std::vector<std::pair<double, int>> close;
@@ -213,100 +240,167 @@ void Game::updateSettlements() {
             settlementIndex_ = t.index;
         }
     }
-    if (const Town* t = primaryTown(); t && townCrowd_ && (crowdPlanet_ != t->planet || crowdIndex_ != t->index)) {
-        townCrowd_->setSite(t->site, t->dressing);
-        crowdPlanet_ = t->planet;
-        crowdIndex_ = t->index;
-    }
-    // Each drawn in full while the camera is near it.
+    // Each dissolves between its blocks and itself as the camera comes and goes; at once if
+    // the clock has not moved since it was made, as at the start of a scene.
     const dvec3 camKm = sysKm_ + cameraOffsetKm_;
+    const double passed = std::clamp(time_ - dissolveTime_, 0.0, 0.2);
+    dissolveTime_ = time_;
+    const Town* peopled = nullptr;
+    double peopledKm = 1e300;
     for (Town& t : towns_) {
-        const SiteFrame f = townFrame(t.planet, t.index);
-        const double km = std::max(0.0, length(camKm - f.originKm) - double(t.site.cityRadius) / 1000.0);
-        const bool full = t.full ? km < kFullBeyondKm : km < kFullWithinKm;
-        if (full != t.full) blocksTime_ = -1e9;
-        t.full = full;
+        const double km = std::max(0.0, length(camKm - townFrame(t.planet, t.index).originKm) - double(t.site.cityRadius) / 1000.0);
+        t.full = t.full ? km < kFullBeyondKm : km < kFullWithinKm;
+        const double step = t.madeAt < time_ ? passed / kDissolveSeconds : 1.0;
+        t.shown = std::clamp(t.shown + (t.full ? step : -step), 0.0, 1.0);
+        if (km < peopledKm) {
+            peopledKm = km;
+            peopled = &t;
+        }
     }
+    if (peopled && townCrowd_ && (crowdPlanet_ != peopled->planet || crowdIndex_ != peopled->index)) {
+        townCrowd_->setSite(peopled->site, peopled->dressing);
+        crowdPlanet_ = peopled->planet;
+        crowdIndex_ = peopled->index;
+    }
+    updatePlaces(*terrain, civ);
+}
 
-    // The others near the ship, as blocks: the nearest first, a few more worked out at each update.
-    if (!farSettlements_ || (time_ - blocksTime_ < 0.5 && blocksPlanet_ == nearPlanet_)) return;
-    blocksTime_ = time_;
-    if (blocksPlanet_ != nearPlanet_) blockBuildings_.clear();
-    blocksPlanet_ = nearPlanet_;
-    auto fullTown = [&](int index) {
-        for (const Town& t : towns_)
-            if (t.index == index && t.full) return true;
-        return false;
-    };
-    std::vector<std::pair<double, int>> near;
-    if (altitudeKm_ < kBlocksBelowKm)
+// The settlements drawn as blocks, with their fields and their roads: the nearest to the camera.
+void Game::updatePlaces(const Terrain& terrain, const CivilizationProfile& civ) {
+    if (!farSettlements_) return;
+    const Planet& p = system_.planets[size_t(nearPlanet_)];
+    const SettlementMap& map = terrain.settlements();
+    const std::vector<Settlement>& list = map.list();
+    const uint64_t key = hashCombine(p.seed, uint64_t(civ.era), uint64_t(civ.state), 0x4C49474Bull);
+    if (farSettlements_->planetKey() != key) {
+        farSettlements_->setPlanet(key, list, p.radiusKm, civ.era, civ.state);
+        farSettlements_->setFields(p.type != PlanetType::Ice && civ.state != SettlementState::Ruins);
+        patchesKm_ = 0;
+        placesTime_ = -1e9;
+    }
+    // Those worked out on the other thread, if they are still of this planet.
+    if (placesLoading_.valid() && placesLoading_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const PlacesLoad load = placesLoading_.get();
+        if (load.key == key) {
+            WX_TRACE("places-upload");
+            for (const auto& [id, place] : load.places) farSettlements_->addPlace(id, place);
+            for (const auto& [id, road] : load.roads) farSettlements_->addRoad(id, road);
+        }
+        placesTime_ = -1e9;
+    }
+    const dvec3 cam = spin(nearPlanet_).conjugate().rotate(sysKm_ + cameraOffsetKm_ - p.posKm);
+    auto awayKm = [&](int i) { return length(cam - list[size_t(i)].dir * (p.radiusKm + list[size_t(i)].heightKm)); };
+    if (time_ - placesTime_ > 0.5 || time_ < placesTime_ || placesPlanet_ != nearPlanet_) {
+        placesTime_ = time_;
+        placesPlanet_ = nearPlanet_;
+        std::vector<std::pair<double, int>> near;
         for (size_t i = 0; i < list.size(); ++i) {
             if (list[i].gate) continue;
-            const double km = edgeKm(list[i]);
-            if (km < kBlocksWithinKm) near.emplace_back(km, int(i));
+            const double km = awayKm(int(i));
+            if (km < kPlacesWithinKm * 1.1) near.emplace_back(km, int(i));
         }
-    std::sort(near.begin(), near.end());
-    if (near.size() > size_t(SettlementRenderer::kMaxSlots)) near.resize(size_t(SettlementRenderer::kMaxSlots));
-    int made = 0;
-    std::unordered_map<int, FarSettlement> kept;
-    std::vector<SettlementBlock> blocks;
-    std::vector<PatchVertex> ground;
-    std::vector<SettlementSlotInfo> slots;
-    blockSlots_.clear();
-    bool pending = false;
-    for (const auto& [km, index] : near) {
-        auto it = blockBuildings_.find(index);
-        if (it == blockBuildings_.end()) {
-            if (made >= kNewBlocksPerUpdate) {
-                blocksTime_ = -1e9;   // the rest at the next frame
-                pending = true;
-                continue;
-            }
-            ++made;
-            const Settlement& s = list[size_t(index)];
-            const CivilizationProfile here = settlementCivilization(nearPlanet_, s);
-            const SiteShape shape = settlementShape(nearPlanet_, s, false);
-            FarSettlement far;
-            Site site = generateSite(p, &here, &shape);
-            far.buildings = std::move(site.buildings);
-            far.lanes = std::move(site.lanes);
-            far.ground = groundAround(*terrain, s, double(shape.radiusM), far.core);
-            it = blockBuildings_.emplace(index, std::move(far)).first;
-        }
-        const Settlement& s = list[size_t(index)];
-        const int slot = int(blockSlots_.size());
-        blockSlots_.push_back(index);
-        const bool full = fullTown(index);
-        for (PatchVertex v : it->second.ground) {
-            v.slot = float(slot);
-            if (full) v.core = -v.core;
-            ground.push_back(v);
-        }
-        SettlementSlotInfo info;
-        info.seed = groundSeed(s.seed);
-        info.kind = s.kind;
-        info.builtM = float(builtGroundM(double(settlementShape(nearPlanet_, s, false).radiusM)));
-        info.exitCount = s.exitCount;
-        for (int k = 0; k < 3; ++k) info.exits[k] = s.exits[k];
-        info.lanes = it->second.lanes;
-        slots.push_back(std::move(info));
-        if (!full)
-            for (const Building& b : it->second.buildings) blocks.push_back({slot, b.x, b.z, b.halfW, b.halfD, b.height, b.seed, b.yaw});
-        kept.emplace(index, std::move(it->second));
+        std::sort(near.begin(), near.end());
+        if (near.size() > size_t(kPlacesKept)) near.resize(size_t(kPlacesKept));
+        placesNear_.clear();
+        for (const auto& [km, i] : near) placesNear_.push_back(i);
+        std::unordered_set<int> keptPlaces(placesNear_.begin(), placesNear_.end()), keptRoads;
+        for (int i : placesNear_)
+            for (uint32_t link : map.roadsOf(size_t(i))) keptRoads.insert(int(link));
+        farSettlements_->keep([&](int id) { return keptPlaces.count(id) > 0; }, [&](int id) { return keptRoads.count(id) > 0; });
     }
-    blockBuildings_ = std::move(kept);
-    settlementsPending_ = settlementsPending_ || pending || settlementLoading_.valid();
-    const SettlementState state = civ.state == SettlementState::Ruins ? SettlementState::Ruins : SettlementState::Outpost;
-    farSettlements_->setFields(p.type != PlanetType::Ice && state != SettlementState::Ruins);
-    farSettlements_->setBlocks(blocks, ground, slots, civ.era, state);
+    // The patches of ground stand in for every place further than the first that is not drawn as blocks.
+    double reach = kPatchesFromKm;
+    std::vector<int> missing;
+    std::vector<int> roads;
+    for (size_t k = 0; k < placesNear_.size(); ++k) {
+        const int i = placesNear_[k];
+        const double km = awayKm(i);
+        if (k >= size_t(kPlaces)) {
+            reach = std::min(reach, km);
+            break;
+        }
+        if (km > kPlacesWithinKm) break;
+        if (!farSettlements_->hasPlace(i)) {
+            reach = std::min(reach, km);
+            if (missing.size() < size_t(kPlacesPerBatch)) missing.push_back(i);
+        }
+        for (uint32_t link : map.roadsOf(size_t(i)))
+            if (roads.size() < size_t(kRoadsPerBatch) && !farSettlements_->hasRoad(int(link)) && std::find(roads.begin(), roads.end(), int(link)) == roads.end())
+                roads.push_back(int(link));
+    }
+    const double passed = std::clamp(time_ - patchesTime_, 0.0, 0.1);
+    patchesKm_ = reach < patchesKm_ || time_ <= patchesTime_ ? reach : patchesKm_ + (reach - patchesKm_) * (1.0 - std::exp(-passed * 2.0));
+    patchesTime_ = time_;
+
+    settlementsPending_ = settlementsPending_ || !missing.empty() || !roads.empty();
+    if ((missing.empty() && roads.empty()) || placesLoading_.valid()) return;
+    std::vector<std::pair<int, std::pair<CivilizationProfile, SiteShape>>> jobs;
+    for (int i : missing) jobs.push_back({i, {settlementCivilization(nearPlanet_, list[size_t(i)]), settlementShape(nearPlanet_, list[size_t(i)], false)}});
+    // A copy of the terrain: the planet may be left before this is done. It shares the plan.
+    placesLoading_ = std::async(std::launch::async, [key, planet = p, land = Terrain(terrain), jobs = std::move(jobs), roads = std::move(roads)] {
+        PlacesLoad load;
+        load.key = key;
+        const SettlementMap& plan = land.settlements();
+        for (const auto& [i, made] : jobs) {
+            const auto& [here, shape] = made;
+            const Settlement& s = plan.list()[size_t(i)];
+            const Site site = generateSite(planet, &here, &shape);
+            SettlementPlace place;
+            place.seed = groundSeed(s.seed);
+            place.kind = s.kind;
+            place.builtM = float(builtGroundM(double(shape.radiusM)));
+            place.exitCount = s.exitCount;
+            place.joined = s.joined;
+            std::copy(s.exits, s.exits + kMaxExits, place.exits);
+            land.color(s.dir, s.heightKm, 0.0, place.soil);
+            place.mapLanes(site.lanes);
+            // The streets of the newer quarters, or of the whole of a city without an old core.
+            const bool grown = !site.lanes.empty() && site.organicRadius > site.cityRadius * 0.8f;
+            if (s.kind >= SettlementKind::Town && !grown && site.block >= 40.0f) {
+                place.gridM = site.block;
+                place.gridFromM = site.lanes.empty() ? 0.0f : site.organicRadius * 1.1f;
+            }
+            place.blocks = blocksOf(site);
+            groundAround(land, s, double(shape.radiusM), place);
+            load.places.emplace_back(i, std::move(place));
+        }
+        for (int link : roads) load.roads.emplace_back(link, roadRibbon(plan.road(size_t(link)), planet.radiusKm, land.hasSea()));
+        return load;
+    });
+}
+
+// The people of the towns drawn in full who are too far from the camera to be drawn as figures, or who
+// are not in the town whose figures are: the nearest towns first.
+void Game::addFarWalkers(SettlementView& v, const FrameView& view) const {
+    std::vector<std::pair<double, const Town*>> order;
+    for (const Town& t : towns_) {
+        if (t.planet != nearPlanet_ || t.shown < 1.0) continue;
+        const double away = length(townFrame(t.planet, t.index).originKm - view.camKm) * 1000.0 - double(t.site.cityRadius);
+        if (away < kFarWalkersM) order.emplace_back(away, &t);
+    }
+    std::sort(order.begin(), order.end());
+    for (const auto& [away, t] : order) {
+        const SiteFrame f = townFrame(t->planet, t->index);
+        const dvec3 origin = f.originKm - view.camKm;
+        const bool figures = t->planet == crowdPlanet_ && t->index == crowdIndex_;
+        v.walkersUp = t == order.front().second ? f.up : v.walkersUp;
+        for (const Walker& w : t->site.walkers) {
+            if (v.walkers.size() >= size_t(kFarWalkers)) return;
+            const WalkerState at = walkerState(w, time_);
+            const double sag = (double(at.x) * at.x + double(at.z) * at.z) / (2.0 * system_.planets[size_t(t->planet)].radiusKm * 1000.0);
+            const dvec3 rel = origin + (f.east * at.x - f.up * sag + f.north * at.z) / 1000.0;
+            const double dist = length(rel) * 1000.0;
+            if (dist > kFarWalkersM || (figures && dist < CrowdRenderer::kFiguresWithinM)) continue;
+            v.walkers.push_back({float(rel.x), float(rel.y), float(rel.z), float(w.seed % 4096) / 4096.0f});
+        }
+    }
 }
 
 void Game::drawSettlements(const FrameView& view) {
-    if (!farSettlements_ || !inSystem_ || nearPlanet_ < 0 || nearPlanet_ != blocksPlanet_) return;
+    if (!farSettlements_ || !inSystem_ || nearPlanet_ < 0 || nearPlanet_ != placesPlanet_) return;
     WX_TRACE("settlements");
     const Planet& p = system_.planets[size_t(nearPlanet_)];
-    const Terrain* terrain = planets_->terrain(nearPlanet_);
-    const std::vector<Settlement>& list = terrain->settlements().list();
+    const std::vector<Settlement>& list = planets_->terrain(nearPlanet_)->settlements().list();
     SettlementView v;
     v.viewProj = view.viewProj;
     v.centreKm = p.posKm - view.camKm;
@@ -322,13 +416,27 @@ void Game::drawSettlements(const FrameView& view) {
     const double day = smoothstep(-0.15, 0.25, dot(up, v.sunDir));
     for (int i = 0; i < 3; ++i) v.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
     v.atmosphere = p.atmosphere;
-    for (int index : blockSlots_) {
+    v.time = view.time;
+    v.cloudSeed = p.seed;
+    v.clouds = p.type == PlanetType::Terran || p.type == PlanetType::Ocean;
+    v.farKm = std::max(patchesKm_, 0.05);
+    v.gateFarKm = kSiteWithinKm * 0.94;
+    for (int index : placesNear_) {
+        if (!farSettlements_->hasPlace(index)) continue;
         const Settlement& s = list[size_t(index)];
         dvec3 east, north;
         settlementAxes(s.dir, east, north);
-        v.slots.push_back({v.centreKm + v.spin.rotate(s.dir) * (p.radiusKm + s.heightKm), v.spin.rotate(east), v.spin.rotate(s.dir), v.spin.rotate(north)});
+        double full = 0;
+        for (const Town& t : towns_)
+            if (t.planet == nearPlanet_ && t.index == index) full = t.shown;
+        v.places.push_back({index, v.centreKm + v.spin.rotate(s.dir) * (p.radiusKm + s.heightKm), v.spin.rotate(east), v.spin.rotate(s.dir), v.spin.rotate(north), full});
     }
+    addFarWalkers(v, view);
     farSettlements_->draw(v);
+}
+
+bool Game::castsShadows(const Town& town, const SiteView& view) const {
+    return length(view.originKm) * 1000.0 - double(town.site.cityRadius) < kCastWithinM;
 }
 
 SiteView Game::townView(const Town& town, const FrameView& view) const {
@@ -350,6 +458,7 @@ SiteView Game::townView(const Town& town, const FrameView& view) const {
     for (int i = 0; i < 3; ++i) sv.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
     // The open country is veiled as the terrain round it is, much less than the streets of a great city.
     sv.hazeKm = 45.0f;
+    sv.fade = town.shown;
     sv.time = time_;
     sv.gateOpen = 0;
     sv.locks = 0;
@@ -357,6 +466,12 @@ SiteView Game::townView(const Town& town, const FrameView& view) const {
     const float lawn[3][3] = {{0.17f, 0.21f, 0.095f}, {0.50f, 0.39f, 0.26f}, {0.72f, 0.76f, 0.80f}};
     const int ground = p.type == PlanetType::Desert ? 1 : (p.type == PlanetType::Ice ? 2 : 0);
     for (int i = 0; i < 3; ++i) sv.lawn[i] = lawn[ground][i];
+    // Thin on stony ground, whose colour shows through it.
+    const Terrain* land = planets_->terrain(town.planet);
+    Terrain::Cover cover;
+    float soil[3];
+    land->color(s.dir, s.heightKm, 0.0, soil, cover);
+    for (int i = 0; i < 3; ++i) sv.lawn[i] = lerp(sv.lawn[i], soil[i], 0.25f + 0.5f * cover.bare);
     auto toTown = [&](const dvec3& posKm) {
         const dvec3 rel = (posKm - f.originKm) * 1000.0;
         return dvec3(dot(rel, f.east), dot(rel, f.up), dot(rel, f.north));
@@ -376,7 +491,7 @@ std::vector<std::pair<Game::Town*, SiteView>> Game::settlementViews(const FrameV
     std::vector<std::pair<Town*, SiteView>> out;
     if (!inSystem_) return out;
     for (Town& t : towns_) {
-        if (!t.full || t.planet != nearPlanet_) continue;
+        if (t.shown <= 0.0 || t.planet != nearPlanet_) continue;
         SiteView sv = townView(t, view);
         if (length(sv.originKm) > 25.0) continue;
         const bool primary = t.planet == settlementPlanet_ && t.index == settlementIndex_;

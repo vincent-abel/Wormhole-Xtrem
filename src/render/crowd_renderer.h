@@ -19,6 +19,7 @@ class PlazaLifeRenderer;
 
 class CrowdRenderer {
 public:
+    static constexpr double kFiguresWithinM = 430.0;   // nobody further from the camera is drawn
     // People are the figures read from `assetsDirectory`/figures when they are there, else the figures
     // built from code.
     explicit CrowdRenderer(const std::string& assetsDirectory);

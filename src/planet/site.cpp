@@ -199,6 +199,11 @@ double cityRadiusM(CivilizationEra era, SettlementState state) {
     return ruins ? 1400.0 : (metro ? kCityRadiusM : 1000.0);
 }
 
+double organicEdgeM(const Site& site, double angle) {
+    const double a = double(site.lobeA), b = double(site.lobeB);
+    return double(site.organicRadius) * (1.0 + 0.16 * std::sin(2 * angle + b) + 0.11 * std::sin(3 * angle + a) + 0.07 * std::sin(7 * angle + a * 1.7));
+}
+
 Site generateSite(const Planet& planet, const CivilizationProfile* civ, const SiteShape* shape) {
     Site site;
     const uint64_t seed = shape ? shape->seed : planet.seed;
@@ -247,7 +252,6 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ, const Si
     // round it (below); a city keeps to its grid.
     const bool organic = shape && shape->kind <= SettlementKind::Town;
     if (organic) layOutVillage(site, *shape, metro);
-    const double coreM = double(site.organicRadius);
 
     for (int gx = -reach; gx <= reach; ++gx)
         for (int gz = -reach; gz <= reach; ++gz) {
@@ -256,10 +260,10 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ, const Si
             const double r = std::hypot(cx, cz), angle = std::atan2(cz, cx);
             const double edge = radiusM * (0.78 + 0.14 * std::sin(3 * angle + lobeA) + 0.08 * std::sin(5 * angle + lobeB));
             if (r < minR || r > edge) continue;
-            if (organic && (small || r < coreM + kBlock * 0.5)) continue;
+            if (organic && (small || r < organicEdgeM(site, angle) + kBlock * 0.15)) continue;
             // The outskirts thin out towards the edge (drawn apart from the lot's own numbers).
             const double outskirts = (r / edge - 0.55) / 0.45;
-            if (outskirts > 0 && double(hashCombine(seed, uint64_t(uint32_t(gx)), uint64_t(uint32_t(gz)), 0x4F5554ull) % 1000) < 550.0 * outskirts) continue;
+            if (outskirts > 0 && double(hashCombine(seed, uint64_t(uint32_t(gx)), uint64_t(uint32_t(gz)), 0x4F5554ull) % 1000) < (town ? 220.0 : 550.0) * outskirts) continue;
             // Keep south avenue/trail open and occasional open market/clearing squares.
             if (site.gate && std::fabs(cx) < avenueHalfW && cz < 0 && cz > -avenueLen) continue;
             // A village leaves gardens and yards between its houses.

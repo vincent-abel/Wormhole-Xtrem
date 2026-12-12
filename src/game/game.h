@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include "audio/output.h"
 #include "audio/synth.h"
@@ -766,28 +767,36 @@ private:
         model::SiteDressing dressing;
         SiteCollision solid;
         std::unique_ptr<SiteRenderer> renderer;
-        bool full = false;             // drawn in full this frame, else as blocks
+        bool full = false;             // the camera is near enough to draw it in full, else as blocks
+        double madeAt = 0;             // game time when it was made
+        double shown = 0;              // how much of it is drawn in full, as it dissolves between the two
     };
     static constexpr int kTownPool = 5;   // settlements made in full at once
     std::vector<std::unique_ptr<SiteRenderer>> townPool_;   // renderers not in use
     std::vector<Town> towns_;
-    std::unique_ptr<CrowdRenderer> townCrowd_;               // the people of the one nearest the ship
+    std::unique_ptr<CrowdRenderer> townCrowd_;               // the people of the one nearest the camera
     int crowdPlanet_ = -1, crowdIndex_ = -1;
     std::unique_ptr<SettlementRenderer> farSettlements_;
     int settlementPlanet_ = -1, settlementIndex_ = -1;   // the town nearest the ship: index into Terrain::settlements()
     std::future<SettlementLoad> settlementLoading_;
     int loadingPlanet_ = -1, loadingIndex_ = -1;
     bool settlementsPending_ = false;   // some near settlement is still to be made, in full or as blocks
-    int blocksPlanet_ = -1;
-    std::vector<int> blockSlots_;                         // the settlements drawn as blocks, slot by slot
-    struct FarSettlement {
-        std::vector<Building> buildings;
-        std::vector<Lane> lanes;
-        std::vector<PatchVertex> ground;   // its built ground and its fields, slot 0
-        float core = 0;                    // the built ground's share of the radius of the fields
+    double dissolveTime_ = -1e9;
+    // The settlements drawn as blocks and the roads between them, worked out on another thread.
+    struct PlacesLoad {
+        uint64_t key = 0;              // of the planet, as SettlementRenderer::planetKey()
+        std::vector<std::pair<int, SettlementPlace>> places;
+        std::vector<std::pair<int, RoadRibbon>> roads;
     };
-    std::unordered_map<int, FarSettlement> blockBuildings_;   // the settlements drawn as blocks, kept while near
-    double blocksTime_ = -1e9;
+    std::future<PlacesLoad> placesLoading_;
+    int placesPlanet_ = -1;
+    std::vector<int> placesNear_;       // those nearest the camera, in order when last looked up
+    double placesTime_ = -1e9, patchesTime_ = -1e9;
+    double patchesKm_ = 0;              // from where all of them are drawn as patches of ground
+    static constexpr double kSiteWithinKm = 80.0;   // the gate city is drawn by its own renderer up to here
+    void updatePlaces(const Terrain& terrain, const CivilizationProfile& civ);
+    void addFarWalkers(SettlementView& v, const FrameView& view) const;
+    bool castsShadows(const Town& town, const SiteView& view) const;
     void updateSettlements();
     void drawSettlements(const FrameView& view);
     // The towns drawn in full this frame and their views, the one nearest the ship first.
@@ -802,7 +811,7 @@ private:
     SiteFrame settlementFrame() const { return townFrame(settlementPlanet_, settlementIndex_); }
     dvec3 toSettlementM(const dvec3& posKm) const;
     dvec3 fromSettlementM(const dvec3& metres) const;
-    bool settlementsIdle() const { return !settlementLoading_.valid() && !settlementsPending_; }
+    bool settlementsIdle() const { return !settlementLoading_.valid() && !placesLoading_.valid() && !settlementsPending_; }
     // The era and state of one settlement of a planet, from the planet's civilization.
     CivilizationProfile settlementCivilization(int planet, const Settlement& s) const;
     SiteShape settlementShape(int planet, const Settlement& s, bool people) const;

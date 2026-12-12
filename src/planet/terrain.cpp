@@ -195,7 +195,16 @@ const SettlementMap& Terrain::settlements() const {
         const GroundHeight height = [this](const dvec3& dir, int octaves) { return naturalHeight(dir, octaves); };
         std::vector<Settlement> planned = planSettlements(planet_, radius_, sea_, site_ ? &gate : nullptr, height);
         list.insert(list.end(), planned.begin(), planned.end());
-        settlements_->map = SettlementMap(std::move(list), radius_);
+        // The ground the roads follow: that of a copy of this terrain without its settlements, which the
+        // plan can keep as long as it needs.
+        auto land = std::make_shared<Terrain>(*this);
+        land->settlements_.reset();
+        const GroundHeight bare = [land](const dvec3& dir, int octaves) {
+            const double h = land->naturalHeight(dir, octaves);
+            const double km = land->site_ ? length(dir - land->siteDir_) * land->radius_ : 1e300;
+            return km < land->siteBlendKm_ ? lerp(land->siteHeight_, h, smoothstep(land->siteFlatKm_, land->siteBlendKm_, km)) : h;
+        };
+        settlements_->map = SettlementMap(std::move(list), radius_, bare, sea_);
     });
     return settlements_->map;
 }

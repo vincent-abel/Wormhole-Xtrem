@@ -143,6 +143,7 @@ vec3 roomLights(vec2 at, vec2 wide, float key) {
 }
 
 void main() {
+    dissolve();
     ModelMaterial m = uMaterials[uMaterial];
     // The room behind this point, on the side of the model that the face looks to.
     vec2 room = vec2(abs(vObjN.x) > abs(vObjN.z) ? vOwn.z : vOwn.x, vOwn.y) / kRoomM;

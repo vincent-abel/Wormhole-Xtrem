@@ -24,7 +24,7 @@ namespace {
 
 // People are drawn with a face for a close look within the first distance, in full within the second,
 // simplified up to the third, as a few hundred triangles up to the fourth, and not at all beyond.
-constexpr double kLodM[kFigureLods] = {4.5, 24.0, 90.0, 430.0};
+constexpr double kLodM[kFigureLods] = {4.5, 24.0, 90.0, CrowdRenderer::kFiguresWithinM};
 constexpr int kMaxPeople = 1024;
 // The ground a ship on the plaza takes, with room to walk round it: half its width and half its length,
 // for the wider of its designs (render/ship_design.h).

@@ -59,6 +59,9 @@ struct SiteView {
     double dial = 0;          // 1 while the gate is dialling
     double lockFlash = 0;     // 1 when a lamp has just locked, fading to 0
     double wakeFlash = 0;     // the same, while a gate just lit wakes
+    // How much of the site is drawn: less than 1 while it takes over from its far blocks, or gives way
+    // to them, pixel by pixel.
+    double fade = 1;
     double power = 1;         // 0: a dormant gate, without a light
     int dialled[kGateLength] = {-1, -1, -1, -1, -1, -1, -1};   // signs to light on the ring
     float lawn[3] = {0.16f, 0.30f, 0.10f};   // colour of the planted lots
@@ -114,6 +117,14 @@ vec3 haze(vec3 col, float distKm) {
     return mix(col, uSky * (1.0 - uNight) * 1.1, veil);
 }
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// Leaves out the pixels that the site's far blocks still hold (the same pattern as theirs).
+uniform float uDissolve;
+void dissolve() {
+    if (uDissolve <= 0.0) return;
+    const int kBayer[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+    ivec2 p = ivec2(gl_FragCoord.xy) & 3;
+    if ((float(kBayer[p.y * 4 + p.x]) + 0.5) / 16.0 >= 1.0 - uDissolve) discard;
+}
 // 1 inside a line of the given half width around d = 0, with an edge one pixel wide.
 float line(float d, float halfWidth) {
     float w = fwidth(d) + 1e-5;
@@ -216,6 +227,7 @@ inline void setSiteCommon(GLuint prog, const SiteView& view, GLuint noise) {
     setFloat(prog, "uNight", 1.0 - smoothstep(-0.10, 0.18, dot(view.up, view.sunDir)));
     setFloat(prog, "uTime", std::fmod(view.time, 3600.0));
     setFloat(prog, "uHazeKm", view.hazeKm);
+    setFloat(prog, "uDissolve", 1.0 - view.fade);
     setVec3(prog, "uSunSite", dvec3(dot(view.sunDir, view.east), dot(view.sunDir, view.up), dot(view.sunDir, view.north)));
     // While the sun's shadow maps are drawn nothing is lit, so nothing reads the shadows.
     setFloat(prog, "uCityMap", view.cityHeightTex && !sunShadowState().drawing ? 1.0 : 0.0);

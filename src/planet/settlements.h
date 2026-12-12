@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -21,6 +22,8 @@ namespace wx {
 
 enum class SettlementKind : uint8_t { Hamlet = 0, Village, Town, City, Metropolis };
 
+constexpr int kMaxExits = 4;
+
 struct Settlement {
     dvec3 dir{0, 0, 1};        // unit vector from the planet's centre
     double heightKm = 0;       // height of the levelled ground, as Terrain::rawHeight gives it
@@ -30,10 +33,11 @@ struct Settlement {
     SettlementKind kind = SettlementKind::Village;
     bool gate = false;         // the city round the gate (levelled by Terrain itself)
     uint64_t seed = 0;
-    // The roads that leave it towards its nearest neighbours (SettlementMap works them out): their
-    // bearings in its own frame (radians from east towards north, see settlementAxes).
-    float exits[3] = {0, 0, 0};
-    uint8_t exitCount = 0;
+    // The roads that leave it (SettlementMap works them out): their bearings in its own frame (radians
+    // from east towards north, see settlementAxes). The first `joined` go on across the country to a
+    // neighbour; the others are tracks that end among its own fields.
+    float exits[kMaxExits] = {0, 0, 0, 0};
+    uint8_t exitCount = 0, joined = 0;
 };
 
 // The frame a settlement is laid out in: x east, z north on its levelled ground.
@@ -55,6 +59,8 @@ double fieldsStartM(SettlementKind kind);
 // The radius of the built ground (yards and lanes) of a settlement whose built area has that radius.
 inline double builtGroundM(double radiusM) { return radiusM * 1.1 + 15.0; }
 double roadHalfWidthM(SettlementKind kind);
+// How far from its centre the tracks that join no neighbour end.
+inline double trackEndM(SettlementKind kind) { return fieldsRadiusM(kind) * 0.6; }
 constexpr double kRoadWanderM = 9.0, kRoadWaveM = 160.0;   // how the roads wind: amplitude and wavelength
 // The 32 bits of a settlement's seed the shaders know it by.
 inline uint32_t groundSeed(uint64_t seed) { return uint32_t(seed ^ (seed >> 32)); }
@@ -91,6 +97,22 @@ double settlementRadiusM(SettlementKind kind, CivilizationEra era);
 // Natural height of the ground (km, negative under the sea) at a direction, with that many octaves.
 using GroundHeight = std::function<double(const dvec3& dir, int octaves)>;
 
+// A road between two neighbouring settlements, from the edge of the fields of one to that of the other
+// (to the streets of the gate city, whatever its size in its era).
+struct RoadLink {
+    uint32_t a = 0, b = 0;         // indices into SettlementMap::list()
+    int exitA = -1, exitB = -1;    // the exit of each it leaves by; -1 for the gate city
+};
+struct RoadPoint {
+    dvec3 dir;                     // unit vector from the planet's centre
+    double heightKm = 0;           // of the ground there
+};
+struct RoadPath {
+    std::vector<RoadPoint> points;     // every kRoadStepM metres or so
+    double halfWidthA = 2, halfWidthB = 2;   // metres, at each end
+};
+constexpr double kRoadStepM = 15.0;
+
 // Every settlement of a planet besides the gate city: none on a world without a civilization. A
 // terran world that has one gets a couple of thousand, most of them villages and hamlets, gathered
 // round the gate city and round a few other centres; an ocean world fewer; a desert or an icy one a
@@ -106,7 +128,9 @@ std::vector<Settlement> planSettlements(const Planet& planet, double radiusKm, b
 class SettlementMap {
 public:
     SettlementMap() = default;
-    SettlementMap(std::vector<Settlement> list, double radiusKm);
+    // `height`: the ground before the settlements are levelled (the gate's site already is), to find
+    // the way of the roads; without it no road goes past the fields.
+    SettlementMap(std::vector<Settlement> list, double radiusKm, GroundHeight height = {}, bool sea = false);
 
     const std::vector<Settlement>& list() const { return list_; }
     bool empty() const { return list_.empty(); }
@@ -139,7 +163,22 @@ public:
     // gate city excepted), or Wild.
     SettlementGround groundAt(const dvec3& dir) const;
 
+    // The roads between neighbours. Which places they join is known at once; the way each one takes over
+    // the ground, along the gentle slopes and round the water, is worked out the first time it is asked
+    // for (a few milliseconds, on any thread) and kept.
+    const std::vector<RoadLink>& roads() const { return links_; }
+    const RoadPath& road(size_t link) const;
+    // The roads that leave a settlement.
+    const std::vector<uint32_t>& roadsOf(size_t settlement) const { return linksOf_[settlement]; }
+    // Distance (metres) from a direction to the edge of the nearest of these roads, when one passes
+    // within a few tens of metres; 1e9 otherwise. Negative on the road.
+    double countryRoadM(const dvec3& dir) const;
+
 private:
+    struct RoadStore;
+    void joinNeighbours();
+    void layRoad(size_t link, RoadPath& out) const;
+    double levelled(const dvec3& dir, int octaves) const { return flatten(dir, height_(dir, octaves)); }
     static constexpr double kCellKm = 4.0;
     uint64_t cellKey(const dvec3& dir) const {
         const dvec3 p = dir * (radiusKm_ / kCellKm);
@@ -149,6 +188,12 @@ private:
     std::vector<Settlement> list_;
     double radiusKm_ = 1;
     std::unordered_map<uint64_t, std::vector<uint32_t>> grid_;
+    GroundHeight height_;
+    bool sea_ = false;
+    std::vector<RoadLink> links_;
+    std::vector<std::vector<uint32_t>> linksOf_;
+    std::unordered_map<uint64_t, std::vector<uint32_t>> roadGrid_;   // the roads that may pass by a cell
+    std::shared_ptr<RoadStore> store_;
 };
 
 }  // namespace wx

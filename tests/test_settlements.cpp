@@ -264,6 +264,123 @@ int main() {
         CHECK(together > 100);
     }
 
+    // 9. The roads between neighbours: they reach both places, over dry and gentle ground, join most
+    // places to another, and nothing wild stands on them.
+    {
+        const std::vector<Settlement>& list = map.list();
+        const double radiusM = terrain.radiusKm() * 1000.0;
+        size_t joined = 0, alone = 0, toGate = 0;
+        for (size_t i = 0; i < list.size(); ++i) {
+            const Settlement& s = list[i];
+            if (s.gate) {
+                toGate = map.roadsOf(i).size();
+                continue;
+            }
+            CHECK(map.roadsOf(i).size() == s.joined && s.joined <= s.exitCount && s.exitCount <= kMaxExits);
+            double nearestKm = 1e300;
+            for (size_t j = 0; j < list.size(); ++j)
+                if (j != i) nearestKm = std::min(nearestKm, length(list[j].dir - s.dir) * terrain.radiusKm());
+            if (nearestKm > 9.0) continue;
+            ++(s.joined > 0 ? joined : alone);
+        }
+        std::printf("%zu roads, %zu of them to the gate city; of the places with another within 9 km, %zu are joined and %zu are not\n", map.roads().size(), toGate,
+                    joined, alone);
+        CHECK(map.roads().size() > 300);
+        CHECK(joined > 12 * alone);
+        bool reach = true, steps = true, dry = true, under = true;
+        double worstMs = 0, allMs = 0, lengthM = 0, straightM = 0, steep = 0, steepStraight = 0;
+        size_t laid = 0;
+        for (size_t r = 0; r < map.roads().size(); r += map.roads().size() / 120 + 1) {
+            const RoadLink& link = map.roads()[r];
+            const auto from = std::chrono::steady_clock::now();
+            const RoadPath& path = map.road(r);
+            const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+            worstMs = std::max(worstMs, took);
+            allMs += took;
+            ++laid;
+            // Its ends stand on the roads through the fields of both (or in the gate city).
+            auto ends = [&](const Settlement& s, const dvec3& end) {
+                const dvec3 off = (end - s.dir) * radiusM;
+                if (s.gate) return length(off) < 500.0;
+                dvec3 east, north;
+                settlementAxes(s.dir, east, north);
+                return length(off) < fieldsRadiusM(s.kind) && roadDistanceM(s, dot(off, east), dot(off, north), fieldsRadiusM(s.kind)) < 1.0;
+            };
+            reach = reach && path.points.size() > 10 && ends(list[link.a], path.points.front().dir) && ends(list[link.b], path.points.back().dir);
+            size_t wet = 0;
+            for (size_t k = 0; k + 1 < path.points.size(); ++k) {
+                const double m = length(path.points[k + 1].dir - path.points[k].dir) * radiusM;
+                steps = steps && m < kRoadStepM * 1.1;
+                lengthM += m;
+                if (k % 10 == 0 && k + 10 < path.points.size()) steep += std::fabs(path.points[k + 10].heightKm - path.points[k].heightKm) * 1000.0 > 0.15 * 10 * kRoadStepM;
+                wet += path.points[k].heightKm < 0.0;
+            }
+            dry = dry && double(wet) < 0.35 * double(path.points.size());
+            const dvec3 a = path.points.front().dir, b = path.points.back().dir;
+            const int n = int(length(b - a) * radiusM / kRoadStepM) + 1;
+            double before = terrain.rawHeight(a, kMaxOctaves);
+            for (int k = 1; k <= n; ++k) {
+                const double h = terrain.rawHeight(normalize(a + (b - a) * (double(k) / n)), kMaxOctaves);
+                if (k % 10 == 0) {
+                    steepStraight += std::fabs(h - before) * 1000.0 > 0.15 * 10 * kRoadStepM;
+                    before = h;
+                }
+            }
+            straightM += length(b - a) * radiusM;
+            under = under && std::fabs(path.points[path.points.size() / 2].heightKm - terrain.rawHeight(path.points[path.points.size() / 2].dir, kMaxOctaves)) < 1e-6;
+            // Nothing wild on it, half way.
+            if (r % 5 == 0) {
+                const dvec3 middle = path.points[path.points.size() / 2].dir;
+                CHECK(map.groundAt(middle) == SettlementGround::Road);
+                WildCover cover(terrain, world.seed);
+                for (int step = 0; step < 4000 && !cover.update(middle, 4000); ++step) {}
+                bool clear = true;
+                cover.visit([&](const WildThing& w) { clear = clear && map.countryRoadM(normalize(w.posKm)) > 1.0; });
+                CHECK(clear);
+            }
+        }
+        std::printf("%zu roads laid in %.1f ms each (%.1f at worst), %.2f times the straight line, with %.2f stretches a km steeper than 15%% against %.2f straight\n", laid, allMs / double(laid),
+                    worstMs, lengthM / straightM, steep / lengthM * 1000.0, steepStraight / straightM * 1000.0);
+        CHECK(reach);
+        CHECK(steps);
+        CHECK(dry);
+        CHECK(under);
+        CHECK(lengthM < 1.5 * straightM);
+        CHECK(steep / lengthM <= steepStraight / straightM * 0.9);
+    }
+
+    // 10. A town of the old peoples grew along its lanes to its last houses, without a grid round it; a
+    // later one has an old core with an uneven edge, and its lanes run on past it.
+    {
+        const Planet world = gateWorld(4711);
+        for (uint64_t seed : {1ull, 2ull, 3ull, 4ull}) {
+            for (CivilizationEra era : {CivilizationEra::Medieval, CivilizationEra::Industrial}) {
+                const CivilizationProfile civ = civilizationProfile(world, era, SettlementState::Outpost);
+                const SiteShape shape{SettlementKind::Town, float(settlementRadiusM(SettlementKind::Town, era)), seed, false, {}};
+                const Site s = generateSite(world, &civ, &shape);
+                const double R = double(s.cityRadius);
+                size_t outer = 0, astray = 0;
+                for (const Building& b : s.buildings) {
+                    if (std::hypot(double(b.x), double(b.z)) < R * 0.55) continue;
+                    ++outer;
+                    double nearest = 1e9;
+                    for (const Lane& l : s.lanes) nearest = std::min(nearest, laneDistance(l, double(b.x), double(b.z)));
+                    astray += nearest > 45.0;
+                }
+                double least = 1e9, most = 0, farthest = 0;
+                for (int k = 0; k < 64; ++k) {
+                    const double m = organicEdgeM(s, 2 * kPi * k / 64);
+                    least = std::min(least, m);
+                    most = std::max(most, m);
+                }
+                for (const Lane& l : s.lanes) farthest = std::max(farthest, std::hypot(double(l.ax), double(l.az)));
+                CHECK(double(outer) > 0.2 * double(s.buildings.size()));
+                if (era == CivilizationEra::Medieval) CHECK(astray == 0);
+                else CHECK(most > least * 1.2 && farthest > most);
+            }
+        }
+    }
+
     if (failures == 0) std::printf("settlements: all tests passed\n");
     return failures == 0 ? 0 : 1;
 }

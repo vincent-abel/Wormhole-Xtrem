@@ -671,7 +671,7 @@ ShipModel buildClassicShip() {
                 {"DOOR_SILL", kDoorSill}, {"DOOR_HEAD", kDoorHead}, {"BODY_ABOVE", bodyAt(doorZ).above}, {"BOW_NUMBER_Y", bow.chine + 0.45 * bow.above},
                 {"FIN_SPAN", kFinSpan}, {"FIN_NUMBER_Y", kFinRootY + 1.45},
                 // The canopy's frames white, plates in plain courses, the engines' insides bright.
-                {"GLASS_FRAME_DARK", 0.0}, {"GROOVE_DEPTH", 0.55}, {"ODD_PANELS", 0.0}, {"BELL_INSIDE_SHADE", 1.0}};
+                {"GLASS_FRAME_DARK", 0.0}, {"GROOVE_DEPTH", 0.55}, {"ODD_PANELS", 0.0}, {"BELL_INSIDE_SHADE", 1.0}, {"WEAR", 1.0}, {"BELL_SUN", 1.0}};
     s.plating = kPlating;
     return s;
 }

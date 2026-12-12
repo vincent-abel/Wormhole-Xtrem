@@ -1,5 +1,5 @@
 // The player's ship comes in two designs, which the player chooses between in the menu: the modern
-// courier, faceted and armoured, and the classic one, a lifting body with an engine nacelle through
+// courier, one smooth hull with its engine nacelles blended into it, and the classic one, a lifting body with an engine nacelle through
 // each wing. This is what the rest of the game needs to know of them: their names, the measures that
 // differ from one to the other, and those they share (the length, the pilot's seat and the canopy's
 // frame, round which the cockpit is built). The meshes are in render/ship_modern.cpp and
@@ -43,8 +43,7 @@ struct ShipMeasures {
     double doorZ;                             // the middle of the door, on the right flank, along the ship
 };
 
-// Two main engines in armoured housings either side of the middle, and a smaller one in the tail
-// between them.
+// Two main engines in nacelles either side of the middle, and a smaller one in the tail between them.
 constexpr ShipMeasures kModernShip{9.7, {{-2.60, 1.35, 19.0, 1.02}, {2.60, 1.35, 19.0, 1.02}, {0.0, 1.35, 19.0, 0.62}}, 3, -11.0};
 // Two large engine bells aft, and one in each wing's nacelle.
 constexpr ShipMeasures kClassicShip{9.5, {{-2.20, 1.35, 19.0, 1.18}, {2.20, 1.35, 19.0, 1.18}, {-5.55, 1.30, 15.3, 0.82}, {5.55, 1.30, 15.3, 0.82}}, 4, -0.7};

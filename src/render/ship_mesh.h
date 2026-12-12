@@ -87,6 +87,25 @@ public:
             verts.push_back({float(p.x), float(p.y), float(p.z), float(n.x), float(n.y), float(n.z), color.r, color.g, color.b, part, {e[0], e[1], e[2], e[3]}});
             flat_.push_back(n);
             area_.push_back(area);
+            kept_.push_back(false);
+        }
+    }
+    // A triangle of a smooth body whose corners carry the normals of the body's own shape, which
+    // smooth() leaves as they are. It turns anticlockwise seen from the side the normals point to.
+    void smoothFace(const dvec3& a, const dvec3& b, const dvec3& c, const dvec3& na, const dvec3& nb, const dvec3& nc, Color color, float part) {
+        dvec3 cr = cross(b - a, c - a);
+        const double area = 0.5 * length(cr);
+        if (area < 1e-10) return;
+        const bool flip = dot(cr, na + nb + nc) < 0;
+        if (flip) cr = -cr;
+        const dvec3 n = cr / (2.0 * area);
+        const std::array<std::pair<dvec3, dvec3>, 3> corners = {{{a, na}, flip ? std::pair{c, nc} : std::pair{b, nb}, flip ? std::pair{b, nb} : std::pair{c, nc}}};
+        for (const auto& [p, pn] : corners) {
+            const Extra e = extraAt ? extraAt(p) : extra;
+            verts.push_back({float(p.x), float(p.y), float(p.z), float(pn.x), float(pn.y), float(pn.z), color.r, color.g, color.b, part, {e[0], e[1], e[2], e[3]}});
+            flat_.push_back(n);
+            area_.push_back(area);
+            kept_.push_back(true);
         }
     }
     // A flat triangle whose normal points the way of `towards`.
@@ -238,7 +257,7 @@ public:
     }
     // Rounds the shading: every vertex takes the average, weighted by area, of the faces that meet at
     // its position and face within 40 degrees of its own face. Large flat faces stay flat, bevels and
-    // round bodies lose their facets, sharp edges stay sharp.
+    // round bodies lose their facets, sharp edges stay sharp. Smooth faces keep the normals they came with.
     void smooth() {
         struct Key {
             int x, y, z;
@@ -252,6 +271,7 @@ public:
         for (size_t i = 0; i < verts.size(); ++i) at[key(i)].push_back(uint32_t(i));
         const double crease = std::cos(40.0 * kPi / 180.0);
         for (size_t i = 0; i < verts.size(); ++i) {
+            if (kept_[i]) continue;
             dvec3 sum;
             for (uint32_t j : at[key(i)])
                 if (dot(flat_[j], flat_[i]) > crease) sum += flat_[j] * area_[j];
@@ -265,6 +285,7 @@ public:
 private:
     std::vector<dvec3> flat_;
     std::vector<double> area_;
+    std::vector<bool> kept_;          // the vertex's normal was given (smoothFace)
 };
 
 // A smooth curve through points given in order, which never overshoots them.
@@ -331,6 +352,7 @@ struct ShipModel {
     // shader's main(). It sets paint, sheen, joint, rivet, lines, pane, lit and doorway from P, nModel,
     // near, a, b and zone (see kFsBody in render/ship_renderer.cpp).
     std::vector<std::pair<std::string, double>> livery;
+    std::vector<std::pair<std::string, std::string>> vectors;     // more definitions, written in GLSL (vec3(...), vec4(...))
     const char* plating = "";
 };
 

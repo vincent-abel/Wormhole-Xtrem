@@ -247,16 +247,17 @@ const char* kFsTail = R"(
         // Fine plating and its grain from the generated material, lightly.
         vec4 fine; vec3 fineBump;
         material(0.0, P / 6.0, w, fine, fineBump);
-        albedo *= mix(1.0, dot(fine.rgb, vec3(0.333)) / 0.34, 0.16);
-        bump = fineBump * 0.35 * near;
-        // Dirt: streaks down the flanks, soot aft and behind the nacelles' nozzles.
+        albedo *= mix(1.0, dot(fine.rgb, vec3(0.333)) / 0.34, WEAR * 0.16);
+        bump = fineBump * (WEAR * 0.35) * near;
+        // Dirt: streaks down the flanks, soot aft and behind the nacelles' nozzles; as much of it, and
+        // of the wear, as the design's WEAR says.
         float streak = vnoise(vec2(P.z * 3.1 + P.x, P.y * 0.35));
-        albedo *= 1.0 - 0.16 * (1.0 - abs(nModel.y)) * streak;
-        albedo *= 0.90 + 0.14 * grime;
-        float soot = smoothstep(14.6, 17.0, P.z) * (0.45 + 0.55 * vnoise(P.xy * 1.7));
+        albedo *= 1.0 - WEAR * 0.16 * (1.0 - abs(nModel.y)) * streak;
+        albedo *= mix(1.0, 0.90 + 0.14 * grime, WEAR);
+        float soot = WEAR * smoothstep(14.6, 17.0, P.z) * (0.45 + 0.55 * vnoise(P.xy * 1.7));
         albedo *= 1.0 - 0.55 * soot;
         // Paint gone from the edges that stand out and along some joints: the metal shows.
-        float worn = max(edge * smoothstep(0.50, 0.70, chips), (1.0 - smoothstep(0.0, 0.04, joint.x)) * smoothstep(0.72, 0.82, chips)) * near;
+        float worn = max(edge * smoothstep(0.50, 0.70, chips), (1.0 - smoothstep(0.0, 0.04, joint.x)) * smoothstep(0.72, 0.82, chips)) * near * WEAR;
         albedo = mix(albedo, vec3(0.46, 0.47, 0.49), worn);
         metal = worn;
         rough = clamp(mix(sheen + 0.22 * grime * grime + 0.3 * soot, 0.30, worn), 0.16, 0.95);
@@ -368,8 +369,11 @@ const char* kFsTail = R"(
     mat3 toSite = transpose(uSiteAxes);
     vec3 nSite = toSite * n, viewSite = toSite * view, upSite = toSite * uSkyUp;
     vec3 sunLight = uSunColor * cityShadow(toSite * (vRel - uSiteOrigin) * 1000.0 + nSite * 0.15);
-    // Deep in a bell the sun hardly reaches past its walls.
-    if (inside) sunLight *= 0.15 + 0.85 * smoothstep(0.35, 1.0, vExtra.z > 1.5 ? 0.0 : vExtra.y);
+    // Deep in a bell the sun hardly reaches past its walls, nor the sky (less still in a deep nozzle: BELL_SUN).
+    if (inside) {
+        sunLight *= BELL_SUN * (0.15 + 0.85 * smoothstep(0.35, 1.0, vExtra.z > 1.5 ? 0.0 : vExtra.y));
+        ao *= BELL_SUN;
+    }
     vec3 col = pbrLight(albedo, metal, rough, n, view, uSunDir, sunLight);
     col += pbrAmbient(albedo, metal, rough, nSite, viewSite, ao, upSite, uSkyAbove, uSkyBelow);
     col += albedo * (0.03 + 0.07 * max(dot(n, -uSunDir), 0.0)) * ao;
@@ -403,7 +407,7 @@ const char* kFsTail = R"(
         float along = clamp(vExtra.y, 0.0, 1.0);
         float flicker = 0.9 + 0.1 * sin(uTime * 41.0 + vExtra.x * 31.0) * sin(uTime * 27.0);
         // There is little light in there: what the sky sends in at the mouth, fainter deep inside.
-        col += albedo * (uSkyAbove + uSkyBelow) * 0.30 * (0.35 + 0.65 * along);
+        col += albedo * (uSkyAbove + uSkyBelow) * BELL_SUN * 0.30 * (0.35 + 0.65 * along);
         if (vExtra.z > 1.5) {
             // The injector plate: a white-blue sheet of fire.
             col += mix(uEngine, vec3(dot(uEngine, vec3(0.45))), 0.5) * 0.9 * flicker;
@@ -626,6 +630,7 @@ std::string liveryDefinitions(const shipmesh::ShipModel& model) {
         std::snprintf(line, sizeof line, "#define %s (%.5f)\n", v.first.c_str(), v.second);
         out += line;
     }
+    for (const auto& v : model.vectors) out += "#define " + v.first + " " + v.second + "\n";
     std::snprintf(line, sizeof line, "#define COCKPIT_EYE_Y (%.5f)\n#define COCKPIT_EYE_Z (%.5f)\n", kCockpitEyeY, kCockpitEyeZ);
     out += line;
     const std::pair<const char*, dvec3> points[] = {{"FOOT_A", canopy::footA(1)}, {"HEAD_A", canopy::headA(1)}, {"FOOT_B", canopy::footB(1)},

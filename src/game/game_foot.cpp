@@ -217,7 +217,7 @@ void Game::updateOnFoot(double dt) {
         if (held(Action::Left)) move -= side;
         // For scripted checks: the walker goes straight ahead at a set speed, as if a key were held.
         if (opt_.walkMS != 0 && !dialUi_ && !typing() && tour_ == Tour::Off) move += footHeading_ * (opt_.walkMS > 0 ? 1.0 : -1.0);
-        const double pace = opt_.walkMS != 0 ? std::fabs(opt_.walkMS) : (held(Action::Fast) ? kRunMS : kWalkMS);
+        const double pace = opt_.walkMS != 0 ? std::fabs(opt_.walkMS) : (held(Action::Fast) ? kRunMS : kWalkMS) * (1.0 - 0.65 * std::min(wadedM_ / kFloatM, 1.0));      // water slows him
         if (length(move) > 0) wanted += normalize(move) * (pace * dt / 1000.0);
     }
     // Walls, the ring's sides, the console, the plaza's trees and fountains and the parked ship are
@@ -289,7 +289,11 @@ void Game::updateOnFoot(double dt) {
     // off a roof or a ledge, the walker falls instead of being put down at once.
     up = normalize(sysKm_ - p.posKm);
     {
-        const double floorKm = groundRadiusKm(nearPlanet_, sysKm_) + kEyeM / 1000.0;
+        // In a river, a lake or the sea he wades on its bed, and swims where he has no footing left; on a
+        // roof or a deck over the water he stays dry.
+        const double standKm = groundRadiusKm(nearPlanet_, sysKm_), waterKm = p.radiusKm + planets_->ground(nearPlanet_)->surfaceHeight(up);
+        wadedM_ = standKm > waterKm + 1e-6 ? 0.0 : std::min(planets_->ground(nearPlanet_)->waterDepth(up) * 1000.0, kFloatM);
+        const double floorKm = standKm + (kEyeM - wadedM_) / 1000.0;
         double heightKm = length(sysKm_ - p.posKm);
         if (heightKm > floorKm + 0.0007 && leavingShip_ <= 0) {
             fallMS_ += 9.81 * dt;
@@ -318,7 +322,7 @@ void Game::updateOnFoot(double dt) {
     footBobAmount_ += ((dt > 0 && walked / dt > 0.4 ? 1.0 : 0.0) - footBobAmount_) * std::min(1.0, 6.0 * dt);
     if (stepDistance_ > 0.8) {
         stepDistance_ = 0;
-        synth_->trigger(Sound::Step);
+        if (wadedM_ < 0.8) synth_->trigger(Sound::Step);
     }
     altitudeKm_ = kEyeM / 1000.0;
     landed_ = false;

@@ -749,6 +749,13 @@ double Terrain::surfaceHeight(const dvec3& dir, int octaves) const {
     return std::max(h, water);
 }
 
+double Terrain::waterDepth(const dvec3& dir) const {
+    if ((type_ != PlanetType::Terran && type_ != PlanetType::Ocean) || std::fabs(dir.y) > double(layers().seaIceLatitude)) return 0.0;
+    double water;
+    const double h = rawHeight(dir, kMaxOctaves, water);
+    return std::max(water - h, 0.0);
+}
+
 double Terrain::rawHeight(const dvec3& dir, int octaves, double& waterKm) const {
     waterKm = kNoWater;
     if (!solid()) return 0.0;

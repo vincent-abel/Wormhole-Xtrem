@@ -63,8 +63,10 @@ bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
         throw std::runtime_error("unknown planet type '" + opt_.planetType + "' (expected lava, barren, desert, terran, ocean, ice, gas, icegiant, ringed, city, nightcity, gate, or in the Milky Way a planet of the Solar System by its name, mercury to neptune)");
     const CellKey center = Galaxy::cellAt(1, startPosition());
     // Gates stand only on a world of the first star of a cell, so those are looked for further away.
-    const bool site = wantCity || wantGate;
-    const int reach = site ? 8 : (wanted >= 0 ? 4 : 1);
+    // So are the settlements, which the `settlement` scene shows round the gate city of a world.
+    const bool settled = wanted >= 0 && wanted < 8 && opt_.scene == "settlement";
+    const bool site = wantCity || wantGate || settled;
+    const int reach = settled ? 24 : site ? 8 : (wanted >= 0 ? 4 : 1);
     int bestRank = 0;
     for (int dx = -reach; dx <= reach; ++dx)
         for (int dz = -reach; dz <= reach; ++dz) {
@@ -74,7 +76,7 @@ bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
                 StarSystem sys = generateSystem(*galaxy_, {key, i}, cell[i]);
                 for (const Planet& p : sys.planets) {
                     int rank = p.type == PlanetType::Terran ? 3 : (isLandable(p.type) && p.atmosphere ? 2 : (isLandable(p.type) ? 1 : 0));
-                    if (wanted >= 0) rank = int(p.type) == wanted ? 3 : 0;
+                    if (wanted >= 0) rank = int(p.type) == wanted && (p.city || !settled) ? 3 : 0;
                     // Any city will do, but one in daylight is the better sight, and best under a blue sky.
                     if (wantCity) rank = p.city ? gateWorldAppeal(p) : 0;
                     // A city in the dark: one where night falls. The scene then starts at night.

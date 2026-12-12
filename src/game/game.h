@@ -125,6 +125,7 @@ inline constexpr double kArriveSeconds = 8.0;                          // the fl
 inline constexpr double kDescentSeconds = 24.0;
 // On foot.
 inline constexpr double kEyeM = 1.7, kWalkMS = 5.0, kRunMS = 11.0;
+inline constexpr double kFloatM = 1.3;      // water deeper than this carries the walker, his eyes just over it
 inline constexpr double kBoardRangeM = 14.0, kConsoleRangeM = 4.5;
 // How long "You have arrived" stays at the bottom once out of the gate.
 inline constexpr double kArrivedNoticeSeconds = 4.0;
@@ -827,6 +828,7 @@ private:
     double eye_ = 1.0;                  // 0..1, how much of the faint sky the eye lets through (1 in the dark)
     double eyeTime_ = -1e9;             // when it was last updated
     double tourClearKm_ = 0;            // height the demonstration's glide keeps, to pass over the roofs
+    double wadedM_ = 0;                 // how deep the walker stands in water, kFloatM when he swims
     double fallMS_ = 0;                 // speed at which the walker is falling, metres per second
     bool shipTouching_ = false;         // the ship is against a building, the platform or the ring
     Settings settings_;                 // sound levels and keys, edited and stored by the menu

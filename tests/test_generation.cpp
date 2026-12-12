@@ -238,10 +238,12 @@ static void testInlandWater() {
             double h, water;
             h = t.rawHeight(d, 16, water);
             if (h > 0) ++land;
+            if (i < 2000 && h > water + 0.02) CHECK(t.waterDepth(d) == 0.0);
             if (h >= water || water < 0.01) continue;
             ++wet;
             high += water > 0.2;
             CHECK(t.nearWater(d, 0.6));
+            CHECK(std::fabs(d.y) > 0.93f || std::fabs(t.waterDepth(d) - std::max(water - t.rawHeight(d, kMaxOctaves), 0.0)) < 1e-9);
             CHECK(std::fabs(t.surfaceHeight(d, 16) - water) < 1e-12 && again.surfaceHeight(d, 16) == t.surfaceHeight(d, 16));
             // A hundred metres away the water stands as high, or there is ground over it.
             const dvec3 side = normalize(cross(d, dvec3(0.3, 1, 0.2)));
@@ -293,6 +295,23 @@ static void testInlandWater() {
                 ++places;
             }
             CHECK(dry);
+            // Each stands level with the country round it, not on a pedestal nor in a pit.
+            int off = 0, seen = 0;
+            for (const Settlement& s : t.settlements().list()) {
+                if (s.gate) continue;
+                dvec3 east, north;
+                settlementAxes(s.dir, east, north);
+                double mean = 0;
+                for (int k = 0; k < 16; ++k) {
+                    const double a = 2 * kPi * k / 16;
+                    mean += t.rawHeight(normalize(s.dir + (east * std::cos(a) + north * std::sin(a)) * (1.03 * s.blendKm / p.radiusKm)), kMaxOctaves) / 16;
+                }
+                ++seen;
+                off += std::fabs(mean - s.heightKm) > 0.04;
+                CHECK(std::fabs(mean - s.heightKm) < 0.09);
+            }
+            std::printf("%d of %d settlements over 40 m off their surroundings\n", off, seen);
+            CHECK(off * 300 < seen);
             // Roads keep out of it.
             size_t points = 0, wet = 0;
             const SettlementMap& map = t.settlements();

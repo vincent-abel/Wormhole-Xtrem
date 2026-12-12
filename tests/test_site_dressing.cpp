@@ -115,6 +115,39 @@ int main() {
         ruins.state = SettlementState::Ruins;
         CHECK(dressSite(ruins, cat).empty());
     }
+    // On the square of a medieval village stands a long church, which takes the tallest model that fits
+    // it, however rare; the houses round it choose as ever.
+    {
+        Planet p{};
+        p.type = PlanetType::Terran;
+        p.radiusKm = 6371.0;
+        p.atmosphere = p.city = true;
+        int churches = 0, tallest = 0;
+        for (uint64_t seed = 1; seed <= 20; ++seed) {
+            p.seed = seed * 7919;
+            SiteShape shape;
+            shape.seed = seed;
+            const CivilizationProfile civ = civilizationProfile(p, CivilizationEra::Medieval, SettlementState::Outpost);
+            const Site village = generateSite(p, &civ, &shape);
+            for (size_t i = 0; i < village.buildings.size(); ++i) {
+                const Building& lot = village.buildings[i];
+                if (lot.style != 3) continue;
+                ++churches;
+                CHECK(lot.halfD > lot.halfW * 1.4f);
+                fake::FileMaker c;
+                fake::addTower(c, "medieval_hall", lot.halfW * 0.95f, lot.height, lot.halfD * 0.95f);
+                fake::addTower(c, "medieval_spire", lot.halfW * 0.95f, lot.height * 1.2f, lot.halfD * 0.95f);
+                const ModelCatalog pair = fake::catalogue({{"c.glb", c.f}}, {
+                    "wxprefab 1\nprefab city:medieval_hall\n  use city medieval\n  share 1000\n  weight 9\n  scale 0.8 1.25\n  height 0.5 2\n  part medieval_hall\nend\n",
+                    "wxprefab 1\nprefab city:medieval_spire\n  use city medieval\n  share 1000\n  weight 1\n  scale 0.8 1.25\n  height 0.5 2\n  part medieval_spire\nend\n"});
+                const SiteDressing d = dressSite(village, pair);
+                const int at = d.empty() ? -1 : d.byBuilding[i];
+                tallest += at >= 0 && pair.prefabs[size_t(d.dressed[size_t(at)].prefab)].name == "city:medieval_spire";
+            }
+        }
+        std::printf("%d churches, %d with the spire\n", churches, tallest);
+        CHECK(churches > 5 && tallest == churches);
+    }
     // A tower 30 x 60 x 24 m: wider than deep, to see its turn.
     fake::FileMaker m;
     const int root = m.node("scifi_tower", -1, 0, 0, 0, m.boxMesh(15, 30, 12, 30));

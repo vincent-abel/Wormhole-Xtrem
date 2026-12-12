@@ -68,7 +68,7 @@ void main() {
     rel += uSpin * up * (0.003 + dist * 0.0012);
     gl_Position = uViewProj * vec4(rel, 1.0);
     // Close by, the windows and lamps of the buildings take over.
-    float b = aPos.w * night * smoothstep(0.5, 1.6, dist) * clamp(4.5 / dist, 0.07, 1.0) * (1.0 - cloudCover(up));
+    float b = aPos.w * night * smoothstep(0.5, 1.6, dist) * pow(min(4.5 / dist, 1.0), 1.5) * (1.0 - cloudCover(up));
     gl_PointSize = clamp(0.012 / dist * uPpr, 2.0, 6.0);
     vColour = aColour * b;
     if (b <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -175,7 +175,7 @@ float parcelCover(uint id, vec2 centre, float builtM, float fieldsM) {
     return mix(0.95, 0.42, smoothstep(0.35, 1.0, out01 + 0.3 * (gunit(ghash(id ^ 0x31u)) - 0.5)));
 }
 // Earth of the lanes and roads.
-vec3 earthColour(int era) { return era >= 4 ? vec3(0.36, 0.37, 0.40) : era == 3 ? vec3(0.27, 0.262, 0.245) : vec3(0.43, 0.35, 0.24); }
+vec3 earthColour(int era) { return era >= 4 ? vec3(0.36, 0.37, 0.40) : era == 3 ? vec3(0.31, 0.275, 0.225) : vec3(0.43, 0.35, 0.24); }
 )";
 
 // Every program that draws a place near the camera is given its frame.
@@ -196,7 +196,7 @@ const char* kBlockVs = R"(
 layout(location=0) in vec3 aPos;      // box: x, z in -1..1, y in 0..1; roof: the same, ridge at y = 1
 layout(location=1) in vec3 aNormal;
 layout(location=2) in vec4 aBox;      // x, z, half width, half depth (metres)
-layout(location=3) in vec4 aInfo;     // height, height of a spire (0: an ordinary roof), seed, yaw
+layout(location=3) in vec4 aInfo;     // height, height of a spire (0: an ordinary roof), seed (1 more: from a model), yaw
 uniform int uPart;                    // 0 walls, 1 roofs, 2 shadows on the ground
 uniform int uEra;
 uniform vec3 uSunSite;                // the sun in the place's axes
@@ -270,18 +270,29 @@ void main() {
         wall = mix(vec3(0.20, 0.145, 0.095), vec3(0.28, 0.21, 0.13), k);
         roof = mix(vec3(0.34, 0.27, 0.15), vec3(0.44, 0.36, 0.20), k2);
     } else if (uEra == 2) {
-        wall = mix(vec3(0.46, 0.42, 0.34), vec3(0.62, 0.57, 0.48), k);
-        roof = k2 < 0.7 ? mix(vec3(0.36, 0.115, 0.06), vec3(0.46, 0.175, 0.09), k) : mix(vec3(0.15, 0.16, 0.19), vec3(0.24, 0.16, 0.11), k);
+        // Dark timber over rubble, and the odd wall of plaster.
+        wall = k < 0.75 ? mix(vec3(0.15, 0.105, 0.075), vec3(0.21, 0.15, 0.105), k2) : vec3(0.40, 0.36, 0.29);
+        roof = k2 < 0.7 ? mix(vec3(0.36, 0.115, 0.06), vec3(0.46, 0.175, 0.09), k) : mix(vec3(0.25, 0.13, 0.095), vec3(0.22, 0.15, 0.12), k);
     } else if (uEra == 3) {
         wall = k < 0.6 ? mix(vec3(0.32, 0.135, 0.085), vec3(0.40, 0.19, 0.115), k2) : vec3(0.40, 0.385, 0.35);
-        roof = k2 < 0.45 ? vec3(0.13, 0.135, 0.155) : mix(vec3(0.34, 0.13, 0.07), vec3(0.42, 0.19, 0.11), k);
+        roof = k2 < 0.8 ? mix(vec3(0.10, 0.105, 0.125), vec3(0.17, 0.165, 0.17), k) : mix(vec3(0.34, 0.13, 0.07), vec3(0.42, 0.19, 0.11), k);
     } else {
         wall = mix(vec3(0.62, 0.65, 0.69), vec3(0.40, 0.46, 0.52), step(0.7, k));
         roof = mix(vec3(0.38, 0.41, 0.46), vec3(0.58, 0.61, 0.66), k2);
     }
+    // The models of houses, which the place's own renderer draws there, are darker than its plain ones.
+    if (vSeed >= 1.0 && uEra == 2) {
+        wall = mix(vec3(0.115, 0.085, 0.062), vec3(0.17, 0.135, 0.10), k);
+        roof = mix(vec3(0.16, 0.050, 0.034), vec3(0.23, 0.076, 0.050), k2);
+    } else if (vSeed >= 1.0 && uEra == 3) {
+        wall = k < 0.6 ? mix(vec3(0.19, 0.085, 0.062), vec3(0.25, 0.115, 0.08), k2) : vec3(0.22, 0.185, 0.14);
+        roof = k2 < 0.4 ? mix(vec3(0.38, 0.36, 0.29), vec3(0.48, 0.45, 0.37), k) : mix(vec3(0.085, 0.095, 0.12), vec3(0.14, 0.15, 0.175), k);
+    } else if (vSeed >= 1.0 && uEra == 1) {
+        roof = mix(vec3(0.27, 0.185, 0.095), vec3(0.34, 0.25, 0.135), k2);
+    }
     roof *= 0.8 + 0.45 * fract(vSeed * 29.3);
-    // The tower that marks the place from afar: pale stone under a dark spire.
-    if (vMark > 0.5 && uEra < 4) { wall = vec3(0.64, 0.60, 0.52); roof = vec3(0.13, 0.15, 0.20); }
+    // The tower that marks the place from afar: stone up to its point.
+    if (vMark > 0.5 && uEra < 4) { wall = vec3(0.24, 0.215, 0.18); roof = vec3(0.21, 0.195, 0.175); }
     if (uRuins == 1) { wall *= 0.62; roof *= 0.55; }
     bool top = vRoof > 0.5 || n.y > 0.5 || dot(n, uUp) > 0.7;
     // Rows of windows on the walls, a share of them lit at night; from afar, where a pane is less
@@ -301,8 +312,11 @@ void main() {
     // The walls darker at their foot, where the ground keeps the light off.
     float foot = top ? 1.0 : mix(0.65, 1.0, smoothstep(0.0, 3.0, vLocal.y));
     vec3 albedo = (top ? roof : wall) * foot;
-    // More light from the sky and the neighbours than the open ground gets, as their own renderer has it.
-    vec3 col = farLit(albedo, n, uUp) + albedo * uSky * uAir * 0.22;
+    // The light of the sky and what the ground throws back, as their own renderer has it (site_common.h),
+    // so that walls in the shade keep their own colour.
+    float grey = dot(uSky, vec3(0.3, 0.5, 0.2)) * uAir, upward = 0.5 + 0.5 * dot(n, uUp);
+    vec3 ambient = mix(vec3(grey), uSky * uAir, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward);
+    vec3 col = albedo * (max(dot(n, uSunDir), 0.0) * uSunColor + ambient + 0.02);
     vec3 lamp = uEra == 4 ? vec3(0.75, 0.88, 1.0) : vec3(1.0, 0.62, 0.28);
     col += lamp * glow * 2.4;
     oCol = vec4(farVeil(col, length(vRel), sinDown), 1.0);
@@ -323,7 +337,7 @@ void main() {
     vSite = aPos.xz;
     vFertile = aFertile;
     vCloud = cloudCover(uDir);
-    gl_Position = uViewProj * vec4(overGround(vRel, uUp, 0.0), 1.0);
+    gl_Position = uViewProj * vec4(overGround(vRel, uUp, 0.0012 * max(length(vRel) - 2.0, 0.0)), 1.0);   // the far terrain is coarse
 })";
 const char* kPatchFs = R"(
 in vec3 vRel;
@@ -399,7 +413,7 @@ void main() {
             if (builtM > 220.0) garden = mix(garden, earth * 0.8, 0.85 * (1.0 - smoothstep(10.0, 26.0, lane + (n - 0.5) * 14.0)));
             // From afar, where the lanes are thinner than a pixel, trodden earth between the houses:
             // paler than the crops, it sets the roofs off.
-            float yards = (1.0 - smoothstep(8.0, 34.0, lane + (n - 0.5) * 16.0)) * smoothstep(1.2, 5.0, px);
+            float yards = (1.0 - smoothstep(8.0, 34.0, lane + (n - 0.5) * 16.0)) * smoothstep(5.0, 14.0, px);
             ground = mix(garden, earth * 1.08, 0.75 * yards);
             float w = max(0.0, px * 0.6 - 1.5);
             float onLane = 1.0 - smoothstep(w, w + max(0.6, px * 0.5), lane);
@@ -443,9 +457,9 @@ void main() {
         float hedge = (1.0 - smoothstep(hw, hw + max(0.5, px * 0.5), edge)) * clamp(1.6 / max(px, 0.01), 0.0, 1.0);
         ground = mix(crop, vec3(0.075, 0.10, 0.045), hedge);
         // Thin on poor or stony ground, where the crops give way to it in patches.
-        float fertile = smoothstep(0.15, 0.7, vFertile + 0.35 * (uneven - 0.5));
-        float cover = parcelCover(id, centre, uSizes.w, fieldsM) * mix(0.40, 1.0, fertile);
-        alpha = sown ? mix(cover, min(cover + 0.25, 0.95), hedge) : 0.0;
+        float fertile = smoothstep(0.15, 0.7, vFertile + 0.10 * (uneven - 0.5) + 0.25 * (gunit(ghash(id ^ 0x31u)) - 0.5));
+        float cover = parcelCover(id, centre, uSizes.w, fieldsM) * mix(0.40, 1.0, fertile) * smoothstep(0.02, 0.22, vFertile);
+        alpha = sown ? mix(cover, min(cover * 1.35, 0.95), hedge) : 0.0;
         ground = mix(ground, earth, roadCover);
         alpha = max(alpha, roadCover);
     }
@@ -469,26 +483,45 @@ uniform mat3 uSpin;
 uniform vec3 uAnchor;                 // km from the camera
 uniform vec3 uRoadUp, uRoadDir;       // the vertical at its anchor, in the system's frame and in the planet's
 uniform float uPpr, uFarKm;
+uniform vec2 uScreen;                 // pixels
 out vec3 vRel;
 out vec2 vAt;                         // metres from the middle, along
 out float vPx;
 flat out float vHalf, vCloud;
 out float vDry;
 void main() {
-    vec3 rel = uAnchor + uSpin * aPos.xyz;
-    // Metres a pixel spans across the road, more where it is seen at a low angle.
-    float px = length(rel) * 1000.0 / uPpr;
-    vec3 across = uSpin * aAcross.xyz, sight = normalize(rel);
-    px /= max(length(across - sight * dot(across, sight)), 0.08);
-    vPx = px;
+    vec3 rel = uAnchor + uSpin * aPos.xyz, across = uSpin * aAcross.xyz;
     vHalf = aAcross.w;
-    float reach = max(aAcross.w + 1.2, 1.1 * px);
-    rel += uSpin * aAcross.xyz * (aPos.w * reach * 0.001);
-    vRel = rel;
-    vAt = vec2(aPos.w * reach, aAlong.x);
     vDry = aAlong.y;
     vCloud = cloudCover(uRoadDir);
-    gl_Position = uViewProj * vec4(overGround(rel, uRoadUp, 0.0), 1.0);
+    vRel = rel;
+    float lift = 0.0030 * max(length(rel) - 2.0, 0.0);      // clear of the coarse far terrain
+    vec4 middle = uViewProj * vec4(overGround(rel, uRoadUp, lift), 1.0);
+    vec4 beside = uViewProj * vec4(overGround(rel + across * 0.001 * aAcross.w, uRoadUp, lift), 1.0);
+    float px = length(rel) * 1000.0 / uPpr;                 // metres across it that a pixel spans
+    vec4 ahead = uViewProj * vec4(overGround(rel + normalize(cross(across, uRoadUp)) * 0.002, uRoadUp, lift), 1.0);
+    bool thin = middle.w > 1e-5 && beside.w > 1e-5 && ahead.w > 1e-5;
+    vec2 side = vec2(0.0, 1.0);                             // across it on the screen
+    if (thin) {
+        vec2 on = (ahead.xy / ahead.w - middle.xy / middle.w) * 0.5 * uScreen;
+        side = normalize(vec2(-on.y, on.x) + vec2(0.0, 1e-6));
+        // Pixels to its edge.
+        px = aAcross.w / max(abs(dot((beside.xy / beside.w - middle.xy / middle.w) * 0.5 * uScreen, side)), 1e-5);
+        thin = px > 0.5 * aAcross.w;
+    }
+    px = min(px, 4000.0);
+    float reach = max(aAcross.w + 1.2, 1.1 * px);
+    if (thin) {
+        // Widened on the screen and not on the ground: lying across the view at a low angle, no width
+        // on the ground would keep it from breaking up into dashes.
+        gl_Position = middle;
+        gl_Position.xy += side * (aPos.w * reach / px) / (0.5 * uScreen) * middle.w;
+    } else {
+        vRel = rel + across * (aPos.w * reach * 0.001);
+        gl_Position = uViewProj * vec4(overGround(vRel, uRoadUp, lift), 1.0);
+    }
+    vPx = px;
+    vAt = vec2(aPos.w * reach, aAlong.x);
 })";
 const char* kRoadFs = R"(
 in vec3 vRel;
@@ -512,7 +545,7 @@ void main() {
     float wide = max(vHalf, px * 0.6);
     float alpha = 1.0 - smoothstep(wide - 0.35, wide + max(0.7, px * 0.5), d + (n - 0.5) * 0.9 * (1.0 - smoothstep(0.5, 2.0, px)));
     // Thinner than a pixel, it counts for what it covers, with the verges it is cleared by.
-    alpha *= clamp(3.2 * vHalf / max(px, 0.01), 0.0, 1.0);
+    alpha *= clamp(3.2 * vHalf / max(px, 0.01), 0.25, 1.0);
     vec3 ground = earthColour(uEra) * (0.88 + 0.24 * n);
     if (uEra <= 2) {
         // Two ruts, and grass between them.
@@ -527,11 +560,11 @@ void main() {
 })";
 
 // Every settlement from too far for its houses: a patch of tinted ground on the planet, with its
-// fields and the darker, mottled mass of its roofs, that thins out as it shrinks to nothing; and at
-// night the pool of its lights.
+// fields and the paler, mottled mass of its roofs, never smaller than a few pixels as long as it is
+// near enough to matter, the more so the greater the place; and at night the pool of its lights.
 const char* kFarVs = R"(
 layout(location=0) in vec4 aPos;      // km from the planet's centre, in its own frame; w: radius of the fields (metres)
-layout(location=1) in vec4 aSize;     // built radius, where the fields start, strength of its lights, 1 for the gate city
+layout(location=1) in vec4 aSize;     // built radius, where the fields start, strength of its lights, its kind (5: the gate city)
 layout(location=2) in uint aSeed;
 uniform mat4 uViewProj;
 uniform mat3 uSpin;
@@ -541,29 +574,36 @@ out vec3 vRel;
 out vec2 vSite;
 flat out vec3 vUp;
 flat out vec4 vSize;                  // built radius, fields radius, where they start, lights
-flat out float vShare, vNight;
+flat out float vShare, vNight, vSeen, vGlow;      // vGlow: radius of the pool of its lights (metres)
 flat out uint vSeed;
 void main() {
     vec3 up = normalize(aPos.xyz), centre = uCentre + uSpin * aPos.xyz;
     vUp = uSpin * up;
     float dist = length(centre), px = dist * 1000.0 / uPpr;
-    float far = aSize.w > 0.5 ? uGateFarKm : uFarKm;
+    int kind = int(aSize.w + 0.5);
+    float far = kind == 5 ? uGateFarKm : uFarKm;
     float appears = smoothstep(far * 0.72, far * 0.92, dist);
     float sun = dot(vUp, uSunDir);
     vNight = 1.0 - smoothstep(-0.10, 0.06, sun);
-    // It goes as it becomes smaller than a pixel or two; the glow of its lights a good deal later.
-    float seen = smoothstep(1.0, 4.0, 2.0 * max(aPos.w, aSize.x) / px);
+    // Radii it keeps on the screen, in pixels, of its roofs and of its fields, and how far it is seen (km).
+    const float kRoofsPx[6] = float[6](0.8, 1.6, 4.2, 7.0, 9.0, 8.0), kFieldsPx[6] = float[6](2.0, 4.0, 13.0, 22.0, 28.0, 0.0);
+    const float kSeenKm[6] = float[6](260.0, 700.0, 1400.0, 2200.0, 3200.0, 3200.0);
+    float seen = 1.0 - smoothstep(kSeenKm[kind] * 0.5, kSeenKm[kind], dist);
+    float built = max(aSize.x, kRoofsPx[kind] * px), fields = aPos.w > 0.0 ? max(aPos.w, kFieldsPx[kind] * px) : 0.0;
     vShare = appears * (1.0 - cloudCover(up));
-    float lights = aSize.z * vNight * smoothstep(0.35, 1.6, 2.0 * aSize.x / px);
-    // Room for the glow of its lights, a few pixels at least.
-    float reach = max(max(aPos.w, aSize.x * 1.5) + 2.0 * px, vNight > 0.0 ? 2.2 * max(aSize.x * 1.1, 1.8 * px) : 0.0);
+    vSeen = seen;
+    // The lights of a hamlet are a spark, those of a city a pool with a wide halo, seen from much further.
+    const float kGlowPx[6] = float[6](0.7, 1.1, 3.0, 7.0, 10.0, 9.0);
+    vGlow = max(aSize.x * 0.75, kGlowPx[kind] * px);
+    float lights = aSize.z * vNight * (1.0 - smoothstep(kSeenKm[kind], kSeenKm[kind] * 3.0, dist));
+    float reach = max(max(fields * 1.5, built * 1.9) + 2.0 * px, lights > 0.0 ? 4.5 * vGlow : 0.0);
     vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0;
     vSite = corner * reach;
     // As settlementAxes() has them.
     vec3 east = normalize(cross(vec3(0, 1, 0), up)), north = cross(up, east);
     float r2 = dot(vSite, vSite);
     vRel = centre + uSpin * (east * vSite.x + north * vSite.y - up * (r2 * 0.5e-3 / length(aPos.xyz))) * 0.001;
-    vSize = vec4(aSize.x, aPos.w, aSize.y, lights);
+    vSize = vec4(built, fields, aSize.y * built / aSize.x, lights);
     vSeed = aSeed;
     // Flat, while the land round the levelled ground is not: raised by more than its relief.
     gl_Position = uViewProj * vec4(overGround(vRel, vUp, 0.00007 * reach), 1.0);
@@ -574,7 +614,7 @@ in vec3 vRel;
 in vec2 vSite;
 flat in vec3 vUp;
 flat in vec4 vSize;
-flat in float vShare, vNight;
+flat in float vShare, vNight, vSeen, vGlow;
 flat in uint vSeed;
 uniform int uEra, uFields, uRuins;
 uniform float uPpr;
@@ -592,40 +632,47 @@ void main() {
     float builtM = vSize.x, fieldsM = vSize.y, startM = vSize.z;
     vec2 shift = vec2(float(vSeed & 1023u), float((vSeed >> 10) & 1023u));
     float rough = vnoise(vSite / (builtM * 0.45) + shift);
+    // No place is round: it reaches out along its roads, its fields where the land is good.
+    float a1 = atan(vSite.y, vSite.x), own = float(vSeed >> 20) * 0.0061;
+    float arms = 1.0 + 0.18 * sin(2.0 * a1 + own) + 0.12 * sin(3.0 * a1 + own * 2.3) + 0.10 * sin(5.0 * a1 + own * 4.1);
+    float wide = 1.0 + 0.16 * sin(2.0 * a1 + own * 1.7) + 0.15 * sin(3.0 * a1 + own * 3.1);
     vec3 ground = vec3(0.0);
     float alpha = 0.0;
     if (uFields == 1 && fieldsM > 0.0) {
         // The parcels themselves while a pixel does not span several, then their mean.
         float mean = smoothstep(22.0, 60.0, px);
-        // Darker than the open country, round the paler roofs: that is what tells them both from it.
-        vec3 crop = uEra == 4 ? vec3(0.135, 0.15, 0.07) : vec3(0.165, 0.160, 0.075);
-        float a = 0.72 * (1.0 - smoothstep(0.55, 1.0, r / fieldsM + (rough - 0.5) * 0.3));
+        // Darker and browner than the open country, round the paler roofs: that is what tells them both
+        // from it. In lots of a few pixels, ploughed, ripe or green, and ragged at the edge.
+        vec2 lot = vSite / max(px * 2.6, 210.0) + shift;
+        float tone = vhash(floor(lot + 0.35 * vec2(vnoise(lot * 0.7), vnoise(lot.yx * 0.7 + 9.0))));
+        vec3 crop = tone < 0.4 ? vec3(0.115, 0.085, 0.050) : tone < 0.7 ? vec3(0.185, 0.145, 0.065) : vec3(0.070, 0.085, 0.034);
+        if (uEra == 4) crop = mix(crop, vec3(0.075, 0.10, 0.040), 0.4);
+        float ragged = vnoise(vSite / (fieldsM * 0.30) + shift.yx) - 0.5;
+        float a = 0.88 * (1.0 - smoothstep(0.55, 1.05, r / (fieldsM * wide) + ragged * 0.6 + (tone - 0.5) * 0.35));
         if (mean < 1.0) {
             float edge;
             vec2 centre, q;
             uint id = parcelAt(vSeed, vSite, edge, centre, q);
             bool sown = parcelSown(id, centre, startM, fieldsM);
-            vec3 own = cropColour(gunit(ghash(id ^ 0x11u)), uEra) * 0.95;
-            crop = mix(own, crop, mean);
+            crop = mix(cropColour(gunit(ghash(id ^ 0x11u)), uEra) * 0.95, crop, mean);
             a = mix(sown ? parcelCover(id, centre, startM, fieldsM) : 0.0, a, mean);
         }
         ground = crop;
-        alpha = a * smoothstep(1.0, 5.0, 2.0 * fieldsM / px);
+        alpha = a * vSeen;
     }
     // The roofs and the streets between them.
-    float core = 1.0 - smoothstep(0.72, 1.05, r / builtM + (rough - 0.5) * 0.5);
-    vec3 roofs = uEra == 1 ? vec3(0.46, 0.38, 0.24) : uEra == 2 ? vec3(0.54, 0.42, 0.31) : uEra == 3 ? vec3(0.53, 0.49, 0.43) : vec3(0.62, 0.64, 0.67);
+    float core = 1.0 - smoothstep(0.70, 1.15, r / (builtM * mix(1.0, arms, smoothstep(15.0, 60.0, px))) + (rough - 0.5) * 0.5);
+    vec3 roofs = uEra == 1 ? vec3(0.46, 0.38, 0.24) : uEra == 2 ? vec3(0.58, 0.41, 0.30) : uEra == 3 ? vec3(0.56, 0.51, 0.45) : vec3(0.62, 0.64, 0.67);
     if (uRuins == 1) roofs *= 0.7;
     float speck = vnoise(vSite / 26.0 + shift);
     roofs *= mix(0.55 + 0.9 * speck, 1.0, smoothstep(15.0, 60.0, px));
-    core *= 0.9 * smoothstep(0.8, 3.5, 2.0 * builtM / px);
+    core *= 0.92 * vSeen;
     ground = mix(ground, roofs, core / max(core + alpha * (1.0 - core), 1e-4));
     alpha = core + alpha * (1.0 - core);
     vec3 col = farVeil(farLit(ground, vUp, vUp), dist, sinDown);
-    // The pool of light: no smaller than a few pixels, dimmer for that.
-    float glowM = max(builtM * 1.1, px * 1.8);
-    float pool = exp(-(r * r) / (glowM * glowM)) * vSize.w * clamp(builtM / glowM * 1.1, 0.0, 1.0);
-    pool *= mix(0.45 + 1.1 * speck, 1.0, smoothstep(15.0, 60.0, px));
+    // The pool of light: a bright middle, its streets and quarters uneven, in the halo the air gives it.
+    float at = r / (vGlow * mix(1.0, arms, 0.45 * (1.0 - smoothstep(0.8, 3.0, r / vGlow))));
+    float pool = (exp(-at * at) * mix(0.5 + speck, 1.0, smoothstep(15.0, 60.0, px)) * (0.75 + 0.5 * rough) + 0.10 * exp(-at * 1.3) * (1.0 - smoothstep(3.2, 4.4, at))) * vSize.w;
     vec3 lamp = uEra == 1 ? vec3(1.0, 0.45, 0.15) : uEra == 2 ? vec3(1.0, 0.56, 0.23) : uEra == 3 ? vec3(1.0, 0.66, 0.34) : vec3(0.85, 0.90, 1.0);
     oCol = vec4((col * alpha + lamp * pool * 3.5) * vShare, alpha * vShare);
     if (max(oCol.a, max(oCol.r, oCol.g)) < 0.003) discard;
@@ -836,8 +883,8 @@ void SettlementRenderer::setPlanet(uint64_t key, const std::vector<Settlement>& 
     // Fires and lamps in the older eras, sodium and white light in the later ones.
     const float colours[5][3] = {{1, 1, 1}, {1.0f, 0.50f, 0.18f}, {1.0f, 0.62f, 0.28f}, {1.0f, 0.70f, 0.40f}, {0.78f, 0.88f, 1.0f}};
     const float strength[5] = {0, 2.2f, 3.8f, 7.0f, 8.5f};
-    const float pools[5] = {0, 0.10f, 0.22f, 0.60f, 0.75f};
-    const float kinds[5] = {0.45f, 0.6f, 0.8f, 1.0f, 1.2f};
+    const float pools[5] = {0, 0.14f, 0.34f, 0.70f, 0.85f};
+    const float kinds[5] = {0.16f, 0.32f, 0.7f, 1.2f, 1.6f};
     const float* rgb = colours[int(era)];
     for (const Settlement& s : list) {
         const dvec3 centre = s.dir * (radiusKm + s.heightKm);
@@ -847,7 +894,7 @@ void SettlementRenderer::setPlanet(uint64_t key, const std::vector<Settlement>& 
         std::memcpy(&asFloat, &seed, sizeof(asFloat));
         patches.insert(patches.end(), {float(centre.x), float(centre.y), float(centre.z), s.gate ? 0.0f : float(fieldsRadiusM(s.kind)),
                                        s.gate ? s.radiusM : float(builtGroundM(settlementRadiusM(s.kind, era))), float(fieldsStartM(s.kind)),
-                                       dark ? 0.0f : pools[int(era)] * kinds[int(s.kind)], s.gate ? 1.0f : 0.0f, asFloat});
+                                       dark ? 0.0f : pools[int(era)] * kinds[int(s.kind)], s.gate ? 5.0f : float(int(s.kind)), asFloat});
         if (dark) continue;
         Rng rng(hashCombine(s.seed, 0x4C494748ull));
         const dvec3 east = normalize(cross(std::fabs(s.dir.y) < 0.99 ? dvec3(0, 1, 0) : dvec3(1, 0, 0), s.dir)), north = cross(s.dir, east);
@@ -878,7 +925,7 @@ void SettlementRenderer::addPlace(int id, const SettlementPlace& s) {
     std::vector<float> data;
     data.reserve(s.blocks.size() * 8);
     for (const SettlementBlock& b : s.blocks)
-        data.insert(data.end(), {b.x, b.z, b.halfW, b.halfD, b.height, b.spire, float(b.seed % 4096) / 4096.0f, b.yaw});
+        data.insert(data.end(), {b.x, b.z, b.halfW, b.halfD, b.height, b.spire, float(b.seed % 4096) / 4096.0f + (b.model ? 1.0f : 0.0f), b.yaw});
     p.blocks = GLsizei(s.blocks.size());
     glGenBuffers(1, &p.instances);
     glBindBuffer(GL_ARRAY_BUFFER, p.instances);
@@ -1054,6 +1101,9 @@ void SettlementRenderer::draw(const SettlementView& view) {
     }
     if (!roads_.empty()) {
         setCommon(roadProgram_, view);
+        GLint viewport[4];
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        glUniform2f(glGetUniformLocation(roadProgram_, "uScreen"), float(viewport[2]), float(viewport[3]));
         const GLint anchor = glGetUniformLocation(roadProgram_, "uAnchor"), up = glGetUniformLocation(roadProgram_, "uRoadUp"),
                     dir = glGetUniformLocation(roadProgram_, "uRoadDir");
         for (const auto& [id, r] : roads_) {

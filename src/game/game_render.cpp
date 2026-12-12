@@ -533,7 +533,13 @@ void Game::render() {
                 const double day = smoothstep(-0.15, 0.25, dot(f.up, sv.sunDir));
                 for (int i = 0; i < 3; ++i) sv.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
                 // Its streets in their haze near by; from the sky or far across the country no more than the land round it.
-                sv.hazeKm = float(std::max(2.6, 2.5 * length(origin)));
+                const CivilizationProfile civ = planetCivilization(sitePlanet_);
+                // A village of huts or a walled town has the clear air of the country round it.
+                const bool rural = civ.era == CivilizationEra::Prehistoric || civ.era == CivilizationEra::Medieval;
+                sv.hazeKm = float(lerp(2.6, p.radiusKm * 0.014 / 0.22, rural ? 1.0 : smoothstep(0.8, 5.0, length(origin))));
+                sv.afar = smoothstep(12.0, 50.0, length(origin));
+                sv.era = int(civ.era);
+                sv.lampEra = civ.state == SettlementState::Ruins || civ.state == SettlementState::Wild ? 0 : int(civ.era);
                 sv.time = time_;
                 // The surface is there a quarter of a second after the last lock; it fades as it tears up.
                 sv.gateOpen = gate_.closing() ? gate_.open() : (gate_.state() == GateRing::State::Open ? saturate(gate_.age() / 0.25) : 0.0);
@@ -570,6 +576,16 @@ void Game::render() {
                 const float lawn[3][3] = {{0.16f, 0.30f, 0.10f}, {0.50f, 0.39f, 0.26f}, {0.72f, 0.76f, 0.80f}};
                 const int ground = p.type == PlanetType::Desert ? 1 : (p.type == PlanetType::Ice ? 2 : 0);
                 for (int i = 0; i < 3; ++i) sv.lawn[i] = lawn[ground][i];
+                // Tended gardens among its streets; from the sky, the green of the country it lies in.
+                if (ground == 0) {
+                    const float country[3] = {0.17f, 0.21f, 0.095f};
+                    float soil[3];
+                    const Terrain* land = planets_->terrain(sitePlanet_);
+                    land->color(land->siteDir(), land->siteHeightKm(), 0.0, soil);
+                    const float away = rural ? 1.0f : float(smoothstep(0.6, 4.0, length(origin)));
+                    for (int i = 0; i < 3; ++i) sv.lawn[i] = lerp(sv.lawn[i], lerp(country[i], soil[i], 0.4f), away);
+                    sv.lawn[1] = std::max(sv.lawn[1], sv.lawn[0] * 1.21f);      // still green, so still planted with trees
+                }
                 // The ship's shadow: under the parked ship, or under the one in flight when it is low.
                 if (onFoot_ ? shipIsHere() : nearPlanet_ == sitePlanet_) {
                     const dvec3 at = onFoot_ ? parked_.posKm : sysKm_;

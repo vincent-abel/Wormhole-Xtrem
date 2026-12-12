@@ -31,7 +31,7 @@ public:
     void drawGhost(const SiteView& view, bool valid);
 
 private:
-    GLuint begin(const SiteView& view, int ghost);
+    GLuint begin(const SiteView& view, int ghost, bool depthOnly);
     void submit(GLuint program, bool depthOnly);
     void end();
     model::DrawView viewOf(const SiteView& view) const;

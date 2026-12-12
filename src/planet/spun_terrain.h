@@ -33,6 +33,7 @@ public:
     double rawHeight(const dvec3& dir, int octaves) const { return terrain_->rawHeight(toBody(dir), octaves); }
     bool nearWater(const dvec3& dir, double withinKm) const { return terrain_->nearWater(toBody(dir), withinKm); }
     double surfaceHeight(const dvec3& dir, int octaves = kMaxOctaves) const { return terrain_->surfaceHeight(toBody(dir), octaves); }
+    double waterDepth(const dvec3& dir) const { return terrain_->waterDepth(toBody(dir)); }
 
 private:
     const Terrain* terrain_ = nullptr;

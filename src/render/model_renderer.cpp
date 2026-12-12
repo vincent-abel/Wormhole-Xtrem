@@ -19,8 +19,7 @@ model::DrawView ModelRenderer::viewOf(const SiteView& view) const {
     return model::makeDrawView(view.viewProj, view.originKm, view.east, view.up, view.north, sunShadowState().drawing);
 }
 
-GLuint ModelRenderer::begin(const SiteView& view, int ghost) {
-    const bool depthOnly = sunShadowState().drawing;
+GLuint ModelRenderer::begin(const SiteView& view, int ghost, bool depthOnly) {
     const GLuint program = depthOnly ? gpu_->depthProgram() : gpu_->program();
     if (depthOnly) {
         glUseProgram(program);
@@ -77,7 +76,21 @@ void ModelRenderer::draw(const SiteView& view) {
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
-    submit(begin(view, 0), sunShadowState().drawing);
+    const bool shadow = sunShadowState().drawing;
+    if (!shadow && view.fade >= 1.0) {
+        // The depth alone first: the houses of a town hide each other many times over, and only what
+        // shows is worth lighting.
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        submit(begin(view, 0, true), true);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDepthMask(GL_FALSE);
+        glDepthFunc(GL_GEQUAL);
+        submit(begin(view, 0, false), false);
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_GREATER);
+    } else {
+        submit(begin(view, 0, shadow), shadow);
+    }
     end();
 }
 
@@ -91,7 +104,7 @@ void ModelRenderer::drawBlended(const SiteView& view) {
     glDisable(GL_CULL_FACE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    submit(begin(view, 0), false);
+    submit(begin(view, 0, false), false);
     end();
     glDisable(GL_BLEND);
     glDepthMask(GL_TRUE);
@@ -107,9 +120,9 @@ void ModelRenderer::drawGhost(const SiteView& view, bool valid) {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     const model::DrawView at = viewOf(view);
     list_.solid(at, set_);
-    submit(begin(view, valid ? 1 : 2), false);
+    submit(begin(view, valid ? 1 : 2, false), false);
     list_.blended(at, set_);
-    submit(begin(view, valid ? 1 : 2), false);
+    submit(begin(view, valid ? 1 : 2, false), false);
     end();
     glDisable(GL_BLEND);
     glDepthMask(GL_TRUE);

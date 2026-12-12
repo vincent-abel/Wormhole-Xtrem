@@ -175,19 +175,33 @@ std::vector<Settlement> planSettlements(const Planet& planet, double radiusKm, b
         // round it, where it is eased back to its natural relief.
         const double h0 = height(dir, 9);
         if (sea && h0 < 0.06) return false;
-        double sum = h0;
         for (int k = 0; k < 4; ++k) {
             const double bearing = k * kPi / 2 + 0.4;
             const double hf = height(around(dir, s.flatKm * radiusAround, bearing), 9);
             if ((sea && hf < 0.03) || std::fabs(hf - h0) > 0.035 + 0.07 * s.flatKm) return false;
-            sum += hf;
         }
         for (int k = 0; k < 4; ++k) {
             const double hb = height(around(dir, s.blendKm * radiusAround, k * kPi / 2 + 1.2), 9);
             if ((sea && hb < 0.02) || std::fabs(hb - h0) > 0.08 + 0.14 * s.blendKm) return false;
         }
-        s.heightKm = 0.5 * height(dir, 14) + 0.5 * sum / 5.0;
+        // Its ground is levelled between its own height and that of the country round it, looked at all
+        // the way round: a few bearings alone can miss a gully or a spur, and leave the place on a
+        // pedestal or in a pit. And at the detail one walks on: the finest forms, dunes and ledges, add
+        // tens of metres to the mean.
+        double round = 0, lowest = 1e9, highest = -1e9;
+        constexpr int kBearings = 16;
+        for (int k = 0; k < kBearings; ++k) {
+            const double hb = height(around(dir, s.blendKm * radiusAround, k * 2.0 * kPi / kBearings), 18);
+            round += hb / kBearings;
+            lowest = std::min(lowest, hb);
+            highest = std::max(highest, hb);
+        }
+        if (sea && lowest < 0.02) return false;
+        const double middle = height(dir, 18);
+        s.heightKm = 0.3 * middle + 0.7 * round;
         if (sea) s.heightKm = std::max(s.heightKm, 0.05);
+        const double uneven = 0.06 + 0.12 * s.blendKm;
+        if (std::fabs(round - s.heightKm) > 0.02 || highest - s.heightKm > uneven || s.heightKm - lowest > uneven) return false;
         s.seed = hashCombine(planet.seed, 0x53455454ull, out.size());
         const uint32_t index = uint32_t(out.size());
         out.push_back(s);
@@ -223,7 +237,7 @@ std::vector<Settlement> planSettlements(const Planet& planet, double radiusKm, b
             for (size_t c = gate ? 1 : 0; c < centres.size() && placed < wanted[k]; ++c)
                 for (int attempt = 0; attempt < 40; ++attempt)
                     if (tryPlace(around(centres[c], rng.range(0, 25) * radiusAround, rng.range(0, 2 * kPi)), kind)) { ++placed; break; }
-        for (int attempt = 0; placed < wanted[k] && attempt < wanted[k] * 6 + 20; ++attempt)
+        for (int attempt = 0; placed < wanted[k] && attempt < wanted[k] * 12 + 40; ++attempt)
             if (tryPlace(candidate(kind), kind)) ++placed;
     }
     return out;

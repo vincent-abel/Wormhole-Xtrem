@@ -25,6 +25,7 @@ struct SettlementBlock {
     float spire = 0;     // height of the pointed roof of a church tower above `height`; 0: an ordinary roof
     uint32_t seed = 0;
     float yaw = 0;       // as Building::yaw
+    bool model = false;  // its place draws it from a model, darker than the plain houses
 };
 
 // A point of the ground round a settlement: its built area and the fields round it, following the

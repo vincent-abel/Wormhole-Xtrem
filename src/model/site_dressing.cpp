@@ -102,7 +102,11 @@ SiteDressing dressSite(const Site& site, const ModelCatalog& cat) {
     if (cityPrefabs.empty()) return out;
     out.byBuilding.assign(site.buildings.size(), -1);
     for (size_t bi = 0; bi < site.buildings.size(); ++bi) {
-        const uint64_t K = lotKey(site.buildings[bi]);
+        const Building& lot = site.buildings[bi];
+        const uint64_t K = lotKey(lot);
+        // The church or the castle on the square of an old place is what one knows it by from afar: it
+        // takes the tallest model that fits, not any house.
+        const bool landmark = site.era == CivilizationEra::Medieval && !site.lanes.empty() && lot.style >= 2;
         bool found = false;
         uint64_t bestKey = 0;
         DressedBuilding best;
@@ -110,6 +114,11 @@ SiteDressing dressSite(const Site& site, const ModelCatalog& cat) {
             const Prefab& P = cat.prefabs[size_t(pi)];
             DressedBuilding d;
             if (fitOnLot(site, bi, cat, pi, d) != LotFit::Fits) continue;
+            if (landmark) {
+                if (!found || d.top > best.top) best = d;
+                found = true;
+                continue;
+            }
             // Weighted rendezvous among the eligible prefabs (taken in name order: ties to the first).
             for (uint8_t k = 0; k < std::max<uint8_t>(P.weight, 1); ++k) {
                 const uint64_t key = hashCombine(K, nameHash(P.name), uint64_t(k));

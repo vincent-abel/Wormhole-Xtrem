@@ -81,6 +81,7 @@ private:
     ArchMeshLibrary meshes_;
     GLuint groundProgram_ = 0, buildingProgram_ = 0, noise_ = 0;
     GLuint cityHeight_ = 0;      // map of the roof heights over the city, for the shadows
+    float cityTopM_ = 330;       // the highest point of that map
     GLuint laneMap_ = 0;         // distance to the nearest lane of a village, over a square laneHalfM_ round it
     float laneHalfM_ = 0;
     GLuint groundVao_ = 0, groundVbo_ = 0;

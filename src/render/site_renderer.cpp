@@ -221,6 +221,9 @@ void main() {
         // The ground of the core and that of the blocks run into each other in patches.
         bool core = uLaneHalf > 0.0 && r < organicEdge(angle) + (stain - 0.5) * 60.0 + (coarse - 0.5) * 30.0;
         bool grown = uLaneHalf > 0.0 && uOrganic > uRadius;     // it grew along its lanes to the last house
+        // The streets laid out round an old core are paved by degrees: next to it their yards are still
+        // grass and trodden earth, and their own paving is worn.
+        float newer = uLaneHalf > 0.0 ? smoothstep(0.0, 230.0, r - organicEdge(angle) + (coarse - 0.5) * 90.0) : 1.0;
         if (uBlock < 40.0 || core) {
             // A village, or the old core of a town: grass and gardens between the houses, crossed by
             // its winding lanes, beaten earth in the older eras, cobbles or paving in the later ones,
@@ -344,11 +347,11 @@ void main() {
             } else {
                 vec2 uv = vSite / 2.4;
                 vec4 pave = builtColour(uEra == 3 ? 2.0 : 5.0, uv);
-                vec3 pTint = uEra == 3 ? vec3(0.68, 0.56, 0.50) : vec3(1.12, 1.14, 1.18);
+                vec3 pTint = uEra == 3 ? mix(vec3(0.46, 0.41, 0.36), vec3(0.68, 0.56, 0.50), uGate) : vec3(1.12, 1.14, 1.18);
                 albedo = builtAlbedo(uEra == 3 ? 2.0 : 5.0, pave, pTint) * (0.82 + 0.36 * stain);
                 bump = builtBump(uEra == 3 ? 2.0 : 5.0, uv);
                 rough = uEra == 4 ? 0.62 : 0.78;
-                float kerb = line(across - 6.7, 0.2);
+                float kerb = line(across - 6.7, 0.2) * (uGate > 0.5 ? 1.0 : visible(0.5, across));
                 albedo = mix(albedo, vec3(0.84, 0.86, 0.90), kerb * (uEra == 4 ? 0.8 : 0.4));
                 vec2 lamp = vec2(across - 8.0, (fract(along / 32.0) - 0.5) * 32.0);
                 vec3 lCol = uEra == 4 ? vec3(0.45, 0.85, 1.0) : vec3(1.0, 0.68, 0.34);
@@ -358,7 +361,8 @@ void main() {
             float kind = hash(lot * 1.37 + 5.0);
             vec2 local = vSite - lot * uBlock;
             float path = max(line(local.x + local.y, 1.2), line(local.x - local.y, 1.2));
-            bool lawn = (kind < (uEra == 2 ? 0.65 : (uEra == 3 ? 0.20 : 0.48))) && path < 0.5;
+            float green = uEra == 2 ? 0.65 : uEra == 3 ? mix(0.42, 0.20, uGate) : 0.48;
+            bool lawn = (kind < mix(0.85, green, newer)) && path < 0.5;
             if (lawn) {
                 vec2 uv = vSite / 6.0;
                 vec4 grass = builtColour(8.0, uv) * 0.6 + builtColour(8.0, uv.yx * 0.23 + 0.4) * 0.4;
@@ -387,6 +391,14 @@ void main() {
             albedo = mix(albedo, builtAlbedo(layer, st, tint) * (0.8 + 0.35 * stain), road);
             bump = mix(bump, builtBump(layer, vSite / 2.5), road);
             rough = mix(rough, 0.85, road);
+            vec4 dirt = builtColour(22.0, vSite / 3.0);
+            vec3 soil = builtAlbedo(22.0, dirt, uEra == 4 ? vec3(0.62, 0.62, 0.60) : vec3(0.50, 0.42, 0.31)) * (0.8 + 0.4 * stain);
+            float worn = across < 10.0 ? mix(0.6, 0.12, newer) : mix(0.9, 0.35, newer) * smoothstep(0.36, 0.62, stain + 0.25 * (1.0 - newer));
+            worn *= 1.0 - road;
+            albedo = mix(albedo, soil, worn);
+            bump = mix(bump, builtBump(22.0, vSite / 3.0), worn);
+            rough = mix(rough, 0.9, worn);
+            metal *= 1.0 - worn;
         }
         if (ruins) {
             float moss = smoothstep(0.46, 0.74, stain);
@@ -1158,6 +1170,8 @@ void SiteRenderer::setSite(const SiteMesh& m) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glBindTexture(GL_TEXTURE_2D, 0);
     }
+    cityTopM_ = 1.0f;
+    for (float h : m.heights) cityTopM_ = std::max(cityTopM_, h);
     laneHalfM_ = m.laneHalfM;
     if (!m.laneMap.empty()) {
         if (!laneMap_) glGenTextures(1, &laneMap_);
@@ -1194,6 +1208,7 @@ void SiteRenderer::draw(const SiteView& given, CrowdRenderer* people) {
     SiteView view = given;
     CrowdRenderer* crowd = people ? people : crowd_.get();
     view.cityHeightTex = cityHeight_;
+    view.cityTopM = cityTopM_;
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_GREATER);
     glDisable(GL_CULL_FACE);

@@ -52,6 +52,8 @@ public:
     void rawHeights(const dvec3& dir, const int* octaves, int count, double* out) const;
     // Height of the surface one can stand on (sea, lakes and rivers included), in km above the radius.
     double surfaceHeight(const dvec3& dir, int octaves = kMaxOctaves) const;
+    // Depth of the open water there, in km: 0 on land, on frozen water and on lava, which bear a walker.
+    double waterDepth(const dvec3& dir) const;
     // Colour of the ground at a point before the layers of SurfaceLayers are laid on it (for a giant,
     // its clouds). `slope` is 0 on flat ground and 1 on a vertical wall. Under the sea it is the colour
     // the shore would have there.

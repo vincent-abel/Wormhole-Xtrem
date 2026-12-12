@@ -80,6 +80,10 @@ struct SiteView {
     // Filled by SiteRenderer::draw before it calls the other renderers: the map of the city's roof
     // heights (0 when there is no city), which cityShadow() and cityOcclusion() read.
     unsigned cityHeightTex = 0;
+    float cityTopM = 330;         // nothing on that map is higher
+    int era = 0;                  // its civilization, as CivilizationEra
+    int lampEra = 0;              // the civilization that lights it; 0 for none, as in ruins
+    double afar = 0;              // 1 from so far that its houses are seen as one patch, its lamps as one pool of light
     SitePortrait portrait;
     std::vector<PilotFigure> pilots;
 };
@@ -99,6 +103,8 @@ uniform vec3 uSunDir, uSunColor, uSky, uAxesUp;
 uniform float uNight;      // 0 by day .. 1 at night
 uniform float uTime;
 uniform float uHazeKm;
+uniform vec3 uLightsAfar, uRoofsAfar;
+uniform float uAfar;
 uniform sampler3D uNoise;
 // Sunlight, the light of the sky (stronger on what faces up) and a little warm light thrown back by
 // the ground, so that walls in the shade keep their own colour.
@@ -114,7 +120,10 @@ float rich(vec3 p) { return clamp((texture(uNoise, p).r - 0.5) * 2.6 + 0.5, 0.0,
 // fade into the colour of the sky at the horizon.
 vec3 haze(vec3 col, float distKm) {
     float veil = 1.0 - exp(-max(distKm - 0.12, 0.0) / (uHazeKm > 0.0 ? uHazeKm : 2.6));
-    return mix(col, uSky * (1.0 - uNight) * 1.1, veil);
+    // From tens of kilometres its houses and streets are less than a pixel: it takes the colour of their
+    // mass, as its patch of ground has it, and its lamps and windows add up to one light.
+    if (uAfar > 0.0) col = mix(col, lit(uRoofsAfar, uAxesUp), 0.8 * uAfar);
+    return mix(col, uSky * (1.0 - uNight) * 1.1, veil) + uLightsAfar * uNight;
 }
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 // Leaves out the pixels that the site's far blocks still hold (the same pattern as theirs).
@@ -145,6 +154,7 @@ float cityHeightAt(vec2 xz, float lod) { return textureLod(uCityHeight, xz / 780
 // Share of the sunlight that reaches a point given in the site's metres: 0 in the shadow of a building,
 // 1 in the open, with a soft edge that widens with the distance to what casts the shadow.
 // Near the camera the sun's shadow maps answer (kSunShadowGlsl); beyond them, the map of roof heights.
+uniform float uCityTop = 330.0;   // metres: nothing on the map of the roofs is higher
 float cityShadowFar(vec3 p);
 float cityShadow(vec3 p) {
     if (uSunSite.y <= 0.02) return 0.0;
@@ -158,7 +168,7 @@ float cityShadowFar(vec3 p) {
     float light = 1.0, t = 2.5;
     for (int i = 0; i < 30; ++i) {
         vec3 q = p + uSunSite * t;
-        if (q.y > 330.0) break;
+        if (q.y > uCityTop + t * 0.09) break;      // from here on no roof can dim it
         float over = q.y - cityHeightAt(q.xz, 0.0);
         light = min(light, 0.5 + 6.0 * over / t);
         if (light <= 0.0) return 0.0;
@@ -227,7 +237,14 @@ inline void setSiteCommon(GLuint prog, const SiteView& view, GLuint noise) {
     setFloat(prog, "uNight", 1.0 - smoothstep(-0.10, 0.18, dot(view.up, view.sunDir)));
     setFloat(prog, "uTime", std::fmod(view.time, 3600.0));
     setFloat(prog, "uHazeKm", view.hazeKm);
+    static const dvec3 kRoofs[5] = {{0.60, 0.55, 0.50}, {0.46, 0.38, 0.24}, {0.58, 0.41, 0.30}, {0.56, 0.51, 0.45}, {0.62, 0.64, 0.67}};
+    setVec3(prog, "uRoofsAfar", kRoofs[std::clamp(view.era, 0, 4)] * (view.lampEra == 0 ? 0.7 : 1.0));
+    setFloat(prog, "uAfar", view.afar);
+    // As bright as the middle of the pool of its patch (SettlementRenderer), which it stands in.
+    static const dvec3 kLamp[5] = {{0, 0, 0}, dvec3(1.0, 0.45, 0.15) * 0.14, dvec3(1.0, 0.56, 0.23) * 0.34, dvec3(1.0, 0.66, 0.34) * 0.70, dvec3(0.85, 0.90, 1.0) * 0.85};
+    setVec3(prog, "uLightsAfar", kLamp[std::clamp(view.lampEra, 0, 4)] * (3.5 * view.afar));
     setFloat(prog, "uDissolve", 1.0 - view.fade);
+    setFloat(prog, "uCityTop", view.cityTopM);
     setVec3(prog, "uSunSite", dvec3(dot(view.sunDir, view.east), dot(view.sunDir, view.up), dot(view.sunDir, view.north)));
     // While the sun's shadow maps are drawn nothing is lit, so nothing reads the shadows.
     setFloat(prog, "uCityMap", view.cityHeightTex && !sunShadowState().drawing ? 1.0 : 0.0);

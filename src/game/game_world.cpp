@@ -368,6 +368,8 @@ void Game::setSceneHour() {
     const dvec3 place = atGate ? there->siteDir() : spin(planet).conjugate().rotate(normalize(sysKm_ - p.posKm));
     carrier_.forget();
     setClock(clock_.atHour(p, place, hour->hour));
+    // High above a settlement the ship does not turn with the ground: it is put over it again.
+    if (opt_.scene == "settlement") placeSettlementScene();
 }
 
 }  // namespace wx

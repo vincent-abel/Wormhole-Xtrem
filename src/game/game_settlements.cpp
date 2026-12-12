@@ -33,6 +33,7 @@ void groundAround(const Terrain& terrain, const Settlement& s, double builtM, Se
     const double outer = std::max(fieldsRadiusM(s.kind), builtGroundM(builtM)) + 60.0, radiusM = terrain.radiusKm() * 1000.0;
     const double flat = std::min(s.flatKm * 1000.0, outer * 0.8);
     constexpr int kRings = 40, kAround = 120;
+    const bool dunes = terrain.type() == PlanetType::Desert;
     dvec3 east, north;
     settlementAxes(s.dir, east, north);
     std::vector<PatchVertex>& points = place.ground;
@@ -44,12 +45,21 @@ void groundAround(const Terrain& terrain, const Settlement& s, double builtM, Se
             const double a = 2 * kPi * j / kAround;
             const dvec3 dir = normalize(s.dir + (east * std::cos(a) + north * std::sin(a)) * (r / radiusM));
             double water = -1e9;      // none on the levelled ground
-            const double h = i <= 2 ? s.heightKm : terrain.rawHeight(dir, 17, water);
+            double h = i <= 2 ? s.heightKm : terrain.rawHeight(dir, kMaxOctaves, water);
+            if (dunes && i > 2)
+                // Over the crests between its own points, which would come up through the fields.
+                for (int k = 0; k < 4; ++k) {
+                    const double aside = k * kPi / 2, half = 0.5 * (outer - flat) / (kRings - 3), wide = kPi * r / kAround;
+                    const dvec3 across = east * -std::sin(a) + north * std::cos(a), out = east * std::cos(a) + north * std::sin(a);
+                    h = std::max(h, terrain.rawHeight(normalize(dir + (out * (half * std::cos(aside)) + across * (wide * std::sin(aside))) / radiusM), kMaxOctaves));
+                }
             PatchVertex& v = points[size_t(i * kAround + j)];
             v.x = float(r * std::cos(a));
             v.z = float(r * std::sin(a));
             v.y = float((h - s.heightKm) * 1000.0 - r * r / (2.0 * radiusM));
             v.fertile = h < water + 0.0005 ? -1.0f : 1.0f - terrain.cover(dir, h).bare;
+            // In a desert the fields go as far as the water of the place does, and dry out into the sand.
+            if (dunes && v.fertile > 0) v.fertile *= float(1.0 - smoothstep(0.45, 0.85, r / outer));
         }
     }
     // Nothing is sown on the steep stretches, where the terrain shows its rock.
@@ -60,6 +70,19 @@ void groundAround(const Terrain& terrain, const Settlement& s, double builtM, Se
             float& fertile = points[size_t(i * kAround + j)].fertile;
             if (fertile > 0) fertile *= float(1.0 - smoothstep(0.02, 0.12, 1.0 - std::fabs(n.y)));
         }
+    // They thin out towards them over a parcel or so, instead of being cut off along the rock.
+    for (int pass = 0; pass < 2; ++pass) {
+        const std::vector<PatchVertex> was = points;
+        for (int i = 3; i + 1 < kRings; ++i)
+            for (int j = 0; j < kAround; ++j) {
+                auto at = [&](int ring, int k) { return was[size_t(ring * kAround + (k + kAround) % kAround)].fertile; };
+                float& fertile = points[size_t(i * kAround + j)].fertile;
+                if (fertile < 0) continue;       // the sea keeps its shore
+                float mean = 0;
+                for (float f : {at(i - 1, j), at(i + 1, j), at(i, j - 1), at(i, j + 1)}) mean += 0.25f * std::max(f, 0.0f);
+                fertile = std::min(fertile, 0.4f * fertile + 0.6f * mean);
+            }
+    }
     place.groundIndices.reserve(size_t((kRings - 1) * kAround * 6));
     for (int i = 0; i + 1 < kRings; ++i)
         for (int j = 0; j < kAround; ++j) {
@@ -68,15 +91,33 @@ void groundAround(const Terrain& terrain, const Settlement& s, double builtM, Se
         }
 }
 
-// The buildings of a site as blocks. The church on the square of an old place, which is what one
+// The buildings of a site as blocks, as high as the models some of them are drawn from. The church on the square of an old place, which is what one
 // looks for from afar, is its nave and its tower.
-std::vector<SettlementBlock> blocksOf(const Site& site) {
+std::vector<SettlementBlock> blocksOf(const Site& site, const model::SiteDressing& dressing) {
     std::vector<SettlementBlock> out;
     out.reserve(site.buildings.size() + 1);
-    for (const Building& b : site.buildings) {
+    for (size_t i = 0; i < site.buildings.size(); ++i) {
+        const Building& b = site.buildings[i];
+        const model::DressedBuilding* model = dressing.of(i);
         SettlementBlock block{b.x, b.z, b.halfW, b.halfD, b.height, 0.0f, b.seed, b.yaw};
+        block.model = model != nullptr;
         const bool church = site.era == CivilizationEra::Medieval && b.style == 3 && site.state != SettlementState::Ruins;
-        if (church) {
+        if (church && model) {
+            // The tower over the front, which faces the square, half of it a spire of stone.
+            const float narrow = std::min(b.halfW, b.halfD), half = narrow * 0.46f, front = b.halfD - half;
+            SettlementBlock tower = block;
+            tower.x = b.x - front * std::sin(b.yaw);
+            tower.z = b.z + front * std::cos(b.yaw);
+            tower.halfW = tower.halfD = half;
+            tower.height = model->top * 0.56f;
+            tower.spire = model->top * 0.44f;
+            out.push_back(tower);
+            block.height = model->top * 0.26f;
+            block.halfW = narrow * 0.8f;
+        } else if (model) {
+            // Its walls, under the roof the block gets.
+            block.height = std::max(model->top - 0.8f * std::min(b.halfW, b.halfD), 0.5f * model->top);
+        } else if (church) {
             const float half = std::min(b.halfW, b.halfD) * 0.4f, back = b.halfD * 0.9f - half;
             SettlementBlock tower = block;
             tower.x = b.x + back * std::sin(b.yaw);
@@ -338,7 +379,7 @@ void Game::updatePlaces(const Terrain& terrain, const CivilizationProfile& civ) 
     std::vector<std::pair<int, std::pair<CivilizationProfile, SiteShape>>> jobs;
     for (int i : missing) jobs.push_back({i, {settlementCivilization(nearPlanet_, list[size_t(i)]), settlementShape(nearPlanet_, list[size_t(i)], false)}});
     // A copy of the terrain: the planet may be left before this is done. It shares the plan.
-    placesLoading_ = std::async(std::launch::async, [key, planet = p, land = Terrain(terrain), jobs = std::move(jobs), roads = std::move(roads)] {
+    placesLoading_ = std::async(std::launch::async, [key, planet = p, land = Terrain(terrain), jobs = std::move(jobs), roads = std::move(roads), catalog = &models_] {
         PlacesLoad load;
         load.key = key;
         const SettlementMap& plan = land.settlements();
@@ -361,7 +402,7 @@ void Game::updatePlaces(const Terrain& terrain, const CivilizationProfile& civ) 
                 place.gridM = site.block;
                 place.gridFromM = site.lanes.empty() ? 0.0f : site.organicRadius * 1.1f;
             }
-            place.blocks = blocksOf(site);
+            place.blocks = blocksOf(site, model::dressSite(site, *catalog));
             groundAround(land, s, double(shape.radiusM), place);
             load.places.emplace_back(i, std::move(place));
         }
@@ -458,7 +499,7 @@ SiteView Game::townView(const Town& town, const FrameView& view) const {
     const double day = smoothstep(-0.15, 0.25, dot(f.up, sv.sunDir));
     for (int i = 0; i < 3; ++i) sv.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
     // The open country is veiled as the terrain round it is, much less than the streets of a great city.
-    sv.hazeKm = 45.0f;
+    sv.hazeKm = float(p.radiusKm * 0.014 / 0.22);
     sv.fade = town.shown;
     sv.time = time_;
     sv.gateOpen = 0;

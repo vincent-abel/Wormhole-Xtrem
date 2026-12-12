@@ -215,6 +215,11 @@ void layOutVillage(Site& site, const SiteShape& shape, bool metro) {
             if (focal <= 0) b.style = uint8_t(rng.uniform() < 0.75 ? 0 : 1);
             else if (era == CivilizationEra::Medieval) b.style = uint8_t(town && rng.uniform() < 0.4 ? 2 : 3);
         }
+        if (era == CivilizationEra::Medieval && focal > 0 && b.style == 3) {
+            // A church is long and narrow, its front on the square.
+            hw *= 0.85;
+            hd *= 2.15;
+        }
         b.halfW = float(hw * grow);
         b.halfD = float(hd * grow);
         b.height = float(h * lower * (ruins ? rng.range(0.4, 0.7) : 1.0));
@@ -229,7 +234,7 @@ void layOutVillage(Site& site, const SiteShape& shape, bool metro) {
 
     // A hall, a church or a great hut on the square, facing its middle.
     if (squareR > 0) {
-        for (int tries = 0; tries < 12; ++tries) {
+        for (int tries = 0; tries < 24; ++tries) {
             const double a = rng.range(-kPi, kPi);
             Building b = house(0, 0, 1.0);
             const double r = squareR + double(b.halfD) + 2.0;

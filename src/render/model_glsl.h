@@ -57,6 +57,7 @@ out vec4 vColour;
 flat out vec4 vLook;
 flat out float vMirrored;
 flat out float vSeed;                   // 0..1, its own for each place on the site
+invariant gl_Position;                  // the depth is laid down first by another program (ModelRenderer::draw)
 void main() {
     vec4 p = vec4(aPos, 1.0);
     vLocal = vec3(dot(aRow0, p), dot(aRow1, p), dot(aRow2, p));

@@ -180,6 +180,20 @@ DialLayout dialLayout(const ui::Canvas& ui, int width, int height, size_t entrie
     return l;
 }
 
+// The compass tape, under the headline at the top of the view.
+float headingTapeTop(const ui::Canvas& ui) { return ui.px(14) + ui.px(18) + ui.lineHeight(ui::Type::Title) + ui.lineHeight(ui::Type::Small) + ui.px(14); }
+float headingTapeWidth(const ui::Canvas& ui) { return ui.px(460); }
+
+// A time to go, short: "40 s", "12 min", "3.5 h", "2.1 days", "6.3 years"; empty beyond ten thousand years.
+std::string formatEta(double seconds) {
+    if (!(seconds >= 0) || seconds > 3.156e11) return {};
+    if (seconds < 60) return fmt("%.0f s", seconds);
+    if (seconds < 3600) return fmt("%.0f min", seconds / 60);
+    if (seconds < 86400) return fmt("%.1f h", seconds / 3600);
+    if (seconds < 3.156e7) return fmt("%.1f days", seconds / 86400);
+    return fmt("%.1f years", seconds / 3.156e7);
+}
+
 // The tone of a notice, from what it says: a refusal or a failure is a warning.
 ui::Tone noticeTone(const std::string& text) {
     for (const char* word : {"Cannot", "cannot", "failed", "not saved", "No ", "Not ", "refused", "denied", "lost", "is full"})
@@ -365,13 +379,16 @@ void Game::drawHud() {
             if (!key.empty()) ui.keycap(box.x, box.y + std::round((lh - lhSmall) / 2), key, 0.85f);
             ui.tag(box.x + keyW, box.y, name, detail, tone);
         };
-        // The two arcs of the flight instruments, with their marks, keep their room (see below).
+        // The two arcs of the flight instruments, with their marks and read-outs, and the compass tape
+        // keep their room (see below).
         if (!onFoot_ && (chaseView_ || gate_.transit() > 0)) {
             const float W = float(fbW_), H = float(fbH_), radius = std::round(std::min(H * 0.37f, W * 0.30f));
-            const float inner = radius * std::cos(0.5f) - ui.px(12), outer = radius + ui.px(110);
-            const float top = H / 2 - radius * std::sin(0.5f) - ui.px(52), bottom = H / 2 + radius * std::sin(0.5f) + ui.px(64);
+            const float inner = radius * std::cos(0.5f) - ui.px(30), outer = radius + ui.px(110);
+            const float top = H / 2 - radius * std::sin(0.5f) - ui.px(16), bottom = H / 2 + radius * std::sin(0.5f) + ui.px(100);
             placed.push_back({W / 2 - outer, top, outer - inner, bottom - top});
             placed.push_back({W / 2 + inner, top, outer - inner, bottom - top});
+            const float tapeW = headingTapeWidth(ui);
+            placed.push_back({W / 2 - tapeW / 2 - ui.px(60), headingTapeTop(ui), tapeW + ui.px(120), ui.headingTapeHeight()});
         }
         std::vector<const Planet*> order;
         for (const Planet& p : system_.planets) order.push_back(&p);
@@ -469,39 +486,36 @@ void Game::drawHud() {
     ui.reticle(cx, cy);
 
     // In the cockpit view the dashboard's screens show the speed, the throttle, the range, the horizon,
-    // the drive and the target (cockpitInstruments): the HUD does not draw them a second time.
+    // the drive and the target (cockpitInstruments): the HUD does not draw them a second time. Only the
+    // pitch ladder is projected on the canopy.
     const bool cockpit = !chaseView_ && gate_.transit() <= 0;
 
-    // Artificial horizon and pitch ladder, close to a planet.
-    if (!cockpit && inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 0.5 && !hole_.falling()) {
+    // Artificial horizon, pitch ladder and bank scale, close to a planet. From the cockpit the ladder
+    // is shorter, to stay inside the canopy's frame, and the bank is on the dashboard.
+    if (inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 0.5 && !hole_.falling()) {
         const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
         const double pitch = std::asin(clampd(dot(basis.fwd, up), -1.0, 1.0));
         const double ux = dot(up, basis.right), uy = dot(up, basis.up);
         if (std::hypot(ux, uy) > 0.05) {
-            const double roll = std::atan2(ux, uy);
-            const float upX = float(std::sin(roll)), upY = float(-std::cos(roll));     // "up" on screen
-            const float alongX = -upY, alongY = upX;
-            const float thin = std::max(1.25f, 1.5f * ui.scale());
-            for (int mark = -60; mark <= 60; mark += 10) {
-                const float offset = float((mark * kPi / 180.0 - pitch) * pixelsPerRadian);
-                if (std::fabs(offset) > H * 0.30f) continue;
-                const float mx = cx + upX * offset, my = cy + upY * offset;
-                const float half = H * (mark == 0 ? 0.25f : 0.085f), gap = H * (mark == 0 ? 0.06f : 0.03f);
-                const Rgba color = ui.tone(Tone::Accent, mark == 0 ? 0.95f : 0.45f);
-                const float width = mark == 0 ? thin + 0.75f : thin;
-                for (float side : {-1.0f, 1.0f}) {
-                    const float x0 = mx + side * alongX * gap, y0 = my + side * alongY * gap, x1 = mx + side * alongX * half, y1 = my + side * alongY * half;
-                    t.line(x0 + 1, y0 + 1, x1 + 1, y1 + 1, width, {0.0f, 0.012f, 0.03f, 0.30f});
-                    t.line(x0, y0, x1, y1, width, color);
-                }
-                if (mark != 0)
-                    ui.text(mx + alongX * (half + ui.px(10)), my + alongY * (half + ui.px(10)) - lhSmall / 2, fmt("%+d", mark), Type::Small,
-                            ui.tone(Tone::Accent, 0.60f), Align::Left, true);
-            }
+            const float roll = float(std::atan2(ux, uy));
+            ui.pitchLadder(cx, cy, float(pitch), roll, float(pixelsPerRadian), H * (cockpit ? 0.20f : 0.27f));
+            if (!cockpit) ui.rollScale(cx, cy, std::round(H * 0.31f), roll);
         }
     }
 
-    // Two arcs round the centre, on a logarithmic scale: speed on the left, range or altitude on the right.
+    // Where the engines take the ship, when it slides off its nose (strafing, climbing on the keys):
+    // straight ahead it would sit in the reticle, which stands for it then.
+    if (length(flyVel_) > 1e-9 && !landed_) {
+        const Basis hull = basisFromQuat(rot_);
+        const dvec3 going = hull.right * flyVel_.x + hull.up * flyVel_.y + hull.fwd * flyVel_.z;
+        float x, y;
+        if (project(going, x, y) && std::hypot(x - cx, y - cy) > ui.px(8) && x > ui.px(40) && x < W - ui.px(40) && y > ui.px(40) && y < H - ui.px(40))
+            ui.flightPath(x, y, Tone::Accent, 0.9f);
+    }
+
+    // Two arcs round the centre, on a logarithmic scale: speed on the left, range or altitude on the
+    // right, a mark at each power of ten (and at three times it, for the speed). Over them, the compass.
+    const CockpitInstruments flight = cockpitInstruments();
     if (!cockpit) {
         auto along = [](double v, double lo, double hi) { return float(saturate(std::log10(std::max(v, lo) / lo) / std::log10(hi / lo))); };
         const float radius = std::round(std::min(H * 0.37f, W * 0.30f));
@@ -509,23 +523,38 @@ void Game::drawHud() {
         speed.left = true;
         speed.title = "SPEED";
         speed.readout = formatSpeedKmS(speedKmS_);
-        speed.note = fmt("THR x%.2f", throttle_);
+        speed.note = fmt("thr x%.2f", throttle_);
         speed.value = along(speedKmS_, 1e-3, kLightSpeedKmS);
         speed.ticks = {{along(1e-3, 1e-3, kLightSpeedKmS), "1 m/s"}, {along(1.0, 1e-3, kLightSpeedKmS), "1 km/s"},
                        {along(1e3, 1e-3, kLightSpeedKmS), "1000"}, {1.0f, "c"}};
+        for (int e = -3; e <= 5; ++e)
+            for (double m : {1.0, 3.0}) {
+                const double v = m * std::pow(10.0, e);
+                if (v < kLightSpeedKmS && !(m == 1.0 && (e == -3 || e == 0 || e == 3))) speed.minor.push_back(along(v, 1e-3, kLightSpeedKmS));
+            }
+        // The throttle, on its own scale from x0.02 to x50.
+        speed.inner = float(std::log(throttle_ / 0.02) / std::log(50.0 / 0.02));
         if (speedKmS_ > kLightSpeedKmS * 1.001) speed.tone = Tone::Warn;
         ui.arcGauge(cx, cy, radius, speed);
 
-        const bool nearGround = inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < system_.planets[size_t(nearPlanet_)].radiusKm * 4.0;
+        const bool nearGround = flight.ground;
         const double rangeKm = nearGround ? altitudeKm_ : inSystem_ ? length(sysKm_) : nearestStar_ ? nearestStar_->distance * kLyKm : kLyKm * 1e6;
         ui::ArcGauge range;
         range.left = false;
         range.title = nearGround ? "ALT" : "RANGE";
         range.readout = formatDistanceKm(rangeKm);
+        range.note = nearGround ? "ground" : inSystem_ ? "star" : "nearest star";
         range.value = along(rangeKm, 1e-3, kLyKm);
         range.ticks = {{0.0f, "1 m"}, {along(1.0, 1e-3, kLyKm), "1 km"}, {along(1e3, 1e-3, kLyKm), "1000 km"}, {along(kAuKm, 1e-3, kLyKm), "1 AU"}, {1.0f, "1 ly"}};
-        if (nearGround && altitudeKm_ < 0.05 && !landed_) range.tone = Tone::Warn;
+        for (int e = -2; e <= 12; ++e)
+            if (e != 0 && e != 3) range.minor.push_back(along(std::pow(10.0, e), 1e-3, kLyKm));
+        if (flight.rangeAlert) range.tone = Tone::Warn;
         ui.arcGauge(cx, cy, radius, range);
+
+        ui.headingTape(cx, headingTapeTop(ui), headingTapeWidth(ui), float(flight.heading), flight.ground ? "" : "GAL");
+        // Corner brackets round the field the instruments frame.
+        const float fw = radius + ui.px(200), fTop = headingTapeTop(ui) + ui.headingTapeHeight() + ui.px(26);
+        ui.frame({cx - fw, fTop, 2 * fw, H - ui.px(150) - fTop}, ui.px(28), 0.9f);
     }
 
     // Top: where the ship is.
@@ -553,7 +582,7 @@ void Game::drawHud() {
 
     const JumpPlan plan = hyperdrive_.phase() == Drive::Normal ? planJump() : JumpPlan{};
 
-    // Bottom: the hyperdrive and the target.
+    // Bottom: the hyperdrive and the target, in a panel flanked by the ship's lamps.
     if (!cockpit) {
         std::string state, detail, hint;
         double progress = -1;
@@ -573,32 +602,74 @@ void Game::drawHud() {
             if (!plan.coil && rulesHold()) hint += "    " + planText(plan);
         }
         const std::string targetName = target_ ? target_->name : std::string();
-        const std::string targetDistance = target_ ? formatDistanceKm(length(targetOffsetLy(*target_)) * kLyKm) : std::string();
+        std::string targetDistance, targetKind, eta;
+        if (target_) {
+            const dvec3 rel = targetOffsetLy(*target_) * kLyKm;
+            targetDistance = formatDistanceKm(length(rel));
+            targetKind = target_->kind == Target::Kind::Star     ? "star"
+                       : target_->kind == Target::Kind::Planet   ? "planet"
+                       : target_->kind == Target::Kind::Galaxy   ? "galaxy"
+                                                                 : "nebula";
+            // At the speed the ship closes on it now.
+            const double closing = speedKmS_ * dot(shipVelDir_, normalize(rel));
+            if (closing > 1e-6) eta = formatEta(length(rel) / closing);
+            if (!eta.empty()) eta = "eta " + eta;
+        }
         const float pad = ui.px(20), iconSize = ui.px(16), textX = pad + iconSize + ui.px(10);
+        const float labelDrop = std::round(0.975f * (ui.style(Type::Body).size - ui.style(Type::Label).size));
+        const float smallDrop = std::round(0.975f * (ui.style(Type::Body).size - ui.style(Type::Small).size));
         const float stateW = ui.textWidth(state, Type::Label);
+        const float labelW = ui.textWidth("NO TARGET", Type::Label);
+        const float kindW = targetKind.empty() ? 0.0f : ui.textWidth(targetKind, Type::Small) + ui.px(14);
+        const float etaW = eta.empty() ? 0.0f : ui.textWidth(eta, Type::Small) + ui.px(18);
         const float need1 = textX + stateW + ui.px(28) + std::max(ui.textWidth(detail), ui.hintsWidth(hint)) + pad;
-        const float need2 = textX + ui.textWidth("NO TARGET", Type::Label) + ui.px(14) + ui.textWidth(targetName) + ui.px(28) + ui.textWidth(targetDistance) + pad;
-        const float w = std::round(std::max({ui.px(580), need1, need2})), rowH = lh + ui.px(8);
-        const float h = ui.px(8) + rowH + ui.px(4) + rowH + ui.px(6);
+        const float need2 = textX + labelW + ui.px(18) + ui.textWidth(targetName) + kindW + ui.px(28) + etaW + ui.textWidth(targetDistance) + pad;
+        const float w = std::round(std::max({ui.px(600), need1, need2})), rowH = lh + ui.px(8);
+        const float h = ui.px(10) + rowH + ui.px(6) + rowH + ui.px(8);
         const ui::Rect box{std::round(cx - w / 2), H - h - ui.px(16), w, h};
-        ui.panel(box, 0.68f);
-        const float y1 = box.y + ui.px(8), labelDrop = std::round(0.975f * (ui.style(Type::Body).size - ui.style(Type::Label).size));
-        ui.icon(Icon::Drive, box.x + pad + iconSize / 2, y1 + rowH / 2, iconSize, ui.tone(tone));
+        ui.panel(box, 0.70f);
+        const float valueX = box.x + textX + labelW + ui.px(18);
+        // The drive: its state, and what the jump key does or where it goes.
+        const float y1 = box.y + ui.px(10);
+        ui.icon(Icon::Drive, box.x + pad + iconSize / 2, y1 + ui.px(4) + lh / 2, iconSize, ui.tone(tone));
         ui.text(box.x + textX, y1 + ui.px(4) + labelDrop, state, Type::Label, ui.tone(tone));
-        if (!hint.empty()) ui.hints(box.x + w - pad, y1 + ui.px(4) + std::round((lh - lhSmall) / 2), hint, Align::Right);
+        if (!hint.empty()) ui.hints(box.x + w - pad, y1 + ui.px(4) + smallDrop - ui.px(1), hint, Align::Right);
         else ui.text(box.x + w - pad, y1 + ui.px(4), detail, Type::Body, ui.tone(Tone::Text), Align::Right);
-        ui.progress({box.x + pad, y1 + rowH, w - 2 * pad, ui.px(3)}, float(std::max(progress, 0.0)), Tone::Warn);
-        const float y2 = y1 + rowH + ui.px(4);
-        ui.icon(Icon::Target, box.x + pad + iconSize / 2, y2 + rowH / 2, iconSize, ui.tone(target_ ? Tone::Text : Tone::Dim, target_ ? 1.0f : 0.7f));
+        // Between the rows, the drive's progress in twenty segments, lit as it charges or travels.
+        {
+            const float sy = y1 + rowH + ui.px(2), sx = box.x + pad, sw = w - 2 * pad;
+            constexpr int kSegs = 40;
+            const float step = sw / kSegs;
+            for (int i = 0; i < kSegs; ++i) {
+                const bool lit = progress >= 0 && (float(i) + 0.5f) / kSegs <= float(progress);
+                t.rect(std::round(sx + float(i) * step), sy, std::max(1.0f, std::round(step) - ui.px(2)), ui.px(3),
+                       lit ? ui.tone(tone, 0.95f) : ui.tone(Tone::Accent, progress >= 0 ? 0.16f : 0.09f));
+            }
+            if (progress >= 0) t.boxGlow(sx, sy - 1, std::round(sw * float(progress)), ui.px(3) + 2, {1, 0}, ui.px(8), ui.tone(tone, 0.25f));
+        }
+        // The target: its name and kind, the time to reach it and how far it is.
+        const float y2 = y1 + rowH + ui.px(6);
+        ui.icon(Icon::Target, box.x + pad + iconSize / 2, y2 + ui.px(4) + lh / 2, iconSize, ui.tone(target_ ? Tone::Text : Tone::Dim, target_ ? 1.0f : 0.7f));
         if (target_) {
             ui.text(box.x + textX, y2 + ui.px(4) + labelDrop, "TARGET", Type::Label, ui.tone(Tone::Accent));
-            ui.text(box.x + textX + ui.textWidth("TARGET", Type::Label) + ui.px(14), y2 + ui.px(4), targetName, Type::Body, ui.tone(Tone::Text));
+            ui.text(valueX, y2 + ui.px(4), targetName, Type::Body, ui.tone(Tone::Text));
+            ui.text(valueX + ui.textWidth(targetName) + ui.px(10), y2 + ui.px(4) + smallDrop, targetKind, Type::Small, ui.tone(Tone::Dim));
             ui.text(box.x + w - pad, y2 + ui.px(4), targetDistance, Type::Body, ui.tone(Tone::Text), Align::Right);
+            if (!eta.empty())
+                ui.text(box.x + w - pad - ui.textWidth(targetDistance) - ui.px(18), y2 + ui.px(4) + smallDrop, eta, Type::Small, ui.tone(Tone::Accent, 0.85f),
+                        Align::Right);
         } else {
             ui.text(box.x + textX, y2 + ui.px(4) + labelDrop, "NO TARGET", Type::Label, ui.tone(Tone::Dim));
-            ui.text(box.x + w - pad, y2 + ui.px(4) + std::round((lh - lhSmall) / 2), "click a star, planet, nebula or galaxy", Type::Small,
-                    ui.tone(Tone::Dim), Align::Right);
+            ui.text(box.x + w - pad, y2 + ui.px(4) + smallDrop, "click a star, planet, nebula or galaxy", Type::Small, ui.tone(Tone::Dim), Align::Right);
         }
+        // The lamps, two on each side: the gear and the ground, the drive and the alarms.
+        const float pillW = std::max({ui.pillWidth("GEAR"), ui.pillWidth("LANDED"), ui.pillWidth("DRIVE"), ui.pillWidth("WARN")});
+        const float ph = ui.pillHeight(), pgap = std::round((h - 2 * ph) / 3);
+        const float leftX = box.x - ui.px(10) - pillW, rightX = box.x + w + ui.px(10);
+        ui.pill(leftX, box.y + pgap, pillW, "GEAR", Tone::Accent, flight.gearDown);
+        ui.pill(leftX, box.y + 2 * pgap + ph, pillW, "LANDED", Tone::Accent, flight.landed);
+        ui.pill(rightX, box.y + pgap, pillW, "DRIVE", hole_.falling() ? Tone::Danger : Tone::Warn, flight.driveBusy);
+        ui.pill(rightX, box.y + 2 * pgap + ph, pillW, "WARN", Tone::Danger, flight.warning);
     }
 
     // Top left: the game and the view.

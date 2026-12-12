@@ -18,6 +18,10 @@
 //   infoPanel           a titled list of "Label   value" rows (info bubbles, details)
 //   notice              a short message in a pill, which can fade and slide in
 //   arcGauge / reticle  flight instruments drawn round the centre of the view
+//   pitchLadder / rollScale / headingTape / flightPath
+//                       the attitude of the ship: rungs every ten degrees, the bank, the compass, and
+//                       where the ship is going
+//   pill / frame        a small lamp with a word in it (GEAR, WARN...), corner brackets round a region
 //   marker / edgeArrow  brackets round a place in sight, an arrow towards one that is not
 //   icon                small pictures drawn with lines
 //   eased / appear      values that move smoothly from frame to frame, for needles and fades
@@ -57,12 +61,16 @@ struct Tick {
     std::string label;
 };
 
-// A gauge drawn as an arc beside the centre of the view; the needle eases towards `value`.
+// A gauge drawn as an arc beside the centre of the view; the needle eases towards `value`. Its
+// read-out sits in a small box under the lower end: the title and the note on a first line, then
+// the value, whose unit (what follows its last space) is written smaller.
 struct ArcGauge {
     bool left = true;                // on the left of the centre, or on the right
     std::string title, readout, note;
     float value = 0;                 // 0 (bottom) to 1 (top)
-    std::vector<Tick> ticks;
+    std::vector<Tick> ticks;         // the marks with a label
+    std::vector<float> minor;        // shorter marks between them
+    float inner = -1;                // 0..1: a second, thinner scale inside the first (the throttle); negative: none
     Tone tone = Tone::Accent;
 };
 
@@ -133,6 +141,25 @@ public:
     // Instruments and markers.
     void reticle(float cx, float cy);
     void arcGauge(float cx, float cy, float radius, const ArcGauge& gauge);
+    // Where the ship is going (the direction of its motion on the screen): a small ring with wings.
+    void flightPath(float x, float y, Tone tone = Tone::Accent, float opacity = 1.0f);
+    // The rungs of the pitch ladder round (cx, cy), every ten degrees with a shorter one between;
+    // pitch and roll in radians (roll: the angle of the ground's "up" on the screen, from straight
+    // up, clockwise). Rungs fade out towards `reach` pixels from the centre.
+    void pitchLadder(float cx, float cy, float pitch, float roll, float pixelsPerRadian, float reach);
+    // The bank: a graduated arc over the centre and a pointer to where the ground's "up" is.
+    void rollScale(float cx, float cy, float radius, float roll);
+    // A compass tape centred on cx, its top at y: marks every five degrees, the heading (radians from
+    // north towards east) in a box over its middle. `reference` is written at its right end.
+    void headingTape(float cx, float y, float width, float heading, std::string_view reference = {});
+    float headingTapeHeight() const;
+    // A small lamp: a word in a pill, lit in its tone or dark. (x, y): its top-left; w: its width, at
+    // least pillWidth(word) so that pills of one column line up.
+    float pillWidth(std::string_view word) const;
+    float pillHeight() const;
+    void pill(float x, float y, float w, std::string_view word, Tone tone, bool lit);
+    // Corner brackets round a region, `arm` pixels long.
+    void frame(const Rect& r, float arm, float opacity = 1.0f);
     void marker(float x, float y, std::string_view name, std::string_view detail, Tone tone, float opacity = 1.0f);
     // An arrow at `radius` from (cx, cy) in the direction (dx, dy), with its label on the inner side.
     void edgeArrow(float cx, float cy, float dx, float dy, float radius, std::string_view name, std::string_view detail, Tone tone,
@@ -145,6 +172,8 @@ private:
         bool cap = false;
     };
     std::vector<Segment> parseHints(std::string_view line) const;
+    // A line with a soft light round it, and a dark copy under it to read it over a bright picture.
+    void glowLine(float x0, float y0, float x1, float y1, float width, Rgba color);
     struct Eased {
         float value = 0;
         double touched = 0;
@@ -153,12 +182,17 @@ private:
         std::string content;
         double since = 0;
     };
+    struct Trend {                  // how fast a gauge's value moves, per second, smoothed
+        float last = 0, rate = 0;
+        double touched = 0;
+    };
 
     TextRenderer& r_;
     float scale_ = 1.0f, w_ = 1920.0f, h_ = 1080.0f;
     double now_ = 0, dt_ = 0;
     std::unordered_map<std::string, Eased> eased_;
     std::unordered_map<std::string, Appear> appear_;
+    std::unordered_map<std::string, Trend> trends_;
 };
 
 }  // namespace wx::ui

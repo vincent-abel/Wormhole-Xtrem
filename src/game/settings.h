@@ -1,7 +1,9 @@
-// What the player sets once and keeps: the sound levels, the keys and the lighting effects. It is
-// saved as a small text file in the user's configuration directory.
+// What the player sets once and keeps: the sound levels, the keys, the lighting effects and the
+// design of the ship. It is saved as a small text file in the user's configuration directory.
 #pragma once
 #include <string>
+
+#include "render/ship_design.h"
 
 namespace wx {
 
@@ -38,6 +40,7 @@ struct Settings {
     std::string server;
     std::string playerName = "Pilot";
     int antialiasing = 4;     // samples per pixel on edges: 1 (off), 2, 4 or 8
+    ShipDesign ship = ShipDesign::Modern;     // which of its designs the player's ship has
     Settings();
 };
 

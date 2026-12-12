@@ -8,11 +8,12 @@ void Game::leaveShip() {
     const Basis b = basisFromQuat(rot_);
     parked_ = {true, frame_.cell, system_.id, nearPlanet_, sysKm_, rot_};
     const dvec3 up = normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
-    // The pilot comes out beside the hull, on its right, and walks a few metres out from it, turning
-    // to face the way the ship points.
+    // The pilot comes out beside the hull, on its right at the foot of the stairs, and walks a few
+    // metres out from it, turning to face the way the ship points.
     const dvec3 side = normalize(b.right - up * dot(b.right, up)), ahead = normalize(b.fwd - up * dot(b.fwd, up));
-    leaveFromKm_ = sysKm_ + side * (kHatchRightM / 1000.0);
-    leaveToKm_ = sysKm_ + side * (kLeaveOutM / 1000.0) + ahead * 0.002;
+    const dvec3 door = sysKm_ - ahead * (shipMeasures(shipDesign_).doorZ / 1000.0);      // the bow is towards -z
+    leaveFromKm_ = door + side * (kHatchRightM / 1000.0);
+    leaveToKm_ = door + side * (kLeaveOutM / 1000.0) + ahead * 0.002;
     leaveHeadFrom_ = side;
     leaveHeadTo_ = ahead;
     leavingShip_ = kLeaveSeconds;
@@ -221,7 +222,7 @@ void Game::updateOnFoot(double dt) {
             if (shipInWay) {
                 const dvec3 at = toSiteM(parked_.posKm), fwd = basisFromQuat(parked_.rot).fwd;
                 const dvec3 dir = normalize(dvec3(dot(fwd, f.east), 0.0, dot(fwd, f.north)));
-                ship = {at.x, at.z, dir.x, dir.z, kShipHalfWidth + 0.2, kShipHalfLength + 0.2};
+                ship = {at.x, at.z, dir.x, dir.z, shipMeasures(shipDesign_).halfWidth + 0.2, kShipHalfLength + 0.2};
             }
             const dvec3 feet(m.x, m.y - kEyeM, m.z);
             const dvec3 out = solid_.pushWalkerOut(feet, 0.4, shipInWay && std::fabs(toSiteM(parked_.posKm).y - m.y) < 8.0 ? &ship : nullptr);

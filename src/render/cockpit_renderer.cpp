@@ -29,7 +29,7 @@ constexpr double kFloorY = -1.15, kSillY = canopy::kSillY, kTopY = canopy::kTopY
 // Where the throttle and the stick are hinged (the vertex shader turns them about these points).
 constexpr double kLeverX = -0.95, kLeverY = -0.47, kLeverZ = 0.00, kStickX = 0.95, kStickY = -0.45, kStickZ = -0.02;
 
-// The canopy: the feet and heads of its pillars (render/ship_renderer.h), shared with the hull's glass.
+// The canopy: the feet and heads of its pillars (render/ship_design.h), shared with the hull's glass.
 using canopy::footA, canopy::headA, canopy::footB, canopy::headB, canopy::footC, canopy::headC;
 
 using Pane = std::array<dvec3, 4>;

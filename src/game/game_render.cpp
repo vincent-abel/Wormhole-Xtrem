@@ -455,6 +455,7 @@ void Game::render() {
     auto shipView = [&](bool always = false) -> std::optional<ShipView> {
         if (!always && !((!hole_.falling() && !onFoot_) || parkedInSight)) return std::nullopt;
         ShipView ship;
+        ship.design = shipDesign_;
         ship.cityHeightTex = shadowTex_;
         if (shadowTex_) {
             ship.siteOriginKm = shadowSite_.originKm;
@@ -805,6 +806,7 @@ void Game::render() {
             const dvec3 relKm = rpSysKm - (sysKm_ + cameraOffsetKm);
             if (!other.hasShip || length(relKm) >= 50000.0) continue;
             ShipView rship;
+            rship.design = shipDesign_;      // the network does not say which design the others fly: they are seen in ours
             rship.positionKm = relKm;
             rship.ship = basisFromQuat(other.shipRot);
             rship.viewProj = viewProj;
@@ -971,7 +973,10 @@ void Game::render() {
         ev.camera = basis;
         ev.shipKm = shipFlyingIn ? parked_.posKm - sysKm_ - cameraOffsetKm : -cameraOffsetKm;
         ev.ship = shipFlyingIn ? basisFromQuat(parked_.rot) : shipBasis;
-        for (int i = 0; i < 3; ++i) ev.nozzleM[i] = kNozzlesM[i];
+        // Where the engines end, in the ship's frame: the exhaust starts there.
+        const ShipMeasures& measures = shipMeasures(shipDesign_);
+        for (int i = 0; i < measures.engineCount; ++i) ev.nozzleM[i] = {measures.engines[i].x, measures.engines[i].y, measures.engines[i].z};
+        ev.nozzles = measures.engineCount;
         ev.thrust = shipFlyingIn ? 0.75 * smoothstep(0.0, 0.6, shipArriving_) : thrust_;
         ev.hyperspace = !shipFlyingIn && hyperdrive_.phase() == Drive::Hyper;
         ev.heat = shipFlyingIn ? 0.0 : shipHeat_;

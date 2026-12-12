@@ -58,6 +58,7 @@ enum class MenuCommand {
     StartLesson,       // start the world, close the menu and play `lesson` of the tutorial
     LeaveTutorial,     // close the menu and go back to the game left for the tutorial
     NewUniverse,       // start the world, close the menu and start again in the universe of `seed`
+    ShipChanged,       // the ship's design was changed in the settings: show it so at once
 };
 
 struct MenuResult {

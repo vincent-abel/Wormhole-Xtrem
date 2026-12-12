@@ -83,6 +83,9 @@ add_library(wx_core STATIC
   src/model/draw_list.cpp
   ${CMAKE_BINARY_DIR}/generated/build_catalog_data.cpp
   src/game/model_preview.cpp
+  src/render/ship_mesh.cpp
+  src/render/ship_modern.cpp
+  src/render/ship_classic.cpp
   src/audio/synth.cpp
   src/net/protocol.cpp
   src/net/interpolator.cpp)
@@ -228,6 +231,9 @@ add_test(NAME disk_cache COMMAND test_disk_cache)
 add_executable(test_settings tests/test_settings.cpp)
 target_link_libraries(test_settings PRIVATE wx_core)
 add_test(NAME settings COMMAND test_settings)
+add_executable(test_ship_design tests/test_ship_design.cpp)
+target_link_libraries(test_ship_design PRIVATE wx_core)
+add_test(NAME ship_design COMMAND test_ship_design)
 add_executable(test_figure tests/test_figure.cpp src/render/figure_mesh.cpp src/render/figure_pose.cpp src/render/figure_assets.cpp)
 target_include_directories(test_figure PRIVATE src)
 target_compile_definitions(test_figure PRIVATE WX_ASSETS_DIR="${CMAKE_SOURCE_DIR}/assets")

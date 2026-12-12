@@ -31,6 +31,7 @@ int main() {
     CHECK(d.master == 1.0f && d.music == 1.0f && d.effects == 1.0f);
     CHECK(d.shadows && d.ambientOcclusion && d.bloom);
     CHECK(d.server.empty() && d.playerName == "Pilot");
+    CHECK(d.ship == ShipDesign::Modern);
     std::set<std::string> ids, labels;
     for (int i = 0; i < kActionCount; ++i) {
         const ActionInfo& info = actionInfo(Action(i));
@@ -54,6 +55,7 @@ int main() {
     s.shadows = false; s.bloom = false;
     s.server = "example.com:7778";
     s.playerName = "Nova";
+    s.ship = ShipDesign::Classic;
     std::string error;
     CHECK(writeSettings(path, s, error));
     Settings r;
@@ -62,12 +64,14 @@ int main() {
     for (int i = 0; i < kActionCount; ++i) CHECK(r.key[i] == s.key[i]);
     CHECK(!r.shadows && r.ambientOcclusion && !r.bloom);
     CHECK(r.server == "example.com:7778" && r.playerName == "Nova");
+    CHECK(r.ship == ShipDesign::Classic);
 
     // A file that says little, and some nonsense: the rest keeps its defaults, levels stay in range.
-    std::ofstream(fsPath(path), std::ios::trunc) << "wormhole-xtrem settings 1\nvolume_music 7\nkey_jump 75\nkey_bookmarks_list 77\nkey_nothing 80\nkey_back 5\ngarbage\nkey_left x\n";
+    std::ofstream(fsPath(path), std::ios::trunc) << "wormhole-xtrem settings 1\nvolume_music 7\nkey_jump 75\nkey_bookmarks_list 77\nkey_nothing 80\nkey_back 5\ngarbage\nkey_left x\nship_design spaceliner\n";
     Settings p;
     CHECK(readSettings(path, p, error));
     CHECK(p.music == 1.0f && p.master == 1.0f);
+    CHECK(p.ship == ShipDesign::Modern);      // a design it does not know keeps the default
     CHECK(p.key[int(Action::Jump)] == 75 && p.key[int(Action::BookmarksList)] == 77 && p.key[int(Action::Back)] == 'S' && p.key[int(Action::Left)] == 'A');
 
     // No file: refused, and the settings are left alone.

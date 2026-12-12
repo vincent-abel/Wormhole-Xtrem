@@ -80,6 +80,8 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     // The player's settings; scripted runs keep the defaults unless a file is named.
     const std::string settingsPath = !opt_.settingsFile.empty() ? opt_.settingsFile : (opt_.hidden ? std::string() : defaultSettingsPath());
     menu_.keepSettingsIn(settingsPath);
+    shipDesign_ = settings_.ship;
+    if (!opt_.ship.empty()) parseShipDesign(opt_.ship, shipDesign_);      // for this run only: the settings keep theirs
     if (!settingsPath.empty() && wantedSamples() != samples_) createTargets(fbW_, fbH_);
     bookmarks_.useFile(!opt_.bookmarksFile.empty() ? opt_.bookmarksFile : (opt_.hidden ? std::string() : defaultBookmarksPath()));
     knownPath_ = !opt_.knownFile.empty() ? opt_.knownFile : (opt_.hidden ? std::string() : defaultKnownPath());

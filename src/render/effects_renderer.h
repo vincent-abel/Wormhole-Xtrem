@@ -7,6 +7,7 @@
 #include <epoxy/gl.h>
 
 #include "core/math.h"
+#include "render/ship_design.h"
 
 namespace wx {
 
@@ -15,7 +16,8 @@ struct EffectsView {
     Basis camera;             // the camera's axes: patches face it
     dvec3 shipKm;             // the ship's centre, relative to the camera
     Basis ship;               // the ship's attitude
-    dvec3 nozzleM[3];         // where the engines end, in the ship's frame (x right, y up, bow towards -z), metres
+    dvec3 nozzleM[kMaxShipEngines];   // where the engines end, in the ship's frame (x right, y up, bow towards -z), metres
+    int nozzles = 0;                  // how many of them there are
     double thrust = 0;        // 0..1
     bool hyperspace = false;
     double heat = 0;          // 0..1, friction of the air

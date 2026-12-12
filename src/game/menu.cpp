@@ -169,10 +169,12 @@ std::vector<MenuRow> Menu::rows(const MenuSituation& at) const {
             if (!at.inWorld)
                 return {{"Play", "", Kind::Button, 0}, {"Multiplayer", settings_.server, Kind::Button, 0},
                         {"Load the saved position", "", Kind::Button, 0}, {"New galaxy from a seed", "", Kind::Button, 0},
-                        {"Tutorial", "", Kind::Button, 0}, {"Audio", "", Kind::Button, 0}, {"Key bindings", "", Kind::Button, 0}, {"Quit", "", Kind::Button, 0}};
+                        {"Tutorial", "", Kind::Button, 0}, {"Ship", shipDesignLabel(settings_.ship), Kind::Button, 0}, {"Audio", "", Kind::Button, 0},
+                        {"Key bindings", "", Kind::Button, 0}, {"Quit", "", Kind::Button, 0}};
             return {{"Resume", "", Kind::Button, 0}, {"Multiplayer", at.serverStatus, Kind::Button, 0},
                     {"Bookmarks", at.bookmarks.empty() ? std::string() : std::to_string(at.bookmarks.size()), Kind::Button, 0},
-                    {"Tutorial", "", Kind::Button, 0}, {"Audio", "", Kind::Button, 0}, {"Key bindings", "", Kind::Button, 0},
+                    {"Tutorial", "", Kind::Button, 0}, {"Ship", shipDesignLabel(settings_.ship), Kind::Button, 0},
+                    {"Audio", "", Kind::Button, 0}, {"Key bindings", "", Kind::Button, 0},
                     {"Save the position", keyName(settings_.key[int(Action::Save)]), Kind::Button, 0},
                     {"Load the position", keyName(settings_.key[int(Action::Load)]), Kind::Button, 0},
                     {"New galaxy from a seed", "", Kind::Button, 0}, {"Quit", "", Kind::Button, 0}};
@@ -246,32 +248,27 @@ MenuResult Menu::activate(int row, const MenuSituation& at) {
         return result;
     }
     switch (page_) {
-        case MenuPage::Main:
-            if (!at.inWorld) {
-                if (row == 0) result.command = MenuCommand::Play;
-                else if (row == 1) open(MenuPage::Multiplayer, at);
-                else if (row == 2) result.command = MenuCommand::PlaySaved;
-                else if (row == 3) open(MenuPage::NewGalaxy, at);
-                else if (row == 4) open(MenuPage::Tutorial, at);
-                else if (row == 5) open(MenuPage::Audio, at);
-                else if (row == 6) open(MenuPage::Keys, at);
-                else if (row == 7) result.command = MenuCommand::Quit;
-                break;
-            }
-            {
-                const std::string& label = rows[size_t(row)].label;
-                if (label == "Resume") result.command = MenuCommand::Close;
-                else if (label == "Multiplayer") open(MenuPage::Multiplayer, at);
-                else if (label == "Bookmarks") open(MenuPage::Bookmarks, at);
-                else if (label == "Tutorial") open(MenuPage::Tutorial, at);
-                else if (label == "Audio") open(MenuPage::Audio, at);
-                else if (label == "Key bindings") open(MenuPage::Keys, at);
-                else if (label == "Save the position") result.command = MenuCommand::SavePosition;
-                else if (label == "Load the position") result.command = MenuCommand::LoadPosition;
-                else if (label == "New galaxy from a seed") open(MenuPage::NewGalaxy, at);
-                else if (label == "Quit") result.command = MenuCommand::Quit;
-            }
+        case MenuPage::Main: {
+            const std::string& label = rows[size_t(row)].label;
+            if (label == "Play") result.command = MenuCommand::Play;
+            else if (label == "Load the saved position") result.command = MenuCommand::PlaySaved;
+            else if (label == "Resume") result.command = MenuCommand::Close;
+            else if (label == "Multiplayer") open(MenuPage::Multiplayer, at);
+            else if (label == "Bookmarks") open(MenuPage::Bookmarks, at);
+            else if (label == "Tutorial") open(MenuPage::Tutorial, at);
+            else if (label == "Ship") {
+                // The next design, kept at once and shown at once.
+                settings_.ship = ShipDesign((int(settings_.ship) + 1) % kShipDesignCount);
+                store(result);
+                result.command = MenuCommand::ShipChanged;
+            } else if (label == "Audio") open(MenuPage::Audio, at);
+            else if (label == "Key bindings") open(MenuPage::Keys, at);
+            else if (label == "Save the position") result.command = MenuCommand::SavePosition;
+            else if (label == "Load the position") result.command = MenuCommand::LoadPosition;
+            else if (label == "New galaxy from a seed") open(MenuPage::NewGalaxy, at);
+            else if (label == "Quit") result.command = MenuCommand::Quit;
             break;
+        }
         case MenuPage::Bookmarks:
             if (row < int(at.bookmarks.size())) {
                 result.command = MenuCommand::GoToBookmark;

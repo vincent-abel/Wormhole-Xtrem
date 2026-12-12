@@ -12,6 +12,7 @@
 #include "core/frame_trace.h"
 #include "core/hash.h"
 #include "render/crowd_common.h"
+#include "render/ship_design.h"
 #include "render/figure_assets.h"
 #include "render/figure_pose.h"
 #include "render/plaza_life_renderer.h"
@@ -25,8 +26,9 @@ namespace {
 // simplified up to the third, as a few hundred triangles up to the fourth, and not at all beyond.
 constexpr double kLodM[kFigureLods] = {4.5, 24.0, 90.0, 430.0};
 constexpr int kMaxPeople = 1024;
-// The ground a ship on the plaza takes, with room to walk round it: half its width and half its length.
-constexpr double kShipHalfWidthM = 12.5, kShipHalfLengthM = 27.0;
+// The ground a ship on the plaza takes, with room to walk round it: half its width and half its length,
+// for the wider of its designs (render/ship_design.h).
+constexpr double kShipHalfWidthM = std::max(kModernShip.halfWidth, kClassicShip.halfWidth) + 2.8, kShipHalfLengthM = kShipHalfLength + 3.6;
 // One row of the bone texture per person: three texels per bone, then six texels of looks.
 constexpr int kLookTexel = kFigureBones * 3, kRowTexels = kLookTexel + 6;
 

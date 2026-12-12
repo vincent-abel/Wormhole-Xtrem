@@ -142,6 +142,7 @@ bool writeSettings(const std::string& path, const Settings& s, std::string& erro
     out << "graphics_ambient_occlusion " << (s.ambientOcclusion ? 1 : 0) << "\n";
     out << "graphics_bloom " << (s.bloom ? 1 : 0) << "\n";
     out << "graphics_antialiasing " << s.antialiasing << "\n";
+    out << "ship_design " << shipDesignId(s.ship) << "\n";
     if (!s.server.empty()) out << "multiplayer_server " << s.server << "\n";
     if (!s.playerName.empty()) out << "multiplayer_name " << s.playerName << "\n";
     out.flush();
@@ -164,6 +165,12 @@ bool readSettings(const std::string& path, Settings& s, std::string& error) {
         std::istringstream words(line);
         std::string name;
         if (!(words >> name)) continue;
+        if (name == "ship_design") {
+            std::string id;
+            words >> id;
+            parseShipDesign(id, s.ship);      // an unknown design keeps the one there was
+            continue;
+        }
         if (name == "multiplayer_server" || name == "multiplayer_name") {
             std::string text;
             words >> text;      // one word: neither an address nor a name holds spaces

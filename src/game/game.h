@@ -118,10 +118,8 @@ inline constexpr double kChaseBackKm = 0.058, kChaseUpKm = 0.018;
 // How near and how far Ctrl + wheel brings the chase camera, as multiples of its usual distance.
 inline constexpr double kChaseNearFactor = 0.45, kChaseFarFactor = 2.6;
 inline constexpr double kLeaveSeconds = 4.0;                           // the walk away from the hull after leaving the ship
-inline constexpr double kHatchRightM = 10.0, kLeaveOutM = 15.0;        // where that walk starts (just clear of the hull) and ends, to the right of the ship's axis
+inline constexpr double kHatchRightM = 10.0, kLeaveOutM = 15.0;        // where that walk starts (just clear of the hull, by the door) and ends, to the right of the ship's axis
 inline constexpr double kArriveSeconds = 8.0;                          // the flight of a ship that was called
-// Where the engines end, in the ship's frame (x right, y up, bow towards -z): the exhaust starts there.
-inline const dvec3 kNozzlesM[3] = {{-kMainNozzleX, kMainNozzleY, kMainNozzleZ}, {kMainNozzleX, kMainNozzleY, kMainNozzleZ}, {0.0, kMainNozzleY, kMainNozzleZ}};
 inline constexpr double kDescentSeconds = 24.0;
 // On foot.
 inline constexpr double kEyeM = 1.7, kWalkMS = 5.0, kRunMS = 11.0;
@@ -765,6 +763,9 @@ private:
     double fallMS_ = 0;                 // speed at which the walker is falling, metres per second
     bool shipTouching_ = false;         // the ship is against a building, the platform or the ring
     Settings settings_;                 // sound levels and keys, edited and stored by the menu
+    // The design the player's ship is drawn and measured with: the settings', unless the command line
+    // asks for another for this run; changed at once when the player changes it in the menu.
+    ShipDesign shipDesign_ = ShipDesign::Modern;
     std::string notice_;                // a short message shown for a few seconds (position saved, loaded)
     double noticeTime_ = -1e9;
     // Camera. The view can be turned away from the ship's attitude: the ship flies along rot_, the

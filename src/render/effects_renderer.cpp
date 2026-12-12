@@ -226,7 +226,8 @@ void EffectsRenderer::draw(const EffectsView& view) {
         setFloat(shimmerProgram_, "uTime", std::fmod(view.time, 3600.0));
         setFloat(shimmerProgram_, "uAmount", shimmer);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        for (const dvec3& nozzle : view.nozzleM) {
+        for (int i = 0; i < view.nozzles; ++i) {
+            const dvec3& nozzle = view.nozzleM[i];
             const dvec3 from = view.shipKm + (view.ship.right * nozzle.x + view.ship.up * nozzle.y - view.ship.fwd * nozzle.z) / 1000.0;
             const dvec3 to = from - view.ship.fwd * ((16.0 + 22.0 * burn) / 1000.0);
             // Across the plume as the camera sees it.

@@ -80,6 +80,7 @@ void Game::carryOut(const MenuResult& result) {
             closeMenu();
             newUniverse(result.seed);
             break;
+        case MenuCommand::ShipChanged: shipDesign_ = settings_.ship; break;
     }
 }
 

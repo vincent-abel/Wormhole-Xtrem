@@ -84,6 +84,7 @@ struct Options {
     bool offline = false;              // force offline mode even if --server is passed
     bool noShadows = false, noAmbientOcclusion = false, noBloom = false;   // lighting effects turned off whatever the settings say
     int antialiasing = 0;              // samples per pixel (1, 2, 4 or 8); 0: as the settings say
+    std::string ship;                  // the ship's design for this run, "modern" or "classic"; empty: as the settings say
 };
 
 // Runs the game until the window is closed. Returns a process exit code.

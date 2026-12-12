@@ -51,7 +51,7 @@ void testTitle() {
     CHECK(!menu.isOpen());
     menu.open(MenuPage::Main, title);
     CHECK(menu.isOpen() && menu.page() == MenuPage::Main && menu.item() == 0);
-    CHECK(menu.rows(title).size() == 8 && menu.rows(title)[0].label == "Play");
+    CHECK(menu.rows(title).size() == 9 && menu.rows(title)[0].label == "Play");
     // Esc does not leave the title menu by itself: it asks the game, which keeps it open.
     CHECK(menu.key(kEscape, title).command == MenuCommand::Close);
     MenuResult r = menu.key(kEnter, title);
@@ -84,6 +84,12 @@ void testPausedPages() {
     choose(menu, at, "Key bindings");
     CHECK(menu.page() == MenuPage::Keys && menu.twoColumns(int(menu.rows(at).size())));
     CHECK(menu.key(kEscape, at).command == MenuCommand::None && menu.page() == MenuPage::Main);
+    // The ship's design: each press shows the next, and the game is told to draw it so.
+    CHECK(settings.ship == ShipDesign::Modern);
+    MenuResult ship = choose(menu, at, "Ship");
+    CHECK(ship.command == MenuCommand::ShipChanged && ship.click && settings.ship == ShipDesign::Classic);
+    CHECK(menu.page() == MenuPage::Main && menu.rows(at)[size_t(menu.item())].value == "Classic");
+    CHECK(choose(menu, at, "Ship").command == MenuCommand::ShipChanged && settings.ship == ShipDesign::Modern);
 }
 
 void testKeys(const std::string& path) {

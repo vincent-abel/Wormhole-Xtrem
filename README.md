@@ -68,10 +68,12 @@ black holes.
   your own keys, and goes on once you have done it; `F4` skips a step, or goes on to the next lesson. They are
   played in a universe apart: your own game, set aside meanwhile, comes back as you left it. The
   guide, on the same menu page, explains it all in ten pages to read.
-- Press `Esc` for the menu, which pauses the game: multiplayer, the tutorial, sound levels (master, music,
-  effects), key bindings (click an action, press its new key), save, load, a new galaxy from a
-  seed you type or draw at random, and quit. The sound levels, the keys, the last server and your
-  name are kept in `wormhole-xtrem/settings.txt` in your configuration directory.
+- Press `Esc` for the menu, which pauses the game: multiplayer, the tutorial, the ship's design (the
+  modern courier, faceted and armoured, or the classic one with an engine in each wing; it changes at
+  once), sound levels (master, music, effects), key bindings (click an action, press its new key), save,
+  load, a new galaxy from a seed you type or draw at random, and quit. The sound levels, the keys, the
+  ship's design, the last server and your name are kept in `wormhole-xtrem/settings.txt` in your
+  configuration directory.
 - Leave the ship on foot once landed: the pilot walks out from the hull. Walk around, and call the
   ship to you when it is far: it flies in and lands on open ground. Engines raise dust near the ground,
   hot exhaust shimmers in air, and a fast entry wraps the hull in plasma.
@@ -238,6 +240,7 @@ PulseAudio and PipeWire desktops provide; without it the game runs silently.
 | `--portrait-first N` | In the `portrait` scene, the figure of the cast that stands first in the row (0 to 9). |
 | `--assets DIR` | Where the game's files are. Default: `$WORMHOLE_ASSETS`, or the `assets` directory next to the program, one level above it, or in the current directory. |
 | `--ship-view E,N` | Where the `ship` scene stands, in metres east and north of the ship (default `26,24`). |
+| `--ship DESIGN` | The ship's design for this run, `modern` or `classic`, whatever the settings say (they keep theirs). Default: the settings, `modern`. |
 | `--load` | Start from the saved position, in the universe of its seed. |
 | `--save-file PATH` | File where `F5` saves the position and `F9` or `--load` reads it. Default: `wormhole-xtrem/position.txt` in your data directory (`$XDG_DATA_HOME`, or `~/.local/share`). |
 | `--save-at S` | For scripted checks: save the position S seconds after the start. |

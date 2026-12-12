@@ -19,6 +19,14 @@ struct BridgeVertex {
     float tone;            // 0..1, differs from a piece to the next
 };
 
+// Its lamps at night: torches, lanterns or street lamps on both sides, `count` of them at even steps from one
+// end to the other; or, of the newest, a line of light along each edge (count 0).
+struct BridgeLamps {
+    int count = 0;
+    double sideM = 0, highM = 0;       // from the middle of the deck, and above it
+};
+BridgeLamps bridgeLamps(const Bridge& b, CivilizationEra era);
+
 // The triangles of the bridge.
 std::vector<BridgeVertex> buildBridge(const Bridge& b, CivilizationEra era, bool ruins);
 

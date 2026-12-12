@@ -44,6 +44,9 @@ uniform mat3 uAxes;
 uniform vec3 uSunDir, uSunColor, uSky;
 uniform float uAir, uAlt, uShell, uNight;
 uniform int uCasting, uRuins, uLit;
+uniform vec4 uLamps;                  // how many on a side, how far from the middle, how high over the deck, length of the bridge
+uniform vec4 uDeck;                   // where the water starts and ends along it, the height of the deck there, and at its ends
+uniform float uDeckEnd;
 uniform sampler3D uNoise;
 out vec4 oCol;
 float n3(vec3 p) { return clamp((texture(uNoise, p).r - 0.5) * 2.4 + 0.5, 0.0, 1.0); }
@@ -56,6 +59,35 @@ vec2 courses(vec2 p, vec2 size) {
     vec2 edge = min(in_, size - in_);
     float joint = 1.0 - smoothstep(0.015, 0.03 + w, min(edge.x, edge.y));
     return vec2(hash(cell), joint * (1.0 - smoothstep(0.08, 0.3, w)));
+}
+float deckAt(float along) {
+    if (along < uDeck.x) return mix(uDeck.w, uDeck.z, smoothstep(0.0, uDeck.x, along));
+    if (along > uDeck.y) return mix(uDeck.z, uDeckEnd, smoothstep(uDeck.y, uLamps.w, along));
+    return uDeck.z;
+}
+// The light of the lamps on this point, whose normal is n, all in the frame of the bridge.
+float lampLight(vec3 n) {
+    float light = 0.0, along = vPos.x + 0.5 * uLamps.w;
+    if (uLamps.x < 2.0) {
+        // Lines of light along the edges.
+        for (int side = -1; side <= 1; side += 2) {
+            vec2 to = vec2(deckAt(along) + 0.35, float(side) * uLamps.y) - vPos.yz;
+            float d = length(to);
+            light += (0.35 + 0.65 * max(dot(n.yz, to / max(d, 1e-3)), 0.0)) / (1.0 + 1.6 * d * d);
+        }
+        return light * 0.9;
+    }
+    float step_ = uLamps.w / (uLamps.x - 1.0), first = floor(along / step_);
+    for (int k = -1; k <= 2; ++k) {
+        float at = clamp(first + float(k), 0.0, uLamps.x - 1.0);
+        if (at != first + float(k)) continue;
+        for (int side = -1; side <= 1; side += 2) {
+            vec3 to = vec3(at * step_ - 0.5 * uLamps.w, deckAt(at * step_) + uLamps.z, float(side) * uLamps.y) - vPos;
+            float d = length(to);
+            light += (0.2 + 0.8 * max(dot(n, to / max(d, 1e-3)), 0.0)) / (1.0 + 0.5 * d * d / max(uLamps.z, 1.0)) * (1.0 - smoothstep(12.0, 30.0, d));
+        }
+    }
+    return light;
 }
 void main() {
     if (uCasting == 1) { oCol = vec4(1.0); return; }
@@ -118,8 +150,10 @@ void main() {
         vec3 h = normalize(uSunDir - normalize(vRel));
         col += uSunColor * sun * shine * pow(max(dot(n, h), 0.0), rough);
     }
+    vec3 lamp = uLit == 2 ? vec3(0.55, 0.85, 1.0) : vec3(1.0, 0.68, 0.36);
+    // Under the deck there is none of it.
+    if (uRuins == 0 && uNight > 0.0 && vPos.y > deckAt(vPos.x + 0.5 * uLamps.w) - 0.2) col += albedo * lamp * (1.6 * uNight * lampLight(normalize(vNormal)));
     if (material == 8 && uRuins == 0) {
-        vec3 lamp = uLit == 2 ? vec3(0.55, 0.85, 1.0) : vec3(1.0, 0.68, 0.36);
         col = mix(col, lamp * 3.0, 0.15 + 0.85 * uNight);
     }
     float sinDown = max(-dot(vRel, up) / max(dist, 1e-4), 0.0);
@@ -164,7 +198,8 @@ void BridgeRenderer::setBridges(uint64_t key, const std::vector<Bridge>& all, co
         const std::vector<BridgeVertex> data = buildBridge(b, era, ruins);
         Mesh m;
         m.frame = b.frame(radiusKm);
-        m.lengthM = b.length;
+        m.bridge = b;
+        m.lamps = bridgeLamps(b, era);
         m.vertices = GLsizei(data.size());
         glGenVertexArrays(1, &m.vao);
         glGenBuffers(1, &m.vbo);
@@ -220,12 +255,16 @@ void BridgeRenderer::draw(const SettlementView& view) {
         const double km = length(origin);
         if (casting && km > kCastWithinKm + 0.3) continue;
         // Beyond this it is a few pixels of the road's own line.
-        if (m.lengthM / 1000.0 / km * view.pixelsPerRadian < 6.0) continue;
+        if (m.bridge.length / 1000.0 / km * view.pixelsPerRadian < 6.0) continue;
         const dvec3 x = view.spin.rotate(m.frame.x), y = view.spin.rotate(m.frame.y), z = view.spin.rotate(m.frame.z);
         const float axes[9] = {float(x.x), float(x.y), float(x.z), float(y.x), float(y.y), float(y.z), float(z.x), float(z.y), float(z.z)};
         glUniformMatrix3fv(glGetUniformLocation(program_, "uAxes"), 1, GL_FALSE, axes);
         setVec3(program_, "uOrigin", origin);
         setFloat(program_, "uNight", 1.0 - smoothstep(-0.10, 0.12, dot(y, view.sunDir)));
+        const Bridge& b = m.bridge;
+        glUniform4f(glGetUniformLocation(program_, "uLamps"), float(m.lamps.count), float(m.lamps.sideM), float(m.lamps.highM), float(b.length));
+        glUniform4f(glGetUniformLocation(program_, "uDeck"), float(b.bankA), float(b.bankB), float(b.deck), float(b.groundA));
+        setFloat(program_, "uDeckEnd", b.groundB);
         if (!casting) bindSunShadows(program_, origin, x, y, z);
         glBindVertexArray(m.vao);
         glDrawArrays(GL_TRIANGLES, 0, m.vertices);

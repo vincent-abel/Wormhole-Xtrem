@@ -9,6 +9,7 @@
 
 #include "planet/bridges.h"
 #include "planet/civilization.h"
+#include "render/bridge_mesh.h"
 #include "render/settlement_renderer.h"
 
 namespace wx {
@@ -34,7 +35,8 @@ private:
         GLuint vao = 0, vbo = 0;
         GLsizei vertices = 0;
         Bridge::Frame frame;
-        double lengthM = 0;
+        Bridge bridge;
+        BridgeLamps lamps;
     };
     void release(Mesh& m);
     GLuint program_ = 0, noise_ = 0;

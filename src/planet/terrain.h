@@ -178,6 +178,8 @@ private:
     RiverGround riverGround(const dvec3& dir) const;
     std::vector<Ford> findFords(const BridgeFinder& finder) const;     // where people may settle to bridge a river
     double riverDistance(const dvec3& q, double beyondKm) const;   // from Regions::q; 1e9 when further than that
+    double riverDistance(const dvec3& q, dvec3& slope) const;      // and how it grows along each axis of q
+    bool riverLeft(const dvec3& q) const;                          // whether that distance is negative: much quicker
     dvec3 warpAt(const dvec3& p) const;
     void naturalHeights(const dvec3& dir, const int* octaves, int count, double* out) const;
     // The same with the regions of the point already worked out.
@@ -187,6 +189,7 @@ private:
     double flatten(const dvec3& dir, double h) const;
     double drained(const dvec3& dir, double water) const;   // the level of the water, none on the ground of the gate
     double noise(const dvec3& p) const;
+    double noise(const dvec3& p, dvec3& slope) const;       // and how it grows along each axis
     // Sums of the first 0, 1, ... `octaves` octaves into sums[0..octaves].
     void fbm(dvec3 p, int octaves, double gain, double* sums) const;
     double fbm(dvec3 p, int octaves, double gain) const;

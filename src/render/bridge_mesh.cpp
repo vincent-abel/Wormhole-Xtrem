@@ -104,6 +104,26 @@ struct Builder {
     }
 };
 
+// The lamps: a post of the bridge's own material, and the light on top.
+void lampPosts(Builder& s, CivilizationEra era) {
+    const BridgeLamps lamps = bridgeLamps(s.b, era);
+    for (int k = 0; k < lamps.count; ++k)
+        for (double side : {-1.0, 1.0}) {
+            const double x = -s.mid + s.b.length * k / (lamps.count - 1), z = side * lamps.sideM, y = s.top(x), high = y + lamps.highM;
+            if (era == CivilizationEra::Industrial) {
+                s.bar({x, y, z}, {x, high - 0.2, z}, 0.12, 0.12, Mat::Steel);
+                s.block(x, z, 0.24, 0.24, high - 0.25, high + 0.2, Mat::Glow);
+            } else if (era == CivilizationEra::Medieval) {
+                s.bar({x, y + 0.9, z}, {x, high - 0.2, z}, 0.1, 0.1, Mat::Log);
+                s.block(x, z, 0.13, 0.13, high - 0.2, high + 0.16, Mat::Glow);
+                s.block(x, z, 0.2, 0.2, high + 0.16, high + 0.34, Mat::Log, 0.2);
+            } else {
+                s.log({x, y - 0.4, z}, {x, high - 0.1, z}, 0.07);
+                s.block(x, z, 0.09, 0.09, high - 0.1, high + 0.3, Mat::Glow, 0.25);
+            }
+        }
+}
+
 // Bents of logs every few metres with a brace across each, beams along them, planks over those.
 void trestle(Builder& s, bool ruins) {
     const double w = s.b.halfWidth, step = 6.0;
@@ -126,6 +146,7 @@ void trestle(Builder& s, bool ruins) {
             if (!ruins || s.rng.uniform() < 0.4) s.log({x - 0.1, s.top(x) + 0.5, z * (w + 0.12)}, {next + 0.1, s.top(next) + 0.5, z * (w + 0.12)}, 0.05);
         }
     }
+    if (!ruins) lampPosts(s, CivilizationEra::Prehistoric);
     const int planks = int(s.b.length / 0.42);
     for (int k = 0; k < planks; ++k) {
         const double x = -s.mid + (k + 0.5) * s.b.length / planks, y = s.top(x) - 0.05, out = s.rng.range(0.0, 0.25);
@@ -183,6 +204,7 @@ void arches(Builder& s, bool ruins) {
     }
     s.abutments(w, Mat::Stone);
     s.slab(s.b.halfWidth, 0.0, 0.35, Mat::Cobbles, Mat::Stone);
+    if (!ruins) lampPosts(s, CivilizationEra::Medieval);
     // The string course, and the parapets: in lengths, some fallen from a ruin.
     const int lengths = int(std::ceil(s.b.length / 3.0));
     for (int k = 0; k < lengths; ++k) {
@@ -233,7 +255,7 @@ void truss(Builder& s, bool ruins) {
             s.bar({at, y1, i % 2 ? -w : w}, {to, s.top(to) + high, i % 2 ? w : -w}, 0.12, 0.12, Mat::Steel);
         }
     }
-    // The railings, and a lamp at each end of every span.
+    // The railings and the lamps.
     const int posts = int(std::ceil(s.b.length / 2.5));
     for (int k = 0; k < posts; ++k) {
         const double x0 = -s.mid + s.b.length * k / posts, x1 = -s.mid + s.b.length * (k + 1) / posts;
@@ -243,13 +265,7 @@ void truss(Builder& s, bool ruins) {
             for (double h : {0.55, 1.05}) s.bar({x0, s.top(x0) + h, at}, {x1, s.top(x1) + h, at}, 0.06, 0.06, Mat::Steel);
         }
     }
-    if (!ruins)
-        for (double x : piers)
-            for (double z : {-1.0, 1.0}) {
-                const double at = z * (s.b.halfWidth + 0.35), y = s.top(x);
-                s.bar({x, y, at}, {x, y + 5.0, at}, 0.12, 0.12, Mat::Steel);
-                s.block(x, at, 0.24, 0.24, y + 4.95, y + 5.4, Mat::Glow);
-            }
+    if (!ruins) lampPosts(s, CivilizationEra::Industrial);
 }
 
 // The arch of a newer bridge: one of its two ribs at `t`, 0 to 1 along it.
@@ -294,6 +310,16 @@ void arc(Builder& s, bool ruins) {
 }
 
 }  // namespace
+
+BridgeLamps bridgeLamps(const Bridge& b, CivilizationEra era) {
+    const auto every = [&](double metres) { return 1 + std::max(1, int(std::lround(b.length / metres))); };
+    switch (era) {
+        case CivilizationEra::Medieval: return {every(24.0), b.halfWidth + 0.18, 2.5};
+        case CivilizationEra::Industrial: return {every(26.0), b.halfWidth + 0.35, 5.2};
+        case CivilizationEra::SciFi: return {0, b.halfWidth + 0.1, 0.1};
+        default: return {every(30.0), b.halfWidth + 0.12, 2.0};
+    }
+}
 
 std::vector<SolidBox> bridgeSolids(const Bridge& b, CivilizationEra era) {
     std::vector<SolidBox> out;

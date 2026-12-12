@@ -5,6 +5,7 @@
 #include <iterator>
 #include <mutex>
 #include <numeric>
+#include <utility>
 
 #include "core/hash.h"
 #include "planet/site.h"
@@ -231,21 +232,28 @@ Terrain::Terrain(const Planet& planet)
         // The site: somewhere away from the poles, on dry land where there is a sea.
         dvec3 chosen(1, 0, 0);
         double height = 0;
+        // Working out the rivers would take too long here: the place is judged by where they may run, and stands
+        // outside of their valleys, where the ground is the same without them.
+        const double share = std::exchange(shape_.riverShare, 0.0);
+        const auto riverNear = [&](const dvec3& d, double km) {
+            shape_.riverShare = share;
+            const RiverGround g = riverGround(d);
+            shape_.riverShare = 0;
+            return g.flows && std::fabs(riverDistance(d * 1.7 + offset_ + warpAt(d * 1.7 + offset_) * 0.08, km + 2.0)) < km + kLakeHalfKm * g.lake;
+        };
         for (int attempt = 0; attempt < 200; ++attempt) {
             chosen = normalize(dvec3(rng.range(-1, 1), rng.range(-0.6, 0.6), rng.range(-1, 1)));
             height = naturalHeight(chosen, 14);
-            bool dry = true;
+            bool dry = !sea_ || !riverNear(chosen, kValleyReachKm);
             const double reachKm = planet.city ? 6.5 : 0.7;
             for (int k = 0; k < 24 && dry && sea_; ++k) {
                 const double a = k * kPi / 4.0, km = reachKm * (k / 8 + 1) / 3.0;
                 const dvec3 east = normalize(cross(dvec3(0, 1, 0), chosen)), north = cross(chosen, east);
-                // Judged by where the rivers may run: working them out would take too long here.
-                const dvec3 d = normalize(chosen + (east * std::cos(a) + north * std::sin(a)) * (km / radius_));
-                const RiverGround g = riverGround(d);
-                dry = !g.flows || std::fabs(riverDistance(d * 1.7 + offset_ + warpAt(d * 1.7 + offset_) * 0.08, 10.0)) > 1.1 + kLakeHalfKm * g.lake;
+                dry = !riverNear(normalize(chosen + (east * std::cos(a) + north * std::sin(a)) * (km / radius_)), 1.1);
             }
             if (!sea_ || (height > 0.15 && dry)) break;
         }
+        shape_.riverShare = share;
         siteDir_ = chosen;
         siteHeight_ = sea_ ? std::max(height, 0.15) : height;
         // Room for the largest city (site.h), whatever its era.
@@ -400,6 +408,34 @@ double Terrain::noise(const dvec3& p) const {
     return lerp(lerp(x1, x2, v), lerp(x3, x4, v), w);
 }
 
+double Terrain::noise(const dvec3& p, dvec3& slope) const {
+    const int64_t fx = floorOf(p.x), fy = floorOf(p.y), fz = floorOf(p.z);
+    const int X = int(fx & 255), Y = int(fy & 255), Z = int(fz & 255);
+    const double x = p.x - double(fx), y = p.y - double(fy), z = p.z - double(fz);
+    const double u = fade(x), v = fade(y), w = fade(z);
+    const auto steep = [](double t) { return 30.0 * t * t * (t * (t - 2.0) + 1.0); };
+    const double weightX[2] = {1.0 - u, u}, weightY[2] = {1.0 - v, v}, weightZ[2] = {1.0 - w, w};
+    const double growX = steep(x), growY = steep(y), growZ = steep(z);
+    double value = 0;
+    slope = {};
+    for (int i = 0; i < 2; ++i) {
+        const int A = perm_[size_t(X + i)] + Y;
+        for (int j = 0; j < 2; ++j) {
+            const int B = perm_[size_t(A + j)] + Z;
+            for (int k = 0; k < 2; ++k) {
+                const double* g = kGrads[perm_[size_t(B + k)] & 15];
+                const double n = g[0] * (x - i) + g[1] * (y - j) + g[2] * (z - k);
+                const double xy = weightX[i] * weightY[j], weight = xy * weightZ[k];
+                value += weight * n;
+                slope.x += weight * g[0] + (i ? growX : -growX) * weightY[j] * weightZ[k] * n;
+                slope.y += weight * g[1] + (j ? growY : -growY) * weightX[i] * weightZ[k] * n;
+                slope.z += weight * g[2] + (k ? growZ : -growZ) * xy * n;
+            }
+        }
+    }
+    return value;
+}
+
 void Terrain::fbm(dvec3 p, int octaves, double gain, double* sums) const {
     double amp = 1;
     sums[0] = 0;
@@ -510,6 +546,33 @@ double Terrain::riverDistance(const dvec3& q, double beyondKm) const {
     return sum * radius_ / kRiverPerKm;
 }
 
+double Terrain::riverDistance(const dvec3& q, dvec3& slope) const {
+    dvec3 v = q * 8.0 + dvec3(3, 8, 1), grows;
+    double sum = 0, amp = 1, size = 8.0;
+    slope = {};
+    for (int i = 0; i < 6; ++i) {
+        sum += amp * noise(v, grows);
+        slope += grows * (amp * size);
+        v = v * 2.0 + dvec3(17.3, 9.1, 5.7);
+        amp *= 0.42;
+        size *= 2.0;
+    }
+    slope = slope * (radius_ / kRiverPerKm);
+    return sum * radius_ / kRiverPerKm;
+}
+
+bool Terrain::riverLeft(const dvec3& q) const {
+    dvec3 v = q * 8.0 + dvec3(3, 8, 1);
+    double sum = 0, amp = 1, left = 0.42 + 0.1764 + 0.0741 + 0.0311 + 0.0131;
+    for (int i = 0; i < 6 && std::fabs(sum) <= left; ++i) {
+        sum += amp * noise(v);
+        v = v * 2.0 + dvec3(17.3, 9.1, 5.7);
+        amp *= 0.42;
+        if (i > 0) left -= amp / 0.42;
+    }
+    return sum < 0;
+}
+
 dvec3 Terrain::warpAt(const dvec3& p) const {
     return {noise(p * 1.9 + dvec3(4.1, 0.7, 9.3)), noise(p * 1.9 + dvec3(8.2, 3.3, 1.9)), noise(p * 1.9 + dvec3(2.6, 7.4, 5.1))};
 }
@@ -536,15 +599,15 @@ const RiverMap& Terrain::rivers() const {
         if (solid() && shape_.riverShare > 0)
             rivers_->map = RiverMap(
                 radius_,
-                [this](const dvec3& d, dvec3* slope) {
-                    const dvec3 p = d * 1.7 + offset_, off = warpAt(p) * 0.08;
-                    const double here = riverDistance(p + off, 1e9);
-                    if (slope) {
-                        // The warp hardly changes over so short a way.
-                        const dvec3 east = normalize(cross(std::fabs(d.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0), d)), north = cross(d, east);
-                        const double km = 0.4, step = 1.7 * km / radius_;
-                        *slope = (east * (riverDistance(p + off + east * step, 1e9) - here) + north * (riverDistance(p + off + north * step, 1e9) - here)) / km;
-                    }
+                [this](const dvec3& d) {
+                    const dvec3 p = d * 1.7 + offset_;
+                    return riverLeft(p + warpAt(p) * 0.08);
+                },
+                [this](const dvec3& d, dvec3& slope) {
+                    // The warp hardly changes over a few km.
+                    const dvec3 p = d * 1.7 + offset_;
+                    const double here = riverDistance(p + warpAt(p) * 0.08, slope);
+                    slope = (slope - d * dot(slope, d)) * (1.7 / radius_);
                     return here;
                 },
                 [this](const dvec3& d) { return riverGround(d); });
@@ -601,6 +664,8 @@ void Terrain::naturalHeights(const dvec3& dir, Regions& r, const int* octaves, i
             }
         if (weight(most, 1.5) > 0) ledges = noise(pos / 3.1 + offset_ * 0.5);
     };
+    // Near its spring the stream is small, and runs in a gully rather than on the floor of a valley.
+    const double grown = smoothstep(0.004, 0.06, r.riverHalf), bankKm = kBankKm * lerp(0.08, 1.0, grown), slopeKm = kValleySlopeKm * lerp(0.4, 1.0, grown);
     const auto drawnHalf = [&](int o) {
         return std::max(r.riverHalf, std::min(0.3 * radius_ / std::exp2(double(o)), 0.6) * smoothstep(0.0, 0.05, r.riverHalf));
     };
@@ -614,8 +679,8 @@ void Terrain::naturalHeights(const dvec3& dir, Regions& r, const int* octaves, i
         across = std::fabs(r.riverKm);
         course = r.riverLevel;
         lakeKm = kLakeHalfKm * r.lake;
-        const double bank = r.riverHalf + lakeKm + kBankKm;
-        if (across > bank - 0.6 && across < bank + kValleySlopeKm + 2.4) {
+        const double bank = r.riverHalf + lakeKm + bankKm;
+        if (across > bank - 0.6 && across < bank + slopeKm + 2.4) {
             // Spurs of the heights run down into the valley, with gullies between them. Their crests are a
             // little rounded: the mesh would cut a sharp one into teeth.
             for (int k = 0; k < 4; ++k)
@@ -633,7 +698,7 @@ void Terrain::naturalHeights(const dvec3& dir, Regions& r, const int* octaves, i
     // On the floor of a valley, the water's or the land's, nothing of the relief around is left.
     int fewest = most;
     for (int i = 0; i < count; ++i) fewest = std::min(fewest, std::clamp(octaves[i], 1, kMaxOctaves));
-    const bool onFloor = shown >= 1 && across <= r.riverHalf + lakeKm + kBankKm && weight(fewest, 16.0) >= 1;
+    const bool onFloor = shown >= 1 && across <= r.riverHalf + lakeKm + bankKm && weight(fewest, 16.0) >= 1;
     const double mountains = onFloor ? 0.0 : r.mountains, plateau = onFloor ? 0.0 : r.plateau, canyon = onFloor ? 0.0 : r.canyon;
     // The ranges: ridged noise, whose finer octaves are weighted by the coarser ones, so that the
     // valleys stay smooth and the crests break into peaks; their own warp bends the crests.
@@ -714,7 +779,7 @@ void Terrain::naturalHeights(const dvec3& dir, Regions& r, const int* octaves, i
         if (type_ == PlanetType::Lava) h = lerp(h, 0.08 + 0.15 * (h - 0.08), r.special * smoothstep(-0.2, 0.3, base) * 0.85);
         if (shown > 0) {
             const double there = shown * weight(o, 16.0), half = drawnHalf(o) + lakeKm;
-            const double bank = half + kBankKm, top = bank + kValleySlopeKm;
+            const double bank = half + bankKm, top = bank + slopeKm;
             double wall = across;
             if (across > bank) {
                 double spur = 0;
@@ -942,6 +1007,11 @@ double Terrain::waterDepth(const dvec3& dir) const {
 double Terrain::rawHeight(const dvec3& dir, int octaves, double& waterKm) const {
     waterKm = kNoWater;
     if (!solid()) return 0.0;
+    if (site_ && length(dir - siteDir_) * radius_ <= siteFlatKm_) {
+        // Level and dry, whatever the relief and the rivers would be there.
+        waterKm = drained(dir, sea_ ? 0.0 : kNoWater);
+        return siteHeight_;
+    }
     Regions r = regionsAt(dir);
     double h;
     naturalHeights(dir, r, &octaves, 1, &h);
@@ -1336,6 +1406,24 @@ Terrain::Vista Terrain::findVista() const {
                     for (const double back : {0.06, 0.2})
                         if (dry > back) special.push_back({towards(c.dir, k * kPi / 4.0, dry - back), 1.0 + std::min(relief, 1.5) - 0.04 * kOut[n]});
                 }
+        }
+        // And where the rivers reach the sea, between the walls of their valleys: the highest land by the water.
+        const std::vector<RiverPoint>& points = this->rivers().points();
+        for (const River& river : this->rivers().rivers()) {
+            if (!river.toSea) continue;
+            uint32_t mouth = river.first + river.count - 1;
+            while (mouth > river.first && points[mouth - 1].levelKm < 0.002f) --mouth;
+            double km = 0;
+            for (uint32_t i = mouth; i > river.first && km < 12.0; --i) {
+                const dvec3 &from = points[i].dir, &to = points[i - 1].dir;
+                const double stretchKm = length(to - from) * radius_;
+                for (double at = 0.0; at < stretchKm && km + at < 12.0; at += 1.5) {
+                    const dvec3 middle = normalize(from + (to - from) * (at / stretchKm)), aside = normalize(cross(middle, to - from));
+                    if (std::fabs(middle.y) > 0.65) continue;
+                    for (const double side : {-0.9, -0.4, 0.4, 0.9}) special.push_back({normalize(middle + aside * (side / radius_)), 2.0 + regionsAt(middle).mountains - 0.05 * (km + at)});
+                }
+                km += stretchKm;
+            }
         }
     }
     if (shape_.volcanoKm > 0) {

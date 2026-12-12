@@ -37,12 +37,14 @@ struct River {
 
 class RiverMap {
 public:
-    // The distance to the nearest line where a river may run, negative on one side of it, and how it grows along the ground there, per km, if asked.
-    using Distance = std::function<double(const dvec3& dir, dvec3* slope)>;
+    // The distance to the nearest line where a river may run, negative on one side of it, and how it grows
+    // along the ground there, per km; and, more quickly, whether it is negative.
+    using Distance = std::function<double(const dvec3& dir, dvec3& slope)>;
+    using Left = std::function<bool(const dvec3& dir)>;
     using Ground = std::function<RiverGround(const dvec3& dir)>;
 
     RiverMap() = default;
-    RiverMap(double radiusKm, const Distance& distance, const Ground& ground);
+    RiverMap(double radiusKm, const Left& left, const Distance& distance, const Ground& ground);
 
     // The river near a point: that of its places, each weighing the more the nearer it is, so that nothing
     // breaks between two rivers or two bends of one. False where there is none within kReachKm.

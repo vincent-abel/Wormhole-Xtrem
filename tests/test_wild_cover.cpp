@@ -86,12 +86,30 @@ int main() {
         const Planet p = world(PlanetType::Terran);
         Terrain t(p);
         WildCover c(t, p.seed);
-        // Somewhere on its dry land.
-        dvec3 land = here;
-        for (int k = 0; k < 200 && t.rawHeight(land, kMaxOctaves) < 0.3; ++k) land = normalize(dvec3(std::sin(k * 1.7), std::cos(k * 2.3) * 0.5, std::cos(k * 1.1)));
+        // Somewhere on its land below the bare heights of the mountains, and somewhere on those.
+        auto find = [&](auto good) {
+            dvec3 d = here;
+            for (int k = 0; k < 2000 && !good(d); ++k) d = normalize(dvec3(std::sin(k * 1.7), std::cos(k * 2.3) * 0.5, std::cos(k * 1.1)));
+            return d;
+        };
+        const dvec3 land = find([&](const dvec3& d) {
+            const double h = t.rawHeight(d, kMaxOctaves);
+            return h > 0.3 && t.cover(d, h).bare < 0.1;
+        });
         const Count n = fill(c, land);
         CHECK(n.trees + n.shrubs > 100);
         c.visit([&](const WildThing& w) { CHECK(t.rawHeight(w.up, kMaxOctaves) >= 0.004); });
+        // Nothing grows on the bare rock of the heights.
+        const dvec3 heights = find([&](const dvec3& d) {
+            const double h = t.rawHeight(d, kMaxOctaves);
+            return h > 3.0 && t.cover(d, h).bare > 0.99;
+        });
+        WildCover high(t, p.seed);
+        fill(high, heights);
+        high.visit([&](const WildThing& w) {
+            const double h = t.rawHeight(w.up, kMaxOctaves);
+            if (t.cover(w.up, h).bare > 0.99) CHECK(w.kind == WildKind::Rock);
+        });
     }
     {
         const Planet p = world(PlanetType::GasGiant);

@@ -134,6 +134,22 @@ static void testTerrain() {
         lo = std::min(lo, h); hi = std::max(hi, h);
     }
     CHECK(lo < 0 && hi > 0.5 && hi < 20 && lo > -20);
+    // Mountain ranges: somewhere on a green, a desert or an ice world the ground rises more than a
+    // kilometre within ten, which rolling hills never do.
+    for (PlanetType type : {PlanetType::Terran, PlanetType::Desert, PlanetType::Ice}) {
+        Planet w;
+        w.type = type; w.seed = 77; w.radiusKm = 5000; w.tempK = 250;
+        Terrain t(w);
+        double steepest = 0;
+        for (int i = 0; i < 4000; ++i) {
+            const double s = i * 0.73, u = std::asin(2.0 * ((i * 0.618034) - std::floor(i * 0.618034)) - 1.0);
+            const dvec3 at = {std::cos(s) * std::cos(u), std::sin(u), std::sin(s) * std::cos(u)};
+            const dvec3 side = normalize(cross(at, dvec3(0.3, 1, 0.2)));
+            const double a = t.rawHeight(at, 16), b = t.rawHeight(normalize(at + side * (10.0 / w.radiusKm)), 16);
+            steepest = std::max(steepest, std::fabs(a - b));
+        }
+        CHECK(steepest > 1.2);
+    }
 
     p.type = PlanetType::GasGiant;
     Terrain gas(p);

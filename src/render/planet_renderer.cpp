@@ -70,16 +70,17 @@ constexpr int kDetailOctaves = 24;
 constexpr double kDetailBaseKm = 0.002;
 
 const char* kTerrainVs = R"(#version 450 core
-layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(location=2) in vec4 aCol; layout(location=3) in vec2 aHeight; layout(location=4) in float aParentSlope;
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(location=2) in vec4 aCol; layout(location=3) in vec2 aHeight; layout(location=4) in float aParentSlope; layout(location=5) in vec2 aCover;
 uniform mat4 uViewProj;
 uniform vec3 uOffset;
 uniform float uMorph;        // 1 / the distance at which the chunk's parent would be drawn in its place
-out vec3 vRel; out vec3 vLocal; out vec3 vNormal; out vec4 vCol; out float vHeight, vSlope;
+out vec3 vRel; out vec3 vLocal; out vec3 vNormal; out vec4 vCol; out float vHeight, vSlope; out vec2 vCover;
 void main() {
     vRel = aPos + uOffset;
     vLocal = aPos;
     vNormal = aNormal;
     vCol = aCol;
+    vCover = aCover;
     // The heights of the colours go from the parent's, where the chunk has just replaced it, to its own
     // where it splits in turn; so they meet those of the neighbours of another level along the border.
     float own = clamp(2.0 - 2.0 * length(vRel) * uMorph, 0.0, 1.0);
@@ -88,7 +89,7 @@ void main() {
     gl_Position = uViewProj * vec4(vRel, 1.0);
 })";
 const char* kTerrainFsHead = R"(#version 450 core
-in vec3 vRel; in vec3 vLocal; in vec3 vNormal; in vec4 vCol; in float vHeight, vSlope;
+in vec3 vRel; in vec3 vLocal; in vec3 vNormal; in vec4 vCol; in float vHeight, vSlope; in vec2 vCover;
 uniform vec3 uSunColor;
 uniform float uEmissive;
 uniform sampler3D uNoise;
@@ -188,8 +189,9 @@ vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, flo
     albedo = mix(albedo, uShore * uTint, shore);
     if (uRockColored == 1) albedo = mix(albedo, uRock * uTint, max(rockSteep, rockHigh));
     albedo = mix(albedo, uSnow * uTint, snow);
-    float flats = uFlats.y > 0.0 ? smoothstep(uFlats.x, uFlats.y, blotch + 0.5) : 0.0;
-    float rock = max(rockSteep * uRockSlope.z, rockHigh) * (1.0 - snow);
+    // The secondary ground where the region is dry, the rock where it is bare (Terrain::Cover).
+    float flats = max(uFlats.y > 0.0 ? smoothstep(uFlats.x, uFlats.y, blotch + 0.5) : 0.0, smoothstep(0.2, 0.7, vCover.x + 0.3 * fine));
+    float rock = max(max(rockSteep * uRockSlope.z, rockHigh), smoothstep(0.25, 0.75, vCover.y + 0.3 * fine)) * (1.0 - snow);
     float alt = max(uShoreMaterial == 1 ? shore : 0.0, flats) * (1.0 - snow) * (1.0 - rock);
     vec4 mat = vec4(max(1.0 - snow - rock - alt, 0.0), rock, alt, snow);
 
@@ -935,6 +937,8 @@ void PlanetRenderer::collectResults() {
             glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, height)));
             glEnableVertexAttribArray(4);
             glVertexAttribPointer(4, 1, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, parentSlope)));
+            glEnableVertexAttribArray(5);
+            glVertexAttribPointer(5, 2, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, dry)));
             glBindVertexArray(0);
         }
         if (auto it = chunks_.find(r.key); it != chunks_.end()) recycle(it->second);

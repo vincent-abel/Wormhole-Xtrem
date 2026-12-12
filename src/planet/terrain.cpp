@@ -25,12 +25,65 @@ void mixRgb(float out[3], const float a[3], const float b[3], double t) {
     for (int i = 0; i < 3; ++i) out[i] = a[i] + (b[i] - a[i]) * f;
 }
 
+// Smooth maximum of a and b, rounded over about k.
+double smoothMax(double a, double b, double k) { return 0.5 * (a + b + std::sqrt(sq(a - b) + k * k)); }
+
+double unitFrom(uint64_t& k) {
+    k = mix64(k + 0x9E3779B97F4A7C15ull);
+    return double(k >> 11) * (1.0 / 9007199254740992.0);
+}
+
 }  // namespace
 
 struct Terrain::SettlementPlan {
     std::once_flag once;
     SettlementMap map;
 };
+
+// The land of each kind of world, a little different on each planet: some are rugged, some flat.
+Terrain::Shape Terrain::landShape(PlanetType type, uint64_t seed) {
+    Shape s;
+    auto vary = [&](double lo, double hi) { return lo + (hi - lo) * unitFrom(seed); };
+    switch (type) {
+        case PlanetType::Terran:
+            s.mountainKm = vary(1.8, 2.8); s.mountainShare = vary(0.25, 0.6);
+            s.plainKm = 0.15; s.hillKm = vary(0.7, 1.2);
+            s.plateauKm = vary(0.3, 0.55); s.plateauSteps = 2.5; s.plateauShare = vary(0.1, 0.35);
+            s.canyonKm = 0.45; s.canyonShare = vary(0.3, 0.6);
+            break;
+        case PlanetType::Ocean:
+            s.mountainKm = vary(1.6, 2.6); s.mountainShare = vary(0.2, 0.45);
+            s.plainKm = 0.08; s.hillKm = 0.6;
+            s.canyonKm = 0.3; s.canyonShare = 0.3;
+            break;
+        case PlanetType::Desert:
+            s.mountainKm = vary(1.3, 2.2); s.mountainShare = vary(0.15, 0.4);
+            s.plainKm = 0.08; s.hillKm = 0.5;
+            s.plateauKm = vary(0.25, 0.4); s.plateauSteps = 4.0; s.plateauShare = vary(0.35, 0.6);
+            s.canyonKm = vary(0.7, 1.2); s.canyonShare = vary(0.35, 0.6); s.canyonFloor = true;
+            s.duneKm = 0.09;
+            break;
+        case PlanetType::Ice:
+            s.mountainKm = vary(1.2, 2.0); s.mountainShare = vary(0.25, 0.5);
+            s.plainKm = 0.06; s.hillKm = 0.35;
+            s.glacierKm = 0.5;
+            break;
+        case PlanetType::Barren:
+            s.mountainKm = vary(1.0, 1.8); s.mountainShare = vary(0.1, 0.3);
+            s.plainKm = 0.1; s.hillKm = 0.5;
+            s.craterShare = vary(0.4, 0.7); s.scarpKm = vary(0.3, 0.6);
+            s.volcanoKm = vary(1.5, 3.0);
+            break;
+        case PlanetType::Lava:
+            s.mountainKm = vary(1.0, 1.6); s.mountainShare = vary(0.15, 0.3);
+            s.plainKm = 0.06; s.hillKm = 0.4;
+            s.scarpKm = 0.25; s.volcanoKm = vary(3.0, 5.0);
+            break;
+        default:
+            break;
+    }
+    return s;
+}
 
 Terrain::Terrain(const Planet& planet)
     : radius_(planet.radiusKm), type_(planet.type), tempK_(planet.tempK), settlements_(std::make_shared<SettlementPlan>()), planet_(planet) {
@@ -46,16 +99,13 @@ Terrain::Terrain(const Planet& planet)
 
     sea_ = type_ == PlanetType::Terran || type_ == PlanetType::Ocean || type_ == PlanetType::Lava;
     seaBias_ = 0.0;
-    amp_ = 1.0;
     switch (type_) {
         case PlanetType::Terran: seaBias_ = rng.range(-0.12, 0.08); break;
-        case PlanetType::Ocean: seaBias_ = rng.range(-0.55, -0.35); amp_ = 0.7; break;
-        case PlanetType::Lava: seaBias_ = rng.range(0.1, 0.3); amp_ = 1.1; break;
-        case PlanetType::Desert: amp_ = 0.8; break;
-        case PlanetType::Barren: amp_ = 1.25; break;
-        case PlanetType::Ice: amp_ = 0.6; break;
-        default: amp_ = 0.0; break;
+        case PlanetType::Ocean: seaBias_ = rng.range(-0.55, -0.35); break;
+        case PlanetType::Lava: seaBias_ = rng.range(0.1, 0.3); break;
+        default: break;
     }
+    shape_ = landShape(type_, hashCombine(planet.seed, 0x5EA1F0ull));
     // Stop subdividing when a chunk edge is about 64 m, i.e. 2 m between vertices.
     maxLevel_ = solid() ? std::clamp(int(std::ceil(std::log2(2.0 * radius_ / 0.064))), 4, kMaxOctaves - 5) : 6;
 
@@ -134,16 +184,18 @@ double Terrain::fbm(dvec3 p, int octaves, double gain) const {
     return sums[octaves];
 }
 
-void Terrain::ridged(dvec3 p, int octaves, double* sums) const {
+void Terrain::ridged(dvec3 p, int octaves, double gain, double* sums) const {
+    // Sharp crests where the noise crosses zero; each octave is weighted by the ones before it, so that
+    // the detail gathers on the crests and the valleys between them stay smooth, as erosion leaves them.
     double amp = 1, weight = 1;
     sums[0] = 0;
     for (int i = 0; i < octaves; ++i) {
-        double n = 1.0 - std::fabs(noise(p));
+        double n = std::max(1.0 - std::fabs(noise(p)) * 1.3, 0.0);
         n *= n * weight;
-        weight = saturate(n * 2.0);
+        if (i > 0) weight = smoothstep(0.0, 1.0, n * 1.5);
         sums[i + 1] = sums[i] + amp * n;
         p = p * 2.0 + dvec3(3.1, 27.7, 11.9);
-        amp *= 0.5;
+        amp *= gain;
     }
 }
 
@@ -169,6 +221,34 @@ double Terrain::naturalHeight(const dvec3& dir, int octaves) const {
     return h;
 }
 
+Terrain::Regions Terrain::regionsAt(const dvec3& dir) const {
+    Regions r;
+    const Shape& s = shape_;
+    const dvec3 p = dir * 1.7 + offset_;
+    // A warp, so that the borders of the regions wind instead of following the lattice of the noise;
+    // the relief itself is drawn with a gentler one, which would otherwise stretch it out of shape.
+    const dvec3 warp(noise(p * 1.9 + dvec3(4.1, 0.7, 9.3)), noise(p * 1.9 + dvec3(8.2, 3.3, 1.9)), noise(p * 1.9 + dvec3(2.6, 7.4, 5.1)));
+    r.q = p + warp * 0.08;
+    const dvec3 q = p + warp * 0.3;
+    double belt = 0;
+    if (s.mountainKm > 0) {
+        // The ranges run along the lines where a coarse noise crosses zero: long winding belts, broken
+        // into chains by a second noise.
+        belt = 1.0 - std::fabs(noise(q * 1.3 + dvec3(11, 3, 7))) * 7.0;
+        const double chain = noise(q * 3.1 + dvec3(1, 17, 5)) * 2.0 + s.mountainShare - 0.3;
+        belt += chain;
+        r.mountains = smoothstep(0.35, 0.95, belt);
+    }
+    // Hills on their own, and the foothills round the ranges.
+    r.hills = std::max(smoothstep(-0.15, 0.2, noise(q * 2.3 + dvec3(6, 1, 12))), smoothstep(-0.3, 0.35, belt) * 0.8);
+    if (s.plateauShare > 0)
+        r.plateau = smoothstep(0.0, 0.12, noise(q * 1.7 + dvec3(14, 5, 3)) + s.plateauShare - 0.35) * smoothstep(0.3, 0.0, belt);
+    if (s.canyonShare > 0) r.canyon = smoothstep(0.0, 0.15, noise(q * 2.0 + dvec3(2, 9, 16)) + s.canyonShare - 0.35) * smoothstep(0.4, 0.0, belt);
+    r.moisture = std::clamp(noise(q * 1.2 + dvec3(19, 4, 8)) * 2.6, -1.0, 1.0);
+    r.special = smoothstep(-0.05, 0.12, noise(q * 1.5 + dvec3(7, 21, 2)));
+    return r;
+}
+
 void Terrain::naturalHeights(const dvec3& dir, const int* octaves, int count, double* out) const {
     if (!solid()) {
         for (int i = 0; i < count; ++i) out[i] = 0.0;
@@ -176,19 +256,74 @@ void Terrain::naturalHeights(const dvec3& dir, const int* octaves, int count, do
     }
     int most = 1;
     for (int i = 0; i < count; ++i) most = std::max(most, std::clamp(octaves[i], 1, kMaxOctaves));
-    const dvec3 p = dir * 1.7 + offset_;
-    double continents[7], mountains[6], ridges[13], fine[kMaxOctaves + 1];
-    fbm(p, std::min(most, 6), 0.5, continents);
-    fbm(p * 2.3 + dvec3(31, 7, 19), std::min(most, 5), 0.5, mountains);
-    if (most > 2) ridged(p * 4.0 + dvec3(5, 13, 2), std::min(most - 2, 12), ridges);
-    if (most > 6) fbm(p * 64.0, most - 6, 0.62, fine);
+    const Shape& s = shape_;
+    const Regions r = regionsAt(dir);
+    const dvec3& q = r.q;
+    const dvec3 pos = dir * radius_;
+    // Each part of the relief starts at its own size: one of base frequency f (2^k times that of the
+    // continents) takes its first octave with the k + 1-th of the continents, so that a chunk gets the
+    // same sizes of every part.
+    double continents[7], fine[kMaxOctaves + 1], ridges[17], steps[7], valleys[7];
+    fbm(q, std::min(most, 6), 0.5, continents);
+    if (most > 6) fbm(q * 64.0, most - 6, 0.62, fine);
+    // The ranges: ridged noise, whose finer octaves are weighted by the coarser ones, so that the
+    // valleys stay smooth and the crests break into peaks; their own warp bends the crests.
+    const int ridgeOctaves = std::min(most - 6, 16);
+    if (r.mountains > 0 && ridgeOctaves > 0) {
+        dvec3 m = q * 48.0 + dvec3(5, 13, 2);
+        m += dvec3(noise(m * 0.5), noise(m * 0.5 + dvec3(7.7, 1.3, 4.4)), noise(m * 0.5 + dvec3(3.1, 9.9, 6.2))) * 0.5;
+        ridged(m, ridgeOctaves, 0.6, ridges);
+    }
+    const int stepOctaves = std::min(most - 4, 6);
+    if (r.plateau > 0 && stepOctaves > 0) fbm(q * 16.0 + dvec3(9, 2, 14), stepOctaves, 0.42, steps);
+    const int valleyOctaves = std::min(most - 3, 6);
+    if (r.canyon > 0 && valleyOctaves > 0) fbm(q * 8.0 + dvec3(3, 8, 1), valleyOctaves, 0.42, valleys);
+    // Features of a given size in km, shown once the mesh has a few vertices across them.
+    auto weight = [&](int o, double km) { return saturate(double(o) - (5.0 + std::log2(radius_ / (4.0 * km)))); };
+    // Single features: volcanoes, and the long cliffs of the old plains.
+    const double volcano = s.volcanoKm > 0 ? s.volcanoKm * cones(pos, 450.0, 0.6, 31) : 0.0;
+    const double scarp = s.scarpKm > 0 ? s.scarpKm * smoothstep(-0.012, 0.012, noise(q * 6.0 + dvec3(4, 4, 9))) : 0.0;
     for (int i = 0; i < count; ++i) {
         const int o = std::clamp(octaves[i], 1, kMaxOctaves);
-        double h = (continents[std::min(o, 6)] * 0.6 + seaBias_) * 5.0;
-        const double m = saturate(mountains[std::min(o, 5)] * 1.6 + 0.15);
-        if (o > 2) h += (ridges[std::min(o - 2, 12)] - 0.6) * m * m * 4.5 * amp_;
-        if (o > 6) h += fine[o - 6] * (0.12 + 0.5 * m) * amp_;
-        out[i] = h + groundRelief(dir, o);
+        const double base = (continents[std::min(o, 6)] * 0.6 + seaBias_) * 5.0;
+        double h = base;
+        // The ranges stand on the land; under a sea only their tops break through, as islands.
+        const double land = sea_ ? smoothstep(-1.5, 0.3, base) : 1.0;
+        const double m = r.mountains * land;
+        if (m > 0 && o > 6) {
+            double range = s.mountainKm * m * (0.35 * m + 0.6 * ridges[std::min(o - 6, ridgeOctaves)] * (0.3 + 0.7 * m));
+            // On an ice world the glaciers fill the valleys between the crests.
+            if (s.glacierKm > 0) range = lerp(range, smoothMax(range, s.mountainKm * m * (0.5 * m + 0.6) - s.glacierKm, 0.15), r.special);
+            h += range;
+        }
+        if (o > 6) {
+            const double rough = s.plainKm + s.hillKm * r.hills * (1.0 - r.mountains) + 0.04 * s.mountainKm * r.mountains;
+            h += fine[o - 6] * rough * (s.glacierKm > 0 ? 1.0 - 0.6 * r.special : 1.0);
+        }
+        // Plateaus and mesas: steps of the noise with flat tops and steep risers.
+        if (r.plateau > 0 && o > 4) {
+            const double x = steps[std::min(o - 4, stepOctaves)] * s.plateauSteps + 0.4;
+            const double floorX = std::floor(x);
+            const double t = floorX + smoothstep(0.88, 1.0, x - floorX);
+            h += s.plateauKm * r.plateau * land * std::max(t, 0.0);
+        }
+        // Canyons, or river valleys that end at the sea.
+        if (r.canyon > 0 && o > 3) {
+            const double v = std::fabs(valleys[std::min(o - 3, valleyOctaves)]);
+            const double cut = s.canyonFloor ? 1.0 - smoothstep(0.02, 0.05, v) : sq(1.0 - smoothstep(0.0, 0.06, v));
+            double depth = s.canyonKm * r.canyon * cut;
+            if (sea_) depth = std::min(depth, std::max(h - 0.02, 0.0) * 0.8);
+            h -= depth;
+        }
+        h += volcano + scarp * (1.0 - r.mountains);
+        if (s.craterShare > 0 && r.special > 0) {
+            double c = 0.1 * craters(pos, 160.0, s.craterShare, 21);
+            if (const double w = weight(o, 30.0); w > 0) c += w * 0.2 * craters(pos, 32.0, s.craterShare + 0.2, 22);
+            h += c * r.special;
+        }
+        // Plains of cooled lava, flat and low, round the seas of a lava world.
+        if (type_ == PlanetType::Lava) h = lerp(h, 0.08 + 0.15 * (h - 0.08), r.special * smoothstep(-0.2, 0.3, base) * 0.85);
+        out[i] = h + groundRelief(dir, r, o);
     }
 }
 
@@ -215,7 +350,32 @@ double Terrain::craters(const dvec3& posKm, double cellKm, double chance, uint64
     return h;
 }
 
-double Terrain::groundRelief(const dvec3& dir, int octaves) const {
+double Terrain::cones(const dvec3& posKm, double cellKm, double chance, uint64_t salt) const {
+    const dvec3 q = posKm / cellKm;
+    const double fx = std::floor(q.x), fy = std::floor(q.y), fz = std::floor(q.z);
+    double h = 0;
+    for (int dz = -1; dz <= 1; ++dz)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int64_t cx = int64_t(fx) + dx, cy = int64_t(fy) + dy, cz = int64_t(fz) + dz;
+                uint64_t k = hashCombine(seed_, salt, uint64_t(cx), uint64_t(cy), uint64_t(cz));
+                if (unitFrom(k) > chance) continue;
+                // The cone stands on the ground below a point of the cell, if that is near enough to stay
+                // within reach of the cells round every point it covers.
+                dvec3 centre(double(cx) + unitFrom(k), double(cy) + unitFrom(k), double(cz) + unitFrom(k));
+                const double ground = radius_ / cellKm, off = length(centre) - ground;
+                if (std::fabs(off) > 0.5) continue;
+                centre = centre * (ground / (ground + off));
+                const double r = 0.12 + 0.25 * unitFrom(k), x = length(q - centre) / r;
+                if (x >= 1.0) continue;
+                // Steep near the top, spreading out at the foot; a crater in the summit.
+                const double tall = 0.4 + 0.6 * unitFrom(k);
+                h += tall * (std::pow(1.0 - x, 2.2) - 0.25 * smoothstep(0.1, 0.0, x));
+            }
+    return h;
+}
+
+double Terrain::groundRelief(const dvec3& dir, const Regions& r, int octaves) const {
     if (!solid() || octaves < 10) return 0.0;
     const dvec3 pos = dir * radius_;
     // A feature `km` across shows once the mesh has a few vertices along it.
@@ -224,8 +384,14 @@ double Terrain::groundRelief(const dvec3& dir, int octaves) const {
     double h = 0, w = 0;
     switch (type_) {
         case PlanetType::Desert: {
-            // Fields of dunes across the wind, between flats of hard ground.
-            const double field = smoothstep(-0.25, 0.35, noise(pos / 4.0 + offset_));
+            // Seas of great dunes, and fields of smaller ones across the wind between flats of hard ground.
+            const double field = std::max(smoothstep(-0.25, 0.35, noise(pos / 4.0 + offset_)) * (1.0 - r.plateau), r.special);
+            if ((w = weight(1.6)) > 0) {
+                dvec3 q = pos / 1.6 + offset_ * 0.5;
+                q += dvec3(noise(q * 0.2), noise(q * 0.21 + dvec3(3, 7, 1)), noise(q * 0.19 + dvec3(5, 2, 8))) * 1.2;
+                q += wind_ * (dot(q, wind_) * 1.4);
+                h += w * shape_.duneKm * r.special * (1.0 - r.mountains) * ridge(noise(q));
+            }
             if ((w = weight(0.35)) > 0) {
                 dvec3 q = pos / 0.35 + offset_;
                 q += dvec3(noise(q * 0.31), noise(q * 0.29 + dvec3(7, 1, 3)), noise(q * 0.33 + dvec3(2, 9, 5))) * 0.8;
@@ -237,6 +403,8 @@ double Terrain::groundRelief(const dvec3& dir, int octaves) const {
                 q += wind_ * (dot(q, wind_) * 1.2);
                 h += w * (0.3 + 0.7 * field) * 0.0035 * ridge(noise(q));
             }
+            // Badlands: gullies cut into the hills.
+            if ((w = weight(0.5)) > 0) h -= w * 0.03 * r.hills * (1.0 - field) * ridge(noise(pos / 0.5 + offset_ * 1.5));
             if ((w = weight(1.6)) > 0) h += w * 0.03 * noise(pos / 1.6 + offset_ * 2.0);
             break;
         }
@@ -247,10 +415,15 @@ double Terrain::groundRelief(const dvec3& dir, int octaves) const {
             if ((w = weight(0.03)) > 0) h += w * (craters(pos, 0.035, 0.5, 4) + 0.0012 * noise(pos / 0.03));
             break;
         case PlanetType::Ice:
-            // Pressure ridges, broken blocks, and drifts.
+            // Pressure ridges, broken blocks, drifts, and the crevasses of the glaciers.
             if ((w = weight(0.6)) > 0) h += w * 0.06 * sq(ridge(noise(pos / 0.6 + offset_)));
             if ((w = weight(0.15)) > 0) h += w * 0.01 * ridge(noise(pos / 0.15 + offset_ * 2.0));
             if ((w = weight(1.5)) > 0) h += w * craters(pos, 1.8, 0.25, 5);
+            if ((w = weight(0.25)) > 0) {
+                dvec3 q = pos / 0.25 + offset_ * 4.0;
+                q += wind_ * (dot(q, wind_) * 3.0);
+                h -= w * 0.012 * r.special * smoothstep(0.06, 0.0, std::fabs(noise(q)));
+            }
             if ((w = weight(0.03)) > 0) {
                 dvec3 q = pos / 0.03;
                 q += wind_ * (dot(q, wind_) * 2.0);
@@ -264,10 +437,11 @@ double Terrain::groundRelief(const dvec3& dir, int octaves) const {
             if ((w = weight(0.05)) > 0) h += w * 0.0015 * noise(pos / 0.05);
             break;
         default: {
-            // Rolling hills, and rock that breaks through on their tops.
-            if ((w = weight(1.4)) > 0) h += w * 0.04 * noise(pos / 1.4 + offset_);
-            if ((w = weight(0.4)) > 0) h += w * 0.012 * noise(pos / 0.4 + offset_ * 2.0);
-            if ((w = weight(0.25)) > 0) h += w * 0.0035 * sq(ridge(noise(pos / 0.25 + offset_ * 3.0))) * smoothstep(0.1, 0.5, noise(pos / 2.0));
+            // Rolling hills, and rock that breaks through on their tops, more of it in the mountains.
+            const double rocky = smoothstep(0.1, 0.5, noise(pos / 2.0)) + r.mountains;
+            if ((w = weight(1.4)) > 0) h += w * (0.03 + 0.03 * r.hills) * noise(pos / 1.4 + offset_);
+            if ((w = weight(0.4)) > 0) h += w * (0.01 + 0.012 * r.hills) * noise(pos / 0.4 + offset_ * 2.0);
+            if ((w = weight(0.25)) > 0) h += w * 0.0035 * sq(ridge(noise(pos / 0.25 + offset_ * 3.0))) * rocky;
             break;
         }
     }
@@ -280,59 +454,117 @@ double Terrain::surfaceHeight(const dvec3& dir, int octaves) const {
 }
 
 void Terrain::color(const dvec3& dir, double rawH, double slope, float rgb[3]) const {
+    Cover cover;
+    color(dir, rawH, slope, rgb, cover);
+}
+
+Terrain::Cover Terrain::cover(const dvec3& dir, double rawH) const {
+    Cover cover;
+    float rgb[3];
+    color(dir, rawH, 0.0, rgb, cover);
+    return cover;
+}
+
+void Terrain::color(const dvec3& dir, double rawH, double slope, float rgb[3], Cover& cover) const {
+    cover = {};
     const double latitude = std::fabs(dir.y);
     const double patch = noise(dir * 9.0 + offset_) * 0.5 + 0.5;
     const double fine = noise(dir * 300.0 + offset_) * 0.5 + 0.5;
     const double h = sea_ ? std::max(rawH, 0.0) : rawH;
+    if (!solid()) {
+        // The terrain is given in the planet's own frame, whose y axis is its pole.
+        const double north = dir.y;
+        double swirl = fbm(dir * 3.0 + offset_, 4, 0.5) * 0.12;
+        double band = std::sin((north + swirl) * 22.0 + offset_.x) * 0.5 + 0.5;
+        double band2 = std::sin((north + swirl * 0.5) * 61.0 + offset_.y) * 0.5 + 0.5;
+        const float gasA[3] = {0.80f, 0.62f, 0.42f}, gasB[3] = {0.55f, 0.36f, 0.24f}, gasC[3] = {0.93f, 0.86f, 0.72f};
+        const float iceA[3] = {0.35f, 0.62f, 0.80f}, iceB[3] = {0.22f, 0.42f, 0.72f}, iceC[3] = {0.62f, 0.85f, 0.90f};
+        const bool gas = type_ == PlanetType::GasGiant;
+        float tmp[3];
+        mixRgb(tmp, gas ? gasA : iceA, gas ? gasB : iceB, band);
+        mixRgb(rgb, tmp, gas ? gasC : iceC, band2 * (gas ? 0.45 : 0.25));
+        return;
+    }
+    const Regions r = regionsAt(dir);
+    // How high the ground stands in its range, from the foothills to the peaks.
+    const double heights = r.mountains * smoothstep(1.2, 3.4, h);
     switch (type_) {
-        case PlanetType::GasGiant:
-        case PlanetType::IceGiant: {
-            // The terrain is given in the planet's own frame, whose y axis is its pole.
-            const double north = dir.y;
-            double swirl = fbm(dir * 3.0 + offset_, 4, 0.5) * 0.12;
-            double band = std::sin((north + swirl) * 22.0 + offset_.x) * 0.5 + 0.5;
-            double band2 = std::sin((north + swirl * 0.5) * 61.0 + offset_.y) * 0.5 + 0.5;
-            const float gasA[3] = {0.80f, 0.62f, 0.42f}, gasB[3] = {0.55f, 0.36f, 0.24f}, gasC[3] = {0.93f, 0.86f, 0.72f};
-            const float iceA[3] = {0.35f, 0.62f, 0.80f}, iceB[3] = {0.22f, 0.42f, 0.72f}, iceC[3] = {0.62f, 0.85f, 0.90f};
-            const bool gas = type_ == PlanetType::GasGiant;
-            float tmp[3];
-            mixRgb(tmp, gas ? gasA : iceA, gas ? gasB : iceB, band);
-            mixRgb(rgb, tmp, gas ? gasC : iceC, band2 * (gas ? 0.45 : 0.25));
-            break;
-        }
         case PlanetType::Terran:
         case PlanetType::Ocean: {
-            const float grass[3] = {0.20f, 0.42f, 0.13f}, forest[3] = {0.08f, 0.26f, 0.08f}, dry[3] = {0.55f, 0.47f, 0.27f};
+            const float lush[3] = {0.17f, 0.37f, 0.10f}, meadow[3] = {0.28f, 0.40f, 0.14f}, forest[3] = {0.07f, 0.22f, 0.07f};
+            const float savanna[3] = {0.47f, 0.44f, 0.22f}, scrub[3] = {0.44f, 0.34f, 0.22f}, sand[3] = {0.76f, 0.64f, 0.42f};
+            const float tundra[3] = {0.36f, 0.37f, 0.27f}, alpine[3] = {0.32f, 0.30f, 0.26f}, steppe[3] = {0.42f, 0.44f, 0.23f};
+            // Warm near the equator and low, cold towards the poles and high up; the tropics are dry.
+            const double warmth = 1.0 - latitude * sq(latitude) * 1.15 - h * 0.12 + (patch - 0.5) * 0.15;
+            const double forestPatch = noise(dir * 60.0 + offset_) + 0.5;
+            const double wet = r.moisture - smoothstep(0.65, 0.95, warmth) * 0.45 + (patch - 0.5) * 0.4;
+            const double woods = smoothstep(-0.1, 0.5, wet + (forestPatch - 0.5) * 0.9) * smoothstep(0.15, 0.35, warmth) * (1.0 - heights);
+            const double dryness = smoothstep(-0.15, -0.6, wet);
+            const double desert = smoothstep(-0.55, -0.95, wet) * smoothstep(0.5, 0.8, warmth);
+            const double cold = smoothstep(0.3, 0.0, warmth);
             float tmp[3];
-            mixRgb(tmp, grass, forest, patch * 1.3 - 0.1);
-            mixRgb(rgb, tmp, dry, smoothstep(0.35, 0.75, 1.0 - latitude) * (1.0 - patch) * 1.4);
+            mixRgb(tmp, meadow, lush, patch * 1.4 - 0.2);
+            mixRgb(rgb, tmp, forest, woods);
+            mixRgb(tmp, rgb, steppe, r.plateau * 0.6);
+            mixRgb(rgb, tmp, savanna, dryness);
+            mixRgb(tmp, rgb, scrub, dryness * r.hills * 0.7 + r.canyon * dryness * 0.3);
+            mixRgb(rgb, tmp, sand, desert);
+            mixRgb(tmp, rgb, tundra, cold);
+            mixRgb(rgb, tmp, alpine, heights);
+            cover.forest = float(woods * (1.0 - cold) * (1.0 - desert));
+            cover.dry = float(saturate(desert + dryness * 0.35 * (r.hills + r.canyon)));
+            cover.bare = float(r.mountains * smoothstep(2.6, 3.6, h));
             break;
         }
         case PlanetType::Desert: {
-            const float sand[3] = {0.80f, 0.60f, 0.36f}, red[3] = {0.60f, 0.30f, 0.18f};
-            mixRgb(rgb, sand, red, patch * 1.2 + h * 0.08);
+            const float sand[3] = {0.80f, 0.60f, 0.36f}, red[3] = {0.60f, 0.30f, 0.18f}, pale[3] = {0.86f, 0.72f, 0.50f};
+            const float varnish[3] = {0.36f, 0.24f, 0.17f}, ochre[3] = {0.72f, 0.46f, 0.24f};
+            float tmp[3];
+            mixRgb(tmp, sand, red, patch * 1.2 + h * 0.06);
+            // Layers of rock in the walls of the mesas, canyons and mountains.
+            const double strata = std::sin(h * 26.0 + noise(dir * 40.0 + offset_) * 2.0) * 0.5 + 0.5;
+            const double walls = std::max(r.plateau, std::max(r.canyon, r.mountains)) * smoothstep(0.15, 0.45, slope);
+            mixRgb(rgb, tmp, strata > 0.5 ? ochre : varnish, walls * 0.7 * std::fabs(strata - 0.5) * 2.0);
+            mixRgb(tmp, rgb, varnish, heights * 0.6 + r.plateau * (1.0 - r.special) * 0.25);
+            mixRgb(rgb, tmp, pale, r.special * (1.0 - r.mountains));
+            cover.dry = float((1.0 - r.special) * smoothstep(0.3, 0.8, patch + r.hills * 0.3 + r.plateau * 0.4));
+            cover.bare = float(saturate(heights + walls * 0.6));
             break;
         }
         case PlanetType::Ice: {
-            const float ice[3] = {0.82f, 0.90f, 0.96f}, blue[3] = {0.52f, 0.70f, 0.88f};
-            mixRgb(rgb, ice, blue, patch * 0.9 - h * 0.05);
+            const float ice[3] = {0.82f, 0.90f, 0.96f}, blue[3] = {0.52f, 0.70f, 0.88f}, glacier[3] = {0.66f, 0.80f, 0.92f};
+            const float moraine[3] = {0.48f, 0.48f, 0.50f};
+            float tmp[3];
+            mixRgb(tmp, ice, blue, patch * 0.9 - h * 0.05);
+            mixRgb(rgb, tmp, glacier, r.special * 0.7);
+            const double stony = smoothstep(0.2, 0.7, r.hills * (1.0 - r.special) + (patch - 0.5));
+            mixRgb(tmp, rgb, moraine, stony * 0.6);
+            for (int i = 0; i < 3; ++i) rgb[i] = tmp[i];
+            cover.dry = float(stony * 0.8);
+            cover.bare = float(heights * smoothstep(0.2, 0.5, slope));
             break;
         }
         case PlanetType::Lava: {
-            const float basalt[3] = {0.10f, 0.09f, 0.09f}, ash[3] = {0.24f, 0.20f, 0.18f};
-            mixRgb(rgb, basalt, ash, patch + slope * 0.5);
+            const float basalt[3] = {0.10f, 0.09f, 0.09f}, ash[3] = {0.24f, 0.20f, 0.18f}, rust[3] = {0.30f, 0.16f, 0.10f};
+            float tmp[3];
+            mixRgb(tmp, basalt, ash, patch + slope * 0.5 + heights * 0.4);
+            mixRgb(rgb, tmp, rust, r.hills * (1.0 - r.special) * 0.5 * patch);
+            cover.bare = float(heights);
             break;
         }
-        case PlanetType::Barren: {
+        case PlanetType::Barren:
+        default: {
             const float light[3] = {0.52f, 0.50f, 0.47f}, dark[3] = {0.27f, 0.26f, 0.25f}, dust[3] = {0.45f, 0.40f, 0.34f};
             float tmp[3];
-            mixRgb(tmp, dark, light, patch * 0.8 + h * 0.06 + fine * 0.2);
+            // Dark, smooth lowlands; bright cratered highlands.
+            mixRgb(tmp, dark, light, patch * 0.8 + h * 0.06 + fine * 0.2 + r.special * 0.25 + r.hills * 0.15 - 0.1);
             mixRgb(rgb, tmp, dust, smoothstep(0.2, 0.5, slope) * 0.5);
+            cover.dry = float(smoothstep(0.4, 0.8, patch + r.special * 0.3));
+            cover.bare = float(heights);
             break;
         }
     }
-    if (solid())
-        for (int i = 0; i < 3; ++i) rgb[i] = std::clamp(rgb[i] * tint_[i] * float(0.9 + 0.2 * fine), 0.0f, 1.0f);
+    for (int i = 0; i < 3; ++i) rgb[i] = std::clamp(rgb[i] * tint_[i] * float(0.9 + 0.2 * fine), 0.0f, 1.0f);
 }
 
 Terrain::SurfaceLayers Terrain::layers() const {
@@ -340,10 +572,11 @@ Terrain::SurfaceLayers Terrain::layers() const {
     auto set = [](float out[3], float r, float g, float b) { out[0] = r; out[1] = g; out[2] = b; };
     for (int i = 0; i < 3; ++i) l.tint[i] = tint_[i];
     if (solid()) {
-        // The finest octaves of naturalHeight(): lattice cells of radius / 109 km, about 0.3 km high
-        // there, each octave 0.62 as high for half the size (0.62 = 2^-0.69).
+        // The finest octaves of naturalHeight(): lattice cells of radius / 109 km, as high there as the
+        // swell of the plains and some of that of the hills, each octave 0.62 as high for half the size
+        // (0.62 = 2^-0.69).
         const double cellKm = radius_ / (1.7 * 64.0);
-        l.detailKm = float(0.3 * amp_ / std::pow(cellKm, 0.69));
+        l.detailKm = float((shape_.plainKm + 0.4 * shape_.hillKm) / std::pow(cellKm, 0.69));
     }
     switch (type_) {
         case PlanetType::Terran:
@@ -356,10 +589,10 @@ Terrain::SurfaceLayers Terrain::layers() const {
             set(l.shore, 0.76f, 0.70f, 0.50f);
             l.shoreIsMaterial = true;
             l.rockSlope[0] = 0.25f; l.rockSlope[1] = 0.55f;
-            l.rockHeightKm[0] = 2.0f; l.rockHeightKm[1] = 3.2f;
+            l.rockHeightKm[0] = 2.6f; l.rockHeightKm[1] = 3.6f;
             l.rockColored = true;
             set(l.rock, 0.40f, 0.37f, 0.34f);
-            l.snowLineKm = 3.6f; l.snowLineLatitude = 4.2f; l.snowWidthKm = 0.4f;
+            l.snowLineKm = 4.0f; l.snowLineLatitude = 4.4f; l.snowWidthKm = 0.4f;
             set(l.snow, 0.93f, 0.94f, 0.97f);
             break;
         case PlanetType::Desert:
@@ -455,7 +688,8 @@ ChunkMesh buildChunk(const Terrain& terrain, int face, int level, int ci, int cj
             if (terrain.hasSea() && raw[i] < 0) n = dirs[i];      // the sea is flat
             const double slope = slopeOf(smooth, i);
             float rgb[3];
-            terrain.color(dirs[i], raw[i], slope, rgb);
+            Terrain::Cover cover;
+            terrain.color(dirs[i], raw[i], slope, rgb, cover);
             dvec3 rel = pos[i] - mesh.center;
             bound = std::max(bound, length(rel));
             ChunkVertex& v = mesh.vertices[i];
@@ -464,6 +698,9 @@ ChunkMesh buildChunk(const Terrain& terrain, int face, int level, int ci, int cj
             v.r = unorm8(rgb[0]); v.g = unorm8(rgb[1]); v.b = unorm8(rgb[2]);
             v.slope = unorm8(slope);
             v.parentSlope = unorm8(slopeOf(parent, i));
+            v.dry = unorm8(cover.dry);
+            v.bare = unorm8(cover.bare);
+            v.pad = 0;
             v.height = float(smooth[i]);
             v.parentHeight = float(parent[i]);
         }

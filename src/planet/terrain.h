@@ -52,6 +52,18 @@ public:
     // the shore would have there.
     void color(const dvec3& dir, double rawH, double slope, float rgb[3]) const;
 
+    // What covers the ground at a point, by the region it lies in (forest, dry scrub, bare heights...),
+    // each a share from 0 to 1. color() paints the same regions; the renderer lays the secondary ground
+    // where it is dry and the rock where it is bare, and the wild cover plants its trees in the forests.
+    struct Cover {
+        float forest = 0;    // trees grow here, in their patches
+        float dry = 0;       // dry ground: sand, dirt or stones (the secondary material)
+        float bare = 0;      // bare rock, where nothing grows
+    };
+    Cover cover(const dvec3& dir, double rawH) const;
+    // Both at once, for the cost of one.
+    void color(const dvec3& dir, double rawH, double slope, float rgb[3], Cover& cover) const;
+
     // What of the look of the surface depends on its height or its latitude: the sea, the band above
     // the shore, the rock of the heights, the snow, the polar ice. The renderer works these out for
     // each pixel from the height between the vertices, so that coasts and snow lines follow the relief
@@ -82,6 +94,35 @@ public:
     SurfaceLayers layers() const;
 
 private:
+    // The shape of the land of a kind of world: how high and how many of each kind of relief.
+    struct Shape {
+        double mountainKm = 0;     // height of the ranges where they are fullest
+        double mountainShare = 0;  // 0 to 1: how much of the land the ranges cover
+        double plainKm = 0.08;     // height of the gentle swell of the plains, features 60 km across
+        double hillKm = 0;         // the same in the hilly regions
+        double plateauKm = 0;      // height of one step of the plateaus and mesas (0: none)
+        double plateauSteps = 0;   // steps for one unit of their noise
+        double plateauShare = 0;
+        double canyonKm = 0;       // depth of the canyons or river valleys (0: none)
+        double canyonShare = 0;
+        bool canyonFloor = false;  // canyons with steep walls and a flat floor (else valleys in a V)
+        double duneKm = 0;         // height of the great dunes of the sand seas
+        double volcanoKm = 0;      // height of the largest volcanoes (0: none)
+        double craterShare = 0;    // how much of the ground the fields of great craters cover
+        double scarpKm = 0;        // height of the long cliffs that wind across the plains
+        double glacierKm = 0;      // ice filling the valleys up to this far below the heights (0: none)
+    };
+    // The regions round a point, each a share from 0 to 1, from noise far coarser than the relief so
+    // that they blend into each other over tens of kilometres; and the warped position the relief is
+    // drawn from.
+    struct Regions {
+        dvec3 q;
+        double mountains = 0, hills = 0, plateau = 0, canyon = 0;
+        double moisture = 0;       // -1 dry to 1 wet
+        double special = 0;        // the kind's own region: sand seas, glaciers, crater fields, lava plains
+    };
+    static Shape landShape(PlanetType type, uint64_t seed);
+    Regions regionsAt(const dvec3& dir) const;
     void naturalHeights(const dvec3& dir, const int* octaves, int count, double* out) const;
     double naturalHeight(const dvec3& dir, int octaves) const;
     double flatten(const dvec3& dir, double h) const;
@@ -89,18 +130,20 @@ private:
     // Sums of the first 0, 1, ... `octaves` octaves into sums[0..octaves].
     void fbm(dvec3 p, int octaves, double gain, double* sums) const;
     double fbm(dvec3 p, int octaves, double gain) const;
-    void ridged(dvec3 p, int octaves, double* sums) const;
+    void ridged(dvec3 p, int octaves, double gain, double* sums) const;
     // The relief one walks on, from a few metres to a few kilometres across, of the planet's kind:
     // dunes, craters, ice ridges, hills. Each feature comes in with the octaves fine enough to show it.
-    double groundRelief(const dvec3& dir, int octaves) const;
+    double groundRelief(const dvec3& dir, const Regions& r, int octaves) const;
     double craters(const dvec3& posKm, double cellKm, double chance, uint64_t salt) const;
+    // Volcanic cones with a crater at the top, one at most in each cell of a grid `cellKm` across.
+    double cones(const dvec3& posKm, double cellKm, double chance, uint64_t salt) const;
 
     std::array<uint8_t, 512> perm_;
     double radius_;
     PlanetType type_;
     bool sea_;
     double seaBias_;
-    double amp_;
+    Shape shape_;
     double tempK_;
     dvec3 offset_;
     dvec3 wind_{1, 0, 0};          // the axis the dunes lie across
@@ -125,7 +168,8 @@ struct ChunkVertex {
     // as the chunk's parent has them, which the renderer blends in while the chunk is far, so that
     // nothing jumps when it replaces its parent.
     uint8_t slope, parentSlope;
-    uint8_t pad[3];
+    uint8_t dry, bare;        // Terrain::Cover, 0 to 255
+    uint8_t pad;
     float height, parentHeight;
 };
 static_assert(sizeof(ChunkVertex) == 32);

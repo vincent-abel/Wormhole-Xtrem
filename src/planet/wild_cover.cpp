@@ -76,38 +76,60 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
     if (std::fabs(a) > kPi / 4 || std::fabs(b) > kPi / 4) return false;
     const dvec3 dir = cubeDirection(face, std::tan(a), std::tan(b));
 
-    // The chances of each kind of thing, by the kind of world; the plants grow in patches.
+    // The most a place can hold on this kind of world: most places hold nothing, and are let go
+    // before the height of their ground is worked out.
     const double roll = unitOf(k);
     const bool small = tier == 0;
+    double most = 0;
+    switch (terrain.type()) {
+        case PlanetType::Terran:
+        case PlanetType::Ocean: most = small ? 0.45 : 0.72; break;
+        case PlanetType::Desert: most = small ? 0.13 : 0.11; break;
+        case PlanetType::Barren: most = small ? 0.3 : 0.12; break;
+        case PlanetType::Lava: most = small ? 0.18 : 0.08; break;
+        case PlanetType::Ice: most = small ? 0.11 : 0.1; break;
+        default: return false;
+    }
+    if (roll >= most) return false;
+    // Nothing on the levelled ground of a gate, in the sea or on its beach.
+    if (terrain.hasSite() && length(dir - terrain.siteDir()) * terrain.radiusKm() < terrain.siteFlatKm() + 0.1) return false;
+    if (terrain.settlements().under(dir)) return false;   // nor on that of a settlement
+    const double h = terrain.rawHeight(dir, kMaxOctaves);
+    if (terrain.hasSea() && h < 0.004) return false;
+
+    // The chances of each kind of thing, by the kind of world and the region: trees in the forests,
+    // few plants on dry ground, none on bare rock; the plants grow in patches.
+    const Terrain::Cover cover = terrain.cover(dir, h);
+    const double living = 1.0 - cover.bare;
     double rock = 0, shrub = 0, tree = 0;
     bool arid = false;
     switch (terrain.type()) {
         case PlanetType::Terran:
         case PlanetType::Ocean: {
             const double wood = smoothstep(0.35, 0.75, patches(planetSeed, dir * terrain.radiusKm(), 1.3));
-            if (small) { shrub = 0.08 + 0.22 * wood; rock = 0.035; }
-            else { tree = 0.03 + 0.6 * wood; rock = 0.025; }
+            const double forest = cover.forest, open = living * (1.0 - 0.7 * cover.dry);
+            if (small) { shrub = (0.06 + 0.12 * wood + 0.1 * forest) * open; rock = 0.035 + 0.08 * (cover.bare + 0.5 * cover.dry); }
+            else { tree = (0.01 + 0.1 * wood + 0.5 * forest * (0.4 + 0.6 * wood)) * open; rock = 0.025 + 0.08 * cover.bare; }
+            arid = cover.dry > 0.5;
             break;
         }
         case PlanetType::Desert:
             arid = true;
-            if (small) { shrub = 0.03; rock = 0.07; }
-            else { tree = 0.012; rock = 0.05; }
+            if (small) { shrub = 0.03 * living * (1.0 - cover.dry); rock = 0.05 + 0.05 * cover.dry; }
+            else { tree = 0.012 * living * (1.0 - cover.dry); rock = 0.04 + 0.05 * cover.bare; }
             break;
         case PlanetType::Barren: rock = small ? 0.3 : 0.12; break;
         case PlanetType::Lava: rock = small ? 0.18 : 0.08; break;
-        case PlanetType::Ice: rock = small ? 0.05 : 0.04; break;
-        default: return false;
+        default: rock = (small ? 0.05 : 0.04) + 0.03 * (cover.dry + cover.bare); break;   // ice
     }
     if (roll >= rock + shrub + tree) return false;
     out.kind = roll < rock ? WildKind::Rock : roll < rock + shrub ? WildKind::Shrub : WildKind::Tree;
-
-    // Nothing on the levelled ground of a gate, in the sea or on its beach.
-    if (terrain.hasSite() && length(dir - terrain.siteDir()) * terrain.radiusKm() < terrain.siteFlatKm() + 0.1) return false;
-    if (terrain.settlements().under(dir)) return false;   // nor on that of a settlement
-    const double h = terrain.rawHeight(dir, kMaxOctaves);
-    if (terrain.hasSea() && h < 0.004) return false;
-    if (out.kind != WildKind::Rock && !arid && h > 2.2) out.kind = WildKind::Rock;   // above the trees
+    // Only rocks above the trees and in the snow.
+    const Terrain::SurfaceLayers layers = terrain.layers();
+    const double latitude = std::fabs(dir.y);
+    const bool snow = (layers.snowWidthKm > 0 && h > layers.snowLineKm - latitude * latitude * layers.snowLineLatitude - 0.3) ||
+                      latitude > layers.polarSnowLatitude;
+    if (out.kind != WildKind::Rock && ((!arid && h > 2.6) || snow)) out.kind = WildKind::Rock;
 
     out.arid = arid;
     const double size = unitOf(k);

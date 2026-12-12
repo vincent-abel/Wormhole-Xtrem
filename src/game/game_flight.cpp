@@ -79,9 +79,9 @@ void Game::collideShip(const dvec3& beforeKm) {
             const dvec3 end = solid_.moveBody(from, to, balls, &hit, &normal);
             if (hit) {
                 sysKm_ = fromSiteM(end);
-                altitudeKm_ = std::min(altitudeKm_, planets_->altitude(nearPlanet_, sysKm_));
+                altitudeKm_ = std::min(altitudeKm_, shipAltitudeKm(nearPlanet_, sysKm_));
                 // Standing on a roof or on the platform is being landed.
-                if (normal.y > 0.7) landed_ = true;
+                if (normal.y > 0.7) landed_ = onStructure_ = true;
                 anyHit = true;
             }
         }
@@ -104,8 +104,8 @@ void Game::collideShip(const dvec3& beforeKm) {
             const dvec3 end = settlementSolid().moveBody(from, to, balls, &hit, &normal);
             if (hit) {
                 sysKm_ = fromSettlementM(end);
-                altitudeKm_ = std::min(altitudeKm_, planets_->altitude(nearPlanet_, sysKm_));
-                if (normal.y > 0.7) landed_ = true;
+                altitudeKm_ = std::min(altitudeKm_, shipAltitudeKm(nearPlanet_, sysKm_));
+                if (normal.y > 0.7) landed_ = onStructure_ = true;
                 anyHit = true;
             }
         }
@@ -129,8 +129,8 @@ void Game::collideShip(const dvec3& beforeKm) {
             const dvec3 end = ap.collision.moveBody(from, to, balls, &hit, &normal);
             if (hit) {
                 sysKm_ = pCentre + build::parcelToWorldKm(ap.frame, end);
-                altitudeKm_ = std::min(altitudeKm_, planets_->altitude(nearPlanet_, sysKm_));
-                if (normal.y > 0.7) landed_ = true;
+                altitudeKm_ = std::min(altitudeKm_, shipAltitudeKm(nearPlanet_, sysKm_));
+                if (normal.y > 0.7) landed_ = onStructure_ = true;
                 anyHit = true;
             }
         }
@@ -202,6 +202,7 @@ void Game::updateShip(double dt) {
         updateTour(dt);
         updateOnFoot(dt);
         updateFuel(dt);
+        updateShipAfloat(dt);
         updateShipLook(dt);
         return;
     }
@@ -269,12 +270,16 @@ void Game::updateShip(double dt) {
                 altitudeKm_ = floor;
             }
             landed_ = solid && altitudeKm_ < kEyeHeightKm * 2.0;
+            // On a roof or the deck of a bridge it stays landed until its engines move it.
+            if (length(flyVel_) > 0 || hyperdrive_.phase() != Drive::Normal || !solid) onStructure_ = false;
+            landed_ = landed_ || onStructure_;
             giantFloor_ = !solid && altitudeKm_ < floor * 1.5;
             // What is built on a gate site or parcel is solid too.
             if (solid && (nearPlanet_ == sitePlanet_ || !builder_.parcels().empty()) && hyperdrive_.phase() == Drive::Normal && wasInSystem &&
                 (tour_ == Tour::Off || tour_ == Tour::Done))
                 collideShip(before);
         }
+        updateShipAfloat(dt);
         syncCurrentPlanetState();
         gal_ = system_.starPos + sysKm_ / kLyKm;
     }
@@ -318,9 +323,10 @@ void Game::updateShipLook(double dt) {
     wasLandedLook_ = landed_;
     settleVel_ += (-70.0 * settle_ - 7.0 * settleVel_) * dt;
     settle_ = clampd(settle_ + settleVel_ * dt, -0.08, 0.08);
-    leanRoll_ += (roll - leanRoll_) * std::min(1.0, 3.5 * dt);
+    leanTurnRoll_ += (roll - leanTurnRoll_) * std::min(1.0, 3.5 * dt);
+    leanRoll_ = leanTurnRoll_ + afloat_ * bobRoll_;
     leanTurnPitch_ += (pitch - leanTurnPitch_) * std::min(1.0, 3.5 * dt);
-    leanPitch_ = leanTurnPitch_ + (onFoot_ ? 0.0 : settle_);
+    leanPitch_ = leanTurnPitch_ + (onFoot_ ? 0.0 : settle_) + afloat_ * bobPitch_;
 
     // Friction: the product of the air's density and the square of the speed, with a ceiling.
     double heat = 0.0;

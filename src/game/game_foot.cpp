@@ -80,11 +80,16 @@ void Game::callShip() {
     }
     const dvec3 centre = system_.planets[size_t(nearPlanet_)].posKm;
     spot = centre + normalize(spot - centre) * (groundRadiusKm(nearPlanet_, spot) + kEyeHeightKm);
+    // In the open it looks for level ground or open water near the walker, neither a dune nor a bank.
+    const bool built = (nearPlanet_ == sitePlanet_ && std::hypot(toSiteM(spot).x, toSiteM(spot).z) < double(site_.cityRadius) + 100.0) ||
+                       (settlementHere() && std::hypot(toSettlementM(spot).x, toSettlementM(spot).z) < double(settlementSite().cityRadius) + 100.0);
+    if (!built) spot = findBerth(nearPlanet_, spot, footHeading_, 240.0, false);
     arriveFromGround_ = shipIsHere() && parked_.planet == nearPlanet_ && length(parked_.posKm - spot) < 30.0;
     arriveFromKm_ = arriveFromGround_ ? parked_.posKm : spot + up * 0.42 - footHeading_ * 1.1 + normalize(cross(footHeading_, up)) * 0.35;
     arriveToKm_ = spot;
     arriveRot_ = quatLookAt(footHeading_, up);
     shipArriving_ = kArriveSeconds;
+    onStructure_ = false;
     parked_ = {true, frame_.cell, system_.id, nearPlanet_, arriveFromKm_, arriveFromGround_ ? parked_.rot : arriveRot_};
     gateMessage_ = "Your ship is on its way";
     gateMessageTime_ = time_;
@@ -122,9 +127,10 @@ void Game::updateShipArrival(double dt) {
     parked_.rot = shipArriving_ > 0 ? quatLookAt(fwd, up) : arriveRot_;
     if (shipArriving_ <= 0) {
         parked_.posKm = arriveToKm_;
-        gateMessage_ = "Your ship has landed ahead of you";
+        const bool onWater = nearPlanet_ >= 0 && shipRestAt(nearPlanet_, parked_.posKm, goal).afloat;
+        gateMessage_ = onWater ? "Your ship is afloat near you" : "Your ship has landed near you";
         gateMessageTime_ = time_;
-        synth_->trigger(Sound::Land);
+        if (!onWater) synth_->trigger(Sound::Land);
     }
 }
 

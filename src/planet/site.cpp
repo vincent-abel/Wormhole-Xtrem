@@ -199,6 +199,19 @@ double cityRadiusM(CivilizationEra era, SettlementState state) {
     return ruins ? 1400.0 : (metro ? kCityRadiusM : 1000.0);
 }
 
+namespace {
+uint64_t citySeed(uint64_t seed) { return hashCombine(seed, 0x43495459ull); }
+void cityLobes(Rng& rng, double& lobeA, double& lobeB) {
+    lobeA = rng.range(0, 2 * kPi);
+    lobeB = rng.range(0, 2 * kPi);
+}
+}  // namespace
+
+void cityLobes(uint64_t seed, double& lobeA, double& lobeB) {
+    Rng rng(citySeed(seed));
+    cityLobes(rng, lobeA, lobeB);
+}
+
 double organicEdgeM(const Site& site, double angle) {
     const double a = double(site.lobeA), b = double(site.lobeB);
     return double(site.organicRadius) * (1.0 + 0.16 * std::sin(2 * angle + b) + 0.11 * std::sin(3 * angle + a) + 0.07 * std::sin(7 * angle + a * 1.7));
@@ -237,10 +250,11 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ, const Si
     const double radiusM = shape ? double(shape->radiusM) : cityRadiusM(site.era, site.state);
     site.cityRadius = float(radiusM);
 
-    Rng rng(hashCombine(seed, 0x43495459ull));
+    Rng rng(citySeed(seed));
     const int reach = int(radiusM / kBlock) + 1;
     // The outline of the city wobbles: a few lobes around the average radius.
-    const double lobeA = rng.range(0, 2 * kPi), lobeB = rng.range(0, 2 * kPi);
+    double lobeA, lobeB;
+    cityLobes(rng, lobeA, lobeB);
     site.lobeA = float(lobeA);
     site.lobeB = float(lobeB);
 

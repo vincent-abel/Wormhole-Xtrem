@@ -94,7 +94,7 @@ bool Game::collideBridges(const dvec3& beforeKm, const std::vector<std::pair<dve
         if (!hit) continue;
         sysKm_ = p.posKm + turned.rotate(b.frame.origin + (b.frame.x * end.x + b.frame.y * end.y + b.frame.z * end.z) / 1000.0);
         altitudeKm_ = std::min(altitudeKm_, planets_->altitude(nearPlanet_, sysKm_));
-        if (normal.y > 0.7) landed_ = true;
+        if (normal.y > 0.7) landed_ = onStructure_ = true;
         any = true;
     }
     return any;

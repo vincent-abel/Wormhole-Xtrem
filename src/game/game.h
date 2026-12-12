@@ -73,6 +73,7 @@
 #include "game/scanner_view.h"
 #include "game/training.h"
 #include "game/training_view.h"
+#include "game/ship_rest.h"
 #include "game/wading.h"
 #include "game/settings.h"
 #include "game/world_clock.h"
@@ -471,6 +472,14 @@ private:
     bool canCaptureMouse() const;
     void setMouseLook(bool on);
     void updateShipArrival(double dt);
+    // How the ship rests on the ground or the water under a place (game/ship_rest.h), and its height
+    // above the place where it would rest there, kEyeHeightKm when it does.
+    ShipRest shipRestAt(int planet, const dvec3& posKm, const Basis& ship) const;
+    double shipAltitudeKm(int planet, const dvec3& posKm) const;
+    dvec3 findBerth(int planet, const dvec3& nearKm, const dvec3& ahead, double mostM, bool dry, double* unevenM = nullptr) const;
+    void updateShipAfloat(double dt);
+    void markWater(const dvec3& posKm, double strength, bool splash);
+    dvec3 shipBobKm(const dvec3& up) const { return up * (afloat_ * bobHeaveM_ / 1000.0); }
     void updateHover();
     void render();
     void drawHud();
@@ -589,6 +598,7 @@ private:
     int nearPlanet_ = -1;
     double altitudeKm_ = 1e30;
     bool landed_ = false, giantFloor_ = false;
+    bool onStructure_ = false;          // landed on something built, not on the ground
     double speedKmS_ = 0;
     std::optional<StarHit> nearestStar_;
     std::optional<Target> target_;
@@ -754,6 +764,13 @@ private:
     Quat lastRot_;                      // attitude one frame ago, to measure the turn
     double shipHeat_ = 0;               // 0..1, glow of the hull rubbing against the air
     dvec3 shipVelDir_{0, 0, -1};
+    ShipRest rest_;                     // of the ship, flown or parked, near the ground
+    double afloat_ = 0;                 // 0..1, how much of the ship the water carries, eased
+    double wetGear_ = 0;                // 0..1, how far the legs are folded for the water under them
+    double bobHeaveM_ = 0, bobRoll_ = 0, bobPitch_ = 0;     // how it rides the waves
+    double nextHullRing_ = 0;           // when the waves next break against it
+    bool wasAfloat_ = false;
+    double shipGear() const;            // 0 folded .. 1 down
     double rampDown_ = 0;               // 0..1, boarding ramp of the parked ship
     SiteCollision solid_;               // what is solid on the gate site of the current system
     // The settlements of the planet the ship is near, besides its gate city (game_settlements.cpp):
@@ -892,7 +909,7 @@ private:
     double leftDragPx_ = 0;
     double footTurnRate_ = 0;           // radians per second, turning with the arrow keys on foot
     // Landing: the hull raises its nose as it sinks, and rocks on its gear when it touches.
-    double leanTurnPitch_ = 0, settle_ = 0, settleVel_ = 0, sinkMS_ = 0, lastAltitudeKm_ = 1e30;
+    double leanTurnPitch_ = 0, leanTurnRoll_ = 0, settle_ = 0, settleVel_ = 0, sinkMS_ = 0, lastAltitudeKm_ = 1e30;
     bool wasLandedLook_ = false;
     // On foot.
     double footBob_ = 0, footBobAmount_ = 0;    // the steps: where in the cycle, and 0 standing .. 1 walking

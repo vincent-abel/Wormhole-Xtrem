@@ -116,6 +116,59 @@ int main() {
     };
     CHECK(stroke(0.3f) < 0.6 * stroke(1.0f));
 
+    // No two beats are alike, none rings on one note, and none drowns the other sounds of the game.
+    auto beats = [&](Sound sound, int count, double seconds) {
+        Synth quiet(1);
+        AudioState off;
+        off.music = 0;
+        quiet.setState(off);
+        renderSeconds(quiet, 1.0);
+        std::vector<std::vector<float>> all;
+        for (int i = 0; i < count; ++i) {
+            quiet.trigger(sound);
+            all.push_back(renderSeconds(quiet, seconds));
+        }
+        return all;
+    };
+    auto shape = [](const std::vector<float>& buf) {       // its loudness every 20 ms
+        std::vector<double> levels;
+        for (size_t at = 0; at + 1920 <= buf.size(); at += 1920) {
+            double sum = 0;
+            for (size_t i = at; i < at + 1920; ++i) sum += double(buf[i]) * buf[i];
+            levels.push_back(std::sqrt(sum / 1920));
+        }
+        return levels;
+    };
+    auto tonality = [](const std::vector<float>& buf) {    // the largest part of the sound that one steady note makes up
+        double all = 0, most = 0;
+        for (size_t i = 0; i < buf.size(); i += 2) all += double(buf[i]) * buf[i];
+        for (double hz = 100.0; hz < 4000.0; hz *= 1.02) {
+            double s = 0, c = 0;
+            for (size_t i = 0; i < buf.size(); i += 2) {
+                const double a = 2.0 * 3.14159265358979 * hz * double(i / 2) / 48000.0;
+                s += buf[i] * std::sin(a), c += buf[i] * std::cos(a);
+            }
+            most = std::fmax(most, (s * s + c * c) * 2.0 / double(buf.size() / 2));
+        }
+        return most / all;
+    };
+    const double landing = measure(beats(Sound::Land, 1, 0.6)[0]).rms;
+    for (Sound sound : {Sound::Wade, Sound::Stroke, Sound::Splash, Sound::Drip}) {
+        const auto takes = beats(sound, 4, 2.8);
+        double alike = 0, note = 0, peak = 0;
+        for (size_t i = 0; i < takes.size(); ++i) {
+            note = std::fmax(note, tonality(takes[i]));
+            peak = std::fmax(peak, measure(takes[i]).peak);
+            const auto a = shape(takes[i]), b = shape(takes[(i + 1) % takes.size()]);
+            double ab = 0, aa = 0, bb = 0;
+            for (size_t k = 0; k < a.size(); ++k) ab += a[k] * b[k], aa += a[k] * a[k], bb += b[k] * b[k];
+            alike = std::fmax(alike, ab / std::sqrt(aa * bb));
+        }
+        std::printf("water sound %d: likeness of two takes %.3f, part of one note %.3f, peak %.2f\n", int(sound), alike, note, peak);
+        CHECK(alike < 0.985 && note < 0.10 && peak < 0.95);
+        CHECK(measure(beats(sound, 1, 0.6)[0]).rms < landing * (sound == Sound::Splash ? 1.3 : 0.7));
+    }
+
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;

@@ -25,6 +25,7 @@ struct EffectsView {
     double time = 0;
     // The ground under the ship, when it is near enough to be blown about.
     double dust = 0;          // 0 none .. 1 the ship hovers just above it with its engines on
+    bool wet = false;            // it is spray off water that the engines raise, not dust
     dvec3 groundKm;           // the point under the ship, relative to the camera
     dvec3 up{0, 1, 0};        // away from the planet there
     float dustColor[3] = {0.5f, 0.45f, 0.4f};   // as it looks in the light of the moment

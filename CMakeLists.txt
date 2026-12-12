@@ -34,6 +34,7 @@ add_library(wx_core STATIC
   src/game/world_clock.cpp
   src/game/planet_carry.cpp
   src/game/wading.cpp
+  src/game/ship_rest.cpp
   src/galaxy/real_stars.cpp
   src/galaxy/rings.cpp
   src/galaxy/path_stars.cpp
@@ -197,6 +198,7 @@ if(WX_BUILD_GAME)
     src/game/game_training.cpp
     src/game/game_wild.cpp
     src/game/game_water.cpp
+  src/game/game_afloat.cpp
     src/game/game_settlements.cpp
     src/game/game_bridges.cpp
     src/game/game_net.cpp
@@ -233,6 +235,9 @@ add_test(NAME generation COMMAND test_generation)
 add_executable(test_wading tests/test_wading.cpp)
 target_link_libraries(test_wading PRIVATE wx_core)
 add_test(NAME wading COMMAND test_wading)
+add_executable(test_ship_rest tests/test_ship_rest.cpp)
+target_link_libraries(test_ship_rest PRIVATE wx_core)
+add_test(NAME ship_rest COMMAND test_ship_rest)
 
 add_executable(test_audio tests/test_audio.cpp)
 target_link_libraries(test_audio PRIVATE wx_core)

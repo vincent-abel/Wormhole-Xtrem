@@ -283,7 +283,11 @@ vec3 shadeSea(float dist, vec3 view, vec3 point, vec3 dir, float h, float above0
     vec3 drift = vec3(uTime * 0.06, uTime * 0.02, uTime * 0.045);
     vec3 wave = vec3(noise(p0 + drift), noise(p0.yzx * 2.0 - drift), noise(p0.zxy * 3.0 + drift.yzx));
     wave += vec3(noise(p1 * 4.0 + drift * 0.3), noise(p1.yzx * 5.0 - drift * 0.3), noise(p1.zxy * 6.0 + drift * 0.2));
-    vec3 n = normalize(dir + (wave - dir * dot(wave, dir)) * 0.22);
+    // Waves smaller than a pixel would sparkle on their own in some pixels and not in the next: from
+    // there on they only spread the light of the sun, wider and dimmer.
+    vec3 span = fwidth(vLocal);
+    float unseen = smoothstep(0.0015, 0.006, max(max(span.x, span.y), span.z));
+    vec3 n = normalize(dir + (wave - dir * dot(wave, dir)) * 0.22 * (1.0 - unseen));
     float depth = uMottledSea == 1 ? clamp((fine + 0.5) * 0.8 + (blotch + 0.5) * 0.4, 0.0, 1.0) : clamp(-above0 / mix(uDeepKm, 0.045, inland), 0.0, 1.0);
     // Lakes and rivers are darker and greener than the shallows of a sea.
     vec3 albedo = mix(mix(uShallow, uShallow * vec3(1.0, 0.62, 0.45), inland * (1.0 - uEmissive)), uDeep, sqrt(depth) * inland + depth * (1.0 - inland));
@@ -300,7 +304,7 @@ vec3 shadeSea(float dist, vec3 view, vec3 point, vec3 dir, float h, float above0
     albedo = mix(albedo, vec3(0.85, 0.90, 0.95), ice);
     vec3 col = albedo * max(dot(n, uSunDir), 0.0) * sunColor + albedo * ambientLight(point, n, dir);
     vec3 half_ = normalize(uSunDir - view);
-    col += sunColor * pow(max(dot(n, half_), 0.0), 120.0) * 1.2 * (1.0 - uEmissive) * (1.0 - ice);
+    col += sunColor * pow(max(dot(n, half_), 0.0), mix(120.0, 45.0, unseen)) * mix(1.2, 0.28, unseen) * (1.0 - uEmissive) * (1.0 - ice);
     // The sky mirrored in it, more the lower one looks along it.
     float mirror = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, -view), 0.0, 1.0), 5.0);
     col = mix(col, skyColor(point) * 0.75, mirror * 0.8 * min(uAtmStrength, 1.0) * (1.0 - uEmissive) * (1.0 - ice));

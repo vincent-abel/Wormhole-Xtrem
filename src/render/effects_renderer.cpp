@@ -20,7 +20,8 @@ uniform vec3 uOrigin;        // km, relative to the camera
 uniform mat3 uAxes;          // the emitter's axes in the world
 uniform float uTime, uAmount, uExtent;
 uniform int uKind;
-out vec2 vCorner; out float vFade; out float vAge; out float vSeed;
+uniform float uWet;          // 1: spray off water instead of dust
+out vec2 vCorner; out float vDrop; out float vFade; out float vAge; out float vSeed;
 float hash1(float x) { return fract(sin(x * 91.3458) * 47453.5453); }
 void main() {
     int id = gl_VertexID / 6, corner = gl_VertexID % 6;
@@ -29,6 +30,7 @@ void main() {
     vec3 p;                  // metres, in the emitter's axes
     vec3 stretch = vec3(0.0);
     float size, age;
+    vDrop = 0.0;
     if (uKind == 0) {
         // Dust: thrown out from under the ship along the ground, rising and slowing as it goes.
         float life = 1.6 + 1.4 * hash1(k * 1.7);
@@ -39,6 +41,18 @@ void main() {
         p = vec3(cos(a) * reach, lift, sin(a) * reach);
         size = 1.6 + 6.5 * age + 1.5 * hash1(k * 11.1);
         vFade = uAmount * smoothstep(0.0, 0.10, age) * pow(1.0 - age, 1.6) * 0.55;
+        if (uWet > 0.5) {
+            // Spray hugs the water, and half of it is drops that are thrown out and fall back.
+            p.y = 0.2 + (lift - 0.5) * 0.35;
+            size *= 0.62;
+            if (hash1(k * 15.1) < 0.6) {
+                vDrop = 1.0;
+                float thrown = 9.0 * age, out_ = 6.0 + uExtent * 0.75 * age * (0.4 + 0.6 * hash1(k * 7.9));
+                p = vec3(cos(a) * out_, max((2.0 + 5.0 * hash1(k * 9.3)) * 4.0 * age * (0.75 - age), 0.0) + 0.02 * thrown, sin(a) * out_);
+                size = 0.05 + 0.13 * hash1(k * 11.1) * hash1(k * 4.3);
+                vFade = uAmount * smoothstep(0.0, 0.05, age) * (1.0 - smoothstep(0.6, 0.78, age));
+            }
+        }
     } else {
         // Plasma: streaks that start on the shock ahead of the bow and stream back past the hull.
         float life = 0.35 + 0.25 * hash1(k * 1.9);
@@ -71,7 +85,7 @@ void main() {
     gl_Position = uViewProj * vec4(pos, 1.0);
 })";
 const char* kParticleFs = R"(#version 450 core
-in vec2 vCorner; in float vFade; in float vAge; in float vSeed;
+in vec2 vCorner; in float vDrop; in float vFade; in float vAge; in float vSeed;
 uniform vec3 uColor;
 uniform int uKind;
 uniform sampler3D uNoise;
@@ -81,7 +95,9 @@ void main() {
     float r2 = dot(vCorner, vCorner);
     if (r2 > 1.0) discard;
     float soft = exp(-r2 * 2.2) * (1.0 - r2);
-    if (uKind == 0) {
+    if (vDrop > 0.5) {
+        oCol = vec4(uColor * 1.25, vFade * (1.0 - r2 * r2));
+    } else if (uKind == 0) {
         // Dust is torn into wisps, not a round puff.
         float wisp = texture(uNoise, vec3(vCorner * 0.35 + vSeed * 7.0, vSeed * 3.0 + uTime * 0.07)).r;
         float a = soft * vFade * smoothstep(0.25, 0.75, wisp + 0.25 * (1.0 - r2));
@@ -163,6 +179,7 @@ void EffectsRenderer::particles(const EffectsView& view, int kind, int count, co
     setFloat(particleProgram_, "uAmount", amount);
     setFloat(particleProgram_, "uExtent", extent);
     setInt(particleProgram_, "uKind", kind);
+    setFloat(particleProgram_, "uWet", kind == kDust && view.wet ? 1.0 : 0.0);
     glUniform3f(glGetUniformLocation(particleProgram_, "uColor"), color[0], color[1], color[2]);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_3D, noise_);
@@ -185,7 +202,7 @@ void EffectsRenderer::draw(const EffectsView& view) {
         const dvec3 east = normalize(cross(view.up, std::fabs(view.up.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0)));
         const dvec3 ground[3] = {east, view.up, cross(east, view.up)};
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        particles(view, kDust, 420, view.groundKm, ground, view.dustColor, view.dust, 34.0);
+        particles(view, kDust, view.wet ? 1100 : 420, view.groundKm, ground, view.dustColor, view.dust, 34.0);
     }
 
     // Shimmer: the picture so far is copied, then redrawn displaced where the hot gas is.

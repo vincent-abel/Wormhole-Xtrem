@@ -76,6 +76,7 @@ struct Options {
     double clock = -1;            // the world's clock at the start, in game seconds (negative: zero)
     double timeScale = -1;        // game seconds per second (negative: 60, or 0 for a screenshot taken once loaded)
     double timeOfDay = -1;        // hour by the sun at the scene's place when it starts, 0 to 24 (negative: the scene's own)
+    double fromHeightKm = 0;      // the lake, river and sea scenes: start in the ship, this high over the water (0: on foot on the bank)
     bool tracePlace = false;      // for scripted checks: print every second where the pilot and the ship stand on the turning ground
     double screenshotAt = 0;      // take the screenshot after this many seconds instead of when loaded
     std::string screenshot;       // write a PPM image once everything is loaded, then quit

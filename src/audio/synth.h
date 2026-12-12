@@ -41,13 +41,29 @@ public:
     int sampleRate() const { return rate_; }
 
 private:
+    // The air that water closes over rings as small bubbles, each a note that rises a little and dies
+    // within some hundredths of a second; what is heard of a splash is a crowd of them, no two alike.
+    struct Bubble {
+        double turns = 0, hz = 0, risePerS = 0;
+        float level = 0, keep = 0;       // and how much of the level is left one sample later
+    };
+    struct Bubbles {
+        Bubble all[20];
+        uint32_t random = 1;
+        float chance();                  // 0..1
+        // Lets on average `perSecond` bubbles of `small` to `large` millimetres go in this sample.
+        void pour(double perSecond, double small, double large, float level, double dt);
+        float sound(double dt);
+    };
     struct Voice {
         Sound sound;
         double time = 0;
         float pan = 0;
         float pitch = 1;
         float level = 1;
-        float low[3] = {};         // filter memories of its own
+        float low[4] = {};         // filter memories of its own
+        float vary[4] = {};        // -1..1, what makes it differ from the others of its kind
+        Bubbles bubbles;
     };
     struct Bell {
         double freq, time, pan;
@@ -67,6 +83,7 @@ private:
     double time_ = 0, nextBell_ = 3.0;
     double phase_[16] = {};          // oscillators of the continuous sounds
     float filter_[16] = {};          // one-pole filter memories
+    Bubbles lapBubbles_, deepBubbles_;
     float muffle_[4] = {};           // those of the water over the ears, two for each side
     std::vector<float> delayL_, delayR_;
     size_t delayPos_ = 0;

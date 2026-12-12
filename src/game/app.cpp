@@ -276,7 +276,7 @@ void Game::updateAudio() {
     a.music *= settings_.music;
     synth_->setState(a);
 
-    if (landed_ && !wasLanded_) synth_->trigger(Sound::Land);
+    if (landed_ && !wasLanded_ && !rest_.afloat) synth_->trigger(Sound::Land);
     wasLanded_ = landed_;
     if (hole_.danger() && time_ - warningTime_ > 2.0) {
         synth_->trigger(Sound::Warning);

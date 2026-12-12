@@ -122,6 +122,8 @@ struct Site {
 // uneven line round organicRadius, so that neither the houses nor the ground change along a circle.
 // The site's ground shader repeats it.
 double organicEdgeM(const Site& site, double angle);
+// The phases of the two waves of the outline of the city with that seed (Site::lobeA and lobeB).
+void cityLobes(uint64_t seed, double& lobeA, double& lobeB);
 // Distance from a point to the middle of a lane, less its half width (negative on it).
 double laneDistance(const Lane& lane, double x, double z);
 // What makes a settlement other than the gate city: its kind, the radius of its built area and its

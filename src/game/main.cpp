@@ -41,6 +41,7 @@ void usage() {
         "                      by the rules, as with --play-rules; --planet TYPE asks for a kind of world)\n"
         "                      (settlement: the ship hovers by the settlement of a city world nearest to its gate\n"
         "                      of the kind given with --settlement; lake, river, sea: on foot on the bank)\n"
+        "  --from-height KM    the lake, river and sea scenes start in the ship instead, KM kilometres over the water\n"
         "                      (tour: a demonstration from interstellar space down to a city, then\n"
         "                      on foot through its gate)\n"
         "  --planet TYPE       planet used by the system, orbit, surface and tour scenes:\n"
@@ -182,6 +183,7 @@ int main(int argc, char** argv) {
         else if (a == "--load") opt.load = true;
         else if (a == "--save-file") opt.saveFile = value();
         else if (a == "--save-at") opt.saveAt = std::atof(value().c_str());
+        else if (a == "--from-height") opt.fromHeightKm = std::atof(value().c_str());
         else if (a == "--walk") opt.walkMS = std::atof(value().c_str());
         else if (a == "--menu") opt.menu = value();
         else if (a == "--lesson") opt.lesson = std::atoi(value().c_str());

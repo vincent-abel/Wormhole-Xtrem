@@ -54,7 +54,7 @@ double Game::referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const {
         for (const Planet& p : system_.planets) {
             double rough = length(sysKm_ - p.posKm) - p.radiusKm;
             if (rough > best) continue;
-            double alt = planets_->altitude(p.index, sysKm_);
+            double alt = shipAltitudeKm(p.index, sysKm_);
             if (alt < best) {
                 best = alt;
                 if (nearestPlanet) *nearestPlanet = p.index;

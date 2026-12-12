@@ -567,8 +567,8 @@ void Game::drawHud() {
         ui::ArcGauge range;
         range.left = false;
         range.title = nearGround ? "ALT" : "RANGE";
-        range.readout = formatDistanceKm(rangeKm);
-        range.note = nearGround ? "ground" : inSystem_ ? "star" : "nearest star";
+        range.readout = flight.rangeText;
+        range.note = nearGround ? (rest_.depthM > 0 ? "water" : "ground") : inSystem_ ? "star" : "nearest star";
         range.value = along(rangeKm, 1e-3, kLyKm);
         range.ticks = {{0.0f, "1 m"}, {along(1.0, 1e-3, kLyKm), "1 km"}, {along(1e3, 1e-3, kLyKm), "1000 km"}, {along(kAuKm, 1e-3, kLyKm), "1 AU"}, {1.0f, "1 ly"}};
         for (int e = -2; e <= 12; ++e)
@@ -592,7 +592,7 @@ void Game::drawHud() {
             encodePlanetCode({frame_.cell, system_.id, nearPlanet_}, frame_.cell, pCode);
             // Its code is shown once the world is known.
             const std::string title = planetKnown(nearPlanet_) ? formatDisplayAddress(planetDisplayName(p), pCode) : planetDisplayName(p);
-            where = landed_ ? ("LANDED ON " + title) : (title + "  -  " + planetTypeName(p.type));
+            where = landed_ ? ((rest_.afloat ? "AFLOAT ON " : "LANDED ON ") + title) : (title + "  -  " + planetTypeName(p.type));
             icon = Icon::Planet;
         } else if (inSystem_) {
             where = system_.name + " system  -  " + system_.star.spectral + " " + system_.star.description;
@@ -688,11 +688,11 @@ void Game::drawHud() {
             ui.text(box.x + w - pad, y2 + ui.px(4) + smallDrop, "click a star, planet, nebula or galaxy", Type::Small, ui.tone(Tone::Dim), Align::Right);
         }
         // The lamps, two on each side: the gear and the ground, the drive and the alarms.
-        const float pillW = std::max({ui.pillWidth("GEAR"), ui.pillWidth("LANDED"), ui.pillWidth("DRIVE"), ui.pillWidth("WARN")});
+        const float pillW = std::max({ui.pillWidth("GEAR"), ui.pillWidth("LANDED"), ui.pillWidth("AFLOAT"), ui.pillWidth("DRIVE"), ui.pillWidth("WARN")});
         const float ph = ui.pillHeight(), pgap = std::round((h - 2 * ph) / 3);
         const float leftX = box.x - ui.px(10) - pillW, rightX = box.x + w + ui.px(10);
         ui.pill(leftX, box.y + pgap, pillW, "GEAR", Tone::Accent, flight.gearDown);
-        ui.pill(leftX, box.y + 2 * pgap + ph, pillW, "LANDED", Tone::Accent, flight.landed);
+        ui.pill(leftX, box.y + 2 * pgap + ph, pillW, rest_.afloat ? "AFLOAT" : "LANDED", Tone::Accent, flight.landed);
         ui.pill(rightX, box.y + pgap, pillW, "DRIVE", hole_.falling() ? Tone::Danger : Tone::Warn, flight.driveBusy);
         ui.pill(rightX, box.y + 2 * pgap + ph, pillW, "WARN", Tone::Danger, flight.warning);
     }
@@ -773,6 +773,7 @@ void Game::drawHud() {
             }
             else if (refuel_ == Refuel::Scoop) message = "SCOOPING FUEL FROM THE GIANT";
             else if (refuel_ == Refuel::Ice) message = "LANDED - MELTING ICE INTO FUEL";
+            else if (landed_ && rest_.depthM > 0) message = fmt(rest_.depthM < 10.0 ? "%s - %.1f m OF WATER" : "%s - %.0f m OF WATER", rest_.afloat ? "AFLOAT" : "STANDING IN THE SHALLOWS", rest_.depthM);
             else if (landed_) message = "LANDED";
             else if (giantFloor_) { message = "GAS GIANT - NO SOLID SURFACE TO LAND ON"; tone = Tone::Warn; }
             visible = ui.appear("flight-state", message);

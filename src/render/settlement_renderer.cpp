@@ -9,6 +9,7 @@
 #include "core/hash.h"
 #include "planet/drawn_ground.h"
 #include "render/gl_util.h"
+#include "render/ground_layout_glsl.h"
 #include "render/site_common.h"
 
 namespace wx {
@@ -95,90 +96,6 @@ vec3 overGround(vec3 rel, vec3 up, float moreKm) {
     float lift = 0.003 + dist * 0.0022 + moreKm;
     return rel * (1.0 - min(max(0.018, lift / down) / dist, 0.45));
 }
-)";
-
-// The same layout of the ground round a settlement as settlements.cpp works out (fieldParcelAt,
-// roadDistanceM), so that what is drawn is where the trees keep off; and the colours of the crops.
-const char* kGroundLayoutGlsl = R"(
-uint ghash(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
-float gunit(uint h) { return float(h >> 8u) * (1.0 / 16777216.0); }
-const vec2 kParcel = vec2(74.0, 46.0);
-const float kPi = 3.14159265;
-vec2 parcelPoint(uint seed, ivec2 c, out uint h) {
-    h = ghash(uint(c.x) ^ ghash(uint(c.y) ^ ghash(seed)));
-    return (vec2(c) + 0.5 + (vec2(gunit(h), gunit(ghash(h))) - 0.5) * 0.8) * kParcel;
-}
-// The parcel under a point: its hash, the distance to its edge, its middle, and the point in the
-// turned frame of the parcels.
-uint parcelAt(uint seed, vec2 p, out float edge, out vec2 centre, out vec2 q) {
-    float turn = gunit(ghash(seed ^ 7u)) * kPi;
-    float c = cos(turn), s = sin(turn);
-    q = vec2(p.x * c + p.y * s, -p.x * s + p.y * c);
-    ivec2 g = ivec2(floor(q / kParcel)), best = g;
-    float d = 1e30;
-    uint id = 0u;
-    vec2 a = vec2(0.0);
-    for (int i = -1; i <= 1; ++i)
-        for (int j = -1; j <= 1; ++j) {
-            uint h;
-            vec2 pt = parcelPoint(seed, g + ivec2(i, j), h);
-            float dd = dot(q - pt, q - pt);
-            if (dd < d) { d = dd; a = pt; id = h; best = g + ivec2(i, j); }
-        }
-    edge = 1e30;
-    for (int i = -1; i <= 1; ++i)
-        for (int j = -1; j <= 1; ++j) {
-            if (i == 0 && j == 0) continue;
-            uint h;
-            vec2 pt = parcelPoint(seed, best + ivec2(i, j), h);
-            vec2 dir = pt - a;
-            float len = length(dir);
-            if (len < 1e-4) continue;
-            edge = min(edge, dot((pt + a) * 0.5 - q, dir / len));
-        }
-    centre = a;
-    return id;
-}
-bool parcelSown(uint id, vec2 centre, float builtM, float fieldsM) {
-    float r = length(centre), out01 = (r - builtM) / max(fieldsM - builtM, 1.0);
-    return r > builtM * 0.85 && r < fieldsM * (0.72 + 0.28 * gunit(ghash(id ^ 3u))) && gunit(ghash(id ^ 5u)) < 1.08 - 0.55 * out01;
-}
-float roadOffset(uint seed, int exit, float t) {
-    float phase = gunit(ghash(seed ^ (0x9E37u * uint(exit + 1)))) * 2.0 * kPi;
-    return 9.0 * sin(t * (2.0 * kPi / 160.0) + phase) * smoothstep(0.0, 50.0, t);
-}
-// The first `joined` roads go as far as `reach`, the others end at `trackEnd`.
-float roadDistance(uint seed, vec4 exits, int count, int joined, vec2 p, float reach, float trackEnd) {
-    float best = 1e9;
-    for (int k = 0; k < count; ++k) {
-        float c = cos(exits[k]), s = sin(exits[k]);
-        float t = p.x * c + p.y * s;
-        if (t < 0.0 || t > (k < joined ? reach : min(reach, trackEnd))) continue;
-        best = min(best, abs(-p.x * s + p.y * c - roadOffset(seed, k, t)));
-    }
-    return best;
-}
-
-vec3 cropColour(float h, int era) {
-    if (era == 1) return h < 0.4 ? vec3(0.40, 0.335, 0.19) : h < 0.6 ? vec3(0.27, 0.205, 0.14) : h < 0.82 ? vec3(0.20, 0.25, 0.11) : vec3(0.31, 0.31, 0.18);
-    if (era == 4) return h < 0.35 ? vec3(0.125, 0.18, 0.08) : h < 0.65 ? vec3(0.19, 0.25, 0.11) : h < 0.85 ? vec3(0.40, 0.335, 0.16) : vec3(0.31, 0.32, 0.31);
-    // Ripe wheat, pale barley, young green, dark fodder, ploughed earth, fallow; rape in flower later on.
-    if (h < 0.22) return vec3(0.46, 0.375, 0.17);
-    if (h < 0.34) return vec3(0.44, 0.395, 0.24);
-    if (h < 0.52) return vec3(0.195, 0.255, 0.105);
-    if (h < 0.64) return vec3(0.125, 0.16, 0.075);
-    if (h < 0.80) return vec3(0.235, 0.175, 0.12);
-    if (era == 3 && h < 0.84) return vec3(0.52, 0.45, 0.11);
-    return vec3(0.265, 0.26, 0.15);
-}
-// How much of a parcel covers the natural ground: less and less towards the edge of the farmland,
-// each in its own measure, so that it thins out into the country.
-float parcelCover(uint id, vec2 centre, float builtM, float fieldsM) {
-    float out01 = clamp((length(centre) - builtM) / max(fieldsM - builtM, 1.0), 0.0, 1.0);
-    return mix(0.95, 0.42, smoothstep(0.35, 1.0, out01 + 0.3 * (gunit(ghash(id ^ 0x31u)) - 0.5)));
-}
-// Earth of the lanes and roads.
-vec3 earthColour(int era) { return era >= 4 ? vec3(0.36, 0.37, 0.40) : era == 3 ? vec3(0.31, 0.275, 0.225) : vec3(0.43, 0.35, 0.24); }
 )";
 
 // Every program that draws a place near the camera is given its frame.
@@ -442,11 +359,15 @@ void main() {
             alpha *= left;
             alpha = max(alpha, roadCover * outer);
         }
-    } else if (uFields == 0 || (!sown && roadCover <= 0.0)) {
+    } else if (uFields == 0 || (!sown && roadCover <= 0.0 && px < 2.0)) {
         if (roadCover <= 0.0) discard;
         ground = earth;
         alpha = roadCover;
     } else {
+        // From where a parcel is only a few pixels wide, the patchwork that they make.
+        float afar = smoothstep(2.0, 6.0, px), afarCover = 0.0;
+        vec3 afarCrop = vec3(0.0);
+        if (afar > 0.0) parcelsFromAfar(seed, vSite, px, uSizes.w, fieldsM, uEra, afarCrop, afarCover);
         vec3 crop = mix(cropColour(gunit(ghash(id ^ 0x11u)), uEra), uSoil, 0.22);
         // Furrows or rows across the parcel, each its own way, and some unevenness of growth.
         float turn = gunit(ghash(id ^ 0x21u)) * kPi;
@@ -463,6 +384,13 @@ void main() {
         float fertile = smoothstep(0.15, 0.7, vFertile + 0.10 * (uneven - 0.5) + 0.25 * (gunit(ghash(id ^ 0x31u)) - 0.5));
         float cover = parcelCover(id, centre, uSizes.w, fieldsM) * mix(0.40, 1.0, fertile) * smoothstep(0.02, 0.22, vFertile);
         alpha = sown ? mix(cover, min(cover * 1.35, 0.95), hedge) : 0.0;
+        if (afar > 0.0) {
+            fertile = smoothstep(0.15, 0.7, vFertile);
+            afarCover *= mix(0.40, 1.0, fertile) * smoothstep(0.02, 0.22, vFertile);
+            float both = mix(alpha, afarCover, afar);
+            ground = mix(ground * alpha, mix(afarCrop, uSoil, 0.15) * 0.96 * afarCover, afar) / max(both, 1e-4);
+            alpha = both;
+        }
         ground = mix(ground, earth, roadCover);
         alpha = max(alpha, roadCover);
     }
@@ -491,11 +419,12 @@ uniform float uPpr, uFarKm;
 uniform vec2 uScreen;                 // pixels
 uniform float uCoarsestKm;            // the first level is drawn beyond this, each of the next from half as far
 float drawnOver(int level) { return level < 4 ? aDrawn0[max(level, 0)] : level < 8 ? aDrawn1[level - 4] : 0.0; }
-// A fold of the ground a few pixels high in front of it does not hide it, at any distance; a hill does.
-// So it is tested nearer than it is, by as much as puts it over such a fold, but never by much of the way.
+// A fold of the ground a pixel high in front of it does not hide it, at any distance; a hill does,
+// up to its crest. So it is tested nearer than it is, by as much as puts it over such a fold, but never by
+// much of the way: what lies far behind a crest is not seen through it.
 vec3 overRises(vec3 rel, vec3 up, float moreKm) {
     float dist = max(length(rel), 1e-4), down = max(-dot(rel, up) / dist, 0.02);
-    return rel * (1.0 - min(max(0.018, (0.004 + 0.0080 * dist + moreKm) / down) / dist, dist < 0.2 ? 0.45 : 0.15));
+    return rel * (1.0 - min(max(0.018, (0.002 + 0.0013 * dist + moreKm) / down) / dist, dist < 0.2 ? 0.45 : 0.03));
 }
 out vec3 vRel;
 out vec2 vAt;                         // metres from the middle, along
@@ -585,6 +514,7 @@ const char* kFarVs = R"(
 layout(location=0) in vec4 aPos;      // km from the planet's centre, in its own frame; w: radius of the fields (metres)
 layout(location=1) in vec4 aSize;     // built radius, where the fields start, strength of its lights, its kind (5: the gate city)
 layout(location=2) in uint aSeed;
+layout(location=3) in vec2 aLobes;    // of the outline of the gate city
 uniform mat4 uViewProj;
 uniform mat3 uSpin;
 uniform vec3 uCentre;
@@ -593,9 +523,11 @@ out vec3 vRel;
 out vec2 vSite;
 flat out vec3 vUp;
 flat out vec4 vSize;                  // built radius, fields radius, where they start, lights
+flat out vec2 vTrue;                  // how much smaller than drawn its roofs and its fields are
 flat out float vShare, vNight, vSeen, vGlow;      // vGlow: radius of the pool of its lights (metres)
 flat out uint vSeed;
 flat out float vGate;
+flat out vec3 vOutline;               // the same, and 1 for the gate city
 flat out float vGreat;                // 0 for a village .. 1 for a city
 void main() {
     vec3 up = normalize(aPos.xyz), centre = uCentre + uSpin * aPos.xyz;
@@ -614,6 +546,7 @@ void main() {
     float own = mix(1.0, 0.45, smoothstep(500.0, 1800.0, dist));
     float built = max(aSize.x, kRoofsPx[kind] * own * px), fields = aPos.w > 0.0 ? max(aPos.w, kFieldsPx[kind] * own * px) : 0.0;
     vGreat = smoothstep(1.0, 3.0, float(kind));
+    vOutline = vec3(aLobes, kind == 5 ? 1.0 : 0.0);
     // Where it takes over from the gate city it looks as that does (site_common.h), from orbit as the others do.
     vGate = kind == 5 ? 1.0 - smoothstep(80.0, 260.0, dist) : 0.0;
     vShare = appears * (1.0 - cloudCover(up));
@@ -629,7 +562,8 @@ void main() {
     vec3 east = normalize(cross(vec3(0, 1, 0), up)), north = cross(up, east);
     float r2 = dot(vSite, vSite);
     vRel = centre + uSpin * (east * vSite.x + north * vSite.y - up * (r2 * 0.5e-3 / length(aPos.xyz))) * 0.001;
-    vSize = vec4(built, fields, aSize.y * built / aSize.x, lights);
+    vSize = vec4(built, fields, aSize.y, lights);
+    vTrue = vec2(aSize.x / built, fields > 0.0 ? aPos.w / fields : 1.0);
     vSeed = aSeed;
     // Flat, while the land round the levelled ground is not: raised by more than its relief.
     gl_Position = uViewProj * vec4(overGround(vRel, vUp, 0.00007 * reach), 1.0);
@@ -643,6 +577,8 @@ flat in vec4 vSize;
 flat in float vShare, vNight, vSeen, vGlow;
 flat in uint vSeed;
 flat in float vGreat, vGate;
+flat in vec2 vTrue;
+flat in vec3 vOutline;
 uniform int uEra, uFields, uRuins;
 uniform float uPpr;
 out vec4 oCol;                        // premultiplied
@@ -662,44 +598,34 @@ void main() {
     // No place is round: it reaches out along its roads, its fields where the land is good.
     float a1 = atan(vSite.y, vSite.x), own = float(vSeed >> 20) * 0.0061;
     float arms = 1.0 + 0.18 * sin(2.0 * a1 + own) + 0.12 * sin(3.0 * a1 + own * 2.3) + 0.10 * sin(5.0 * a1 + own * 4.1);
-    float wide = 1.0 + 0.16 * sin(2.0 * a1 + own * 1.7) + 0.15 * sin(3.0 * a1 + own * 3.1);
+    // The gate city keeps the outline it has from nearer (generateSite).
+    if (vOutline.z > 0.5) arms = 0.94 * (0.78 + 0.14 * sin(3.0 * a1 + vOutline.x) + 0.08 * sin(5.0 * a1 + vOutline.y));
     vec3 ground = vec3(0.0);
     float alpha = 0.0;
     if (uFields == 1 && fieldsM > 0.0) {
-        // The parcels themselves while a pixel does not span several, then their mean.
-        float mean = smoothstep(22.0, 60.0, px);
-        // Darker and browner than the open country, round the paler roofs: that is what tells them both
-        // from it. In lots of a few pixels, ploughed, ripe or green, and ragged at the edge.
-        float lotM = max(px * mix(2.6, 6.0, vGreat), 210.0), bend = 0.006 * float(vSeed >> 22);
-        vec2 lot = mat2(cos(bend), sin(bend), -sin(bend), cos(bend)) * vSite / lotM * vec2(1.0, 1.6) + shift;
-        float tone = vhash(floor(lot + mix(0.35, 0.95, vGreat) * vec2(vnoise(lot * 0.8), vnoise(lot.yx * 0.8 + 9.0))));
-        vec3 crop = tone < 0.4 ? vec3(0.115, 0.085, 0.050) : tone < 0.7 ? vec3(0.185, 0.145, 0.065) : vec3(0.070, 0.085, 0.034);
-        // Round a town or a city the ring of its fields is a patchwork that shows: ripe gold, dark
-        // green and turned earth side by side.
-        vec3 rich = tone < 0.34 ? vec3(0.075, 0.052, 0.030) : tone < 0.68 ? vec3(0.36, 0.275, 0.095) : vec3(0.040, 0.075, 0.022);
-        crop = mix(crop, rich, 0.70 * vGreat);
-        if (uEra == 4) crop = mix(crop, vec3(0.075, 0.10, 0.040), 0.4);
-        float ragged = vnoise(vSite / (fieldsM * 0.30) + shift.yx) - 0.5;
-        float a = 0.88 * (1.0 - smoothstep(0.55, 1.05, r / (fieldsM * wide) + ragged * mix(0.6, 0.35, vGreat) + (tone - 0.5) * mix(0.35, 0.22, vGreat)));
-        if (mean < 1.0) {
-            float edge;
-            vec2 centre, q;
-            uint id = parcelAt(vSeed, vSite, edge, centre, q);
-            bool sown = parcelSown(id, centre, startM, fieldsM);
-            crop = mix(cropColour(gunit(ghash(id ^ 0x11u)), uEra) * 0.95, crop, mean);
-            a = mix(sown ? parcelCover(id, centre, startM, fieldsM) : 0.0, a, mean);
-        }
+        // Its own parcels, as they lie round it, as large as the place is drawn; they start where its roofs
+        // end. Round a town or a city the patchwork shows more than the open country would let it.
+        vec3 crop;
+        float a;
+        parcelsFromAfar(vSeed, vSite * vTrue.y, px * vTrue.y, startM, fieldsM * vTrue.y, uEra, crop, a);
+        float grey = dot(crop, vec3(0.3, 0.6, 0.1));
+        crop = mix(crop, mix(vec3(grey), crop, 1.35) * 0.74, smoothstep(25.0, 60.0, dist));
+        if (uEra == 4) crop = mix(crop, vec3(0.075, 0.10, 0.040), 0.25);
+        a = min(a * mix(1.5, 1.3, vGreat), 0.95);
         ground = crop;
         alpha = a * vSeen;
     }
     // The roofs and the streets between them.
-    float core = 1.0 - smoothstep(0.70, 1.15, r / (builtM * mix(1.0, arms, smoothstep(15.0, 60.0, px))) + (rough - 0.5) * 0.5);
+    float core = 1.0 - smoothstep(0.70, 1.15, r / (builtM * mix(1.0, arms, max(smoothstep(15.0, 60.0, px), vOutline.z))) + (rough - 0.5) * 0.5);
     vec3 roofs = uEra == 1 ? vec3(0.46, 0.38, 0.24) : uEra == 2 ? vec3(0.58, 0.41, 0.30) : uEra == 3 ? vec3(0.56, 0.51, 0.45) : vec3(0.62, 0.64, 0.67);
+    // Not far from where the houses themselves are seen, the deeper tone that these have together.
+    vec3 houses = uEra == 1 ? vec3(0.30, 0.24, 0.14) : uEra == 2 ? vec3(0.27, 0.165, 0.12) : uEra == 3 ? vec3(0.25, 0.225, 0.205) : vec3(0.295, 0.305, 0.325);
+    roofs = mix(houses, roofs, smoothstep(35.0, 120.0, dist));
     if (uRuins == 1) roofs *= 0.7;
     float speck = vnoise(vSite / 26.0 + shift);
     roofs *= mix(0.55 + 0.9 * speck, 1.0, smoothstep(15.0, 60.0, px));
     // From orbit the middle of a great place shines, its quarters of one tone each round it.
-    float quarter = vhash(floor(vSite / max(px * 2.2, 60.0) + shift));
+    float quarter = smoothstep(0.2, 0.8, vnoise(vSite / (builtM * 0.22) + shift.yx));
     roofs *= mix(1.0, (0.82 + 0.36 * quarter) * (1.20 + 0.55 * exp(-2.5 * r * r / (builtM * builtM))), vGreat * smoothstep(20.0, 70.0, px));
     core *= 0.92 * vSeen;
     ground = mix(ground, roofs, core / max(core + alpha * (1.0 - core), 1e-4));
@@ -797,6 +723,8 @@ void attribute(GLuint index, GLint size, size_t stride, size_t offset, GLuint di
     glVertexAttribDivisor(index, divisor);
 }
 
+constexpr size_t kFarFloats = 11;      // of one settlement in the buffer of the far patches
+
 // How many lights a settlement shows, by its kind.
 int lightsOf(const Settlement& s) {
     if (s.gate) return int(std::clamp(s.radiusM * 0.25f, 60.0f, 900.0f));
@@ -887,10 +815,11 @@ SettlementRenderer::SettlementRenderer() {
     attribute(1, 3, 7, 4);
     glBindVertexArray(farVao_);
     glBindBuffer(GL_ARRAY_BUFFER, farVbo_);
-    attribute(0, 4, 9, 0, 1);
-    attribute(1, 4, 9, 4, 1);
+    attribute(0, 4, kFarFloats, 0, 1);
+    attribute(1, 4, kFarFloats, 4, 1);
+    attribute(3, 2, kFarFloats, 9, 1);
     glEnableVertexAttribArray(2);
-    glVertexAttribIPointer(2, 1, GL_UNSIGNED_INT, 9 * sizeof(float), reinterpret_cast<const void*>(8 * sizeof(float)));
+    glVertexAttribIPointer(2, 1, GL_UNSIGNED_INT, kFarFloats * sizeof(float), reinterpret_cast<const void*>(8 * sizeof(float)));
     glVertexAttribDivisor(2, 1);
     glBindVertexArray(folkVao_);
     glBindBuffer(GL_ARRAY_BUFFER, folkVbo_);
@@ -951,9 +880,11 @@ void SettlementRenderer::setPlanet(uint64_t key, const std::vector<Settlement>& 
         const uint32_t seed = groundSeed(s.seed);
         float asFloat;
         std::memcpy(&asFloat, &seed, sizeof(asFloat));
+        double lobeA = 0, lobeB = 0;
+        if (s.gate) cityLobes(s.seed, lobeA, lobeB);
         patches.insert(patches.end(), {float(centre.x), float(centre.y), float(centre.z), s.gate ? 0.0f : float(fieldsRadiusM(s.kind)),
                                        s.gate ? s.radiusM : float(builtGroundM(settlementRadiusM(s.kind, era))), float(fieldsStartM(s.kind)),
-                                       dark ? 0.0f : pools[int(era)] * kinds[int(s.kind)], s.gate ? 5.0f : float(int(s.kind)), asFloat});
+                                       dark ? 0.0f : pools[int(era)] * kinds[int(s.kind)], s.gate ? 5.0f : float(int(s.kind)), asFloat, float(lobeA), float(lobeB)});
         if (dark) continue;
         Rng rng(hashCombine(s.seed, 0x4C494748ull));
         const dvec3 east = normalize(cross(std::fabs(s.dir.y) < 0.99 ? dvec3(0, 1, 0) : dvec3(1, 0, 0), s.dir)), north = cross(s.dir, east);
@@ -971,7 +902,7 @@ void SettlementRenderer::setPlanet(uint64_t key, const std::vector<Settlement>& 
     lightCount_ = GLsizei(data.size() / 7);
     glBindBuffer(GL_ARRAY_BUFFER, lightVbo_);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(data.size() * sizeof(float)), data.data(), GL_STATIC_DRAW);
-    farCount_ = GLsizei(patches.size() / 9);
+    farCount_ = GLsizei(patches.size() / kFarFloats);
     glBindBuffer(GL_ARRAY_BUFFER, farVbo_);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(patches.size() * sizeof(float)), patches.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, 0);

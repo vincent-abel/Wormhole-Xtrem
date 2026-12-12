@@ -304,7 +304,8 @@ CockpitInstruments Game::cockpitInstruments() const {
     const bool nearGround = world && altitudeKm_ < world->radiusKm * 4.0;
     const double rangeKm = nearGround ? altitudeKm_ : inSystem_ ? length(sysKm_) : nearestStar_ ? nearestStar_->distance * kLyKm : kLyKm * 1e6;
     c.rangeTitle = nearGround ? "ALT" : "RANGE";
-    c.rangeText = formatDistanceKm(rangeKm);
+    // Near the ground it is the height left under the legs, or under the hull where water would carry it.
+    c.rangeText = nearGround && rangeKm < 1.0 ? fmt(rangeKm < 0.0118 ? "%.1f m" : "%.0f m", landed_ && onStructure_ ? 0.0 : std::max(rangeKm - kEyeHeightKm, 0.0) * 1000.0) : formatDistanceKm(rangeKm);
     c.rangeFraction = std::log10(std::max(rangeKm, 1e-3) / 1e-3) / std::log10(kLyKm / 1e-3);
     c.rangeAlert = nearGround && altitudeKm_ < 0.05 && !landed_;
     if (hole_.falling()) c.driveText = "DRIVES OFFLINE";
@@ -338,7 +339,7 @@ CockpitInstruments Game::cockpitInstruments() const {
     c.pitch = std::asin(clampd(dot(ship.fwd, up), -1.0, 1.0));
     c.roll = std::atan2(dot(up, ship.right), dot(up, ship.up));
     c.heading = std::atan2(dot(ship.fwd, east), dot(ship.fwd, north));
-    c.gearDown = world && altitudeKm_ < 0.05;
+    c.gearDown = world && shipGear() > 0.5;
     c.landed = landed_;
     c.warning = hole_.falling() || hole_.danger() || c.rangeAlert;
     c.time = time_;
@@ -446,6 +447,7 @@ void Game::render() {
         // place of rest when the ship pushes or turns.
         const dvec3 eye = dvec3(kCockpitEyeX, kCockpitEyeY, kCockpitEyeZ) + cockpitHeadM();
         cameraOffsetKm = (shipBasis.right * eye.x + shipBasis.up * eye.y - shipBasis.fwd * eye.z) / 1000.0;
+        if (afloat_ > 0 && nearPlanet_ >= 0) cameraOffsetKm += shipBobKm(normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm));
     }
 
     cameraOffsetKm_ = cameraOffsetKm;
@@ -467,6 +469,7 @@ void Game::render() {
             ship.siteNorth = shadowSite_.north;
         }
         ship.positionKm = parkedInSight ? parked_.posKm - sysKm_ - cameraOffsetKm : -cameraOffsetKm;
+        if (afloat_ > 0 && nearPlanet_ >= 0) ship.positionKm += shipBobKm(normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm));
         ship.ship = parkedInSight ? basisFromQuat(parked_.rot) : shipBasis;
         ship.viewProj = viewProj;
         // Lit by the star of the system; between the stars, by the glow of the galaxy's centre.
@@ -482,7 +485,7 @@ void Game::render() {
         if (inSystem_ && nearPlanet_ >= 0 && system_.planets[size_t(nearPlanet_)].atmosphere)
             ship.air = std::exp(-std::max(parkedInSight ? 0.0 : altitudeKm_, 0.0) / 12.0);
         ship.hyperspace = !parkedInSight && hyperdrive_.phase() == Drive::Hyper;
-        ship.gear = parkedInSight ? 1.0 : (inSystem_ && nearPlanet_ >= 0 ? 1.0 - smoothstep(0.02, 0.08, altitudeKm_) : 0.0);
+        ship.gear = shipGear();
         ship.ramp = parkedInSight ? rampDown_ : 0.0;
         ship.time = time_;
         ship.heat = parkedInSight ? 0.0 : shipHeat_;
@@ -509,6 +512,11 @@ void Game::render() {
             // The hull leans into its turns and noses up or down a little ahead of the camera.
             const Quat lean = Quat::axisAngle(shipBasis.fwd, leanRoll_) * Quat::axisAngle(shipBasis.right, leanPitch_);
             ship.ship = {lean.rotate(shipBasis.right), lean.rotate(shipBasis.up), lean.rotate(shipBasis.fwd)};
+        }
+        else if (parkedInSight && afloat_ > 0) {
+            const Basis still = ship.ship;
+            const Quat lean = Quat::axisAngle(still.fwd, afloat_ * bobRoll_) * Quat::axisAngle(still.right, afloat_ * bobPitch_);
+            ship.ship = {lean.rotate(still.right), lean.rotate(still.up), lean.rotate(still.fwd)};
         }
         return ship;
     };
@@ -541,6 +549,7 @@ void Game::render() {
                 sv.hazeKm = float(lerp(2.6, p.radiusKm * 0.014 / 0.22, rural ? 1.0 : smoothstep(0.8, 5.0, length(origin))));
                 sv.afar = smoothstep(11.0, 36.0, length(origin));
                 sv.cityKm = double(site_.cityRadius) / 1000.0;
+                sv.pixelM = site_.city ? 1000.0 / pixelsPerRadian : 0.0;
                 sv.era = int(civ.era);
                 sv.lampEra = civ.state == SettlementState::Ruins || civ.state == SettlementState::Wild ? 0 : int(civ.era);
                 sv.time = time_;
@@ -1049,7 +1058,7 @@ void Game::render() {
         if (inSystem_ && nearPlanet_ >= 0) {
             const Planet& p = system_.planets[size_t(nearPlanet_)];
             const dvec3 shipAt = shipFlyingIn ? parked_.posKm : sysKm_;
-            const double altM = (shipFlyingIn ? planets_->altitude(nearPlanet_, shipAt) : altitudeKm_) * 1000.0;
+            const double altM = planets_->altitude(nearPlanet_, shipAt) * 1000.0;
             ev.up = normalize(shipAt - p.posKm);
             ev.air = p.atmosphere ? std::exp(-std::max(altM, 0.0) / 12000.0) : 0.0;
             if (isLandable(p.type) && altM < 60.0) {
@@ -1060,10 +1069,10 @@ void Game::render() {
                 static const float dust[8][3] = {{0.20f, 0.14f, 0.12f}, {0.50f, 0.48f, 0.46f}, {0.72f, 0.58f, 0.40f}, {0.60f, 0.56f, 0.50f},
                                                  {0.80f, 0.84f, 0.86f}, {0.88f, 0.90f, 0.92f}, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}};
                 const double day = 0.08 + 0.92 * smoothstep(-0.10, 0.25, dot(ev.up, normalize(-p.posKm)));
-                // Over water it is spray they raise, thinner than dust.
-                static const float spray[3] = {0.62f, 0.68f, 0.72f};
+                // Over water it is spray they raise.
+                static const float spray[3] = {0.70f, 0.76f, 0.80f};
                 const bool wet = ev.dust > 0.0 && planets_->ground(nearPlanet_)->waterDepth(ev.up) > 0.0;
-                if (wet) ev.dust *= 0.6;
+                ev.wet = wet;
                 for (int i = 0; i < 3; ++i) ev.dustColor[i] = float(std::min(1.0f, (wet ? spray : dust[int(p.type) % 8])[i] * 1.2f) * day);
             }
         }

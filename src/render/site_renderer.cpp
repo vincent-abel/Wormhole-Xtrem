@@ -11,6 +11,7 @@
 #include "core/hash.h"
 #include "planet/city_parts.h"
 #include "planet/collision.h"
+#include "render/ground_layout_glsl.h"
 #include "render/ground_textures.h"
 #include "render/pbr_glsl.h"
 
@@ -23,6 +24,7 @@ constexpr int kCityMapSize = 2048;
 constexpr int kLaneMapSize = 1024;
 constexpr double kFineLoftsWithinM = 1600.0;   // sculpted parts further from the gate have only their coarse mesh
 constexpr GLsizei kFloatsPerInstance = 16;
+constexpr double kCityLevelM = 3850.0;         // the ground of a gate city is level a little further than this (Terrain)
 
 const char* kGroundVs = R"(
 layout(location=0) in vec2 aPolar;   // radius 0..1, angle
@@ -82,6 +84,25 @@ float laneDist(vec2 p) {
 float organicEdge(float a) {
     return uOrganic * (1.0 + 0.16 * sin(2.0 * a + uLobes.y) + 0.11 * sin(3.0 * a + uLobes.x) + 0.07 * sin(7.0 * a + uLobes.x * 1.7));
 }
+// The gate city ends in the country round it: its blocks thin out, and between and beyond the last of
+// them lie the fields that feed it. uOutskirtsM: how far from its centre these go (0: none).
+uniform float uOutskirtsM;
+uniform uint uFieldSeed;
+float cityRim(float a) { return uRadius * (0.78 + 0.14 * sin(3.0 * a + uLobes.x) + 0.08 * sin(5.0 * a + uLobes.y)); }
+// Colour and cover of the fields there: fewer and fewer further out, in patches.
+vec4 cityFields(vec2 p, float r, float rim, float px) {
+    float within = r / uRadius, patches = texture(uNoise, vec3(p * 0.00085, 0.17)).r;
+    float reach = rim + (uOutskirtsM - rim) * clamp(0.20 + 2.4 * (patches - 0.28), 0.12, 1.0);
+    float left = (1.0 - smoothstep(rim - 0.25 * (uRadius - rim) - 120.0, reach, r)) * (1.0 - smoothstep(uOutskirtsM - 260.0, uOutskirtsM - 10.0, r));
+    if (left <= 0.0) return vec4(0.0);
+    vec3 crop;
+    float cover;
+    parcelsFromAfar(uFieldSeed, p, max(px, 0.02), 1.0, uOutskirtsM * 1.6, uEra, crop, cover);
+    vec4 grass = builtColour(8.0, p / 6.0);
+    crop *= mix(0.55 + 1.6 * dot(grass.rgb, vec3(0.33)), 1.0, smoothstep(0.5, 3.0, px));
+    // Near by the grass, the plants and the trees of the country show through them.
+    return vec4(crop, cover * left * mix(0.45, 1.0, smoothstep(0.4, 4.0, px)));
+}
 // How much of a lane covers a point, its edge frayed.
 float laneCover(vec2 p, float fray) { return 1.0 - smoothstep(-0.5, 0.9, laneDist(p) + fray); }
 void main() {
@@ -95,7 +116,14 @@ void main() {
     vec2 bump = vec2(0.0);
     float rough = 0.8, metal = 0.0, alpha = 1.0, hollow = 0.0;
 
-    if (uCity < 0.5 || uEra == 1) {
+    if (uOutskirtsM > 0.0 && r > cityRim(angle) + 60.0) {
+        vec4 fields = cityFields(vSite, r, cityRim(angle), length(vRel) * uPixelM);
+        if (fields.a <= 0.002) discard;
+        albedo = fields.rgb;
+        alpha = fields.a;
+        openCountry = 1.0;
+        rough = 0.95;
+    } else if (uCity < 0.5 || uEra == 1) {
         // Prehistoric village ground or wild gate clearing: beaten earth trail & grassy clearings.
         vec2 uv = vSite / 3.0;
         float wet = smoothstep(0.45, 0.70, stain);
@@ -362,6 +390,7 @@ void main() {
             vec2 local = vSite - lot * uBlock;
             float path = max(line(local.x + local.y, 1.2), line(local.x - local.y, 1.2));
             float green = uEra == 2 ? 0.65 : uEra == 3 ? mix(0.42, 0.20, uGate) : 0.48;
+            if (uOutskirtsM > 0.0) green = mix(green, 0.92, smoothstep(0.55, 0.95, r / cityRim(angle)));      // gardens in the outskirts
             bool lawn = (kind < mix(0.85, green, newer)) && path < 0.5;
             if (lawn) {
                 vec2 uv = vSite / 6.0;
@@ -409,6 +438,22 @@ void main() {
 
         float rim = uRadius * (0.78 + 0.14 * sin(3.0 * angle + uLobes.x) + 0.08 * sin(5.0 * angle + uLobes.y));
         alpha = 1.0 - smoothstep(rim - 6.0, rim + 34.0, r + (coarse - 0.5) * 30.0);
+        if (uOutskirtsM > 0.0 && uCityMap > 0.5) {
+            // In the outskirts only the blocks that are built, with the streets that lead to them.
+            float px = length(vRel) * uPixelM, lod = max(3.6, log2(max(px, 1.0) / 3.8) + 1.0);
+            float roofs = max(cityHeightAt(vSite, lod), 0.8 * cityHeightAt(vSite, lod + 1.0)) + (stain - 0.5) * 0.5;
+            float lived = smoothstep(0.25, 1.3, roofs);
+            alpha *= mix(1.0, lived, smoothstep(0.58, 0.80, r / rim));
+            vec4 fields = cityFields(vSite, r, rim, px);
+            float both = alpha + fields.a * (1.0 - alpha);
+            albedo = mix(fields.rgb, albedo, alpha / max(both, 1e-4));
+            openCountry = 1.0 - alpha / max(both, 1e-4);
+            bump *= alpha;
+            metal *= alpha;
+            glow *= alpha;
+            alpha = both;
+            if (alpha <= 0.002) discard;
+        }
         // The grass away from the lanes takes the colour of the country round it.
         if (uLaneHalf > 0.0 && uBlock < 40.0) alpha *= 1.0 - 0.6 * smoothstep(3.0, 11.0, laneDist(vSite));
         if (grown) {
@@ -935,7 +980,7 @@ SiteRenderer::SiteRenderer(const std::string& assetsDirectory, const std::shared
     if (withCrowd) crowd_ = std::make_unique<CrowdRenderer>(assetsDirectory);
     if (withGate) gate_ = std::make_unique<GateRenderer>();
     if (models) models_ = std::make_unique<ModelRenderer>(models);
-    const std::string groundFs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kSiteMaterialGlsl + kGroundFs;
+    const std::string groundFs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kSiteMaterialGlsl + kGroundLayoutGlsl + kGroundFs;
     const std::string buildingFs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kSiteMaterialGlsl + kBuildingFs;
     groundProgram_ = siteProgram("site ground", kGroundVs, groundFs.c_str());
     buildingProgram_ = siteProgram("buildings", kBuildingVs, buildingFs.c_str());
@@ -1221,7 +1266,12 @@ void SiteRenderer::draw(const SiteView& given, CrowdRenderer* people) {
     setFloat(groundProgram_, "uGate", site_.gate ? 1.0 : 0.0);
     setFloat(groundProgram_, "uBlock", site_.block);
     setFloat(groundProgram_, "uRadius", site_.city ? double(site_.cityRadius) : kGatePavingM);
-    setFloat(groundProgram_, "uDisc", site_.city ? double(site_.cityRadius) * (site_.lanes.empty() ? 1.0 : 1.32) : kGatePavingM);
+    // The gate city on green ground has its fields round it, as far as its ground is level.
+    const bool fields = site_.gate && site_.city && site_.era >= CivilizationEra::Medieval && site_.state != SettlementState::Ruins && view.lawn[1] > view.lawn[0] * 1.2f;
+    const double outskirtsM = fields ? std::min(double(site_.cityRadius) * 1.45, kCityLevelM) : 0.0;
+    setFloat(groundProgram_, "uOutskirtsM", outskirtsM);
+    glUniform1ui(glGetUniformLocation(groundProgram_, "uFieldSeed"), groundSeed(site_.seed));
+    setFloat(groundProgram_, "uDisc", !site_.city ? kGatePavingM : fields ? outskirtsM : double(site_.cityRadius) * (site_.lanes.empty() ? 1.0 : 1.32));
     setFloat(groundProgram_, "uPlanetR", view.planetRadiusM);
     setFloat(groundProgram_, "uOpen", view.gateOpen);
     glUniform2f(glGetUniformLocation(groundProgram_, "uLobes"), site_.lobeA, site_.lobeB);

@@ -432,13 +432,29 @@ void Game::placeWaterScene(const std::string& scene) {
         // On the bank, a few steps from the water, where it is not steep.
         const dvec3 stand = beside(dir, bank, least + 12.0), ship = beside(dir, bank, least + 48.0);
         const double level = std::max(water, 0.0), up = land.surfaceHeight(stand) - level;
-        if (land.waterDepth(stand) > 0 || land.waterDepth(ship) > 0 || up > 0.0025 || land.surfaceHeight(ship) - level > 0.006) continue;
+        if (land.waterDepth(stand) > 0 || up > 0.0025) continue;
         const Quat turned = spin(nearPlanet_);
         auto at = [&](const dvec3& d, double aboveKm) { return p.posKm + turned.rotate(d * (p.radiusKm + land.surfaceHeight(d) + aboveKm)); };
         sysKm_ = at(stand, kEyeM / 1000.0);
         const dvec3 vertical = turned.rotate(stand), ahead = turned.rotate(dir - stand);
         footHeading_ = normalize(ahead - vertical * dot(ahead, vertical));
-        parked_ = {true, frame_.cell, system_.id, nearPlanet_, at(ship, kEyeHeightKm), quatLookAt(footHeading_, vertical)};
+        if (opt_.fromHeightKm > 0) {
+            // In the ship instead, over the water, for the flight down to it.
+            sysKm_ = at(dir, opt_.fromHeightKm);
+            rot_ = quatLookAt(normalize(Quat::axisAngle(vertical, opt_.lookYaw * kPi / 180.0).rotate(footHeading_)), turned.rotate(dir));
+            onFoot_ = false;
+            parked_ = {};
+            referenceDistanceLy(&nearPlanet_, &altitudeKm_);
+            std::printf("%s: over water %.1f m deep, %.0f m from the nearest bank\n", scene.c_str(), land.waterDepth(dir) * 1000.0, least);
+            return;
+        }
+        // Behind him the ship, on ground that is level under the whole of it.
+        onFoot_ = true;
+        double uneven = 0;
+        const dvec3 berth = findBerth(nearPlanet_, at(ship, kEyeHeightKm), footHeading_, 440.0, true, &uneven);
+        onFoot_ = false;
+        if (uneven > (sea ? 2.0 : 4.0) * kBerthSlackM) continue;
+        parked_ = {true, frame_.cell, system_.id, nearPlanet_, berth, quatLookAt(footHeading_, normalize(berth - p.posKm))};
         footHeading_ = normalize(Quat::axisAngle(vertical, opt_.lookYaw * kPi / 180.0).rotate(footHeading_));
         footPitch_ = -0.06 + opt_.lookPitch * kPi / 180.0;
         rampDown_ = 1.0;

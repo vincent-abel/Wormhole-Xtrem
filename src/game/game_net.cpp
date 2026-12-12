@@ -86,7 +86,7 @@ NetSituation Game::netSituation() const {
     }
     ps.onFoot = onFoot_;
     ps.thrust = float(thrust_);
-    ps.gear = float(onFoot_ ? 1.0 : (inSystem_ && nearPlanet_ >= 0 ? 1.0 - smoothstep(0.02, 0.08, altitudeKm_) : 0.0));
+    ps.gear = float(shipGear());
     ps.walked = float(std::fmod(walkedM_, 100000.0));
     if (onFoot_ && shipIsHere() && nearPlanet_ >= 0 && parked_.planet == nearPlanet_) {
         const Quat toBody = spin(nearPlanet_).conjugate();

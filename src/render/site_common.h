@@ -91,6 +91,7 @@ struct SiteView {
     int lampEra = 0;              // the civilization that lights it; 0 for none, as in ruins
     double afar = 0;              // 1 from so far that its houses are seen as one patch, its lamps as one pool of light
     double cityKm = 1;            // the radius of the city
+    double pixelM = 0;            // metres a pixel spans a kilometre away; 0: its details are never run together
     SitePortrait portrait;
     std::vector<PilotFigure> pilots;
 };
@@ -111,10 +112,17 @@ uniform float uNight;      // 0 by day .. 1 at night
 uniform float uTime;
 uniform float uHazeKm;
 uniform vec3 uLightsAfar, uRoofsAfar;
-uniform float uAfar;
+uniform vec3 uCountry;        // the grass outside the city
+uniform float uAfar, uPixelM;
 uniform mat3 uToPlan;        // from a pixel to the ground of the site: its place there over the radius of the city
 uniform float uCityKm;
 uniform sampler3D uNoise;
+#define CITY_HEIGHTS
+// The city's buildings as a map of roof heights over the ground (metres).
+uniform sampler2D uCityHeight;
+uniform float uCityMap;        // 1 when the map holds a city, 0 otherwise
+uniform float uCityTop = 330.0;   // metres: nothing on the map of the roofs is higher
+float cityHeightAt(vec2 xz, float lod) { return textureLod(uCityHeight, xz / 7800.0 + 0.5, lod).r; }
 // Sunlight, the light of the sky (stronger on what faces up) and a little warm light thrown back by
 // the ground, so that walls in the shade keep their own colour.
 vec3 lit(vec3 albedo, vec3 n) {
@@ -125,18 +133,50 @@ vec3 lit(vec3 albedo, vec3 n) {
 }
 // Noise stretched to use the whole range from 0 to 1.
 float rich(vec3 p) { return clamp((texture(uNoise, p).r - 0.5) * 2.6 + 0.5, 0.0, 1.0); }
+// The colour that the roofs, the streets and the gardens of the city have together round a place of its
+// plan (over its radius), where a pixel spans `px` metres: from the map of its roofs, so that the close
+// blocks of its middle, its towers and its thinning outskirts stay apart from each other.
+vec3 cityMass(vec2 plan, float px, float quarter) {
+    float r = length(plan), built = 0.5, tall = 0.0, within = 1.0;
+    if (uCityMap > 0.5) {
+        float lod = clamp(log2(max(px, 1.0) / 3.8) + 1.0, 4.0, 9.0);
+        vec2 m = plan * uCityKm * 1000.0;
+        float h = cityHeightAt(m, lod) / max(uCityTop, 1.0), near = cityHeightAt(m, lod + 1.5) / max(uCityTop, 1.0);
+        built = h / (h + 0.022);
+        tall = smoothstep(0.03, 0.22, mix(h, near, 0.5));
+        // It does not end along a line: where few houses stand round a place, whole patches of it are
+        // as green as the country outside, the more the nearer the edge.
+        float about = cityHeightAt(m, 8.2) / max(uCityTop, 1.0), torn = rich(vec3(plan * 3.7, 0.23)) * 0.6 + rich(vec3(plan * 11.0, 0.59)) * 0.4;
+        within = smoothstep(-0.16, 0.16, about / (about + 0.022) * 1.9 - 0.16 - torn);
+    }
+    vec3 open = mix(uRoofsAfar * vec3(1.65, 1.50, 1.22), uRoofsAfar * vec3(0.62, 0.74, 0.36), smoothstep(0.35, 0.85, r + 0.5 * (quarter - 0.5)));
+    vec3 tone = mix(open, uRoofsAfar, clamp(built * 1.5, 0.0, 1.0));
+    tone *= mix(vec3(1.0), vec3(0.36, 0.43, 0.52), tall);       // shade between the towers
+    // Its quarters are not all of one kind, and its avenues part them as long as there is room for them.
+    vec2 net = plan * uCityKm / 0.55, across = abs(fract(net) - 0.5), wide = max(fwidth(net), vec2(0.05));
+    vec2 avenues = (1.0 - smoothstep(wide * 0.4, wide * 1.1, across)) * min(0.06 / wide, vec2(1.0)) * (1.0 - smoothstep(0.2, 0.5, fwidth(net)));
+    tone *= 1.0 + 0.16 * built * max(avenues.x, avenues.y);
+    tone *= 0.50 + 1.0 * clamp((quarter - 0.5) * 2.2 + 0.5, 0.0, 1.0);
+    // The more air lies between, the stronger its own contrasts, or it would be one pale stain.
+    vec3 mean = uRoofsAfar * 1.05;
+    return mix(uCountry, mean * pow(max(tone, vec3(0.001)) / mean, vec3(mix(1.0, 1.9, smoothstep(25.0, 85.0, px)))), within);
+}
+// What lies outside the city's blocks keeps its own colour there: 1 for a fragment of open country.
+float openCountry = 0.0;
 // Aerial perspective: past the first hundred metres the air veils what is far, so the farthest towers
 // fade into the colour of the sky at the horizon.
 vec3 haze(vec3 col, float distKm) {
     float veil = 1.0 - exp(-max(distKm - 0.12, 0.0) / (uHazeKm > 0.0 ? uHazeKm : 2.6));
-    // From tens of kilometres its houses and streets are less than a pixel: it takes the colour of their
-    // mass, as its patch of ground has it, and its lamps and windows add up to one light.
+    // From where its houses and streets are only a few pixels wide, one pixel would be a roof and the
+    // next a street, and all of them would change as the camera moves. There it takes by degrees the
+    // colour that they have together round each place, and its lamps and windows add up to one light.
     vec3 lights = vec3(0.0);
-    if (uAfar > 0.0) {
+    float px = distKm * uPixelM, together = mix(smoothstep(3.5, 17.0, px), uAfar, uNight) * (1.0 - openCountry);
+    if (together > 0.0 || uAfar > 0.0) {
         vec3 at = uToPlan * vec3(gl_FragCoord.xy, 1.0);
         vec2 plan = at.xy / at.z;
-        float quarter = texture(uNoise, vec3(plan * 0.9, 0.37)).r * 0.6 + texture(uNoise, vec3(plan * 2.6, 0.71)).r * 0.4;
-        col = mix(col, lit(uRoofsAfar * (0.75 + 0.5 * quarter), uAxesUp), 0.92 * uAfar);
+        float quarter = textureLod(uNoise, vec3(plan * 0.9, 0.37), 0.0).r * 0.6 + textureLod(uNoise, vec3(plan * 2.6, 0.71), 0.0).r * 0.4;
+        col = mix(col, lit(cityMass(plan, px, quarter), uAxesUp), 0.94 * together);
         // Bright in the middle and dim towards its edge, some quarters more than others; what stands out
         // is the net of its avenues, as long as it is wider than a pixel.
         vec2 net = plan * uCityKm / 0.55, across = abs(fract(net) - 0.5), wide = max(fwidth(net), vec2(0.05));
@@ -168,15 +208,17 @@ float visible(float size, float coord) { return 1.0 - smoothstep(0.25, 0.7, fwid
 // The shadows of a city, for any shader that knows where its fragment is in the site's metres: the
 // site's own programs, and the ship.
 inline const char* const kCityShadowGlsl = R"(
+#ifndef CITY_HEIGHTS
 // The city's buildings as a map of roof heights over the ground (metres), to cast their shadows.
 uniform sampler2D uCityHeight;
-uniform vec3 uSunSite;         // direction of the sun in the site's axes (x east, y up, z north)
 uniform float uCityMap;        // 1 when the map holds a city, 0 otherwise
+uniform float uCityTop = 330.0;   // metres: nothing on the map of the roofs is higher
 float cityHeightAt(vec2 xz, float lod) { return textureLod(uCityHeight, xz / 7800.0 + 0.5, lod).r; }
+#endif
+uniform vec3 uSunSite;         // direction of the sun in the site's axes (x east, y up, z north)
 // Share of the sunlight that reaches a point given in the site's metres: 0 in the shadow of a building,
 // 1 in the open, with a soft edge that widens with the distance to what casts the shadow.
 // Near the camera the sun's shadow maps answer (kSunShadowGlsl); beyond them, the map of roof heights.
-uniform float uCityTop = 330.0;   // metres: nothing on the map of the roofs is higher
 float cityShadowFar(vec3 p);
 float cityShadow(vec3 p) {
     if (uSunSite.y <= 0.02) return 0.0;
@@ -259,13 +301,15 @@ inline void setSiteCommon(GLuint prog, const SiteView& view, GLuint noise) {
     setFloat(prog, "uNight", 1.0 - smoothstep(-0.10, 0.18, dot(view.up, view.sunDir)));
     setFloat(prog, "uTime", std::fmod(view.time, 3600.0));
     setFloat(prog, "uHazeKm", view.hazeKm);
-    static const dvec3 kRoofs[5] = {{0.60, 0.55, 0.50}, {0.46, 0.38, 0.24}, {0.50, 0.38, 0.28}, {0.38, 0.34, 0.31}, {0.31, 0.35, 0.42}};
+    static const dvec3 kRoofs[5] = {{0.60, 0.55, 0.50}, {0.30, 0.24, 0.14}, {0.27, 0.165, 0.12}, {0.25, 0.225, 0.205}, {0.295, 0.305, 0.325}};
     static const dvec3 kPatch[5] = {{0.60, 0.55, 0.50}, {0.46, 0.38, 0.24}, {0.58, 0.41, 0.30}, {0.56, 0.51, 0.45}, {0.62, 0.64, 0.67}};
     // From further and further it takes the paler colour of its patch, which stands out through the mist.
-    const double out = smoothstep(32.0, 68.0, length(view.originKm));
-    setVec3(prog, "uRoofsAfar", (kRoofs[std::clamp(view.era, 0, 4)] * (1.0 - out) + kPatch[std::clamp(view.era, 0, 4)] * (1.2 * out)) * (view.lampEra == 0 ? 0.7 : 1.0));
+    const double out = smoothstep(35.0, 120.0, length(view.originKm));
+    setVec3(prog, "uRoofsAfar", (kRoofs[std::clamp(view.era, 0, 4)] * (1.0 - out) + kPatch[std::clamp(view.era, 0, 4)] * out) * (view.lampEra == 0 ? 0.7 : 1.0));
+    setVec3(prog, "uCountry", dvec3(view.lawn[0], view.lawn[1], view.lawn[2]) * 1.15);
     setFloat(prog, "uAfar", view.afar);
-    if (view.afar > 0.0) {
+    setFloat(prog, "uPixelM", view.pixelM);
+    if (view.afar > 0.0 || view.pixelM > 0.0) {
         // The window's x, y and 1 as linear functions of a point of its ground, and back.
         GLint port[4];
         glGetIntegerv(GL_VIEWPORT, port);

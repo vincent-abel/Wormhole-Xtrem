@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "render/ship_design.h"
 #include "render/ship_mesh.h"
@@ -59,6 +60,23 @@ int main() {
         CHECK(std::fabs(m.doorZ) < kShipHalfLength - 2.0 && model.stairHingeX > 0.5 && model.stairHingeX < m.halfWidth);
         // The pilot sits within the hull, ahead of the door's walk.
         CHECK(kCockpitEyeZ > -kShipHalfLength && kCockpitEyeY > 0);
+
+        // A bubble canopy's frame lies on its glass, over the sill, round the pilot's eyes; its bow
+        // stands ahead of them and leans back from its feet to its crown.
+        const std::vector<shipmesh::CanopyMember> members = shipmesh::canopyMembers(m);
+        CHECK(members.empty() == (m.bubble == nullptr));
+        for (const shipmesh::CanopyMember& member : members) {
+            CHECK(member.points.size() >= 2 && member.width > 0.02 && member.width < 0.12);
+            for (const dvec3& p : member.points) CHECK(p.y >= canopy::sillAt(p.z) - 1e-6 && std::fabs(p.x) < 1.45 && p.y < 0.85);
+        }
+        if (!members.empty()) {
+            const std::vector<dvec3>& bow = members[0].points;
+            const dvec3 foot = bow.front(), crown = bow[bow.size() / 2];
+            CHECK(crown.z < 0 && foot.z < crown.z - 1.0 && crown.y > 0.5 && std::fabs(foot.x + bow.back().x) < 1e-6);
+            // The glass's points at either foot are on the sill.
+            const dvec3 left = shipmesh::canopyGlassPoint(m, -1.5, -1.0), top = shipmesh::canopyGlassPoint(m, -1.5, 0.0);
+            CHECK(std::fabs(left.y - canopy::sillAt(-1.5)) < 1e-6 && left.x < -0.6 && std::fabs(top.x) < 1e-6 && top.y > 0.3);
+        }
     }
     // The two designs are not the same ship.
     CHECK(shipMeasures(ShipDesign::Modern).engineCount != shipMeasures(ShipDesign::Classic).engineCount);

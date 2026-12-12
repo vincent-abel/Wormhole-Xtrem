@@ -166,6 +166,14 @@ float strut(vec3 q, vec3 a, vec3 b) {
     if (dot(cross(a, q), n) >= 0.0 && dot(cross(q, b), n) >= 0.0) return abs(dot(q, n));
     return min(length(cross(q, normalize(a))), length(cross(q, normalize(b))));
 }
+// The same for a piece of a bubble canopy's member: beyond its ends, only on the side of the eyes
+// they are on (the line through the eyes and an end comes out again on the far side of the glass).
+float strutPiece(vec3 q, vec3 a, vec3 b) {
+    vec3 n = normalize(cross(a, b));
+    if (dot(cross(a, q), n) >= 0.0 && dot(cross(q, b), n) >= 0.0) return abs(dot(q, n));
+    float da = dot(q, a) > 0.0 ? length(cross(q, normalize(a))) : 1e9, db = dot(q, b) > 0.0 ? length(cross(q, normalize(b))) : 1e9;
+    return min(da, db);
+}
 const vec3 kWhitePaint = vec3(0.70, 0.71, 0.72), kAccentPaint = vec3(0.74, 0.17, 0.02), kGraphite = vec3(0.060, 0.064, 0.072);
 const vec3 kGunmetal = vec3(0.115, 0.122, 0.134);
 // Yellow and black stripes on the slant, 0.2 m wide, along x.
@@ -212,6 +220,19 @@ void main() {
 const char* kFsTail = R"(
         if (accent) paint = kAccentPaint;
         if (glass) {
+#ifdef CANOPY_BUBBLE
+            // A bubble canopy: glass, and its frames where the eyes see the members of the cockpit's
+            // frame (shipmesh::canopyMembers), each a line of points with its half width.
+            vec3 q = P - vec3(0.0, COCKPIT_EYE_Y, COCKPIT_EYE_Z);
+            float d = 1e9;
+            for (int i = 0; i < CANOPY_BUBBLE; ++i) d = min(d, strutPiece(q, kCanopyStrut[2 * i].xyz, kCanopyStrut[2 * i + 1].xyz) - kCanopyStrut[2 * i].w);
+            float frame = 1.0 - above(0.0, d);
+            pane = 1.0 - frame;
+            paint = mix(kWhitePaint, kGraphite * 1.8, GLASS_FRAME_DARK);
+            joint = vec2(1.0, 0.5);
+            lines = stroke(d, 0.006);
+            relief += 0.010 * (1.0 - smoothstep(-0.02, 0.004, d));
+#else
             // The canopy: glass, and its frames where the eyes see the cockpit's struts
             // (canopy:: in render/ship_design.h): three pillars on either side, the sills, the bars
             // over and under the windscreen, the roof's bars and the solid roof aft.
@@ -233,6 +254,7 @@ const char* kFsTail = R"(
             joint = vec2(1.0, 0.5);
             lines = stroke(d - 0.05, 0.008) * (1.0 - roof);
             relief += 0.012 * (1.0 - smoothstep(0.03, 0.055, d));
+#endif
         }
         // Each plate has its own shade and its own gloss; the joints are fine dark grooves.
         float groove = stroke(joint.x, 0.007) * (glass ? 0.0 : 1.0);
@@ -622,8 +644,9 @@ GLuint makeMarks() {
 }
 
 // The measures of the hull that the shader's livery needs, as definitions at the head of its source:
-// the design's own, then the pilot's eyes and the canopy's frame, which both designs share.
-std::string liveryDefinitions(const shipmesh::ShipModel& model) {
+// the design's own, then the pilot's eyes and the canopy's frame: the framed canopy's pillars, and for a
+// design with a bubble canopy the lines of its members.
+std::string liveryDefinitions(const shipmesh::ShipModel& model, ShipDesign design) {
     std::string out;
     char line[128];
     for (const auto& v : model.livery) {
@@ -638,6 +661,20 @@ std::string liveryDefinitions(const shipmesh::ShipModel& model) {
     for (const auto& p : points) {
         std::snprintf(line, sizeof line, "#define %s vec3(%.5f, %.5f, %.5f)\n", p.first, p.second.x, p.second.y, p.second.z);
         out += line;
+    }
+    const std::vector<shipmesh::CanopyMember> members = shipmesh::canopyMembers(shipMeasures(design));
+    if (!members.empty()) {
+        // Each piece of a member: its two ends, the first with the half width of the frame painted round it.
+        std::string struts;
+        int count = 0;
+        for (const shipmesh::CanopyMember& member : members)
+            for (size_t i = 0; i + 1 < member.points.size(); ++i, ++count) {
+                const dvec3 &a = member.points[i], &b = member.points[i + 1];
+                std::snprintf(line, sizeof line, "%svec4(%.5f, %.5f, %.5f, %.4f), vec4(%.5f, %.5f, %.5f, 0.0)", count ? ", " : "", a.x, a.y, a.z, 0.5 * member.width, b.x,
+                              b.y, b.z);
+                struts += line;
+            }
+        out += "#define CANOPY_BUBBLE " + std::to_string(count) + "\nconst vec4 kCanopyStrut[" + std::to_string(2 * count) + "] = vec4[](" + struts + ");\n";
     }
     return out;
 }
@@ -679,7 +716,7 @@ ShipRenderer::ShipRenderer() {
         const ShipDesign design = ShipDesign(d);
         const shipmesh::ShipModel model = shipmesh::buildShipModel(design);
         Look& look = looks_[d];
-        const std::string fs = std::string("#version 450 core\n") + liveryDefinitions(model) + kFsHead + kSunShadowGlsl + kCityShadowGlsl + kPbrGlsl +
+        const std::string fs = std::string("#version 450 core\n") + liveryDefinitions(model, design) + kFsHead + kSunShadowGlsl + kCityShadowGlsl + kPbrGlsl +
                                kFsBody + model.plating + kFsTail;
         look.program = makeProgram(d == int(ShipDesign::Classic) ? "ship (classic)" : "ship", kVs, fs.c_str());
         look.stairs[0] = float(model.stairHingeX);

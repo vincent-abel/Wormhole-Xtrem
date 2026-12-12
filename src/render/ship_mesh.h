@@ -356,6 +356,20 @@ struct ShipModel {
     const char* plating = "";
 };
 
+// The frame of a bubble canopy (ShipMeasures::bubble), round which the cockpit builds its members and
+// on whose lines the hull's glass paints them: each member a line of points on the glass, metres from
+// the pilot's eyes (x right, y up, bow towards -z), with its width across and its depth into the room.
+struct CanopyMember {
+    std::vector<dvec3> points;
+    double width, depth;
+    bool pin;             // with an orange line along it, towards the room
+};
+std::vector<CanopyMember> canopyMembers(const ShipMeasures& m);
+// A point of a bubble canopy's glass, from the eyes: at z, `u` along the glass's outline from its foot
+// on the left (-1) over the top (0) to its foot on the right (1). The foot is where the glass comes out
+// of the hull, at the room's sill.
+dvec3 canopyGlassPoint(const ShipMeasures& m, double z, double u);
+
 ShipModel buildModernShip();
 ShipModel buildClassicShip();
 inline ShipModel buildShipModel(ShipDesign d) { return d == ShipDesign::Classic ? buildClassicShip() : buildModernShip(); }

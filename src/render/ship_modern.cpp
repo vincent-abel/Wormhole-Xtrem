@@ -71,24 +71,21 @@ double nacelleX(double z) {
 }
 
 // The canopy over the pilot (kCockpitEye in render/ship_design.h): a bubble of glass round the
-// cockpit's room (render/cockpit_renderer.cpp), standing on a flat-topped rise of the hull; aft of
-// it a fairing runs down into the deck. Its windscreen lies back along the room's, a little outside
-// it. Its sections, in metres from the eyes (z aft): {z, half width at the sill, height of the top,
-// half width of the top, rounding}; the foot of the glass is just under the room's sill
-// (canopy::sillAt), low at the windscreen.
-constexpr double kCanopy[][5] = {{-2.85, 1.00, -0.86, 0.94, 0.0},  {-2.55, 1.07, -0.58, 0.84, 0.18}, {-2.10, 1.17, -0.12, 0.74, 0.30},
-                                 {-1.60, 1.26, 0.40, 0.68, 0.36},  {-1.10, 1.33, 0.74, 0.68, 0.40},  {-0.40, 1.36, 0.80, 0.72, 0.42},
-                                 {0.62, 1.36, 0.78, 0.72, 0.42}};
+// cockpit's room (render/cockpit_mesh.cpp), standing on a flat-topped rise of the hull; aft of it a
+// fairing runs down into the deck. Its sections are kModernCanopy's (render/ship_design.h); the foot
+// of the glass is just under the room's sill (canopy::sillAt), low at the windscreen.
+constexpr const CanopySection* kCanopy = kModernCanopy;
+constexpr size_t kCanopyCount = std::size(kModernCanopy);
 double glassFoot(double z) { return canopy::sillAt(z) - 0.02; }      // from the eyes, z from the eyes
 double glassHalf(double z) {                                          // the glass's half width at its foot, z from the eyes
     static const Curve curve([] {
         std::vector<Point> p;
-        for (const auto& c : kCanopy) p.push_back({c[0], c[1]});
+        for (const CanopySection& c : kModernCanopy) p.push_back({c.z, c.halfWidth});
         return p;
     }());
     return curve(z);
 }
-constexpr double kGlassZ0 = kCockpitEyeZ + kCanopy[0][0], kGlassZ1 = kCockpitEyeZ + kCanopy[std::size(kCanopy) - 1][0];
+constexpr double kGlassZ0 = kCockpitEyeZ + kCanopy[0].z, kGlassZ1 = kCockpitEyeZ + kCanopy[kCanopyCount - 1].z;
 // The rise under the canopy starts out of the deck at kCanopyZ0 and has gone back into it by kBaseZ1;
 // the fairing starts just inside the glass's open end and has gone into the deck by kFairingZ1.
 constexpr double kCanopyZ0 = kCockpitEyeZ - 3.9, kBaseZ1 = kGlassZ1 + 3.2, kFairingZ0 = kGlassZ1 - 0.02, kFairingZ1 = -6.4;
@@ -137,14 +134,14 @@ Field fieldAt(double x, double y, double z) {
         if (z < kGlassZ0) {
             const double t = (z - kCanopyZ0) / (kGlassZ0 - kCanopyZ0), rise = std::sin(0.5 * kPi * t);
             top = std::max(deck, std::min(sightAt(z), lerp(deck, sillAt(kGlassZ0), rise)));
-            half = lerp(0.30, glassHalf(kCanopy[0][0]) + 0.14, std::sqrt(rise));
+            half = lerp(0.30, glassHalf(kCanopy[0].z) + 0.14, std::sqrt(rise));
         } else if (z <= kGlassZ1) {
             top = sillAt(z);
             half = glassHalf(z - kCockpitEyeZ) + 0.14;
         } else {
             const double t = (z - kGlassZ1) / (kBaseZ1 - kGlassZ1), fall = t * t * (3 - 2 * t);
             top = lerp(sillAt(kGlassZ1), deck - 0.05, fall);
-            half = lerp(glassHalf(kCanopy[std::size(kCanopy) - 1][0]) + 0.14, 0.8, fall);
+            half = lerp(glassHalf(kCanopy[kCanopyCount - 1].z) + 0.14, 0.8, fall);
         }
         body = blend(body, std::max(plinth(x, y, half, top, 0.10), s.chine + 0.5 - y), 0.55);
     }
@@ -152,8 +149,8 @@ Field fieldAt(double x, double y, double z) {
     if (z >= kFairingZ0 && z <= kFairingZ1) {
         const double t = std::pow((z - kFairingZ0) / (kFairingZ1 - kFairingZ0), 0.75), fall = t * t * (3 - 2 * t);
         const double foot = sillAt(kGlassZ1) - 0.02, deck = s.chine + s.above;
-        const double base = lerp(foot, deck - 0.70, fall), top = lerp(kCockpitEyeY + kCanopy[std::size(kCanopy) - 1][2] - 0.02, deck - 0.04, fall);
-        const double half = lerp(kCanopy[std::size(kCanopy) - 1][1] - 0.03, 0.50, fall);
+        const double base = lerp(foot, deck - 0.70, fall), top = lerp(kCockpitEyeY + kCanopy[kCanopyCount - 1].top - 0.02, deck - 0.04, fall);
+        const double half = lerp(kCanopy[kCanopyCount - 1].halfWidth - 0.03, 0.50, fall);
         body = blend(body, superellipse(x, y - base, half, top - base, base - s.chine - 0.3, lerp(2.0, 2.4, fall), 2.0), lerp(0.30, 0.70, fall));
     }
     const double r = nacelleR(z);
@@ -787,9 +784,9 @@ std::vector<ShipVertex> buildShip(bool fine, std::vector<Lamp>* lamps, size_t* c
     if (canopyStart) *canopyStart = m.verts.size();
     {
         std::vector<Ring> rings;
-        for (const auto& c : kCanopy) {
-            const double foot = glassFoot(c[0]);
-            rings.push_back(trapeze(kCockpitEyeZ + c[0], kCockpitEyeY + 0.5 * (c[2] + foot), c[3], c[1], 0.5 * (c[2] - foot), c[4]));
+        for (const CanopySection& c : kModernCanopy) {
+            const double foot = glassFoot(c.z);
+            rings.push_back(trapeze(kCockpitEyeZ + c.z, kCockpitEyeY + 0.5 * (c.top + foot), c.halfTop, c.halfWidth, 0.5 * (c.top - foot), c.rounding));
         }
         plain();
         const int corners = m.corners;

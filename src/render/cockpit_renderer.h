@@ -1,11 +1,12 @@
 // The inside of the player's ship, seen from the pilot's seat (kCockpitEye in render/ship_design.h):
-// the glazed canopy on the hull's back, in the ship's livery (white satin frame, graphite panels, orange
-// accents). Its mesh is built by render/cockpit_mesh.cpp: the canopy's rounded members and glass, a
-// padded dashboard under its glare shield with three framed displays that show the flight (drawn every
-// frame into a texture, with the lit legends of the keys), banks of keys, switches and knobs, side
-// consoles with the throttle and the stick, a seat, a door behind. The sun comes in through the panes
-// and the struts throw their shadows; at night and in space the screens, the keys, strips of accent
-// light and two strips of lamps are what lights the room.
+// the canopy on the hull's back, in the ship's livery (white satin frame, graphite panels, orange
+// accents), each design with its own: the classic's framed one, the modern's bubble. Its mesh is built
+// by render/cockpit_mesh.cpp: the canopy's members and glass, a padded dashboard that wraps round the
+// pilot with three displays that show the flight (drawn every frame into a texture, with the lit
+// legends of the keys), banks of keys, switches and knobs, side consoles with the throttle and the
+// stick, a seat, a door behind. The sun comes in through the glass and the members throw their
+// shadows; at night and in space the screens, the keys, strips of accent light and the cabin's lamps
+// are what lights the room.
 #pragma once
 #include <epoxy/gl.h>
 
@@ -67,11 +68,17 @@ public:
     void draw(const CockpitView& view);
 
 private:
+    // The room of each design, one after the other in the buffer.
+    struct Room {
+        GLint solidFirst = 0, glassFirst = 0;
+        GLsizei solidCount = 0, glassCount = 0;
+        std::vector<float> lightAt, accentColor;   // the lamps of the room: the screens first, then the accent strips
+        std::vector<float> struts;                 // a bubble canopy's members, for their shadows (empty: panes)
+    };
+    Room rooms_[kShipDesignCount];
     GLuint program_ = 0, glassProgram_ = 0, towersProgram_ = 0, vao_ = 0, vbo_ = 0;
-    GLsizei solidCount_ = 0, glassCount_ = 0;
     GLuint instrumentFbo_ = 0, instrumentTex_ = 0, dirtTex_ = 0, towersFbo_ = 0, towersTex_ = 0;
     double lastTime_ = -1, hyper_ = 0;     // 0..1, how much of the light is that of the tunnel
-    std::vector<float> lightAt_, accentColor_;     // the lamps of the room: the screens first, then the accent strips
     // What the screens' graphs show: the speed and the range of the last moments, one sample a step.
     std::vector<float> speedHistory_, rangeHistory_;
     double lastSample_ = -1;

@@ -22,8 +22,8 @@ namespace {
 using namespace cockpit;
 constexpr float kPiF = float(kPi);
 
-// What the shader needs to know of the panes to let the sun through them: for each, its plane and the
-// four planes through its edges, which look into it.
+// What the shader needs to know of the framed canopy's panes to let the sun through them: for each, its
+// plane and the four planes through its edges, which look into it.
 std::vector<float> paneUniforms() {
     std::vector<float> out;
     for (const Pane& p : canopyPanes()) {
@@ -150,6 +150,9 @@ uniform vec3 uCabin;           // the strips of lamps under the roof
 uniform float uAccent;         // the strips of accent light: what they send, 0..1
 uniform float uTime, uTowersShare, uScreenGain, uKeysGain;
 uniform vec4 uPane[35];        // per pane: its plane, then the planes through its four edges
+uniform int uStrutCount;       // a bubble canopy's members (none: the framed canopy's panes)
+uniform vec4 uStrut[128];      // per piece of a member: one end with its half width, the other end
+uniform vec2 uBubbleEnds;      // where its glass starts and ends along the room
 uniform int uLightCount;
 uniform vec3 uLightAt[10];     // the screens and the accent strips as lamps: where, and what they send
 uniform vec3 uLightColor[10];
@@ -168,6 +171,30 @@ float vnoise(vec2 p) {
 // Share of the sun that reaches a point of the room: what comes through a pane, with the soft edge of
 // the shadow of the bars round it, wider further from the glass.
 float sunThrough(vec3 p) {
+    if (uStrutCount > 0) {
+        // Under a bubble the sun gets in wherever it leaves the room above the sill, ahead of the
+        // bulkhead: where it crosses the walls beside the sills, the roof or the ends.
+        vec3 s = uSunModel;
+        float t = 1e9;
+        if (abs(s.x) > 1e-4) t = min(t, ((s.x > 0.0 ? 1.30 : -1.30) - p.x) / s.x);
+        if (s.y > 1e-4) t = min(t, (0.95 - p.y) / s.y);
+        if (abs(s.z) > 1e-4) t = min(t, ((s.z > 0.0 ? uBubbleEnds.y : uBubbleEnds.x) - p.z) / s.z);
+        vec3 h = p + s * max(t, 0.0);
+        float sill = mix(-0.89, -0.42, clamp((h.z + 2.75) / 2.2, 0.0, 1.0));
+        float lit = smoothstep(-0.02, 0.03, h.y - sill) * (1.0 - smoothstep(uBubbleEnds.y - 0.03, uBubbleEnds.y - 0.005, h.z));
+        // The members' shadows, softer further from them.
+        for (int i = 0; i < uStrutCount && lit > 0.0; ++i) {
+            vec3 a = uStrut[2 * i].xyz, ab = uStrut[2 * i + 1].xyz - a, w0 = p - a;
+            float b = dot(s, ab), c = dot(ab, ab), d = dot(s, w0), e = dot(ab, w0), den = c - b * b;
+            float u = den > 1e-7 ? clamp((e - b * d) / den, 0.0, 1.0) : 0.0;
+            vec3 q = a + ab * u;
+            float along = dot(q - p, s);
+            if (along <= 0.0) continue;
+            float miss = length(p + s * along - q), w = uStrut[2 * i].w, soft = 0.004 + 0.012 * along;
+            lit *= smoothstep(w - soft, w + soft, miss);
+        }
+        return lit;
+    }
     float lit = 0.0;
     for (int i = 0; i < 7; ++i) {
         vec4 plane = uPane[i * 5];
@@ -195,7 +222,7 @@ void main() {
     vec3 nModel = normalize(vModelN);
     vec3 view = uShip * normalize(uEye - vModel);
     vec3 albedo = vCol, glow = vec3(0.0), bump = vec3(0.0);
-    float metal = 0.0, rough = 0.6, coat = 0.0;
+    float metal = 0.0, rough = 0.6, coat = 0.0, glassy = 0.0;
     // Less of the sky's light low in the room and in its recesses.
     float ao = vOpen * (0.60 + 0.40 * smoothstep(-1.15, -0.30, vModel.y));
     // Two directions along the surface, for the materials that have a grain.
@@ -242,6 +269,7 @@ void main() {
         glow = picture * mesh * uScreenGain;
         albedo = vec3(0.010);
         rough = 0.08;
+        glassy = 1.0;
     } else if (vPart < 4.5) {
         // A key: a cap of satin plastic; on its top, the legend lit from behind.
         albedo = vCol * (0.92 + 0.12 * grain(st * 700.0));
@@ -267,7 +295,7 @@ void main() {
     } else if (vPart > 6.5 && vPart < 7.5) {
         // A lamp: the cabin's, an accent strip, or one that shows its own colour.
         float kind = vUv.x;
-        glow = kind < 0.5 ? vCol * uCabin * 38.0 : (kind < 1.5 ? vCol * uAccent * 0.55 : vCol * 0.6);
+        glow = kind < 0.5 ? vCol * uCabin * 38.0 : (kind < 1.5 ? vCol * uAccent : vCol * 0.6);
         albedo = vec3(0.2);
         rough = 0.3;
     } else if (vPart < 8.5) {
@@ -316,6 +344,13 @@ void main() {
         float d2 = dot(l, l);
         col += diffuse * uLightColor[i] * (0.20 + 0.80 * max(dot(nModel, l) * inversesqrt(d2), 0.0)) / (0.04 + d2) * (0.4 + 0.6 * vOpen);
     }
+    // The glass over a display: the sky and the room mirrored in it, more at a glance, and a faint
+    // band of sheen across it.
+    if (glassy > 0.0) {
+        float f = 0.03 + 0.97 * pow(1.0 - max(dot(n, view), 0.0), 5.0);
+        float band = smoothstep(0.75, 1.0, sin(dot(vModel, vec3(9.0, 14.0, 4.0)))) * 0.6 + 0.4;
+        col += (f + 0.012 * band) * (uSkyAbove * 0.8 + uBounce * 3.0 + uCabin * 10.0);
+    }
     oCol = vec4(toDisplay(col + glow), 1.0);
 })";
 
@@ -345,7 +380,7 @@ void main() {
     vec3 mirrored = reflect(ray, n);
     float low = smoothstep(0.5, -0.7, mirrored.y);
     light += uRoomGlow * (0.4 + 0.6 * low) * fresnel * (1.0 + 2.0 * grime) * mix(1.0, 0.25, uOutside);
-    float veil = clamp(0.035 + 0.16 * grime + 0.10 * scratches + 0.55 * (fresnel - 0.035), 0.0, 0.85);
+    float veil = clamp(0.035 + 0.16 * grime + 0.10 * scratches + 0.30 * (fresnel - 0.035), 0.0, 0.85);
     oCol = vec4(toDisplay(light) * (1.0 - 0.5 * uOutside * (1.0 - through * toSun)), veil);
 })";
 
@@ -365,15 +400,22 @@ CockpitRenderer::CockpitRenderer() {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, towersTex_, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-    const Mesh mesh = buildMesh();
-    const std::vector<Vertex>& verts = mesh.verts;
-    solidCount_ = GLsizei(mesh.glassStart);
-    glassCount_ = GLsizei(verts.size() - mesh.glassStart);
-    // The lamps of the room: the three screens, whose colour is set each frame, then the strips of accent light.
-    for (const dvec3& at : mesh.screens) lightAt_.insert(lightAt_.end(), {float(at.x), float(at.y), float(at.z)});
-    for (const RoomLight& l : mesh.accents) {
-        lightAt_.insert(lightAt_.end(), {float(l.at.x), float(l.at.y), float(l.at.z)});
-        accentColor_.insert(accentColor_.end(), {l.r, l.g, l.b});
+    std::vector<Vertex> verts;
+    for (int design = 0; design < kShipDesignCount; ++design) {
+        const Mesh mesh = buildMesh(ShipDesign(design));
+        Room& room = rooms_[design];
+        room.solidFirst = GLint(verts.size());
+        room.solidCount = GLsizei(mesh.glassStart);
+        room.glassFirst = GLint(verts.size() + mesh.glassStart);
+        room.glassCount = GLsizei(mesh.verts.size() - mesh.glassStart);
+        verts.insert(verts.end(), mesh.verts.begin(), mesh.verts.end());
+        // The lamps of the room: the three screens, whose colour is set each frame, then the strips of accent light.
+        for (const dvec3& at : mesh.screens) room.lightAt.insert(room.lightAt.end(), {float(at.x), float(at.y), float(at.z)});
+        for (const RoomLight& l : mesh.accents) {
+            room.lightAt.insert(room.lightAt.end(), {float(l.at.x), float(l.at.y), float(l.at.z)});
+            room.accentColor.insert(room.accentColor.end(), {l.r, l.g, l.b});
+        }
+        for (const auto& strut : mesh.struts) room.struts.insert(room.struts.end(), strut.begin(), strut.end());
     }
     glGenVertexArrays(1, &vao_);
     glGenBuffers(1, &vbo_);
@@ -519,12 +561,14 @@ void CockpitRenderer::drawInstruments(TextRenderer& t, const CockpitInstruments&
             textCentre(lx, ly - t.lineHeight(small) / 2, text, label, small);
         }
         const float a = from + sweep * f, c = std::cos(a), s = std::sin(a);
-        t.triangle(cx + c * (radius - 8), cy + s * (radius - 8), cx + c * (radius - 30) - s * 7, cy + s * (radius - 30) + c * 7, cx + c * (radius - 30) + s * 7,
-                   cy + s * (radius - 30) - c * 7, bright);
+        // The pointer stays on the rim, clear of the figures in the middle.
+        t.triangle(cx + c * (radius - 7), cy + s * (radius - 7), cx + c * (radius - 22) - s * 6, cy + s * (radius - 22) + c * 6, cx + c * (radius - 22) + s * 6,
+                   cy + s * (radius - 22) - c * 6, bright);
         t.disc(cx + c * radius, cy + s * radius, 6.5f, bright);
-        textCentre(cx, cy - 32, name, label, small);
-        const TextStyle& vs = t.textWidth(value, big) < radius * 1.7f ? big : medium;
-        textCentre(cx, cy - 10, fit(value, radius * 2.0f - 12.0f, vs), color, vs);
+        const float inner = 2.0f * (radius - 22.0f);
+        textCentre(cx, cy - 36, name, label, small);
+        const TextStyle& vs = t.textWidth(value, big) < inner ? big : medium;
+        textCentre(cx, cy - 12, fit(value, inner, vs), color, vs);
     };
     // A bar of segments that light up to a share.
     auto segments = [&](float x, float y, float w, float h, double fraction, Rgba color, int count) {
@@ -557,56 +601,21 @@ void CockpitRenderer::drawInstruments(TextRenderer& t, const CockpitInstruments&
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    // Left: the speed on a dial, the throttle and the push of the engines, the speed of the last moments.
-    {
-        const Rect& r = kSpeedRect;
-        background(r);
-        const Rgba color = d.speedAlert ? amber : cyan;
-        char throttle[24];
-        std::snprintf(throttle, sizeof throttle, "THR x%.*f", d.throttle >= 10.0 ? 1 : 2, d.throttle);
-        tabs(r, {"FLT", "ENG", "PWR", "SYS"}, d.speedAlert ? "FASTER THAN LIGHT" : "FLIGHT", d.speedAlert ? amber : label);
-        dial(r.x + 148, r.y + 116, 64, d.speedFraction, color, {{0.0, "1"}, {0.354, "KM"}, {0.708, "1K"}, {1.0, "C"}}, 1.0 / 8.477, "SPEED", d.speedText);
-        const float x = r.x + 290, w = r.w - 300;
-        t.text(x, r.y + 44, throttle, bright, medium);
-        textRight(x + w, r.y + 46, "THROTTLE", label, small);
-        segments(x, r.y + 72, w, 10, std::log(d.throttle / 0.02) / std::log(2500.0), cyan, 24);
-        t.text(x, r.y + 86, "PWR", bright, medium);
-        char thrust[16];
-        std::snprintf(thrust, sizeof thrust, "%d %%", int(std::lround(saturate(d.thrust) * 100.0)));
-        textRight(x + w, r.y + 88, thrust, amber, small);
-        segments(x, r.y + 114, w, 10, d.thrust, amber, 24);
-        graph({x, r.y + 132, w, 52}, speedHistory_, color, "SPD");
-    }
-    // Right: the distance to what is near on a dial, the target, the hyperdrive and its charge.
-    {
-        const Rect& r = kNavRect;
-        background(r);
-        const Rgba color = d.rangeAlert ? amber : cyan;
-        tabs(r, {"NAV", "MAP", "JMP", "COM"}, d.driveBusy ? "DRIVE ACTIVE" : "NAVIGATION", d.driveBusy ? amber : label);
-        dial(r.x + 148, r.y + 116, 64, d.rangeFraction, color, {{0.0, "1M"}, {0.188, "KM"}, {0.375, "1K"}, {0.699, "AU"}, {1.0, "LY"}}, 1.0 / 16.0, d.rangeTitle, d.rangeText);
-        const float x = r.x + 290, w = r.w - 300;
-        // The target, in a box.
-        t.box(x, r.y + 44, w, 28, {4, 0}, with(d.hasTarget ? amber : dim, 0.12f), with(d.hasTarget ? amber : dim, 0.06f));
-        t.boxOutline(x, r.y + 44, w, 28, {4, 0}, 1.0f, with(d.hasTarget ? amber : dim, 0.6f));
-        t.text(x + 8, r.y + 44 + (28 - t.lineHeight(body)) / 2, fit(d.targetText, w - 16, body), d.hasTarget ? amber : dim, body);
-        // The drive: its state, its charge, what the jump key does.
-        const Rgba drive = d.driveBusy ? amber : green;
-        t.disc(x + 7, r.y + 91, 5.0f, drive);
-        if (d.driveBusy) t.boxGlow(x + 2, r.y + 86, 10, 10, {5, 0}, 6, with(amber, 0.5f));
-        t.text(x + 20, r.y + 78, fit(d.driveText, w - 20, medium), drive, medium);
-        segments(x, r.y + 106, w, 8, d.driveProgress >= 0 ? d.driveProgress : (d.driveBusy ? 0.0 : 1.0), d.driveProgress >= 0 ? amber : with(green, 0.6f), 30);
-        t.text(x, r.y + 118, fit(d.driveHint, w, small), label, small);
-        graph({x, r.y + 142, w, 42}, rangeHistory_, color, d.rangeTitle.c_str());
-    }
-    // Middle: the heading on a tape, the horizon with its ladder and the roll's scale, the pitch and
-    // the roll in figures, four lamps.
-    const Rect& r = kAttitudeRect;
-    const float ballX = r.x + 250, ballW = 380, ballY = r.y + 62, ballH = r.h - 70, cx = ballX + ballW / 2, cy = ballY + ballH / 2 + 8;
+    // The wide display in the middle: the speed on a dial on the left, the distance to what is near on
+    // one on the right, and between them the heading on a tape over the horizon.
+    const Rect& r = kMainRect;
+    const float ballX = r.x + 312, ballW = 400, ballY = r.y + 62, ballH = r.h - 70, cx = ballX + ballW / 2, cy = ballY + ballH / 2 + 4;
     const double degrees = std::fmod(d.heading * 180.0 / kPi + 720.0, 360.0);
     {
         background(r);
+        t.text(r.x + 14, r.y + 10, d.speedAlert ? "FASTER THAN LIGHT" : "FLIGHT", d.speedAlert ? amber : label, small);
+        textRight(r.x + r.w - 14, r.y + 10, d.driveBusy ? "DRIVE ACTIVE" : "NAVIGATION", d.driveBusy ? amber : label, small);
+        dial(r.x + 150, r.y + 158, 82, d.speedFraction, d.speedAlert ? amber : cyan, {{0.0, "1"}, {0.354, "KM"}, {0.708, "1K"}, {1.0, "C"}}, 1.0 / 8.477, "SPEED",
+             d.speedText);
+        dial(r.x + r.w - 150, r.y + 158, 82, d.rangeFraction, d.rangeAlert ? amber : cyan, {{0.0, "1M"}, {0.188, "KM"}, {0.375, "1K"}, {0.699, "AU"}, {1.0, "LY"}}, 1.0 / 16.0,
+             d.rangeTitle, d.rangeText);
         // The tape.
-        const float tapeY = r.y + 8, tapeH = 46, tapeX = r.x + 250, tapeW = 380, mid = tapeX + tapeW / 2, perDegree = 4.2f;
+        const float tapeY = r.y + 8, tapeH = 46, tapeX = ballX, tapeW = ballW, mid = tapeX + tapeW / 2, perDegree = 4.2f;
         t.box(tapeX, tapeY, tapeW, tapeH, {4, 0}, rgba(0.0f, 0.03f, 0.05f, 0.9f), rgba(0.0f, 0.02f, 0.035f, 0.9f));
         t.boxOutline(tapeX, tapeY, tapeW, tapeH, {4, 0}, 1.0f, faint);
         for (int mark = 0; mark < 360; mark += 5) {
@@ -615,7 +624,7 @@ void CockpitRenderer::drawInstruments(TextRenderer& t, const CockpitInstruments&
             if (x < tapeX + 6 || x > tapeX + tapeW - 6) continue;
             const bool major = mark % 10 == 0;
             t.rect(x, tapeY + tapeH - (major ? 14.0f : 8.0f), major ? 2.0f : 1.0f, major ? 12.0f : 6.0f, major ? label : dim);
-            if (mark % 30 == 0 && std::fabs(away) < 40.0) {
+            if (mark % 30 == 0 && std::fabs(away) < 42.0 && std::fabs(away) > 13.0) {
                 char text[8];
                 if (mark % 90 == 0) std::snprintf(text, sizeof text, "%c", "NESW"[mark / 90]);
                 else std::snprintf(text, sizeof text, "%02d", mark / 10);
@@ -624,43 +633,78 @@ void CockpitRenderer::drawInstruments(TextRenderer& t, const CockpitInstruments&
         }
         char hdg[16];
         std::snprintf(hdg, sizeof hdg, "%03d", int(degrees + 0.5) % 360);
-        t.box(mid - 34, tapeY + tapeH - 2, 68, 28, {4, 0}, ink, ink);
-        t.boxOutline(mid - 34, tapeY + tapeH - 2, 68, 28, {4, 0}, 1.5f, amber);
-        t.triangle(mid - 7, tapeY + tapeH - 2, mid + 7, tapeY + tapeH - 2, mid, tapeY + tapeH - 10, amber);
-        textCentre(mid, tapeY + tapeH + 1, hdg, amber, medium);
-        // On the left, the pitch and the roll in figures, and the reference of the horizon.
-        auto readout = [&](float y, const char* name, double value) {
+        t.box(mid - 32, tapeY + 2, 64, 28, {4, 0}, ink, ink);
+        t.boxOutline(mid - 32, tapeY + 2, 64, 28, {4, 0}, 1.5f, amber);
+        t.triangle(mid - 7, tapeY + 30, mid + 7, tapeY + 30, mid, tapeY + 38, amber);
+        textCentre(mid, tapeY + 4, hdg, amber, medium);
+    }
+    // Left: the throttle and the push of the engines, the pitch and the roll, the speed of the last moments.
+    {
+        const Rect& f = kFlightRect;
+        background(f);
+        const Rgba color = d.speedAlert ? amber : cyan;
+        char throttle[24];
+        std::snprintf(throttle, sizeof throttle, "THR x%.*f", d.throttle >= 10.0 ? 1 : 2, d.throttle);
+        tabs(f, {"FLT", "ENG", "PWR", "SYS"}, "FLIGHT", label);
+        const float x = f.x + 14, w = f.w - 28;
+        t.text(x, f.y + 46, throttle, bright, medium);
+        textRight(x + w, f.y + 48, "THROTTLE", label, small);
+        segments(x, f.y + 74, w, 10, std::log(d.throttle / 0.02) / std::log(2500.0), cyan, 32);
+        t.text(x, f.y + 90, "PWR", bright, medium);
+        char thrust[16];
+        std::snprintf(thrust, sizeof thrust, "%d %%", int(std::lround(saturate(d.thrust) * 100.0)));
+        textRight(x + w, f.y + 92, thrust, amber, small);
+        segments(x, f.y + 118, w, 10, d.thrust, amber, 32);
+        // The pitch and the roll in figures, side by side.
+        auto readout = [&](float bx, const char* name, double value) {
             char text[16];
             std::snprintf(text, sizeof text, "%+.1f", value);
-            t.text(r.x + 18, y, name, label, small);
-            t.box(r.x + 16, y + 22, 210, 46, {5, 0}, rgba(0.0f, 0.03f, 0.05f, 0.9f), rgba(0.0f, 0.02f, 0.04f, 0.9f));
-            t.boxOutline(r.x + 16, y + 22, 210, 46, {5, 0}, 1.0f, faint);
-            textRight(r.x + 206, y + 24, text, bright, big);
-            t.text(r.x + 210, y + 26, "o", dim, small);
+            t.box(bx, f.y + 140, 230, 60, {5, 0}, rgba(0.0f, 0.03f, 0.05f, 0.9f), rgba(0.0f, 0.02f, 0.04f, 0.9f));
+            t.boxOutline(bx, f.y + 140, 230, 60, {5, 0}, 1.0f, faint);
+            t.text(bx + 10, f.y + 146, name, label, small);
+            textRight(bx + 208, f.y + 150, text, bright, big);
+            t.text(bx + 212, f.y + 152, "o", dim, small);
         };
-        t.text(r.x + 18, r.y + 12, "ATTITUDE", label, medium);
-        t.text(r.x + 18, r.y + 40, d.ground ? "REF  GROUND" : "REF  GALACTIC", dim, small);
-        readout(r.y + 72, "PITCH", d.pitch * 180.0 / kPi);
-        readout(r.y + 150, "ROLL", d.roll * 180.0 / kPi);
-        // On the right, the four lamps: the gear, the ground, the drive and the warning.
+        readout(x, "PITCH", d.pitch * 180.0 / kPi);
+        readout(x + w - 230, "ROLL", d.roll * 180.0 / kPi);
+        textRight(x + w, f.y + 206, d.ground ? "REF  GROUND" : "REF  GALACTIC", dim, small);
+        graph({x, f.y + 232, w, 78}, speedHistory_, color, "SPD");
+    }
+    // Right: the target, the hyperdrive and its charge, four lamps, the distance of the last moments.
+    {
+        const Rect& n = kNavRect;
+        background(n);
+        const Rgba color = d.rangeAlert ? amber : cyan;
+        tabs(n, {"NAV", "MAP", "JMP", "COM"}, d.driveBusy ? "DRIVE ACTIVE" : "NAVIGATION", d.driveBusy ? amber : label);
+        const float x = n.x + 14, w = n.w - 28;
+        t.box(x, n.y + 46, w, 30, {4, 0}, with(d.hasTarget ? amber : dim, 0.12f), with(d.hasTarget ? amber : dim, 0.06f));
+        t.boxOutline(x, n.y + 46, w, 30, {4, 0}, 1.0f, with(d.hasTarget ? amber : dim, 0.6f));
+        t.text(x + 8, n.y + 46 + (30 - t.lineHeight(body)) / 2, fit(d.targetText, w - 16, body), d.hasTarget ? amber : dim, body);
+        const Rgba drive = d.driveBusy ? amber : green;
+        t.disc(x + 7, n.y + 96, 5.0f, drive);
+        if (d.driveBusy) t.boxGlow(x + 2, n.y + 91, 10, 10, {5, 0}, 6, with(amber, 0.5f));
+        t.text(x + 20, n.y + 84, fit(d.driveText, w - 20, medium), drive, medium);
+        segments(x, n.y + 112, w, 8, d.driveProgress >= 0 ? d.driveProgress : (d.driveBusy ? 0.0 : 1.0), d.driveProgress >= 0 ? amber : with(green, 0.6f), 36);
+        t.text(x, n.y + 124, fit(d.driveHint, w, small), label, small);
+        // The four lamps: the gear, the ground, the drive and the warning.
         const struct {
             const char* name;
             bool on;
             Rgba color;
         } lamps[4] = {{"GEAR", d.gearDown, green}, {"LAND", d.landed, green}, {"HYPR", d.driveBusy, amber}, {"WARN", d.warning && blink, red}};
-        t.text(r.x + 652, r.y + 12, "STATUS", label, medium);
         for (int i = 0; i < 4; ++i) {
-            const float x = r.x + 652 + float(i % 2) * 112, y = r.y + 48 + float(i / 2) * 92, w = 104, h = 82;
+            const float lw = (w - 18) / 4, lx = x + float(i) * (lw + 6), ly = n.y + 152, lh = 48;
             const Rgba c = lamps[i].color;
             if (lamps[i].on) {
-                t.boxGlow(x, y, w, h, {6, 0}, 10, with(c, 0.45f));
-                t.box(x, y, w, h, {6, 0}, c, with(c, 0.8f));
+                t.boxGlow(lx, ly, lw, lh, {6, 0}, 8, with(c, 0.45f));
+                t.box(lx, ly, lw, lh, {6, 0}, c, with(c, 0.8f));
             } else {
-                t.box(x, y, w, h, {6, 0}, with(c, 0.07f), with(c, 0.04f));
+                t.box(lx, ly, lw, lh, {6, 0}, with(c, 0.07f), with(c, 0.04f));
             }
-            t.boxOutline(x, y, w, h, {6, 0}, 1.5f, with(c, lamps[i].on ? 1.0f : 0.45f));
-            textCentre(x + w / 2, y + (h - t.lineHeight(medium)) / 2, lamps[i].name, lamps[i].on ? ink : with(c, 0.55f), medium);
+            t.boxOutline(lx, ly, lw, lh, {6, 0}, 1.5f, with(c, lamps[i].on ? 1.0f : 0.45f));
+            textCentre(lx + lw / 2, ly + (lh - t.lineHeight(medium)) / 2, lamps[i].name, lamps[i].on ? ink : with(c, 0.55f), medium);
         }
+        graph({x, n.y + 214, w, 96}, rangeHistory_, color, d.rangeTitle.c_str());
     }
     // The legends of the keys, each lit or not, with its little lamp over it; the placards.
     {
@@ -735,6 +779,8 @@ void CockpitRenderer::drawInstruments(TextRenderer& t, const CockpitInstruments&
 
 void CockpitRenderer::draw(const CockpitView& view) {
     const ShipView& ship = view.ship;
+    const Room& room = rooms_[int(ship.design)];
+    const ShipMeasures& measures = shipMeasures(ship.design);
     const Basis& b = ship.ship;
     // In hyperspace the light is the tunnel's: it comes from the bright end ahead. It takes a moment
     // to take over from the star's and to give way to it again.
@@ -763,7 +809,7 @@ void CockpitRenderer::draw(const CockpitView& view) {
     const double bright = saturate(2.2 * skyLuma + 0.25 * sunLuma * sunIn);
     const float lampTint[3] = {1.0f, 0.88f, 0.70f};
     for (int i = 0; i < 3; ++i) {
-        cabin[i] = float((0.022 - 0.008 * bright) * lampTint[i]);
+        cabin[i] = float((0.030 - 0.016 * bright) * lampTint[i]);
         roomGlow[i] = float(0.25 * cabin[i] + 0.35 * bounce[i] + (i == 0 ? 0.010 : i == 1 ? 0.022 : 0.028));
     }
 
@@ -803,11 +849,12 @@ void CockpitRenderer::draw(const CockpitView& view) {
     const float axes[9] = {float(b.right.x), float(b.right.y), float(b.right.z), float(b.up.x), float(b.up.y), float(b.up.z), float(-b.fwd.x), float(-b.fwd.y), float(-b.fwd.z)};
     static const std::vector<float> panes = paneUniforms();
     // The lamps of the room: the screens, bluish, then the strips of accent light, brighter at night.
-    const double accent = 0.30 + 0.70 * (1.0 - bright);
+    const double accent = 0.42 + 0.30 * (1.0 - bright);
     std::vector<float> lightColor;
     for (int i = 0; i < 3; ++i) lightColor.insert(lightColor.end(), {0.0036f, 0.0085f, 0.0100f});
-    for (size_t i = 0; i < accentColor_.size(); ++i) lightColor.push_back(float(accentColor_[i] * 0.010 * accent));
-    const GLsizei lightCount = GLsizei(std::min<size_t>(lightAt_.size() / 3, 10));
+    for (size_t i = 0; i < room.accentColor.size(); ++i) lightColor.push_back(float(room.accentColor[i] * 0.013 * accent));
+    const GLsizei lightCount = GLsizei(std::min<size_t>(room.lightAt.size() / 3, 10));
+    const GLsizei strutCount = GLsizei(std::min<size_t>(room.struts.size() / 8, 64));
     for (GLuint program : {program_, glassProgram_}) {
         glUseProgram(program);
         setMat4(program, "uViewProj", viewProj);
@@ -834,7 +881,12 @@ void CockpitRenderer::draw(const CockpitView& view) {
         glUniform4fv(glGetUniformLocation(program, "uPane"), kPaneCount * 5, panes.data());
         setFloat(program, "uAccent", accent);
         glUniform1i(glGetUniformLocation(program, "uLightCount"), lightCount);
-        glUniform3fv(glGetUniformLocation(program, "uLightAt"), lightCount, lightAt_.data());
+        glUniform3fv(glGetUniformLocation(program, "uLightAt"), lightCount, room.lightAt.data());
+        glUniform1i(glGetUniformLocation(program, "uStrutCount"), strutCount);
+        if (strutCount > 0) {
+            glUniform4fv(glGetUniformLocation(program, "uStrut"), 2 * strutCount, room.struts.data());
+            glUniform2f(glGetUniformLocation(program, "uBubbleEnds"), float(measures.bubble[0].z), float(measures.bubble[measures.bubbleCount - 1].z));
+        }
         glUniform3fv(glGetUniformLocation(program, "uLightColor"), lightCount, lightColor.data());
         glActiveTexture(GL_TEXTURE4);
         glBindTexture(GL_TEXTURE_2D, towersTex_);
@@ -848,13 +900,13 @@ void CockpitRenderer::draw(const CockpitView& view) {
     }
     glBindVertexArray(vao_);
     glUseProgram(program_);
-    glDrawArrays(GL_TRIANGLES, 0, solidCount_);
+    glDrawArrays(GL_TRIANGLES, room.solidFirst, room.solidCount);
     // The glass: it adds its own light and takes a little of what is behind it.
     glUseProgram(glassProgram_);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
-    glDrawArrays(GL_TRIANGLES, solidCount_, glassCount_);
+    glDrawArrays(GL_TRIANGLES, room.glassFirst, room.glassCount);
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glBindVertexArray(0);

@@ -1,8 +1,9 @@
-// The room round the pilot's eyes, as a mesh: the canopy's frame, the dashboard under its glare
-// shield with three framed screens, the banks of keys and switches, the side consoles with the
-// throttle and the stick, the seat, the floor and the door behind. It is built round the canopy of
-// render/ship_design.h, which both designs share, and drawn by render/cockpit_renderer.cpp. The keys'
-// legends and the screens' pictures come from one texture, the atlas, laid out here. No graphics here.
+// The room round the pilot's eyes, as a mesh: the canopy's frame and glass, the dashboard under its
+// glare shield with three displays in their housings, the banks of keys and switches, the side consoles
+// with the throttle and the stick, the seat, the floor and the door behind. It is built round the
+// design's canopy (render/ship_design.h): the framed one of the classic ship, or the modern ship's
+// bubble with its slim bow and hoops. Drawn by render/cockpit_renderer.cpp. The keys' legends and the
+// screens' pictures come from one texture, the atlas, laid out here. No graphics here.
 #pragma once
 #include <array>
 #include <cstddef>
@@ -42,9 +43,11 @@ constexpr int kAtlasW = 1024, kAtlasH = 1024;
 struct Rect {
     float x, y, w, h;
 };
-constexpr Rect kSpeedRect{0, 0, 640, 192}, kNavRect{0, 200, 640, 192}, kAttitudeRect{0, 400, 880, 240};
+// The wide display in the middle (speed, attitude, range), and the two either side: the flight on the
+// left (throttle, power, pitch and roll), the navigation on the right (target, drive, lamps).
+constexpr Rect kMainRect{0, 0, 1024, 284}, kFlightRect{0, 292, 508, 320}, kNavRect{516, 292, 508, 320};
 // The legends: cells of a grid, one per kind of key.
-constexpr float kLegendTop = 650, kLegendW = 128, kLegendH = 39;
+constexpr float kLegendTop = 620, kLegendW = 128, kLegendH = 39;
 constexpr int kLegendColumns = 8;
 inline Rect legendCell(int i) { return {float(i % kLegendColumns) * kLegendW, kLegendTop + float(i / kLegendColumns) * kLegendH, kLegendW, kLegendH}; }
 // How a legend is lit: its colour, and whether its lamp is on by itself (the renderer lights the
@@ -78,7 +81,8 @@ constexpr int kPlacardCount = int(sizeof(kPlacards) / sizeof(kPlacards[0]));
 inline Rect placardCell(int i) { return {float(i % 4) * 256.0f, kLegendTop + 6.0f * kLegendH + 4.0f + float(i / 4) * 24.0f, 256.0f, 24.0f}; }
 static_assert(kLegendCount <= 6 * kLegendColumns && kPlacardCount <= 8, "the legends and the placards share the bottom of the atlas");
 
-// The panes of glass: the windscreen, a quarter pane and a side window on either side, two in the roof.
+// The panes of glass of the framed canopy: the windscreen, a quarter pane and a side window on either
+// side, two in the roof.
 using Pane = std::array<dvec3, 4>;
 std::vector<Pane> canopyPanes();
 constexpr int kPaneCount = 7;
@@ -92,9 +96,13 @@ struct RoomLight {
 struct Mesh {
     std::vector<Vertex> verts;       // what is solid, then the glass from `glassStart` on
     size_t glassStart = 0;
-    std::array<dvec3, 3> screens;    // the middle of each screen, a little in front of it: speed, navigation, attitude
+    std::array<dvec3, 3> screens;    // the middle of each display, a little in front of it: main, flight, navigation
     std::vector<RoomLight> accents;  // the strips of accent light, as a few lamps
+    // The members of a bubble canopy's frame, for their shadows: pieces from one point to the next,
+    // each first point with the member's half width. Empty for the framed canopy.
+    std::vector<std::array<float, 4>> struts;
 };
-Mesh buildMesh();
+// The room of a design.
+Mesh buildMesh(ShipDesign design);
 
 }  // namespace wx::cockpit

@@ -94,6 +94,9 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
     // Nothing on the levelled ground of a gate, in the sea or on its beach.
     if (terrain.hasSite() && length(dir - terrain.siteDir()) * terrain.radiusKm() < terrain.siteFlatKm() + 0.1) return false;
     if (terrain.settlements().under(dir)) return false;   // nor on that of a settlement
+    // Nor in its fields or on its roads; only along the hedges between the fields.
+    const SettlementGround claimed = terrain.settlements().groundAt(dir);
+    if (claimed != SettlementGround::Wild && claimed != SettlementGround::Hedge) return false;
     const double h = terrain.rawHeight(dir, kMaxOctaves);
     if (terrain.hasSea() && h < 0.004) return false;
 
@@ -131,6 +134,7 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
                       latitude > layers.polarSnowLatitude;
     if (out.kind != WildKind::Rock && ((!arid && h > 2.6) || snow)) out.kind = WildKind::Rock;
 
+    if (claimed == SettlementGround::Hedge && out.kind == WildKind::Rock) return false;   // cleared off the fields
     out.arid = arid;
     const double size = unitOf(k);
     switch (out.kind) {

@@ -20,15 +20,16 @@ namespace {
 
 constexpr double kGatePavingM = 34.0;
 constexpr int kCityMapSize = 2048;
+constexpr int kLaneMapSize = 1024;
 constexpr double kFineLoftsWithinM = 1600.0;   // sculpted parts further from the gate have only their coarse mesh
 constexpr GLsizei kFloatsPerInstance = 16;
 
 const char* kGroundVs = R"(
 layout(location=0) in vec2 aPolar;   // radius 0..1, angle
-uniform float uRadius, uPlanetR;
+uniform float uDisc, uPlanetR;
 out vec3 vRel; out vec2 vSite;
 void main() {
-    float r = aPolar.x * uRadius;
+    float r = aPolar.x * uDisc;
     vSite = r * vec2(cos(aPolar.y), sin(aPolar.y));
     vRel = placed(vec3(vSite.x, 0.05 - r * r / (2.0 * uPlanetR), vSite.y));
     gl_Position = uViewProj * vec4(vRel, 1.0);
@@ -64,8 +65,21 @@ uniform vec2 uLobes;
 uniform vec3 uLawn;
 uniform vec4 uShip;
 uniform float uShipShadow;
+// The lanes of a village or of a town's old core: distance to the nearest one's edge (negative on
+// it), over a square of 2 uLaneHalf metres; uLaneHalf is 0 when there are none. uOrganic: the radius
+// of the core they serve.
+uniform sampler2D uLaneMap;
+uniform float uLaneHalf, uOrganic;
 out vec4 oCol;
 const float kPlaza = 96.0;
+float laneDist(vec2 p) {
+    if (uLaneHalf <= 0.0) return 99.0;
+    vec2 uv = p / (2.0 * uLaneHalf) + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 99.0;
+    return texture(uLaneMap, uv).r;
+}
+// How much of a lane covers a point, its edge frayed.
+float laneCover(vec2 p, float fray) { return 1.0 - smoothstep(-0.5, 0.9, laneDist(p) + fray); }
 void main() {
     float r = length(vSite), angle = atan(vSite.y, vSite.x);
     float dist = length(vRel) * 1000.0;
@@ -103,6 +117,12 @@ void main() {
             float southPath = smoothstep(5.5, 1.8, abs(vSite.x + 2.8 * sin(vSite.y * 0.045))) * step(vSite.y, 8.0) * uGate;
             float spoke = abs(sin(angle * 3.0 + 0.6 * sin(r * 0.035)));
             float dirtMask = clamp(max(1.0 - smoothstep(18.0, 48.0, r), max(southPath, 1.0 - smoothstep(0.10, 0.34, spoke))) * (0.75 + 0.35 * stain), 0.0, 1.0);
+            float laneHere = 0.0;
+            if (uLaneHalf > 0.0) {
+                // A settlement's own paths, where its huts stand, and trodden yards round the middle.
+                laneHere = laneCover(vSite, (coarse - 0.5) * 1.6);
+                dirtMask = clamp(max(laneHere, (1.0 - smoothstep(4.0, 16.0, r)) * 0.8) * (0.8 + 0.3 * stain), 0.0, 1.0);
+            }
             vec3 earth = builtAlbedo(21.0, dirtTex, vec3(0.58, 0.43, 0.28)) * (0.72 + 0.48 * stain);
             vec3 meadow = uLawn * grassTex.rgb * 2.1 * (0.72 + 0.50 * stain);
             albedo = mix(meadow, earth, dirtMask);
@@ -114,6 +134,8 @@ void main() {
             bump = mix(bump, builtBump(23.0, vSite / 3.0), apron);
             float rim = uRadius * (0.78 + 0.14 * sin(3.0 * angle + uLobes.x) + 0.08 * sin(5.0 * angle + uLobes.y));
             alpha = 1.0 - smoothstep(rim - 12.0, rim + 36.0, r + (coarse - 0.5) * 32.0);
+            // The paths go on out of the village, until the fields take them over.
+            alpha = max(alpha, laneHere * (1.0 - smoothstep(uRadius * 1.12, uRadius * 1.3, r)));
             // Warm bonfire/torch glow pools near clearing edge
             glow += vec3(1.0, 0.48, 0.14) * exp(-pow((r - 24.0) / 7.5, 2.0)) * max(0.0, sin(angle * 4.0)) * nightLit * 0.55;
         }
@@ -192,23 +214,47 @@ void main() {
         float along = d.y < d.x ? vSite.x : vSite.y;
         bool avenue = uGate > 0.5 && abs(vSite.x) < 40.0 && vSite.y < 0.0 && vSite.y > -min(420.0, uRadius * 0.55);
 
-        if (uBlock < 40.0) {
-            // A village: grass between the houses, crossed by winding lanes of beaten earth, with a
-            // trodden yard here and there.
-            vec2 bend = vSite + 4.0 * vec2(sin(vSite.y * 0.07 + lot.x), sin(vSite.x * 0.06 + lot.y));
-            vec2 w = abs(fract(bend / uBlock) - 0.5) * uBlock;
-            float lane = min(w.x, w.y);
+        if (uBlock < 40.0 || (uLaneHalf > 0.0 && r < uOrganic)) {
+            // A village, or the old core of a town: grass and gardens between the houses, crossed by
+            // its winding lanes, beaten earth in the older eras, cobbles or paving in the later ones,
+            // with a trodden yard here and there.
             vec2 uv = vSite / 6.0;
             vec4 grass = builtColour(8.0, uv) * 0.6 + builtColour(8.0, uv.yx * 0.23 + 0.4) * 0.4;
-            albedo = uLawn * grass.rgb * 2.15 * (0.75 + 0.5 * stain);
+            albedo = uLawn * grass.rgb * (uLaneHalf > 0.0 ? 1.45 : 2.15) * (0.75 + 0.5 * stain);
             bump = builtBump(8.0, uv) * 1.5;
             rough = 0.9;
-            float yard = (1.0 - smoothstep(4.0, 9.0, length(vSite - lot * uBlock) + (stain - 0.5) * 6.0)) * step(0.55, hash(lot * 2.1 + 3.0));
-            float earth = max(1.0 - smoothstep(1.2, 2.6, lane + (coarse - 0.5) * 1.5), yard * 0.8);
+            float earth;
+            if (uLaneHalf > 0.0) {
+                float yard = (1.0 - smoothstep(0.0, 6.0, laneDist(vSite) - 3.0 + (stain - 0.5) * 8.0)) * smoothstep(0.45, 0.6, stain) * 0.7;
+                // Between the close houses of a town hardly any grass is left.
+                if (uBlock >= 40.0) yard = max(yard, (1.0 - smoothstep(10.0, 26.0, laneDist(vSite) + (stain - 0.5) * 14.0)) * 0.85);
+                earth = max(laneCover(vSite, (coarse - 0.5) * 1.2), yard);
+            } else {
+                vec2 bend = vSite + 4.0 * vec2(sin(vSite.y * 0.07 + lot.x), sin(vSite.x * 0.06 + lot.y));
+                vec2 w = abs(fract(bend / uBlock) - 0.5) * uBlock;
+                float lane = min(w.x, w.y);
+                float yard = (1.0 - smoothstep(4.0, 9.0, length(vSite - lot * uBlock) + (stain - 0.5) * 6.0)) * step(0.55, hash(lot * 2.1 + 3.0));
+                earth = max(1.0 - smoothstep(1.2, 2.6, lane + (coarse - 0.5) * 1.5), yard * 0.8);
+            }
             vec4 dirt = builtColour(22.0, vSite / 3.0);
             vec3 soil = uEra == 1 ? vec3(0.46, 0.36, 0.24) : uEra == 4 ? vec3(0.62, 0.62, 0.60) : vec3(0.55, 0.45, 0.32);
-            albedo = mix(albedo, builtAlbedo(22.0, dirt, soil) * (0.8 + 0.4 * stain), earth);
-            bump = mix(bump, builtBump(22.0, vSite / 3.0), earth);
+            vec3 laneCol = builtAlbedo(22.0, dirt, soil) * (0.8 + 0.4 * stain);
+            vec2 laneBump = builtBump(22.0, vSite / 3.0);
+            if (uLaneHalf > 0.0 && uEra >= 2 && laneDist(vSite) < 0.0 && uBlock >= 40.0) {
+                // The lanes of a town are paved.
+                float layer = uEra == 2 ? 12.0 : uEra == 3 ? 13.0 : 5.0;
+                vec4 cob = builtColour(layer, vSite / 2.0);
+                laneCol = builtAlbedo(layer, cob, uEra == 2 ? vec3(0.76, 0.70, 0.60) : uEra == 3 ? vec3(0.46, 0.46, 0.48) : vec3(1.08, 1.10, 1.14)) * (0.8 + 0.35 * stain);
+                laneBump = builtBump(layer, vSite / 2.0) * 1.3;
+            }
+            albedo = mix(albedo, laneCol, earth);
+            bump = mix(bump, laneBump, earth);
+            // Lamps along the lanes of the later eras, a fire here and there in the older ones.
+            float edge = laneDist(vSite);
+            vec2 post = fract(vSite / 14.0) - 0.5;
+            float lamp = exp(-dot(post, post) * 14.0) * exp(-pow(edge / 3.5, 2.0)) * step(0.45, hash(floor(vSite / 14.0)));
+            lamp += 0.07 * exp(-max(edge, 0.0) / 9.0);
+            glow += (uEra >= 3 ? vec3(1.0, 0.72, 0.40) : vec3(1.0, 0.55, 0.20)) * lamp * nightLit * (uEra == 1 ? 0.8 : 1.5);
         } else if (avenue) {
             vec2 cell = floor(vSite / 4.0), f = fract(vSite / 4.0);
             float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)) * 4.0;
@@ -325,6 +371,16 @@ void main() {
             }
         }
 
+        if (uLaneHalf > 0.0 && r >= uOrganic && uBlock >= 40.0) {
+            // The roads out of a town's old core cross its newer quarters.
+            float road = laneCover(vSite, 0.0);
+            float layer = uEra <= 2 ? 22.0 : uEra == 3 ? 13.0 : 4.0;
+            vec4 st = builtColour(layer, vSite / 2.5);
+            vec3 tint = uEra <= 2 ? vec3(0.55, 0.45, 0.32) : uEra == 3 ? vec3(0.44, 0.44, 0.46) : vec3(0.30);
+            albedo = mix(albedo, builtAlbedo(layer, st, tint) * (0.8 + 0.35 * stain), road);
+            bump = mix(bump, builtBump(layer, vSite / 2.5), road);
+            rough = mix(rough, 0.85, road);
+        }
         if (ruins) {
             float moss = smoothstep(0.46, 0.74, stain);
             vec4 grass = builtColour(8.0, vSite / 5.5);
@@ -334,6 +390,17 @@ void main() {
 
         float rim = uRadius * (0.78 + 0.14 * sin(3.0 * angle + uLobes.x) + 0.08 * sin(5.0 * angle + uLobes.y));
         alpha = 1.0 - smoothstep(rim - 6.0, rim + 34.0, r + (coarse - 0.5) * 30.0);
+        // The grass away from the lanes takes the colour of the country round it.
+        if (uLaneHalf > 0.0 && uBlock < 40.0) alpha *= 1.0 - 0.5 * smoothstep(3.0, 11.0, laneDist(vSite));
+        if (uLaneHalf > 0.0 && alpha < 1.0) {
+            // Beyond the houses only the roads, until the fields take them over.
+            float road = laneCover(vSite, (coarse - 0.5) * 1.2) * (1.0 - smoothstep(uRadius * 1.12, uRadius * 1.3, r));
+            vec4 dirt = builtColour(22.0, vSite / 3.0);
+            vec3 soil = uEra == 1 ? vec3(0.46, 0.36, 0.24) : uEra == 4 ? vec3(0.62, 0.62, 0.60) : vec3(0.55, 0.45, 0.32);
+            albedo = mix(albedo, builtAlbedo(22.0, dirt, soil) * (0.8 + 0.4 * stain), road * (1.0 - alpha));
+            bump = mix(bump, builtBump(22.0, vSite / 3.0), road * (1.0 - alpha));
+            alpha = max(alpha, road);
+        }
     }
 
     albedo *= 1.0 - 0.6 * hollow;
@@ -837,7 +904,8 @@ void bindInstanceAttribsAtOffset(GLuint instanceVbo, GLsizei baseInstance) {
 
 }  // namespace
 
-SiteRenderer::SiteRenderer(const std::string& assetsDirectory, const std::shared_ptr<ModelGpu>& models, bool withGate) : crowd_(assetsDirectory) {
+SiteRenderer::SiteRenderer(const std::string& assetsDirectory, const std::shared_ptr<ModelGpu>& models, bool withGate, bool withCrowd) {
+    if (withCrowd) crowd_ = std::make_unique<CrowdRenderer>(assetsDirectory);
     if (withGate) gate_ = std::make_unique<GateRenderer>();
     if (models) models_ = std::make_unique<ModelRenderer>(models);
     const std::string groundFs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kSiteMaterialGlsl + kGroundFs;
@@ -902,20 +970,18 @@ SiteRenderer::~SiteRenderer() {
     for (GLuint p : {groundProgram_, buildingProgram_}) glDeleteProgram(p);
     glDeleteTextures(1, &noise_);
     if (cityHeight_) glDeleteTextures(1, &cityHeight_);
+    if (laneMap_) glDeleteTextures(1, &laneMap_);
 }
 
-void SiteRenderer::setSite(const Site& site, const model::SiteDressing& dressing) {
-    site_ = site;
-    {
-        WX_TRACE("site-crowd-set");
-        crowd_.setSite(site, dressing);
-    }
+std::shared_ptr<SiteMesh> SiteRenderer::prepare(const Site& site, const model::SiteDressing& dressing) {
+    auto mesh = std::make_shared<SiteMesh>();
+    SiteMesh& m = *mesh;
+    m.site = site;
+    m.dressing = dressing;
     WX_TRACE("site-mesh");
 
-    std::array<std::vector<float>, kArchShapeCount> buckets;
-    std::vector<float> heights(size_t(kCityMapSize) * kCityMapSize, 0.0f);
-    boxCount_ = 0;
-
+    std::vector<float>& heights = m.heights;
+    heights.assign(size_t(kCityMapSize) * kCityMapSize, 0.0f);
     auto shade = [&](float x, float z, float hw, float hd, float top) {
         const double scale = kCityMapSize / (2.0 * kCityMapHalfM);
         const int x0 = std::max(0, int(std::ceil((x - hw + kCityMapHalfM) * scale - 0.5)));
@@ -928,11 +994,7 @@ void SiteRenderer::setSite(const Site& site, const model::SiteDressing& dressing
                     std::max(heights[size_t(j) * kCityMapSize + size_t(i)], top);
     };
 
-    std::vector<float> loftInstances;
-    std::vector<LoftVertex> loftVerts;
-    std::vector<uint32_t> loftIndices;
-    lofts_.clear();
-    const std::vector<ArchPart> parts = cityParts(site_, &dressing);
+    const std::vector<ArchPart> parts = cityParts(site, &dressing);
     // The meshes of the sculpted parts, each at both levels of detail, are made on all cores, then
     // joined in the order of the parts.
     struct LoftMesh {
@@ -964,37 +1026,37 @@ void SiteRenderer::setSite(const Site& site, const model::SiteDressing& dressing
         const float c = std::cos(p.yaw), s = std::sin(p.yaw);
         const bool loft = p.loft.kind != LoftKind::None;
         if (loft) {
-            LoftDraw d{};
+            SiteLoftDraw d{};
             d.x = p.x;
             d.z = p.z;
             d.radius = std::max(p.halfW, p.halfD) + p.loft.out;
             d.bottom = p.bottom;
             d.top = p.top;
-            LoftMesh& mesh = loftMeshes[loftMesh++];
+            LoftMesh& lm = loftMeshes[loftMesh++];
             for (int lod = 0; lod < 2; ++lod) {
-                if (mesh.indices[lod].empty() && lod == 0) continue;   // the coarse one stands in for it, below
-                d.firstIndex[lod] = GLuint(loftIndices.size());
-                d.baseVertex[lod] = GLint(loftVerts.size());
-                loftIndices.insert(loftIndices.end(), mesh.indices[lod].begin(), mesh.indices[lod].end());
-                loftVerts.insert(loftVerts.end(), mesh.verts[lod].begin(), mesh.verts[lod].end());
-                d.count[lod] = GLuint(mesh.indices[lod].size());
+                if (lm.indices[lod].empty() && lod == 0) continue;   // the coarse one stands in for it, below
+                d.firstIndex[lod] = GLuint(m.loftIndices.size());
+                d.baseVertex[lod] = GLint(m.loftVerts.size());
+                m.loftIndices.insert(m.loftIndices.end(), lm.indices[lod].begin(), lm.indices[lod].end());
+                m.loftVerts.insert(m.loftVerts.end(), lm.verts[lod].begin(), lm.verts[lod].end());
+                d.count[lod] = GLuint(lm.indices[lod].size());
             }
-            if (mesh.indices[0].empty()) {
+            if (lm.indices[0].empty()) {
                 d.firstIndex[0] = d.firstIndex[1];
                 d.baseVertex[0] = d.baseVertex[1];
                 d.count[0] = d.count[1];
             }
-            mesh = {};
-            lofts_.push_back(d);
+            lm = {};
+            m.lofts.push_back(d);
         }
-        std::vector<float>& into = loft ? loftInstances : buckets[size_t(p.shape)];
+        std::vector<float>& into = loft ? m.loftInstances : m.buckets[size_t(p.shape)];
         into.insert(into.end(), {
             p.x, p.z, p.halfW, p.halfD,
             p.bottom, p.top, c, s,
             p.style, p.seed, float(p.kind), p.roof ? 1.0f : 0.0f,
             p.r, p.g, p.b, p.round ? 1.0f : 0.0f,
         });
-        ++boxCount_;
+        ++m.boxCount;
         if (p.shades) {
             // The footprint of a turned part, as the box round it.
             const float ex = std::fabs(c) * p.halfW + std::fabs(s) * p.halfD, ez = std::fabs(s) * p.halfW + std::fabs(c) * p.halfD;
@@ -1003,44 +1065,90 @@ void SiteRenderer::setSite(const Site& site, const model::SiteDressing& dressing
     }
 
     // The buildings drawn from models: their solid boxes shade the city as the parts do.
-    if (models_) {
-        std::vector<model::ModelInstance> instances;
-        for (const model::DressedBuilding& d : dressing.dressed) {
-            instances.push_back(model::instanceOf(d));
-            for (const model::Box& b : d.solids) shade(b.cx, b.cz, b.halfW, b.halfD, b.top);
+    for (const model::DressedBuilding& d : dressing.dressed) {
+        m.instances.push_back(model::instanceOf(d));
+        for (const model::Box& b : d.solids) {
+            const float c = std::fabs(std::cos(b.yaw)), s = std::fabs(std::sin(b.yaw));
+            shade(b.cx, b.cz, c * b.halfW + s * b.halfD, s * b.halfW + c * b.halfD, b.top);
         }
-        models_->setInstances(instances);
     }
+    m.hasHeights = !site.buildings.empty() || !dressing.empty();
+    if (!m.hasHeights) heights.clear();
+
+    // The lanes of a village or of a town's old core: a map of the distance to the nearest one's edge.
+    if (!site.lanes.empty()) {
+        double reach = 0;
+        for (const Lane& l : site.lanes) reach = std::max({reach, std::hypot(double(l.ax), double(l.az)), std::hypot(double(l.bx), double(l.bz))});
+        m.laneHalfM = float(reach + 20.0);
+        const double cell = 2.0 * double(m.laneHalfM) / kLaneMapSize, far = 12.0;
+        m.laneMap.assign(size_t(kLaneMapSize) * kLaneMapSize, float(far));
+        for (const Lane& l : site.lanes) {
+            const double grow = double(l.halfWidth) + far;
+            const int i0 = std::max(0, int((std::min(l.ax, l.bx) - grow + m.laneHalfM) / cell)), i1 = std::min(kLaneMapSize - 1, int((std::max(l.ax, l.bx) + grow + m.laneHalfM) / cell));
+            const int j0 = std::max(0, int((std::min(l.az, l.bz) - grow + m.laneHalfM) / cell)), j1 = std::min(kLaneMapSize - 1, int((std::max(l.az, l.bz) + grow + m.laneHalfM) / cell));
+            for (int j = j0; j <= j1; ++j)
+                for (int i = i0; i <= i1; ++i) {
+                    float& t = m.laneMap[size_t(j) * kLaneMapSize + size_t(i)];
+                    t = std::min(t, float(laneDistance(l, (i + 0.5) * cell - m.laneHalfM, (j + 0.5) * cell - m.laneHalfM)));
+                }
+        }
+    }
+    return mesh;
+}
+
+void SiteRenderer::setSite(const Site& site, const model::SiteDressing& dressing) { setSite(*prepare(site, dressing)); }
+
+void SiteRenderer::setSite(const SiteMesh& m) {
+    site_ = m.site;
+    if (crowd_) {
+        WX_TRACE("site-crowd-set");
+        crowd_->setSite(m.site, m.dressing);
+    }
+    WX_TRACE("site-upload");
+    lofts_ = m.lofts;
+    boxCount_ = GLsizei(m.boxCount);
+    if (models_) models_->setInstances(m.instances);
 
     // Pack all non-empty ArchShape buckets into one contiguous instance VBO
     std::vector<float> flat;
     GLsizei runningOffset = 0;
     for (int s = 0; s < kArchShapeCount; ++s) {
         shapeOffsets_[size_t(s)] = runningOffset;
-        const GLsizei cnt = GLsizei(buckets[size_t(s)].size() / kFloatsPerInstance);
+        const GLsizei cnt = GLsizei(m.buckets[size_t(s)].size() / kFloatsPerInstance);
         shapeCounts_[size_t(s)] = cnt;
         runningOffset += cnt;
-        flat.insert(flat.end(), buckets[size_t(s)].begin(), buckets[size_t(s)].end());
+        flat.insert(flat.end(), m.buckets[size_t(s)].begin(), m.buckets[size_t(s)].end());
     }
     glBindBuffer(GL_ARRAY_BUFFER, buildingVbo_);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(flat.size() * sizeof(float)), flat.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, loftInstances_);
-    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(loftInstances.size() * sizeof(float)), loftInstances.data(), GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(m.loftInstances.size() * sizeof(float)), m.loftInstances.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, loftVbo_);
-    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(loftVerts.size() * sizeof(LoftVertex)), loftVerts.data(), GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(m.loftVerts.size() * sizeof(LoftVertex)), m.loftVerts.data(), GL_STATIC_DRAW);
     glBindVertexArray(loftVao_);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, loftIbo_);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(loftIndices.size() * sizeof(uint32_t)), loftIndices.data(), GL_STATIC_DRAW);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(m.loftIndices.size() * sizeof(uint32_t)), m.loftIndices.data(), GL_STATIC_DRAW);
     glBindVertexArray(0);
 
     if (cityHeight_) glDeleteTextures(1, &cityHeight_);
     cityHeight_ = 0;
-    if (!site_.buildings.empty() || !dressing.empty()) {
+    if (m.hasHeights) {
         glGenTextures(1, &cityHeight_);
         glBindTexture(GL_TEXTURE_2D, cityHeight_);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, kCityMapSize, kCityMapSize, 0, GL_RED, GL_FLOAT, heights.data());
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, kCityMapSize, kCityMapSize, 0, GL_RED, GL_FLOAT, m.heights.data());
         glGenerateMipmap(GL_TEXTURE_2D);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    laneHalfM_ = m.laneHalfM;
+    if (!m.laneMap.empty()) {
+        if (!laneMap_) glGenTextures(1, &laneMap_);
+        glBindTexture(GL_TEXTURE_2D, laneMap_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, kLaneMapSize, kLaneMapSize, 0, GL_RED, GL_FLOAT, m.laneMap.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -1067,8 +1175,9 @@ void SiteRenderer::use(GLuint prog, const SiteView& view) const {
     glUniformMatrix3fv(glGetUniformLocation(prog, "uAxesF"), 1, GL_FALSE, axes);
 }
 
-void SiteRenderer::draw(const SiteView& given) {
+void SiteRenderer::draw(const SiteView& given, CrowdRenderer* people) {
     SiteView view = given;
+    CrowdRenderer* crowd = people ? people : crowd_.get();
     view.cityHeightTex = cityHeight_;
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_GREATER);
@@ -1082,6 +1191,7 @@ void SiteRenderer::draw(const SiteView& given) {
     setFloat(groundProgram_, "uGate", site_.gate ? 1.0 : 0.0);
     setFloat(groundProgram_, "uBlock", site_.block);
     setFloat(groundProgram_, "uRadius", site_.city ? double(site_.cityRadius) : kGatePavingM);
+    setFloat(groundProgram_, "uDisc", site_.city ? double(site_.cityRadius) * (site_.lanes.empty() ? 1.0 : 1.32) : kGatePavingM);
     setFloat(groundProgram_, "uPlanetR", view.planetRadiusM);
     setFloat(groundProgram_, "uOpen", view.gateOpen);
     glUniform2f(glGetUniformLocation(groundProgram_, "uLobes"), site_.lobeA, site_.lobeB);
@@ -1089,6 +1199,12 @@ void SiteRenderer::draw(const SiteView& given) {
     glUniform4f(glGetUniformLocation(groundProgram_, "uShip"), float(view.shipM.x), float(view.shipM.z),
                 float(view.shipDir.x), float(view.shipDir.z));
     setFloat(groundProgram_, "uShipShadow", view.shipShadow);
+    glActiveTexture(GL_TEXTURE12);
+    glBindTexture(GL_TEXTURE_2D, laneMap_);
+    setInt(groundProgram_, "uLaneMap", 12);
+    glActiveTexture(GL_TEXTURE0);
+    setFloat(groundProgram_, "uLaneHalf", laneMap_ && !site_.lanes.empty() ? double(laneHalfM_) : 0.0);
+    setFloat(groundProgram_, "uOrganic", site_.lanes.empty() ? 0.0 : double(site_.organicRadius));
     glBindVertexArray(groundVao_);
     glDrawArrays(GL_TRIANGLES, 0, sunShadowState().drawing ? 0 : groundCount_);   // the ground casts no shadow
     glDisable(GL_BLEND);
@@ -1117,7 +1233,7 @@ void SiteRenderer::draw(const SiteView& given) {
             const bool shadow = sunShadowState().drawing;
             const double cx = view.cameraM.x, cy = view.cameraM.y, cz = view.cameraM.z;
             for (size_t i = 0; i < lofts_.size(); ++i) {
-                const LoftDraw& d = lofts_[i];
+                const SiteLoftDraw& d = lofts_[i];
                 const double dy = cy < d.bottom ? d.bottom - cy : (cy > d.top ? cy - d.top : 0.0);
                 const double flat = std::max(0.0, std::hypot(cx - d.x, cz - d.z) - d.radius);
                 const int lod = (!shadow && flat * flat + dy * dy < 380.0 * 380.0) ? 0 : 1;
@@ -1143,7 +1259,7 @@ void SiteRenderer::draw(const SiteView& given) {
     }
     {
         WX_TRACE("site-crowd");
-        crowd_.draw(view);
+        if (crowd) crowd->draw(view);
     }
     {
         WX_TRACE("site-surface");

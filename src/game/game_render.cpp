@@ -532,6 +532,8 @@ void Game::render() {
                                       p.type == PlanetType::Desert ? 0.45f : 1.0f};
                 const double day = smoothstep(-0.15, 0.25, dot(f.up, sv.sunDir));
                 for (int i = 0; i < 3; ++i) sv.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
+                // Its streets in their haze near by; from the sky or far across the country no more than the land round it.
+                sv.hazeKm = float(std::max(2.6, 2.5 * length(origin)));
                 sv.time = time_;
                 // The surface is there a quarter of a second after the last lock; it fades as it tears up.
                 sv.gateOpen = gate_.closing() ? gate_.open() : (gate_.state() == GateRing::State::Open ? saturate(gate_.age() / 0.25) : 0.0);
@@ -581,7 +583,10 @@ void Game::render() {
             }
         }
         // The settlement the ship is at, drawn in full.
-        std::optional<SiteView> townView = settlementView(view);
+        // The settlements drawn in full: the one nearest the ship first; its view sets the light.
+        std::vector<std::pair<Town*, SiteView>> towns = settlementViews(view);
+        std::optional<SiteView> townView;
+        if (!towns.empty()) townView = towns.front().second;
         // The parcels near enough to be seen, each with the view it is drawn with.
         std::vector<std::pair<size_t, build::BuildView>> parcelViews;
         if (nearPlanet_ >= 0 && !builder_.parcels().empty()) {
@@ -689,7 +694,7 @@ void Game::render() {
                     if (townView) {
                         SiteView tv = *townView;
                         tv.viewProj = sunShadows_->caster(i);
-                        settlementRenderer_->draw(tv);
+                        towns.front().first->renderer->draw(tv);
                     }
                     drawParcels(&sunShadows_->caster(i));
                     if (resourceView) {
@@ -717,7 +722,10 @@ void Game::render() {
         drawSettlements(view);
         if (townView) {
             WX_TRACE("settlement");
-            settlementRenderer_->draw(*townView);
+            Town* first = towns.front().first;
+            const bool peopled = first->planet == settlementPlanet_ && first->index == settlementIndex_;
+            first->renderer->draw(*townView, peopled ? townCrowd_.get() : nullptr);
+            for (size_t i = 1; i < towns.size(); ++i) towns[i].first->renderer->draw(towns[i].second);
         }
         if (siteView) {
             WX_TRACE("site");

@@ -866,12 +866,24 @@ std::vector<ArchPart> cityParts(const Site& site, const model::SiteDressing* dre
         const Building& b = site.buildings[i];
         Maker m(parts, int(i), float(b.seed % 4096) / 4096.0f);
         const bool near = std::hypot(b.x, b.z) < kNearM;
+        const size_t first = parts.size();
         switch (site.era) {
         case CivilizationEra::Prehistoric: prehistoricBuilding(m, b, ruins); break;
         case CivilizationEra::Medieval: medievalBuilding(m, b, ruins); break;
         case CivilizationEra::Industrial: industrialBuilding(m, b, ruins); break;
         case CivilizationEra::SciFi:
         case CivilizationEra::None: sciFiBuilding(m, b, ruins, near); break;
+        }
+        if (b.yaw != 0.0f) {
+            // A turned building: its parts, made as if it were not, turned about its centre.
+            const float c = std::cos(b.yaw), sn = std::sin(b.yaw);
+            for (size_t k = first; k < parts.size(); ++k) {
+                ArchPart& p = parts[k];
+                const float dx = p.x - b.x, dz = p.z - b.z;
+                p.x = b.x + dx * c - dz * sn;
+                p.z = b.z + dx * sn + dz * c;
+                p.yaw += b.yaw;
+            }
         }
     }
     if ((site.era == CivilizationEra::SciFi || site.era == CivilizationEra::None) && !ruins) sciFiSkybridges(parts, site, dressing);

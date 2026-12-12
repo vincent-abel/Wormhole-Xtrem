@@ -48,6 +48,9 @@ struct SiteView {
     dvec3 sunDir;
     float sunColor[3];
     float skyColor[3];        // colour of the air, for ambient light and haze (black without air)
+    // Distance over which the air veils what is far (km): short round a gate city, longer over the
+    // open country of a settlement, as the terrain round it is veiled.
+    float hazeKm = 2.6f;
     double time;
     double gateOpen;          // 0 closed .. 1 open
     int locks;                // lamps lit on the ring, 0..7
@@ -92,6 +95,7 @@ inline const char* const kSiteLightingGlsl = R"(
 uniform vec3 uSunDir, uSunColor, uSky, uAxesUp;
 uniform float uNight;      // 0 by day .. 1 at night
 uniform float uTime;
+uniform float uHazeKm;
 uniform sampler3D uNoise;
 // Sunlight, the light of the sky (stronger on what faces up) and a little warm light thrown back by
 // the ground, so that walls in the shade keep their own colour.
@@ -106,7 +110,7 @@ float rich(vec3 p) { return clamp((texture(uNoise, p).r - 0.5) * 2.6 + 0.5, 0.0,
 // Aerial perspective: past the first hundred metres the air veils what is far, so the farthest towers
 // fade into the colour of the sky at the horizon.
 vec3 haze(vec3 col, float distKm) {
-    float veil = 1.0 - exp(-max(distKm - 0.12, 0.0) / 2.6);
+    float veil = 1.0 - exp(-max(distKm - 0.12, 0.0) / (uHazeKm > 0.0 ? uHazeKm : 2.6));
     return mix(col, uSky * (1.0 - uNight) * 1.1, veil);
 }
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -211,6 +215,7 @@ inline void setSiteCommon(GLuint prog, const SiteView& view, GLuint noise) {
     setVec3(prog, "uAxesUp", view.up);
     setFloat(prog, "uNight", 1.0 - smoothstep(-0.10, 0.18, dot(view.up, view.sunDir)));
     setFloat(prog, "uTime", std::fmod(view.time, 3600.0));
+    setFloat(prog, "uHazeKm", view.hazeKm);
     setVec3(prog, "uSunSite", dvec3(dot(view.sunDir, view.east), dot(view.sunDir, view.up), dot(view.sunDir, view.north)));
     // While the sun's shadow maps are drawn nothing is lit, so nothing reads the shadows.
     setFloat(prog, "uCityMap", view.cityHeightTex && !sunShadowState().drawing ? 1.0 : 0.0);

@@ -194,7 +194,8 @@ void Game::startWorld() {
     showLoading("Loading the cities");
     loadModels();
     siteRenderer_ = std::make_unique<SiteRenderer>(findAssetsDirectory(opt_.assetsDir), modelGpu_);
-    settlementRenderer_ = std::make_unique<SiteRenderer>(findAssetsDirectory(opt_.assetsDir), modelGpu_, false);
+    for (int i = 0; i < kTownPool; ++i) townPool_.push_back(std::make_unique<SiteRenderer>(std::string(), modelGpu_, false, false));
+    townCrowd_ = std::make_unique<CrowdRenderer>(findAssetsDirectory(opt_.assetsDir));
     farSettlements_ = std::make_unique<SettlementRenderer>();
     buildRenderer_ = std::make_unique<build::BuildRenderer>(modelGpu_);
     resourceRenderer_ = std::make_unique<ResourceRenderer>();
@@ -344,8 +345,9 @@ int Game::run() {
     // Renders again until what is in view has loaded (at most two seconds).
     auto waitForLoads = [&](bool galaxyToo) {
         for (int wait = 0; wait < 2000; ++wait) {
-            if (stars_->idle() && planets_->idle() && far_->idle() && jobs_->pending() == 0 && modelsReady() && !(galaxyToo && loading_)) break;
+            if (stars_->idle() && planets_->idle() && far_->idle() && jobs_->pending() == 0 && modelsReady() && settlementsIdle() && !(galaxyToo && loading_)) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (inWorld_) updateSettlements();
             stars_->update(gal_);
             far_->update(frame_, gal_);
             render();
@@ -520,7 +522,7 @@ int Game::run() {
                 waitForLoads(true);
                 frameTrace.skip();
             }
-            const bool idle = stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0 && modelsReady();
+            const bool idle = stars_->idle() && planets_->idle() && far_->idle() && !loading_ && jobs_->pending() == 0 && modelsReady() && settlementsIdle();
             settled = idle ? settled + 1 : 0;
             double elapsed = std::chrono::duration<double>(now - start).count();
             const bool due = opt_.screenshotAt > 0 ? elapsed >= opt_.screenshotAt : (settled > 12 && hyperdrive_.phase() == Drive::Normal && (!hole_.falling() || hole_.fallTime() >= kFallShotSeconds));

@@ -28,6 +28,7 @@ ModelInstance instanceOf(const DressedBuilding& d) {
         DressedBuilding origin;
         origin.quarterTurns = d.quarterTurns;
         origin.scale = d.scale;
+        origin.yaw = d.yaw;
         dressedPoint(origin, unit, to);
         for (int r = 0; r < 3; ++r) out.xform[r * 4 + axis] = to[r];
     }

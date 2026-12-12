@@ -751,23 +751,38 @@ private:
     double rampDown_ = 0;               // 0..1, boarding ramp of the parked ship
     SiteCollision solid_;               // what is solid on the gate site of the current system
     // The settlements of the planet the ship is near, besides its gate city (game_settlements.cpp):
-    // the nearest drawn in full and solid when the ship is close to it, the others as blocks and lights.
+    // the few nearest the ship made in full on another thread, each drawn in full while the camera
+    // is near it and as blocks further off; the one nearest the ship is also solid and peopled. The
+    // others are drawn as blocks with their fields, and all of them as lights at night.
     struct SettlementLoad {
         Site site;
         model::SiteDressing dressing;
         SiteCollision solid;
+        std::shared_ptr<SiteMesh> mesh;
     };
-    std::unique_ptr<SiteRenderer> settlementRenderer_;
+    struct Town {
+        int planet = -1, index = -1;   // index into Terrain::settlements()
+        Site site;
+        model::SiteDressing dressing;
+        SiteCollision solid;
+        std::unique_ptr<SiteRenderer> renderer;
+        bool full = false;             // drawn in full this frame, else as blocks
+    };
+    static constexpr int kTownPool = 5;   // settlements made in full at once
+    std::vector<std::unique_ptr<SiteRenderer>> townPool_;   // renderers not in use
+    std::vector<Town> towns_;
+    std::unique_ptr<CrowdRenderer> townCrowd_;               // the people of the one nearest the ship
+    int crowdPlanet_ = -1, crowdIndex_ = -1;
     std::unique_ptr<SettlementRenderer> farSettlements_;
-    int settlementPlanet_ = -1, settlementIndex_ = -1;   // the one drawn in full: index into Terrain::settlements()
-    Site settlementSite_;
-    SiteCollision settlementSolid_;
+    int settlementPlanet_ = -1, settlementIndex_ = -1;   // the town nearest the ship: index into Terrain::settlements()
     std::future<SettlementLoad> settlementLoading_;
     int loadingPlanet_ = -1, loadingIndex_ = -1;
+    bool settlementsPending_ = false;   // some near settlement is still to be made, in full or as blocks
     int blocksPlanet_ = -1;
     std::vector<int> blockSlots_;                         // the settlements drawn as blocks, slot by slot
     struct FarSettlement {
         std::vector<Building> buildings;
+        std::vector<Lane> lanes;
         std::vector<PatchVertex> ground;   // its built ground and its fields, slot 0
         float core = 0;                    // the built ground's share of the radius of the fields
     };
@@ -775,14 +790,22 @@ private:
     double blocksTime_ = -1e9;
     void updateSettlements();
     void drawSettlements(const FrameView& view);
-    std::optional<SiteView> settlementView(const FrameView& view) const;
-    bool settlementHere() const { return settlementIndex_ >= 0 && settlementPlanet_ == nearPlanet_ && inSystem_; }
+    // The towns drawn in full this frame and their views, the one nearest the ship first.
+    std::vector<std::pair<Town*, SiteView>> settlementViews(const FrameView& view);
+    SiteView townView(const Town& town, const FrameView& view) const;
+    bool settlementHere() const { return settlementIndex_ >= 0 && settlementPlanet_ == nearPlanet_ && inSystem_ && primaryTown(); }
+    const Town* primaryTown() const;
+    const Site& settlementSite() const { return primaryTown()->site; }
+    const SiteCollision& settlementSolid() const { return primaryTown()->solid; }
     const Settlement& settlementData() const;
-    SiteFrame settlementFrame() const;
+    SiteFrame townFrame(int planet, int index) const;
+    SiteFrame settlementFrame() const { return townFrame(settlementPlanet_, settlementIndex_); }
     dvec3 toSettlementM(const dvec3& posKm) const;
     dvec3 fromSettlementM(const dvec3& metres) const;
+    bool settlementsIdle() const { return !settlementLoading_.valid() && !settlementsPending_; }
     // The era and state of one settlement of a planet, from the planet's civilization.
     CivilizationProfile settlementCivilization(int planet, const Settlement& s) const;
+    SiteShape settlementShape(int planet, const Settlement& s, bool people) const;
     void placeSettlementScene();          // the `settlement` scene
     SiteView shadowSite_;               // the site drawn this frame, and its map of roof heights (0: none)
     GLuint shadowTex_ = 0;

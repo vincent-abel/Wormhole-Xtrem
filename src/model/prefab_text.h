@@ -37,6 +37,7 @@ namespace wx::model {
 // An axis-aligned box standing from `bottom` to `top`, in a model's or the site's metres.
 struct Box {
     float cx = 0, cz = 0, bottom = 0, top = 0, halfW = 0, halfD = 0;
+    float yaw = 0;   // on a site, turned with its building (Building::yaw); 0 everywhere else
 };
 // A named place on a model: position and turn about +Y (radians, 0 = facing +Z).
 struct Socket {

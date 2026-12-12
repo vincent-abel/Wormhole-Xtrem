@@ -6,6 +6,7 @@
 // address. Worlds with air also carry a city around their gate.
 #pragma once
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -55,6 +56,25 @@ struct Building {
     float x, z, halfW, halfD, height;
     uint8_t style;
     uint32_t seed;
+    // Turned about its centre: its own x axis (along halfW) points along (cos yaw, sin yaw) in the
+    // site's (x, z), its own +z (its front, on a lane) along (-sin yaw, cos yaw). 0 in a city's grid.
+    float yaw = 0;
+    // A point of the site in the building's own frame, relative to its centre.
+    void local(double px, double pz, double& u, double& v) const {
+        const double c = std::cos(double(yaw)), s = std::sin(double(yaw)), dx = px - double(x), dz = pz - double(z);
+        u = dx * c + dz * s;
+        v = -dx * s + dz * c;
+    }
+    bool contains(double px, double pz, double margin) const {
+        double u, v;
+        local(px, pz, u, v);
+        return std::fabs(u) < double(halfW) + margin && std::fabs(v) < double(halfD) + margin;
+    }
+};
+// A stretch of lane of a village or of the old core of a town, in the site's metres.
+struct Lane {
+    float ax, az, bx, bz;
+    float halfWidth;
 };
 // Someone in the city. A walker follows a long loop: along a segment keeping to its right, round its
 // end in a half circle, back on the other side, and round again; some stop on the way to look at the
@@ -93,7 +113,13 @@ struct Site {
     float lobeA = 0, lobeB = 0;   // phases of the two waves that shape the city's outline
     std::vector<Building> buildings;
     std::vector<Walker> walkers;
+    // The winding lanes of a village, or of a town's old core (none in a city laid out on a grid),
+    // and the radius of that core.
+    std::vector<Lane> lanes;
+    float organicRadius = 0;
 };
+// Distance from a point to the middle of a lane, less its half width (negative on it).
+double laneDistance(const Lane& lane, double x, double z);
 // What makes a settlement other than the gate city: its kind, the radius of its built area and its
 // seed (Settlement).
 struct SiteShape {
@@ -101,6 +127,8 @@ struct SiteShape {
     float radiusM = 150.0f;
     uint64_t seed = 0;
     bool people = true;      // false: the buildings alone, for a settlement seen from afar
+    // The bearings of the roads that leave it (Settlement::exits); none: two at random.
+    std::vector<float> exits;
 };
 // The city round the gate of a planet, or with `shape` one of its other settlements.
 Site generateSite(const Planet& planet, const CivilizationProfile* civ = nullptr, const SiteShape* shape = nullptr);

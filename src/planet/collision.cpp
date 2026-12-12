@@ -46,17 +46,24 @@ std::vector<SolidBox> buildingTiers(const Building& b, CivilizationEra era) {
     // Older towns build one block per lot; the towers of the scifi cities stand on a podium that
     // fills the lot, and step back as they rise.
     const bool towers = era == CivilizationEra::SciFi || era == CivilizationEra::None;
-    if (h < 30.0 || !towers) return {{x, z, w, d, h}};
-    if (h < 62.0) return {{x, z, w, d, std::min(9.0, h * 0.25)}, {x, z, w * 0.82, d * 0.82, h}};
-    if (h < 125.0) return {{x, z, w, d, 10.5}, {x, z, w * 0.84, d * 0.84, h * 0.64}, {x, z, w * 0.62, d * 0.62, h}};
-    return {{x, z, w, d, 12.0}, {x, z, w * 0.86, d * 0.86, h * 0.55}, {x, z, w * 0.66, d * 0.66, h * 0.88}, {x, z, w * 0.46, d * 0.46, h * 1.10}, {x, z, 0.5, 0.5, h * 1.32}};
+    std::vector<SolidBox> tiers;
+    if (h < 30.0 || !towers) tiers = {{x, z, w, d, h}};
+    else if (h < 62.0) tiers = {{x, z, w, d, std::min(9.0, h * 0.25)}, {x, z, w * 0.82, d * 0.82, h}};
+    else if (h < 125.0) tiers = {{x, z, w, d, 10.5}, {x, z, w * 0.84, d * 0.84, h * 0.64}, {x, z, w * 0.62, d * 0.62, h}};
+    else tiers = {{x, z, w, d, 12.0}, {x, z, w * 0.86, d * 0.86, h * 0.55}, {x, z, w * 0.66, d * 0.66, h * 0.88}, {x, z, w * 0.46, d * 0.46, h * 1.10}, {x, z, 0.5, 0.5, h * 1.32}};
+    if (b.yaw != 0.0f)
+        for (SolidBox& t : tiers) {
+            t.cosYaw = std::cos(double(b.yaw));
+            t.sinYaw = std::sin(double(b.yaw));
+        }
+    return tiers;
 }
 
 SiteCollision::SiteCollision(const Site& site, bool trees, const model::SiteDressing* dressing) : city_(site.city), gate_(site.gate) {
     // A box goes into every lot its footprint reaches, so that one may stand across the edge of a lot.
     auto file = [&](const SolidBox& box) {
-        for (int lx = lotOf(box.x - box.halfW); lx <= lotOf(box.x + box.halfW); ++lx)
-            for (int lz = lotOf(box.z - box.halfD); lz <= lotOf(box.z + box.halfD); ++lz) lots_[lotKey(lx, lz)].push_back(uint32_t(boxes_.size()));
+        for (int lx = lotOf(box.x - box.reachX()); lx <= lotOf(box.x + box.reachX()); ++lx)
+            for (int lz = lotOf(box.z - box.reachZ()); lz <= lotOf(box.z + box.reachZ()); ++lz) lots_[lotKey(lx, lz)].push_back(uint32_t(boxes_.size()));
         boxes_.push_back(box);
     };
     // What stands on the plaza of a city: a walker goes round the basin, the planter, the pole, the
@@ -79,7 +86,11 @@ SiteCollision::SiteCollision(const Site& site, bool trees, const model::SiteDres
             for (const model::Box& s : d->solids) {
                 // A gap no higher than a step is none: the box stands on the ground.
                 const double bottom = double(s.bottom) > kStepM ? double(s.bottom) : 0.0;
-                const SolidBox box{double(s.cx), double(s.cz), double(s.halfW), double(s.halfD), double(s.top), bottom};
+                SolidBox box{double(s.cx), double(s.cz), double(s.halfW), double(s.halfD), double(s.top), bottom};
+                if (s.yaw != 0.0f) {
+                    box.cosYaw = std::cos(double(s.yaw));
+                    box.sinYaw = std::sin(double(s.yaw));
+                }
                 if (site.gate) {
                     lots_[lot].push_back(uint32_t(boxes_.size()));
                     boxes_.push_back(box);
@@ -115,7 +126,9 @@ void SiteCollision::forBoxesNear(double x, double z, double reach, Fn&& fn) cons
 double SiteCollision::floorUnder(double x, double z, double feetY) const {
     double floor = gate_ ? gatePlatformHeightM(x, z) : 0.0;
     forBoxesNear(x, z, 0.0, [&](const SolidBox& box) {
-        if (std::fabs(x - box.x) <= box.halfW && std::fabs(z - box.z) <= box.halfD && box.top <= feetY + kStepM) floor = std::max(floor, box.top);
+        double u, v;
+        box.local(x, z, u, v);
+        if (std::fabs(u) <= box.halfW && std::fabs(v) <= box.halfD && box.top <= feetY + kStepM) floor = std::max(floor, box.top);
     });
     return floor;
 }
@@ -129,7 +142,15 @@ dvec3 SiteCollision::pushWalkerOut(dvec3 pos, double radius, const ShipFootprint
         forBoxesNear(pos.x, pos.z, radius, [&](const SolidBox& box) {
             if (box.top <= pos.y + kStepM) return;
             if (box.bottom > 0 && box.bottom > pos.y && box.bottom >= std::min(pos.y, floorUnder(pos.x, pos.z, pos.y)) + kWalkerM) return;
-            moved = pushCircleOutOfRect(pos.x, pos.z, radius, box.x, box.z, box.halfW, box.halfD) || moved;
+            double u, v;
+            box.local(pos.x, pos.z, u, v);
+            if (pushCircleOutOfRect(u, v, radius, 0.0, 0.0, box.halfW, box.halfD)) {
+                double dx, dz;
+                box.outward(u, v, dx, dz);
+                pos.x = box.x + dx;
+                pos.z = box.z + dz;
+                moved = true;
+            }
         });
         // The two sides of the ring, where it comes down to the platform; its opening stays free.
         if (gate_ && pos.y < kGateCentreHeightM + kGateRadiusM) {
@@ -186,21 +207,28 @@ bool SiteCollision::pushBallOut(dvec3& c, double radius, dvec3* normal) const {
     forBoxesNear(c.x, c.z, radius, [&](const SolidBox& box) {
         const bool raised = box.bottom > 0;
         if (c.y - radius >= box.top || (raised && c.y + radius <= box.bottom)) return;
-        const dvec3 rel(c.x - box.x, c.y, c.z - box.z);
+        dvec3 rel(0.0, c.y, 0.0);
+        box.local(c.x, c.z, rel.x, rel.z);
+        // Pushes are worked out in the box's own axes, then turned back.
+        auto boxPush = [&](const dvec3& n, double depth) {
+            dvec3 w(0.0, n.y, 0.0);
+            box.outward(n.x, n.z, w.x, w.z);
+            push(w, depth);
+        };
         const dvec3 nearest(clampd(rel.x, -box.halfW, box.halfW), clampd(rel.y, raised ? box.bottom : kFoundationM, box.top), clampd(rel.z, -box.halfD, box.halfD));
         const dvec3 out = rel - nearest;
         const double dist = length(out);
         if (dist >= radius) return;
         if (dist > 1e-9) {
-            push(out / dist, radius - dist);
+            boxPush(out / dist, radius - dist);
             return;
         }
         const double toX = box.halfW - std::fabs(rel.x), toZ = box.halfD - std::fabs(rel.z), toTop = box.top - rel.y;
         const double toBottom = raised ? rel.y - box.bottom : 1e9;
-        if (toBottom < toTop && toBottom <= toX && toBottom <= toZ) push({0, -1, 0}, toBottom + radius);
-        else if (toTop <= toX && toTop <= toZ) push({0, 1, 0}, toTop + radius);
-        else if (toX < toZ) push({rel.x < 0 ? -1.0 : 1.0, 0, 0}, toX + radius);
-        else push({0, 0, rel.z < 0 ? -1.0 : 1.0}, toZ + radius);
+        if (toBottom < toTop && toBottom <= toX && toBottom <= toZ) boxPush({0, -1, 0}, toBottom + radius);
+        else if (toTop <= toX && toTop <= toZ) boxPush({0, 1, 0}, toTop + radius);
+        else if (toX < toZ) boxPush({rel.x < 0 ? -1.0 : 1.0, 0, 0}, toX + radius);
+        else boxPush({0, 0, rel.z < 0 ? -1.0 : 1.0}, toZ + radius);
     });
     // The platform: a ball over it is lifted onto it; one that comes at a step from the side is lifted
     // or kept off, whichever is the shorter way.
@@ -240,7 +268,9 @@ bool SiteCollision::pushBallOut(dvec3& c, double radius, dvec3* normal) const {
 double SiteCollision::highestWithin(double x, double z, double radius) const {
     double highest = 0.0;
     forBoxesNear(x, z, radius, [&](const SolidBox& box) {
-        if (std::fabs(x - box.x) <= box.halfW + radius && std::fabs(z - box.z) <= box.halfD + radius) highest = std::max(highest, box.top);
+        double u, v;
+        box.local(x, z, u, v);
+        if (std::fabs(u) <= box.halfW + radius && std::fabs(v) <= box.halfD + radius) highest = std::max(highest, box.top);
     });
     return highest;
 }

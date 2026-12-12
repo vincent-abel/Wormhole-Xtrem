@@ -9,6 +9,8 @@
 #include "planet/settlements.h"
 #include "planet/site.h"
 #include "planet/terrain.h"
+#include "planet/village_layout.h"
+#include "planet/wild_cover.h"
 
 using namespace wx;
 
@@ -150,7 +152,7 @@ int main() {
     {
         const CivilizationProfile civ = civilizationProfile(world, CivilizationEra::Medieval, SettlementState::Outpost);
         for (SettlementKind kind : {SettlementKind::Hamlet, SettlementKind::Village, SettlementKind::Town, SettlementKind::City}) {
-            const SiteShape shape{kind, float(settlementRadiusM(kind, civ.era)), 0x1234ull + uint64_t(kind)};
+            const SiteShape shape{kind, float(settlementRadiusM(kind, civ.era)), 0x1234ull + uint64_t(kind), true, {}};
             const Site s = generateSite(world, &civ, &shape);
             CHECK(s.city && !s.gate && s.kind == kind);
             CHECK(!hasFormalPlaza(s));
@@ -169,6 +171,97 @@ int main() {
         SettlementKind kind;
         CHECK(parseSettlementKind("town", kind) && kind == SettlementKind::Town);
         CHECK(!parseSettlementKind("hamlets", kind));
+    }
+
+    // 7. The lanes of the small places: they wind, houses line them facing every way, none on a lane or
+    // in another; a turned house is as solid as it is drawn.
+    for (CivilizationEra era : {CivilizationEra::Prehistoric, CivilizationEra::Medieval, CivilizationEra::Industrial, CivilizationEra::SciFi}) {
+        const CivilizationProfile civ = civilizationProfile(world, era, SettlementState::Outpost);
+        for (SettlementKind kind : {SettlementKind::Hamlet, SettlementKind::Village, SettlementKind::Town})
+            for (uint64_t seed = 1; seed <= 6; ++seed) {
+                const SiteShape shape{kind, float(settlementRadiusM(kind, era)), mix64(seed * 77), false, {0.4f, 2.9f}};
+                const Site s = generateSite(world, &civ, &shape);
+                const size_t least = kind == SettlementKind::Hamlet ? 4 : kind == SettlementKind::Village ? 16 : 60;
+                if (s.buildings.size() < least) std::printf("%s of era %d: only %zu buildings\n", settlementKindName(kind), int(era), s.buildings.size());
+                CHECK(s.buildings.size() >= least);
+                CHECK(!s.lanes.empty());
+                bool offLanes = true, apart = true;
+                int quarters[4] = {0, 0, 0, 0};
+                for (size_t i = 0; i < s.buildings.size(); ++i) {
+                    const Building& b = s.buildings[i];
+                    for (const Lane& l : s.lanes) offLanes = offLanes && (laneDistance(l, double(b.x), double(b.z)) > 0.5);
+                    if (b.yaw != 0.0f) ++quarters[int(std::floor((double(b.yaw) / (2 * kPi) + 2.0) * 4.0)) & 3];
+                    for (size_t j = i + 1; j < s.buildings.size(); ++j) apart = apart && !s.buildings[j].contains(b.x, b.z, 0.0f);
+                }
+                CHECK(offLanes);
+                CHECK(apart);
+                if (kind >= SettlementKind::Village) CHECK(quarters[0] > 0 && quarters[1] > 0 && quarters[2] > 0 && quarters[3] > 0);
+            }
+    }
+    {
+        Building b{};
+        b.x = 10.0f; b.z = -4.0f; b.halfW = 8.0f; b.halfD = 2.0f; b.height = 6.0f; b.yaw = float(kPi / 2);
+        CHECK(b.contains(10.0f, 3.0f, 0.0f) && !b.contains(17.0f, -4.0f, 0.0f));
+        for (const SolidBox& box : buildingTiers(b, CivilizationEra::Medieval)) {
+            CHECK(box.reachZ() > box.reachX());
+            double u, v, dx, dz;
+            box.local(double(b.x) + 1.0, double(b.z) + 2.0, u, v);
+            box.outward(u, v, dx, dz);
+            CHECK(std::fabs(dx - 1.0) < 1e-6 && std::fabs(dz - 2.0) < 1e-6);
+        }
+    }
+
+    // 8. Fields, hedges and roads round a settlement, and what grows wild: nothing on the fields, the
+    // roads and the built ground, and no rock even in the hedges.
+    {
+        const std::vector<Settlement>& list = map.list();
+        const double radiusM = terrain.radiusKm() * 1000.0;
+        int seen = 0, inHedges = 0, outside = 0;
+        size_t counts[5] = {0, 0, 0, 0, 0};
+        bool clear = true, stones = true, roads = true, same = true;
+        for (size_t i = 1; i < list.size() && seen < 12; ++i) {
+            const Settlement& s = list[i];
+            if (s.kind != SettlementKind::Village && s.kind != SettlementKind::Hamlet) continue;
+            ++seen;
+            roads = roads && s.exitCount >= 2;
+            const double fieldsM = fieldsRadiusM(s.kind);
+            dvec3 east, north;
+            settlementAxes(s.dir, east, north);
+            for (double x = -fieldsM; x <= fieldsM; x += 17.0)
+                for (double z = -fieldsM; z <= fieldsM; z += 17.0) {
+                    const SettlementGround g = settlementGroundAt(s, x, z);
+                    ++counts[int(g)];
+                    same = same && (g == SettlementGround::Wild || map.groundAt(normalize(s.dir + (east * x + north * z) / radiusM)) != SettlementGround::Wild);
+                }
+            // Every place of the two grids of wild things round it.
+            WildCover cover(terrain, world.seed);
+            for (int step = 0; step < 4000 && !cover.update(s.dir, 4000); ++step) {}
+            cover.visit([&](const WildThing& w) {
+                const SettlementGround g = map.groundAt(normalize(w.posKm));
+                clear = clear && (g == SettlementGround::Wild || g == SettlementGround::Hedge);
+                stones = stones && !(g == SettlementGround::Hedge && w.kind == WildKind::Rock);
+                (g == SettlementGround::Hedge ? inHedges : outside)++;
+            });
+        }
+        std::printf("round %d small settlements: %zu field, %zu hedge, %zu road samples; wild things: %d in hedges, %d outside\n", seen,
+                    counts[int(SettlementGround::Field)], counts[int(SettlementGround::Hedge)], counts[int(SettlementGround::Road)], inHedges, outside);
+        CHECK(seen == 12);
+        CHECK(roads);
+        CHECK(same);
+        CHECK(clear);
+        CHECK(stones);
+        CHECK(outside > 100);
+        CHECK(counts[int(SettlementGround::Field)] > 10 * counts[int(SettlementGround::Road)]);
+        CHECK(counts[int(SettlementGround::Hedge)] > 0 && counts[int(SettlementGround::Road)] > 0);
+        // Hamlets stand about the villages, so that several places are near each other.
+        int together = 0;
+        for (size_t i = 1; i < list.size(); ++i) {
+            int near = 0;
+            for (size_t j = 1; j < list.size() && near < 2; ++j) near += j != i && length(list[i].dir - list[j].dir) * terrain.radiusKm() < 7.0;
+            together += near >= 2;
+        }
+        std::printf("%d settlements with two others within 7 km\n", together);
+        CHECK(together > 100);
     }
 
     if (failures == 0) std::printf("settlements: all tests passed\n");

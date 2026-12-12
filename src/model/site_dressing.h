@@ -24,6 +24,7 @@ struct DressedBuilding {
     uint8_t quarterTurns = 0; // q: yaw q * 90 degrees about +Y (+Z towards +X); q = 0 keeps the front north
     float x = 0, z = 0;       // where the prefab's origin stands, site metres
     float scale = 1;
+    float yaw = 0;            // then turned with its building (Building::yaw), about (x, z)
     float top = 0;            // highest point, metres above the ground
     std::vector<Box> solids;  // site metres
 };

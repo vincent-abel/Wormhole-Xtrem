@@ -33,6 +33,8 @@ bool openGround(const Terrain& terrain, Rng& rng, dvec3& out) {
         const dvec3 d(r * std::cos(a), y, r * std::sin(a));
         if (terrain.hasSite() && dot(d, terrain.siteDir()) > 0.9999) continue;
         if (terrain.settlements().under(d)) continue;
+        // Nor in the middle of a field or a road: only between them.
+        if (const SettlementGround g = terrain.settlements().groundAt(d); g != SettlementGround::Wild && g != SettlementGround::Hedge) continue;
         const double h = terrain.rawHeight(d, kOctaves);
         if (terrain.hasSea() && h < 0.02) continue;
         double slope = 0;

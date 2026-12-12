@@ -40,6 +40,7 @@ add_library(wx_core STATIC
   src/planet/wild_cover.cpp
   src/planet/site.cpp
   src/planet/settlements.cpp
+  src/planet/village_layout.cpp
   src/planet/collision.cpp
   src/planet/civilization.cpp
   src/world/address.cpp

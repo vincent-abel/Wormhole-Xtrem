@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 #include <vector>
 
 #include "core/hash.h"
+#include "planet/village_layout.h"
 
 namespace wx {
 
@@ -241,6 +243,11 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ, const Si
     const double avenueHalfW = (site.era == CivilizationEra::Prehistoric) ? 18.0 : 40.0;
     const double avenueLen = std::min(420.0, radiusM * 0.45);
     const double ruinKeep = 0.46;
+    // Hamlets and villages grow along their lanes; a town too in its old core, laid out in blocks
+    // round it (below); a city keeps to its grid.
+    const bool organic = shape && shape->kind <= SettlementKind::Town;
+    if (organic) layOutVillage(site, *shape, metro);
+    const double coreM = double(site.organicRadius);
 
     for (int gx = -reach; gx <= reach; ++gx)
         for (int gz = -reach; gz <= reach; ++gz) {
@@ -249,6 +256,7 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ, const Si
             const double r = std::hypot(cx, cz), angle = std::atan2(cz, cx);
             const double edge = radiusM * (0.78 + 0.14 * std::sin(3 * angle + lobeA) + 0.08 * std::sin(5 * angle + lobeB));
             if (r < minR || r > edge) continue;
+            if (organic && (small || r < coreM + kBlock * 0.5)) continue;
             // The outskirts thin out towards the edge (drawn apart from the lot's own numbers).
             const double outskirts = (r / edge - 0.55) / 0.45;
             if (outskirts > 0 && double(hashCombine(seed, uint64_t(uint32_t(gx)), uint64_t(uint32_t(gz)), 0x4F5554ull) % 1000) < 550.0 * outskirts) continue;
@@ -330,6 +338,18 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ, const Si
                 b.halfD = float(b.halfD * shrink);
                 b.height = float(b.height * lower);
             }
+            if (organic) {
+                // The blocks of a town's newer quarters keep off its lanes and its old core.
+                bool free = true;
+                for (const Lane& lane : site.lanes)
+                    for (int iu = -1; iu <= 1 && free; ++iu)
+                        for (int iv = -1; iv <= 1 && free; ++iv) free = laneDistance(lane, b.x + iu * b.halfW, b.z + iv * b.halfD) > 0.8;
+                for (size_t i = 0; i < site.buildings.size() && free; ++i) {
+                    const Building& o = site.buildings[i];
+                    free = std::hypot(double(o.x - b.x), double(o.z - b.z)) > std::hypot(double(o.halfW), double(o.halfD)) + std::hypot(double(b.halfW), double(b.halfD)) + 1.0;
+                }
+                if (!free) continue;
+            }
             site.buildings.push_back(b);
         }
 
@@ -351,6 +371,17 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ, const Si
         return size_t(gx) * size_t(2 * reach + 3) + size_t(gz);
     };
     for (size_t i = 0; i < site.buildings.size(); ++i) lotOf[lotIndex(std::lround(site.buildings[i].x / kBlock) * kBlock, std::lround(site.buildings[i].z / kBlock) * kBlock)] = int(i);
+    // The houses along lanes stand anywhere and turned: found by cells of 16 m instead.
+    constexpr double kCellM = 16.0;
+    std::unordered_map<uint64_t, std::vector<int>> cells;
+    auto cellKey = [](int64_t cx, int64_t cz) { return (uint64_t(uint32_t(int32_t(cx))) << 32) | uint64_t(uint32_t(int32_t(cz))); };
+    if (organic)
+        for (size_t i = 0; i < site.buildings.size(); ++i) {
+            const Building& b = site.buildings[i];
+            const double reachM = std::hypot(double(b.halfW), double(b.halfD)) + 2.0;
+            for (int64_t cx = int64_t(std::floor((b.x - reachM) / kCellM)); cx <= int64_t(std::floor((b.x + reachM) / kCellM)); ++cx)
+                for (int64_t cz = int64_t(std::floor((b.z - reachM) / kCellM)); cz <= int64_t(std::floor((b.z + reachM) / kCellM)); ++cz) cells[cellKey(cx, cz)].push_back(int(i));
+        }
     // Is that point free to stand on? Not in a building, on the steps of the gate or at the console.
     const std::vector<PlazaThing> things = plazaThings();
     auto open = [&](double x, double z, double margin) {
@@ -361,6 +392,13 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ, const Si
         if (formal) {
             for (const PlazaThing& thing : things)
                 if (plazaThingDistance(thing, x, z) < margin) return false;
+        }
+        if (organic) {
+            const auto it = cells.find(cellKey(int64_t(std::floor(x / kCellM)), int64_t(std::floor(z / kCellM))));
+            if (it != cells.end())
+                for (int index : it->second)
+                    if (site.buildings[size_t(index)].contains(x, z, margin)) return false;
+            return true;
         }
         for (int dx = -1; dx <= 1; ++dx)
             for (int dz = -1; dz <= 1; ++dz) {
@@ -405,6 +443,8 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ, const Si
                 double r1 = rng.range(nearestM, std::min(middleM, radiusM * 0.32));
                 w.ax = float(r0 * std::cos(a0)); w.az = float(r0 * std::sin(a0));
                 w.bx = float(r1 * std::cos(a1)); w.bz = float(r1 * std::sin(a1));
+            } else if (organic && (small || rng.uniform() < 0.6)) {
+                if (!laneStretch(site, rng, w.ax, w.az, w.bx, w.bz)) continue;
             } else {
                 const double lane = (rng.rangeInt(-streetSpan, streetSpan) + 0.5) * kBlock + (rng.uniform() < 0.5 ? -8.2 : 8.2) * street;
                 const double from = rng.range(-alongMax, alongMax * 0.75), length = rng.range(60.0, 200.0) * street;
@@ -440,6 +480,12 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ, const Si
             const double a = rng.range(0, 2 * kPi), r = site.gate ? rng.range(18.0, kPlazaRadiusM - 6.0) : rng.range(6.0, std::max(12.0, middleM - 6.0));
             cx = r * std::cos(a);
             cz = r * std::sin(a);
+        } else if (organic && (small || rng.uniform() < 0.6)) {
+            float ax, az, bx, bz;
+            if (!laneStretch(site, rng, ax, az, bx, bz)) continue;
+            const double f = rng.uniform();
+            cx = ax + (bx - ax) * f;
+            cz = az + (bz - az) * f;
         } else {
             const double sx = (rng.rangeInt(-streetSpan, streetSpan) + 0.5) * kBlock;
             const double sz = (rng.rangeInt(-streetSpan, streetSpan) + 0.5) * kBlock;

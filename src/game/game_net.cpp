@@ -36,7 +36,9 @@ Game::~Game() {
     buildRenderer_.reset();
     siteRenderer_.reset();
     if (settlementLoading_.valid()) settlementLoading_.wait();
-    settlementRenderer_.reset();
+    towns_.clear();
+    townPool_.clear();
+    townCrowd_.reset();
     farSettlements_.reset();
     modelGpu_.reset();
     cockpit_.reset();

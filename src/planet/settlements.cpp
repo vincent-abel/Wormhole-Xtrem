@@ -199,6 +199,12 @@ std::vector<Settlement> planSettlements(const Planet& planet, double radiusKm, b
     // first centre, the gate city's, the most crowded), the rest anywhere.
     auto candidate = [&](SettlementKind kind) {
         const double u = rng.uniform();
+        // Most hamlets belong to a village or a town, an hour's walk off.
+        if (kind == SettlementKind::Hamlet && !out.empty() && rng.uniform() < 0.65) {
+            const Settlement& parent = out[size_t(rng.uniform() * double(out.size()))];
+            if (parent.kind == SettlementKind::Village || parent.kind == SettlementKind::Town)
+                return around(parent.dir, (room(parent.kind) + rng.range(0.05, 1.8)) * radiusAround, rng.range(0, 2 * kPi));
+        }
         if (u < 0.12 && kind <= SettlementKind::Village) return normalize(dvec3(rng.range(-1, 1), rng.range(-0.8, 0.8), rng.range(-1, 1)));
         // The country round the gate city is the most crowded: villages within a day's walk.
         if (u < 0.45 && kind <= SettlementKind::Village && gate)
@@ -223,13 +229,160 @@ std::vector<Settlement> planSettlements(const Planet& planet, double radiusKm, b
     return out;
 }
 
+double fieldsRadiusM(SettlementKind kind) { return settlementRadiusM(kind, CivilizationEra::Medieval) * 3.2 + 200.0; }
+
+double fieldsStartM(SettlementKind kind) { return builtGroundM(settlementRadiusM(kind, CivilizationEra::Medieval)); }
+
+double roadHalfWidthM(SettlementKind kind) {
+    static const double kHalf[5] = {2.0, 2.5, 3.5, 5.0, 6.0};
+    return kHalf[std::min(int(kind), 4)];
+}
+
+double roadOffsetM(uint32_t seed, int exit, double t) {
+    const double phase = double(groundUnit(groundHash(seed ^ (0x9E37u * uint32_t(exit + 1))))) * 2.0 * kPi;
+    return kRoadWanderM * std::sin(t * (2.0 * kPi / kRoadWaveM) + phase) * smoothstep(0.0, 50.0, t);
+}
+
+double roadDistanceM(const Settlement& s, double x, double z, double reachM) {
+    double best = 1e9;
+    const uint32_t seed = groundSeed(s.seed);
+    for (int k = 0; k < s.exitCount; ++k) {
+        const double c = std::cos(double(s.exits[k])), sn = std::sin(double(s.exits[k]));
+        const double t = x * c + z * sn;
+        if (t < 0.0 || t > reachM) continue;
+        const double side = -x * sn + z * c;
+        best = std::min(best, std::fabs(side - roadOffsetM(seed, k, t)));
+    }
+    return best;
+}
+
+namespace {
+constexpr double kParcelX = 74.0, kParcelZ = 46.0, kParcelJitter = 0.8;
+void parcelPoint(uint32_t seed, int ix, int iz, uint32_t& h, double& px, double& pz) {
+    h = groundHash(uint32_t(ix) ^ groundHash(uint32_t(iz) ^ groundHash(seed)));
+    px = (ix + 0.5 + (double(groundUnit(h)) - 0.5) * kParcelJitter) * kParcelX;
+    pz = (iz + 0.5 + (double(groundUnit(groundHash(h))) - 0.5) * kParcelJitter) * kParcelZ;
+}
+}  // namespace
+
+FieldParcel fieldParcelAt(uint32_t seed, double x, double z, double builtM, double fieldsM) {
+    // The parcels are the cells of a Voronoi pattern on a grid stretched along one way and turned by
+    // the settlement's own angle: long fields of uneven shapes, as old farmland is.
+    const double turn = double(groundUnit(groundHash(seed ^ 0x7u))) * kPi;
+    const double c = std::cos(turn), sn = std::sin(turn);
+    const double qx = x * c + z * sn, qz = -x * sn + z * c;
+    const int gx = int(std::floor(qx / kParcelX)), gz = int(std::floor(qz / kParcelZ));
+    double best = 1e30, ax = 0, az = 0;
+    uint32_t id = 0;
+    int bi = gx, bj = gz;
+    for (int i = -1; i <= 1; ++i)
+        for (int j = -1; j <= 1; ++j) {
+            uint32_t h;
+            double px, pz;
+            parcelPoint(seed, gx + i, gz + j, h, px, pz);
+            const double d = (qx - px) * (qx - px) + (qz - pz) * (qz - pz);
+            if (d < best) { best = d; ax = px; az = pz; id = h; bi = gx + i; bj = gz + j; }
+        }
+    double edge = 1e30;
+    for (int i = -1; i <= 1; ++i)
+        for (int j = -1; j <= 1; ++j) {
+            if (i == 0 && j == 0) continue;
+            uint32_t h;
+            double px, pz;
+            parcelPoint(seed, bi + i, bj + j, h, px, pz);
+            const double dx = px - ax, dz = pz - az, len = std::sqrt(dx * dx + dz * dz);
+            if (len < 1e-6) continue;
+            edge = std::min(edge, ((px + ax) * 0.5 - qx) * dx / len + ((pz + az) * 0.5 - qz) * dz / len);
+        }
+    FieldParcel out;
+    out.id = id;
+    out.edgeM = float(edge);
+    out.crop = groundUnit(groundHash(id ^ 0x11u));
+    // Sown when its middle lies between the houses and a ragged outer edge, fewer of them further out.
+    const double centre = std::sqrt(ax * ax + az * az);
+    const double out01 = (centre - builtM) / std::max(fieldsM - builtM, 1.0);
+    out.sown = centre > builtM * 0.85 && centre < fieldsM * (0.72 + 0.28 * double(groundUnit(groundHash(id ^ 0x3u)))) &&
+               double(groundUnit(groundHash(id ^ 0x5u))) < 1.08 - 0.55 * out01;
+    return out;
+}
+
+SettlementGround settlementGroundAt(const Settlement& s, double x, double z) {
+    const double r = std::hypot(x, z), fieldsM = fieldsRadiusM(s.kind), startM = fieldsStartM(s.kind);
+    if (r < builtGroundM(double(s.radiusM))) return SettlementGround::Built;
+    if (r > fieldsM + 80.0) return SettlementGround::Wild;
+    if (roadDistanceM(s, x, z, fieldsM) < roadHalfWidthM(s.kind) + 1.5) return SettlementGround::Road;
+    const FieldParcel p = fieldParcelAt(groundSeed(s.seed), x, z, startM, fieldsM);
+    if (!p.sown) return SettlementGround::Wild;
+    return p.edgeM < 2.5f ? SettlementGround::Hedge : SettlementGround::Field;
+}
+
+SettlementGround SettlementMap::groundAt(const dvec3& dir) const {
+    if (grid_.empty()) return SettlementGround::Wild;
+    const auto it = grid_.find(cellKey(dir));
+    if (it == grid_.end()) return SettlementGround::Wild;
+    for (uint32_t index : it->second) {
+        const Settlement& s = list_[index];
+        const dvec3 off = (dir - s.dir) * (radiusKm_ * 1000.0);
+        if (length(off) > fieldsRadiusM(s.kind) + 100.0) continue;
+        dvec3 east, north;
+        settlementAxes(s.dir, east, north);
+        const SettlementGround g = settlementGroundAt(s, dot(off, east), dot(off, north));
+        if (g != SettlementGround::Wild) return g;
+    }
+    return SettlementGround::Wild;
+}
+
 SettlementMap::SettlementMap(std::vector<Settlement> list, double radiusKm) : list_(std::move(list)), radiusKm_(radiusKm) {
-    // Each settlement goes into every cell its eased ground reaches.
+    // The roads out of each settlement: towards its three nearest neighbours within a few hours'
+    // walk, and at least two, the second roughly across from the first.
+    {
+        constexpr double kNeighbourKm = 9.0;
+        std::unordered_map<uint64_t, std::vector<uint32_t>> near;
+        auto key = [&](const dvec3& d, int dx, int dy, int dz) {
+            const dvec3 p = d * (radiusKm_ / kNeighbourKm);
+            const auto axis = [](int64_t v) { return uint64_t(v + (int64_t(1) << 20)) & ((uint64_t(1) << 21) - 1); };
+            return (axis(int64_t(std::floor(p.x)) + dx) << 42) | (axis(int64_t(std::floor(p.y)) + dy) << 21) | axis(int64_t(std::floor(p.z)) + dz);
+        };
+        for (uint32_t i = 0; i < list_.size(); ++i) near[key(list_[i].dir, 0, 0, 0)].push_back(i);
+        for (uint32_t i = 0; i < list_.size(); ++i) {
+            Settlement& s = list_[i];
+            if (s.gate) continue;
+            dvec3 east, north;
+            settlementAxes(s.dir, east, north);
+            std::vector<std::pair<double, double>> found;   // distance, bearing
+            for (int dx = -1; dx <= 1; ++dx)
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dz = -1; dz <= 1; ++dz) {
+                        const auto it = near.find(key(s.dir, dx, dy, dz));
+                        if (it == near.end()) continue;
+                        for (uint32_t j : it->second) {
+                            if (j == i) continue;
+                            const dvec3 off = list_[j].dir - s.dir;
+                            const double km = length(off) * radiusKm_;
+                            if (km < kNeighbourKm) found.emplace_back(km, std::atan2(dot(off, north), dot(off, east)));
+                        }
+                    }
+            std::sort(found.begin(), found.end());
+            auto apart = [&](double bearing) {
+                for (int k = 0; k < s.exitCount; ++k) {
+                    const double d = std::remainder(bearing - double(s.exits[k]), 2.0 * kPi);
+                    if (std::fabs(d) < 0.75) return false;
+                }
+                return true;
+            };
+            for (const auto& [km, bearing] : found)
+                if (s.exitCount < 3 && apart(bearing)) s.exits[s.exitCount++] = float(bearing);
+            const uint32_t seed = groundSeed(s.seed);
+            if (s.exitCount == 0) s.exits[s.exitCount++] = float(double(groundUnit(groundHash(seed ^ 0xE1u))) * 2.0 * kPi - kPi);
+            if (s.exitCount == 1) s.exits[s.exitCount++] = float(std::remainder(double(s.exits[0]) + kPi + (double(groundUnit(groundHash(seed ^ 0xE2u))) - 0.5), 2.0 * kPi));
+        }
+    }
+    // Each settlement goes into every cell its eased ground or its fields reach.
     for (uint32_t index = 0; index < list_.size(); ++index) {
         const Settlement& s = list_[index];
         if (s.gate) continue;
         const dvec3 p = s.dir * (radiusKm_ / kCellKm);
-        const double reach = s.blendKm / kCellKm;
+        const double reach = std::max(s.blendKm, fieldsRadiusM(s.kind) / 1000.0 + 0.1) / kCellKm;
         for (int64_t x = int64_t(std::floor(p.x - reach)); x <= int64_t(std::floor(p.x + reach)); ++x)
             for (int64_t y = int64_t(std::floor(p.y - reach)); y <= int64_t(std::floor(p.y + reach)); ++y)
                 for (int64_t z = int64_t(std::floor(p.z - reach)); z <= int64_t(std::floor(p.z + reach)); ++z) {

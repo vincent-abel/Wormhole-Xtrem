@@ -2,6 +2,7 @@
 // its ring and its console, and the parked ship. Coordinates are the site's metres: x east, y up from
 // the levelled ground at the gate, z north.
 #pragma once
+#include <cmath>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
@@ -20,6 +21,21 @@ namespace wx {
 struct SolidBox {
     double x, z, halfW, halfD, top;
     double bottom = 0;
+    // Turned about its centre: its own x axis (along halfW) is (cosYaw, sinYaw) in the site's (x, z).
+    double cosYaw = 1, sinYaw = 0;
+    // A point of the site relative to the box, in its own axes; and a direction of its axes in the site's.
+    void local(double px, double pz, double& u, double& v) const {
+        const double dx = px - x, dz = pz - z;
+        u = dx * cosYaw + dz * sinYaw;
+        v = -dx * sinYaw + dz * cosYaw;
+    }
+    void outward(double u, double v, double& dx, double& dz) const {
+        dx = u * cosYaw - v * sinYaw;
+        dz = u * sinYaw + v * cosYaw;
+    }
+    // Half sizes of the box round it along the site's axes.
+    double reachX() const { return std::fabs(cosYaw) * halfW + std::fabs(sinYaw) * halfD; }
+    double reachZ() const { return std::fabs(sinYaw) * halfW + std::fabs(cosYaw) * halfD; }
 };
 
 // The tiers a building is made of: a tall one is a podium that fills its lot, then a stack of boxes,

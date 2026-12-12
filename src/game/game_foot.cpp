@@ -65,8 +65,8 @@ void Game::callShip() {
     // In a settlement, away from its walls.
     if (settlementHere()) {
         dvec3 m = toSettlementM(spot);
-        if (std::hypot(m.x, m.z) < double(settlementSite_.cityRadius) + 100.0) {
-            const dvec3 open = settlementSolid_.pushWalkerOut({m.x, m.y - kEyeM, m.z}, kShipHalfLength + 1.0);
+        if (std::hypot(m.x, m.z) < double(settlementSite().cityRadius) + 100.0) {
+            const dvec3 open = settlementSolid().pushWalkerOut({m.x, m.y - kEyeM, m.z}, kShipHalfLength + 1.0);
             m.x = open.x;
             m.z = open.z;
             spot = fromSettlementM(m);
@@ -244,7 +244,7 @@ void Game::updateOnFoot(double dt) {
     if (settlementHere()) {
         // The walls of the settlement he is in, and the parked ship.
         dvec3 m = toSettlementM(wanted);
-        if (std::hypot(m.x, m.z) < double(settlementSite_.cityRadius) + 100.0) {
+        if (std::hypot(m.x, m.z) < double(settlementSite().cityRadius) + 100.0) {
             const SiteFrame f = settlementFrame();
             ShipFootprint ship;
             const bool shipInWay = shipIsHere() && parked_.planet == nearPlanet_ && leavingShip_ <= 0 && shipArriving_ <= 0;
@@ -253,7 +253,7 @@ void Game::updateOnFoot(double dt) {
                 const dvec3 dir = normalize(dvec3(dot(fwd, f.east), 0.0, dot(fwd, f.north)));
                 ship = {at.x, at.z, dir.x, dir.z, shipMeasures(shipDesign_).halfWidth + 0.2, kShipHalfLength + 0.2};
             }
-            const dvec3 out = settlementSolid_.pushWalkerOut({m.x, m.y - kEyeM, m.z}, 0.4,
+            const dvec3 out = settlementSolid().pushWalkerOut({m.x, m.y - kEyeM, m.z}, 0.4,
                                                              shipInWay && std::fabs(toSettlementM(parked_.posKm).y - m.y) < 8.0 ? &ship : nullptr);
             m.x = out.x;
             m.z = out.z;

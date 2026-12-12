@@ -27,9 +27,15 @@ uint8_t facingGate(const Building& b) {
 void dressedPoint(const DressedBuilding& d, const float p[3], float out[3]) {
     const float c = kQuarter[d.quarterTurns & 3][0], s = kQuarter[d.quarterTurns & 3][1];
     const float x = p[0] * d.scale, y = p[1] * d.scale, z = p[2] * d.scale;
-    out[0] = d.x + c * x + s * z;
+    float dx = c * x + s * z, dz = -s * x + c * z;
+    if (d.yaw != 0.0f) {
+        const float cy = std::cos(d.yaw), sy = std::sin(d.yaw), rx = dx * cy - dz * sy;
+        dz = dx * sy + dz * cy;
+        dx = rx;
+    }
+    out[0] = d.x + dx;
     out[1] = y;
-    out[2] = d.z - s * x + c * z;
+    out[2] = d.z + dz;
 }
 
 void placeDressed(DressedBuilding& d) {
@@ -46,6 +52,7 @@ void placeDressed(DressedBuilding& d) {
         q.halfD = (odd ? b.halfW : b.halfD) * d.scale;
         q.bottom = b.bottom * d.scale;
         q.top = b.top * d.scale;
+        q.yaw = d.yaw;
         d.solids.push_back(q);
     }
     d.top = d.composed.hi[1] * d.scale;
@@ -59,7 +66,8 @@ LotFit fitOnLot(const Site& site, size_t building, const ModelCatalog& cat, int 
     d.prefab = prefab;
     d.choice = chooseInstance(P, cat, hashCombine(lotKey(b), nameHash(P.name)));
     if (!composePrefab(P, cat, d.choice, d.composed) || d.composed.placed.empty()) return LotFit::Nothing;
-    d.quarterTurns = P.facingGate ? facingGate(b) : 2;
+    // A turned house (of a village's lanes) faces its lane, which is along its own +z.
+    d.quarterTurns = P.facingGate ? (b.yaw != 0.0f ? 0 : facingGate(b)) : 2;
     d.x = b.x;
     d.z = b.z;
     const Composed& c = d.composed;
@@ -76,6 +84,11 @@ LotFit fitOnLot(const Site& site, size_t building, const ModelCatalog& cat, int 
         if (s.cx - s.halfW < b.x - (b.halfW + kFootprintSlackM) || s.cx + s.halfW > b.x + (b.halfW + kFootprintSlackM) ||
             s.cz - s.halfD < b.z - (b.halfD + kFootprintSlackM) || s.cz + s.halfD > b.z + (b.halfD + kFootprintSlackM))
             return LotFit::Outside;
+    if (b.yaw != 0.0f) {
+        // Fitted as if the building were not turned, then turned with it.
+        d.yaw = b.yaw;
+        placeDressed(d);
+    }
     return LotFit::Fits;
 }
 

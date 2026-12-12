@@ -37,7 +37,8 @@ constexpr Color kWhite{0.80f, 0.81f, 0.83f}, kLightGrey{0.46f, 0.47f, 0.50f}, kG
     kDeepPanel{0.028f, 0.030f, 0.034f}, kPadding{0.044f, 0.046f, 0.052f}, kSeatLeather{0.040f, 0.042f, 0.047f}, kKeyCap{0.050f, 0.052f, 0.058f},
     kSteel{0.62f, 0.63f, 0.65f}, kDarkSteel{0.20f, 0.21f, 0.23f}, kAnodised{0.11f, 0.115f, 0.125f}, kOrange{0.74f, 0.17f, 0.02f},
     kRubber{0.030f, 0.031f, 0.034f}, kFloorMat{0.050f, 0.052f, 0.056f}, kAccentLight{0.45f, 0.82f, 1.0f}, kLampWarm{1.0f, 0.88f, 0.70f},
-    kLampGreen{0.10f, 1.0f, 0.30f}, kRedPaint{0.45f, 0.03f, 0.02f}, kBlack{0.0f, 0.0f, 0.0f}, kPlacard{0.030f, 0.032f, 0.036f};
+    kLampGreen{0.10f, 1.0f, 0.30f}, kRedPaint{0.45f, 0.03f, 0.02f}, kBlack{0.0f, 0.0f, 0.0f}, kPlacard{0.030f, 0.032f, 0.036f},
+    kPadHide{0.16f, 0.165f, 0.175f};      // the quilted pads at the knees, lighter than the dashboard's leather
 
 struct Frame {
     dvec3 o{0, 0, 0}, ax{1, 0, 0}, ay{0, 1, 0}, az{0, 0, 1};
@@ -320,6 +321,8 @@ void accentStrip(Builder& m, const dvec3& a, const dvec3& b, const dvec3& facing
     m.uv = before;
 }
 
+void spotLamp(Builder& m, const dvec3& at, const dvec3& facing);
+
 // ---- The dashboard
 
 // The dashboard follows this line round the pilot: {x, z, height} of the top of its padded roll, left
@@ -559,6 +562,36 @@ void buildDashboard(Builder& m, std::array<dvec3, 3>& screenCentres, std::vector
         m.lid(inset, 0.020, 0.072, 0.008, -0.002, kDeepPanel, kCompositePart, nullptr, 3);
         keyBank(m, inset.moved(0, 0.022, -0.002), 1, 3, 0.026, 0.014, 0.0, 0.022, stretch == kLeftShoulder ? legends({"ALT", "HDG", "SPD"}) : legends({"COM", "IFF", "ECM"}), false);
         knob(m, inset.moved(0, -0.052, -0.002), 0.009, 0.012, stretch == kLeftShoulder ? -0.5 : 0.5);
+        // Lit from within its rim, so that it does not sink into the hood's shadow.
+        accentStrip(m, inset.at(-0.021, 0.074, 0.002), inset.at(0.021, 0.074, 0.002), inset.az, 0.003);
+        lights.push_back({inset.at(0, 0, 0.05), 0.20f, 0.30f, 0.36f});
+    }
+    // Under the knee roll, on the wings and under the side displays: a quilted pad between brushed
+    // ribs, a grille, and a spot lamp into the footwell.
+    for (int stretch : {kLeftWing, kLeftSide, kRightSide, kRightWing}) {
+        const dvec3 knee = (dashPoint(dash, stretch, kKneePoint) + dashPoint(dash, stretch + 1, kKneePoint)) * 0.5;
+        const dvec3 foot = (dashPoint(dash, stretch, kProfilePoints - 1) + dashPoint(dash, stretch + 1, kProfilePoints - 1)) * 0.5;
+        Frame f;
+        f.ax = faceAlong(dash, stretch);
+        f.ay = normalize(knee - foot);
+        f.az = normalize(cross(f.ax, f.ay));
+        if (dot(f.az, -knee) < 0) {
+            f.ax = -f.ax;
+            f.az = -f.az;
+        }
+        const double half = 0.5 * dash.length[stretch] - 0.03;
+        f.o = lerp3(foot, knee, 0.55);
+        m.open = 0.6f;
+        m.ring(f, half - 0.01, 0.16, 0.02, {{0.008, -0.004}, {0.008, 0.004}, {0.005, 0.006}, {0.0, 0.006}}, kGraphite, kCompositePart, 3);
+        // The pad in a lighter leather than the dashboard's, quilted, so that it reads against the white.
+        m.uv = {0.0, -2.0};
+        m.ring(f, half - 0.024, 0.146, 0.016, {{0.0, 0.004}, {0.0, 0.012}, {-0.006, 0.018}}, kPadHide, kSeatPart, 4);
+        m.lid(f, half - 0.030, 0.140, 0.010, 0.018, kPadHide, kSeatPart, nullptr, 4);
+        m.uv = {-1.0, -1.0};
+        for (double x : {-half - 0.004, half + 0.004}) m.loft(frameAt(f.at(x, -0.18, 0.004), f.ay, f.az), {{0.0, 0, 0, 0.005, 0.004, 0.003}, {0.36, 0, 0, 0.005, 0.004, 0.003}}, kSteel, kBrushedPart, true, true, 2);
+        vent(m, f.moved(0, -0.20, 0.0), std::min(0.10, half - 0.02), 0.018, 3);
+        spotLamp(m, f.at(0, 0.18, 0.012), normalize(f.az * 0.4 + dvec3(0, -1, 0)));
+        m.open = 1.0f;
     }
     // On the wings: cabin keys, guarded switches, placards.
     for (int stretch : {kLeftWing, kRightWing}) {
@@ -701,7 +734,7 @@ void curvedMember(Builder& m, const shipmesh::CanopyMember& member) {
 void buildBubble(Builder& m, const ShipMeasures& measures) {
     for (const shipmesh::CanopyMember& member : shipmesh::canopyMembers(measures)) curvedMember(m, member);
     // The coaming the glass stands on: a broad graphite rail inside the sill, with a strip of accent
-    // light along its inner edge, and the walls under it.
+    // light along its inner edge; the dashboard and the side consoles stand under it.
     const double back = measures.bubble[measures.bubbleCount - 1].z;
     for (double s : {-1.0, 1.0}) {
         std::vector<dvec3> rail;
@@ -710,7 +743,6 @@ void buildBubble(Builder& m, const ShipMeasures& measures) {
             const dvec3 a = rail[i], b = rail[i + 1];
             const dvec3 ai(s * (std::fabs(a.x) - 0.11), a.y - 0.01, a.z), bi(s * (std::fabs(b.x) - 0.11), b.y - 0.01, b.z);
             m.quad(a, b, bi, ai, kGraphite, kCompositePart, {0, 1, 0});
-            m.quad(ai, bi, {bi.x, kFloorY, bi.z}, {ai.x, kFloorY, ai.z}, kLightGrey, kCompositePart, {-s, 0, 0});
         }
         for (size_t i = 0; i + 1 < rail.size(); i += 2) {
             const dvec3 a = rail[i], b = rail[std::min(i + 2, rail.size() - 1)];
@@ -741,6 +773,191 @@ void buildBubble(Builder& m, const ShipMeasures& measures) {
     }
 }
 
+// ---- The equipment of the side consoles: modules in their own rims, each frame's z out of the
+// console's top and y towards the wall (the legends' top).
+
+// A module's seat on the console: a brushed rim round a sunk graphite plate, screws at its corners.
+void module(Builder& m, const Frame& f, double hw, double hh) {
+    m.ring(f, hw, hh, 0.006, {{0.006, -0.001}, {0.006, 0.0030}, {0.0035, 0.0042}, {0.0, 0.0035}, {0.0, 0.0030}}, kDarkSteel, kBrushedPart, 3);
+    const float was = m.open;
+    m.open = 0.8f;
+    m.lid(f, hw, hh, 0.006, 0.0030, kDeepPanel, kCompositePart, nullptr, 3);
+    m.open = was;
+    for (double sx : {-1.0, 1.0})
+        for (double sy : {-1.0, 1.0}) screw(m, f.moved(sx * (hw + 0.003), sy * (hh + 0.003), 0.0042), 0.0016);
+}
+// A small display in a pod of white satin raised off the console and turned towards the seat, with
+// its graphite bezel; it lights what is round it.
+void sideDisplay(Builder& m, const Frame& base, double s, int which, std::vector<RoomLight>& lights) {
+    const Rect r = smallDisplayRect(which);
+    const double hw = 0.085, hh = hw * r.h / r.w;
+    const dvec3 normal = normalize(dvec3(-0.40 * s, 1.0, 0.0)), along = base.ax;
+    Frame f;
+    f.o = base.o + dvec3(0, 0.030, 0);
+    f.az = normal;
+    f.ax = along;
+    f.ay = cross(f.az, f.ax);
+    m.ring(f, hw, hh, 0.006, {{0.020, -0.075}, {0.020, 0.004}, {0.017, 0.009}, {0.013, 0.0105}}, kWhite, kPaintPart, 4);
+    m.ring(f, hw, hh, 0.004, {{0.013, 0.0105}, {0.011, 0.0112}, {0.003, 0.0112}, {0.0, 0.0080}}, kGraphite, kCompositePart, 4);
+    // A brushed band at the pod's foot, where it meets the console.
+    m.ring(base, hw + 0.026, hh * normal.y + 0.026, 0.008, {{0.002, -0.001}, {0.002, 0.004}, {0.0, 0.005}}, kDarkSteel, kBrushedPart, 3);
+    const double u0 = r.x / kAtlasW, u1 = (r.x + r.w) / kAtlasW, v0 = 1.0 - r.y / kAtlasH, v1 = 1.0 - (r.y + r.h) / kAtlasH;
+    m.picture(f.at(-hw, hh, 0.0075), f.at(hw, hh, 0.0075), f.at(hw, -hh, 0.0075), f.at(-hw, -hh, 0.0075), kBlack, kScreenPart, f.az, u0, v0, u1, v1);
+    m.loft(frameAt(f.at(-hw + 0.02, -hh - 0.0125, 0.0108), f.ax, f.az), {{0.0, 0, 0, 0.0008, 0.0005, 0.0004}, {2.0 * hw - 0.04, 0, 0, 0.0008, 0.0005, 0.0004}}, kOrange, kPaintPart,
+           true, true, 1);
+    lights.push_back({f.at(0, 0, 0.06), 0.10f, 0.22f, 0.28f});
+}
+// The power levers: four short levers in their slots, one with an orange knob, and their scale.
+void leverBank(Builder& m, const Frame& f) {
+    module(m, f, 0.070, 0.055);
+    const Frame plate = f.moved(0, 0, 0.0030);
+    const double stops[4] = {0.35, -0.10, 0.60, 0.20};
+    for (int i = 0; i < 4; ++i) {
+        const double y = -0.036 + 0.024 * i;
+        // The slot, and the lever standing in it at its setting.
+        m.ring(plate.moved(0, y, 0), 0.055, 0.0035, 0.0035, {{0.0015, 0.0006}, {0.0, 0.0006}, {0.0, -0.010}}, kDarkSteel, kBrushedPart, 2);
+        const float was = m.open;
+        m.open = 0.2f;
+        m.lid(plate.moved(0, y, 0), 0.055, 0.0035, 0.0035, -0.010, kBlack, kCompositePart, nullptr, 2);
+        m.open = was;
+        for (int k = -4; k <= 4; ++k) m.loft(plate.moved(k * 0.012, y + 0.007, 0.0002), {{0.0, 0, 0, 0.0004, 0.0016, 0.0003}, {0.0005, 0, 0, 0.0004, 0.0016, 0.0003}}, {0.55f, 0.57f, 0.60f}, kPaintPart, false, true, 1);
+        const dvec3 root = plate.at(stops[i] * 0.05, y, -0.004), head = plate.at(stops[i] * 0.05 - 0.004, y, 0.026);
+        m.rod(root, head, 0.0022, kSteel, kBrushedPart, true, 3);
+        const Frame knobFrame = frameAt(head, head - root, plate.ay);
+        m.loft(knobFrame, {{-0.002, 0, 0, 0.006, 0.0045, 0.003}, {0.012, 0, 0, 0.007, 0.0050, 0.0035}, {0.015, 0, 0, 0.005, 0.0035, 0.0025}}, i == 2 ? kOrange : kAnodised,
+               i == 2 ? kPaintPart : kBrushedPart, true, true, 3);
+    }
+    placard(m, f.moved(0, 0.068, 0.0), 0.05, 0.0050, 8);
+}
+// A slot for documents with brushed lips, and a net over a shallow tray.
+void stowage(Builder& m, const Frame& f) {
+    module(m, f, 0.085, 0.045);
+    const Frame p = f.moved(0, 0, 0.0030);
+    m.ring(p.moved(0, 0.022, 0), 0.070, 0.004, 0.003, {{0.003, 0.0}, {0.003, 0.003}, {0.0, 0.003}, {0.0, -0.020}}, kSteel, kBrushedPart, 2);
+    const float was = m.open;
+    m.open = 0.1f;
+    m.lid(p.moved(0, 0.022, 0), 0.070, 0.004, 0.003, -0.020, kBlack, kCompositePart, nullptr, 2);
+    m.open = 0.5f;
+    m.ring(p.moved(0, -0.012, 0), 0.070, 0.020, 0.006, {{0.0, 0.0}, {0.0, -0.016}}, kRubber, kRubberPart, 3);
+    m.lid(p.moved(0, -0.012, 0), 0.070, 0.020, 0.006, -0.016, kRubber, kRubberPart, nullptr, 3);
+    m.open = was;
+    for (int i = -6; i <= 6; ++i) m.rod(p.at(i * 0.011, -0.032, 0.001), p.at(i * 0.011 + 0.008, 0.008, 0.001), 0.0009, kGraphite, kRubberPart, false, 2);
+    for (int k = 0; k < 3; ++k) m.rod(p.at(-0.070, -0.026 + 0.012 * k, 0.0015), p.at(0.070, -0.026 + 0.012 * k, 0.0015), 0.0010, kGraphite, kRubberPart, false, 2);
+}
+// A holder for a cup, lined with rubber, in a brushed ring.
+void cupHolder(Builder& m, const Frame& f) {
+    module(m, f, 0.060, 0.060);
+    const Frame p = f.moved(0, 0, 0.0030);
+    m.ring(p, 0.038, 0.038, 0.038, {{0.005, 0.0}, {0.005, 0.003}, {0.0, 0.004}, {0.0, -0.002}}, kSteel, kBrushedPart, 8);
+    const float was = m.open;
+    m.open = 0.3f;
+    m.ring(p, 0.036, 0.036, 0.036, {{0.0, -0.002}, {-0.002, -0.060}}, kRubber, kRubberPart, 8);
+    m.lid(p, 0.034, 0.034, 0.034, -0.060, kRubber, kRubberPart, nullptr, 8);
+    m.open = was;
+}
+// A map pocket of graphite fabric on the console's side, its top held by a brushed bar; the frame
+// looks out of the side, y up.
+void mapPocket(Builder& m, const Frame& f) {
+    m.uv = {0.0, -2.0};
+    m.loft(f, {{0.000, 0, -0.04, 0.30, 0.06, 0.02}, {0.022, 0, -0.04, 0.30, 0.06, 0.02}}, kSeatLeather, kPaddedPart, false, true, 4);
+    m.uv = {-1.0, -1.0};
+    m.rod(f.at(-0.30, 0.025, 0.024), f.at(0.30, 0.025, 0.024), 0.004, kSteel, kBrushedPart, true, 3);
+    for (double x : {-0.30, 0.30}) m.loft(f.moved(x, 0.025, 0.0), {{0.0, 0, 0, 0.008, 0.008, 0.004}, {0.026, 0, 0, 0.008, 0.008, 0.004}}, kDarkSteel, kBrushedPart, false, true, 2);
+}
+// The emergency handle: a D-ring striped yellow and black in a recess outlined in red.
+void emergencyHandle(Builder& m, const Frame& f) {
+    m.ring(f, 0.045, 0.030, 0.010, {{0.005, -0.001}, {0.005, 0.004}, {0.0, 0.004}, {0.0, -0.012}}, kRedPaint, kPaintPart, 3);
+    const float was = m.open;
+    m.open = 0.4f;
+    m.lid(f, 0.045, 0.030, 0.010, -0.012, kDeepPanel, kCompositePart, nullptr, 3);
+    m.open = was;
+    const dvec3 a = f.at(-0.030, 0.0, -0.006), b = f.at(-0.030, 0.0, 0.030), c = f.at(0.030, 0.0, 0.030), d = f.at(0.030, 0.0, -0.006);
+    m.rod(a, b, 0.0055, kWhite, kStripePart, true, 4);
+    m.rod(b, c, 0.0055, kWhite, kStripePart, true, 4);
+    m.rod(c, d, 0.0055, kWhite, kStripePart, true, 4);
+    placard(m, f.moved(0, 0.045, 0.0), 0.05, 0.0055, 11);
+}
+// A hook for the headset: a brushed J on a graphite foot.
+void headsetHook(Builder& m, const Frame& f) {
+    m.loft(f, {{0.0, 0, 0, 0.018, 0.026, 0.008}, {0.010, 0, 0, 0.016, 0.024, 0.007}}, kGraphite, kCompositePart, false, true, 3);
+    const dvec3 a = f.at(0, -0.010, 0.010), b = f.at(0, -0.010, 0.050), c = f.at(0, 0.010, 0.062), d = f.at(0, 0.024, 0.058);
+    m.rod(a, b, 0.004, kSteel, kBrushedPart, true, 4);
+    m.rod(b, c, 0.004, kSteel, kBrushedPart, true, 4);
+    m.rod(c, d, 0.004, kRubber, kRubberPart, true, 4);
+}
+// The suit's oxygen connector: a brushed socket with an orange collar, a cap on a short chain, the
+// hose looping down to the floor.
+void oxygenConnector(Builder& m, const Frame& f) {
+    m.ring(f, 0.032, 0.032, 0.032, {{0.004, -0.001}, {0.004, 0.006}, {0.0, 0.008}}, kGraphite, kCompositePart, 6);
+    m.lid(f, 0.032, 0.032, 0.032, 0.008, kGraphite, kCompositePart, nullptr, 6);
+    m.loft(f, {circle(0.008, 0.020), circle(0.020, 0.020), circle(0.022, 0.017), circle(0.032, 0.017), circle(0.034, 0.012)}, kSteel, kBrushedPart, false, true, 6);
+    m.loft(f, {circle(0.014, 0.0225), circle(0.019, 0.0225)}, kOrange, kPaintPart, false, false, 6);
+    // The hose: from the socket, down in a loose loop to the floor.
+    const dvec3 start = f.at(0, 0, 0.034), dir = f.az;
+    std::vector<dvec3> hose;
+    for (int i = 0; i <= 10; ++i) {
+        const double t = i / 10.0;
+        hose.push_back(start + dir * (0.10 * std::sin(t * kPi * 0.9)) + dvec3(0, -0.45 * t * t - 0.05 * t, 0) + f.ax * (0.05 * t));
+    }
+    for (size_t i = 0; i + 1 < hose.size(); ++i) m.rod(hose[i], hose[i + 1], 0.011, kRubber, kRubberPart, i == 0, 6);
+    for (int i = 1; i < 10; i += 2) m.rod(hose[size_t(i)] - normalize(hose[size_t(i) + 1] - hose[size_t(i) - 1]) * 0.003, hose[size_t(i)] + normalize(hose[size_t(i) + 1] - hose[size_t(i) - 1]) * 0.003, 0.0125, kGraphite, kRubberPart, true, 6);
+    placard(m, f.moved(0, 0.050, 0.0), 0.04, 0.0050, 5);
+}
+// A small spot lamp in a brushed housing, its warm face towards `facing`.
+void spotLamp(Builder& m, const dvec3& at, const dvec3& facing) {
+    const Frame f = frameAt(at, facing, std::fabs(facing.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0));
+    m.loft(f, {circle(-0.020, 0.010), circle(0.0, 0.014), circle(0.014, 0.014), circle(0.016, 0.012)}, kDarkSteel, kBrushedPart, true, false, 5);
+    const std::array<double, 2> before = m.uv;
+    m.uv = {kCabinLamp, 0.0};
+    m.lid(f, 0.010, 0.010, 0.010, 0.0155, kLampWarm, kLampPart, nullptr, 5);
+    m.uv = before;
+}
+
+// Along the foot of the canopy on either side, from the dashboard to behind the seat: a graphite
+// channel with the cables in it held by brushed clips, short white ribs that carry the glass, spot
+// lamps over the consoles, stencilled placards.
+void buildSills(Builder& m, const ShipMeasures& measures) {
+    for (double s : {-1.0, 1.0}) {
+        auto foot = [&](double z) {
+            if (measures.bubble) return shipmesh::canopyGlassPoint(measures, z, s);
+            return dvec3(s * (kWallX - 0.02), canopy::sillAt(z), z);
+        };
+        const double z0 = -0.28, z1 = measures.bubble ? measures.bubble[measures.bubbleCount - 1].z - 0.06 : 0.50;
+        constexpr int n = 16;
+        std::vector<dvec3> line;
+        for (int i = 0; i <= n; ++i) {
+            const dvec3 p = foot(lerp(z0, z1, double(i) / n));
+            line.push_back({p.x - s * 0.035, std::max(p.y, kConsoleY) + 0.020, p.z});
+        }
+        const dvec3 in(-s, 0, 0);
+        for (int i = 0; i < n; ++i) {
+            const dvec3 a = line[size_t(i)], b = line[size_t(i + 1)];
+            // The channel: a floor and two lips of graphite.
+            m.quad(a + dvec3(-s * 0.020, -0.012, 0), b + dvec3(-s * 0.020, -0.012, 0), b + dvec3(s * 0.020, -0.012, 0), a + dvec3(s * 0.020, -0.012, 0), kGraphite, kCompositePart, {0, 1, 0});
+            for (double side : {-1.0, 1.0})
+                m.quad(a + dvec3(side * 0.020, -0.012, 0), b + dvec3(side * 0.020, -0.012, 0), b + dvec3(side * 0.020, 0.008, 0), a + dvec3(side * 0.020, 0.008, 0), kGraphite,
+                       kCompositePart, dvec3(-side, 0, 0));
+        }
+        // The cables, one thick and two thin, and the clips across them.
+        for (int i = 0; i < n; ++i) {
+            const dvec3 a = line[size_t(i)], b = line[size_t(i + 1)];
+            m.rod(a + dvec3(0, -0.002, 0), b + dvec3(0, -0.002, 0), 0.0075, kRubber, kRubberPart, false, 5);
+            m.rod(a + dvec3(s * 0.012, -0.006, 0), b + dvec3(s * 0.012, -0.006, 0), 0.0035, kOrange, kPaintPart, false, 3);
+            m.rod(a + dvec3(-s * 0.012, -0.006, 0), b + dvec3(-s * 0.012, -0.006, 0), 0.0035, kDarkSteel, kRubberPart, false, 3);
+            if (i % 2 == 0) m.loft(frameAt(a + dvec3(-s * 0.021, 0.006, 0), {s, 0, 0}, {0, 1, 0}), {{0.0, 0, 0, 0.004, 0.0025, 0.002}, {0.042, 0, 0, 0.004, 0.0025, 0.002}}, kSteel, kBrushedPart, true, true, 2);
+        }
+        // Ribs: white brackets standing on the channel's outer lip, up the foot of the glass.
+        for (int i = 1; i < n; i += 3) {
+            const dvec3 a = line[size_t(i)] + dvec3(s * 0.022, -0.012, 0);
+            const dvec3 top = measures.bubble ? shipmesh::canopyGlassPoint(measures, a.z, s * 0.975) + in * 0.02 : a + dvec3(0, 0.06, 0);
+            member(m, a, top, in, 0.034, 0.030, false);
+        }
+        spotLamp(m, line[4] + dvec3(s * 0.010, 0.030, 0), normalize(dvec3(-s, -1.0, 0.1)));
+        spotLamp(m, line[12] + dvec3(s * 0.010, 0.030, 0), normalize(dvec3(-s, -1.0, -0.1)));
+        placard(m, frameAt(line[8] + dvec3(-s * 0.022, -0.002, 0), in, {0, 1, 0}), 0.05, 0.0050, s < 0 ? 2 : 9);
+    }
+}
+
 // ---- The side consoles, with the throttle on the left and the stick on the right.
 
 void buildConsoles(Builder& m, std::vector<RoomLight>& lights) {
@@ -756,10 +973,11 @@ void buildConsoles(Builder& m, std::vector<RoomLight>& lights) {
         const Frame side = frameAt({s * inner, -0.80, 0.25}, {-s, 0, 0}, up);
         m.ring(side, 0.42, 0.26, 0.05, {{0.010, -0.002}, {0.010, 0.004}, {0.006, 0.007}, {0.0, 0.007}}, kGraphite, kCompositePart, 4);
         m.uv = {0.0, -2.0};
-        m.ring(side, 0.405, 0.245, 0.04, {{0.0, 0.006}, {0.0, 0.012}, {-0.008, 0.020}}, kPadding, kPaddedPart, 5);
-        m.lid(side, 0.397, 0.237, 0.032, 0.020, kPadding, kPaddedPart, nullptr, 5);
+        m.ring(side, 0.405, 0.245, 0.04, {{0.0, 0.006}, {0.0, 0.012}, {-0.008, 0.020}}, kPadHide, kSeatPart, 5);
+        m.lid(side, 0.397, 0.237, 0.032, 0.020, kPadHide, kSeatPart, nullptr, 5);
         m.uv = {-1.0, -1.0};
-        // Its top: a panel of a lighter graphite, sunk a little in a brushed rim.
+        // Its top: a panel of a lighter graphite, sunk a little in a brushed rim, which carries the
+        // modules of equipment: each in its own rim, screwed down.
         const Frame top = frameAt({s * 1.035, kConsoleY, 0.27}, up, {0, 0, -1});
         m.ring(top, 0.205, 0.53, 0.02, {{0.010, -0.002}, {0.010, 0.002}, {0.006, 0.004}, {0.0, 0.0015}}, kDarkSteel, kBrushedPart, 4);
         m.lid(top, 0.205, 0.53, 0.02, 0.0015, kPanel, kCompositePart, nullptr, 4);
@@ -767,23 +985,53 @@ void buildConsoles(Builder& m, std::vector<RoomLight>& lights) {
         accentStrip(m, {s * (inner - 0.0015), kConsoleY - 0.030, -0.26}, {s * (inner - 0.0015), kConsoleY - 0.030, 0.80}, {-s, 0, 0}, 0.005);
         lights.push_back({{s * 0.66, -0.56, 0.25}, 0.30f, 0.50f, 0.62f});
         // The legends read from the seat, the pilot's head turned towards the console: their top
-        // towards the wall.
+        // towards the wall, their lines running aft on the right and forward on the left.
         const dvec3 outboard(s, 0, 0);
-        // Forward: a bank of keys and its placard.
-        const Frame fwd = frameAt({s * 1.04, kConsoleY + 0.0015, -0.165}, up, outboard);
-        if (s < 0) keyBank(m, fwd, 2, 3, 0.050, 0.022, 0.066, 0.034, legends({"RCS", "ENG", "FUEL", "PWR", "RST", "AUX"}));
-        else keyBank(m, fwd, 2, 3, 0.050, 0.022, 0.066, 0.034, legends({"AP", "NAV", "ENT", "TGT", "SEL", "CLR"}));
-        placard(m, frameAt({s * 1.155, kConsoleY + 0.0015, -0.165}, up, outboard), 0.07, 0.0065, s < 0 ? 3 : 0);
-        // Outboard along the wall: guarded switches and a column of keys.
-        const Frame wall = frameAt({s * 1.19, kConsoleY + 0.0015, 0.30}, up, {0, 0, -1});
-        plate(m, wall, 0.030, 0.13);
-        for (int i = 0; i < 5; ++i) toggle(m, frameAt({s * 1.19, kConsoleY + 0.0055, 0.20 + 0.05 * i}, up, {s, 0, 0}), i % 2 == 0, i < 2);
-        keyBank(m, frameAt({s * 1.19, kConsoleY + 0.0015, 0.62}, up, outboard), 4, 1, 0.042, 0.020, 0.052, 0.0,
-                s < 0 ? legends({"HEAT", "O2", "CAB", "LGT"}) : legends({"COM", "IFF", "CAM", "DOCK"}));
+        auto at = [&](double x, double z) { return frameAt({s * x, kConsoleY + 0.0015, z}, up, outboard); };
+        constexpr double kOuter = 1.15, kInner = 0.94;
+        // Outboard, from the front: a display, the power levers or the radar, a bank of keys, guarded
+        // switches and knobs, a second display or the stowage.
+        sideDisplay(m, at(kOuter, -0.150), s, s < 0 ? kPowerDisplay : kCommsDisplay, lights);
+        placard(m, at(kOuter - 0.075, -0.150).moved(0, 0, 0.0), 0.06, 0.0055, s < 0 ? 8 : 9);
+        if (s < 0) leverBank(m, at(kOuter, 0.050));
+        else sideDisplay(m, at(kOuter, 0.050), s, kRadarDisplay, lights);
+        {
+            const Frame f = at(kOuter, 0.240);
+            module(m, f, 0.078, 0.052);
+            keyBank(m, f.moved(0, 0.008, 0.0035), 3, 2, 0.036, 0.018, 0.046, 0.030, s < 0 ? legends({"RCS", "ENG", "FUEL", "PWR", "RST", "AUX"}) : legends({"AP", "NAV", "TGT", "ENT", "SEL", "CLR"}),
+                    false);
+            placard(m, f.moved(0, -0.038, 0.0035), 0.05, 0.0050, s < 0 ? 3 : 1);
+        }
+        {
+            const Frame f = at(kOuter, 0.425);
+            module(m, f, 0.075, 0.050);
+            for (int i = 0; i < 3; ++i) toggle(m, f.moved(-0.045 + 0.030 * i, 0.012, 0.0035), i != 1, true);
+            knob(m, f.moved(0.050, 0.016, 0.0035), 0.011, 0.014, s * 0.6);
+            knob(m, f.moved(0.050, -0.026, 0.0035), 0.008, 0.012, -s * 0.9);
+            placard(m, f.moved(-0.015, -0.034, 0.0035), 0.045, 0.0050, s < 0 ? 7 : 5);
+        }
+        if (s < 0) sideDisplay(m, at(kOuter, 0.615), s, kSystemsDisplay, lights);
+        else stowage(m, at(kOuter, 0.615));
+        // Inboard, ahead of the throttle and the stick: keys on the left, a cup's holder on the right;
+        // between them and the forearm's rest, a placard.
+        if (s < 0) {
+            const Frame f = at(kInner, -0.190);
+            module(m, f, 0.060, 0.065);
+            keyBank(m, f.moved(0, 0.0, 0.0035), 3, 3, 0.030, 0.016, 0.038, 0.040, legends({"HEAT", "O2", "CAB", "LGT", "FAN", "DIM", "EXT", "INT", "TEST"}), false);
+        } else {
+            cupHolder(m, at(kInner, -0.190));
+        }
+        placard(m, at(kInner, 0.165), 0.06, 0.0055, s < 0 ? 3 : 0);
         // Aft: a grille, and screws at the rim's corners.
         vent(m, frameAt({s * 1.04, kConsoleY + 0.0015, 0.76}, up, {0, 0, -1}), 0.16, 0.028, 4);
         for (double z : {-0.245, 0.785})
             for (double x : {0.85, 1.24}) screw(m, frameAt({s * x, kConsoleY + 0.0015, z}, up, {0, 0, -1}));
+        // On its side towards the seat, round the knee's pad: a map pocket under it, ahead of it an
+        // emergency handle (left) or a headset's hook (right), aft of it the suit's oxygen connector.
+        mapPocket(m, frameAt({s * (inner - 0.020), -0.93, 0.25}, {-s, 0, 0}, up));
+        if (s < 0) emergencyHandle(m, frameAt({s * inner, -0.66, -0.235}, {-s, 0, 0}, up));
+        else headsetHook(m, frameAt({s * inner, -0.60, -0.235}, {-s, 0, 0}, up));
+        oxygenConnector(m, frameAt({s * inner, -0.64, 0.755}, {-s, 0, 0}, up));
         // A padded rest for the forearm, with its stitched seam.
         const Frame rest = frameAt({0, 0, 0}, {0, 0, 1}, up);
         const double rx = s * 0.94;
@@ -1053,6 +1301,7 @@ Mesh buildMesh(ShipDesign design) {
     }
     buildDashboard(m, mesh.screens, mesh.accents);
     buildConsoles(m, mesh.accents);
+    buildSills(m, measures);
     buildRoom(m);
     m.smooth();
 

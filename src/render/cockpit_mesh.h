@@ -76,10 +76,15 @@ constexpr Legend kLegends[] = {
 };
 constexpr int kLegendCount = int(sizeof(kLegends) / sizeof(kLegends[0]));
 // The legends that are printed, not lit: the placards of the panels.
-constexpr const char* kPlacards[] = {"FLIGHT", "NAVIGATION", "SYSTEMS", "ENGINE", "LIGHTS", "ENVIRON", "DRIVE", "MASTER ARM"};
+constexpr const char* kPlacards[] = {"FLIGHT", "NAVIGATION", "SYSTEMS", "ENGINE", "LIGHTS", "ENVIRON", "DRIVE", "MASTER ARM", "POWER", "COMMS", "RADAR", "EMERGENCY"};
 constexpr int kPlacardCount = int(sizeof(kPlacards) / sizeof(kPlacards[0]));
 inline Rect placardCell(int i) { return {float(i % 4) * 256.0f, kLegendTop + 6.0f * kLegendH + 4.0f + float(i / 4) * 24.0f, 256.0f, 24.0f}; }
-static_assert(kLegendCount <= 6 * kLegendColumns && kPlacardCount <= 8, "the legends and the placards share the bottom of the atlas");
+static_assert(kLegendCount <= 6 * kLegendColumns && kPlacardCount <= 12, "the legends and the placards share the bottom of the atlas");
+// The small displays of the side consoles, under the placards: the power's distribution and the
+// systems on the left, the radios and a radar scope on the right.
+enum SmallDisplay { kPowerDisplay, kSystemsDisplay, kCommsDisplay, kRadarDisplay, kSmallDisplays };
+inline Rect smallDisplayRect(int i) { return {float(i) * 256.0f + 2.0f, kLegendTop + 6.0f * kLegendH + 4.0f + 3.0f * 24.0f + 4.0f, 252.0f, 88.0f}; }
+static_assert(kLegendTop + 6 * kLegendH + 4 + 3 * 24 + 4 + 88 <= kAtlasH, "the small displays fit at the foot of the atlas");
 
 // The panes of glass of the framed canopy: the windscreen, a quarter pane and a side window on either
 // side, two in the roof.
@@ -97,7 +102,7 @@ struct Mesh {
     std::vector<Vertex> verts;       // what is solid, then the glass from `glassStart` on
     size_t glassStart = 0;
     std::array<dvec3, 3> screens;    // the middle of each display, a little in front of it: main, flight, navigation
-    std::vector<RoomLight> accents;  // the strips of accent light, as a few lamps
+    std::vector<RoomLight> accents;  // the strips of accent light and the small displays, as a few lamps
     // The members of a bubble canopy's frame, for their shadows: pieces from one point to the next,
     // each first point with the member's half width. Empty for the framed canopy.
     std::vector<std::array<float, 4>> struts;

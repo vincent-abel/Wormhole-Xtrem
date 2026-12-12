@@ -154,8 +154,8 @@ uniform int uStrutCount;       // a bubble canopy's members (none: the framed ca
 uniform vec4 uStrut[128];      // per piece of a member: one end with its half width, the other end
 uniform vec2 uBubbleEnds;      // where its glass starts and ends along the room
 uniform int uLightCount;
-uniform vec3 uLightAt[10];     // the screens and the accent strips as lamps: where, and what they send
-uniform vec3 uLightColor[10];
+uniform vec3 uLightAt[16];     // the screens and the accent strips as lamps: where, and what they send
+uniform vec3 uLightColor[16];
 uniform sampler2D uInstruments, uDirt;
 out vec4 oCol;
 float hash21(vec2 p) {
@@ -706,6 +706,75 @@ void CockpitRenderer::drawInstruments(TextRenderer& t, const CockpitInstruments&
         }
         graph({x, n.y + 214, w, 96}, rangeHistory_, color, d.rangeTitle.c_str());
     }
+    // The small displays of the side consoles.
+    {
+        // The power's distribution: four bars, the engines' following the thrust.
+        const Rect& p = smallDisplayRect(kPowerDisplay);
+        background(p);
+        t.text(p.x + 10, p.y + 6, "PWR DIST", label, small);
+        const double share[4] = {0.25 + 0.7 * saturate(d.thrust), 0.62, 0.48, 0.80};
+        const char* names[4] = {"ENG", "SHLD", "SYS", "LIFE"};
+        for (int i = 0; i < 4; ++i) {
+            const float x = p.x + 112 + float(i) * 34, h = 58, y = p.y + 8;
+            t.box(x, y, 22, h, {2, 0}, track, track);
+            const float lit = float(h * saturate(share[i]));
+            t.box(x, y + h - lit, 22, lit, {2, 0}, i == 0 ? amber : cyan, with(i == 0 ? amber : cyan, 0.7f));
+            textCentre(x + 11, y + h + 2, names[i], dim, small);
+        }
+        char total[16];
+        std::snprintf(total, sizeof total, "%d %%", int(std::lround(100.0 * (share[0] + share[1] + share[2] + share[3]) / 4.0)));
+        t.text(p.x + 10, p.y + 30, total, bright, medium);
+        t.text(p.x + 10, p.y + 58, "REACTOR", dim, small);
+    }
+    {
+        // The systems: a line each, with its lamp.
+        const Rect& p = smallDisplayRect(kSystemsDisplay);
+        background(p);
+        const struct {
+            const char* name;
+            const char* value;
+            Rgba color;
+        } rows[4] = {{"COOLANT", "72 %", green}, {"O2", "98 %", green}, {"HULL", "100 %", green}, {"GEAR", d.gearDown ? "DOWN" : "UP", d.gearDown ? green : cyan}};
+        for (int i = 0; i < 4; ++i) {
+            const float y = p.y + 6 + float(i) * 20;
+            t.disc(p.x + 14, y + 9, 4.0f, rows[i].color);
+            t.text(p.x + 26, y, rows[i].name, label, small);
+            textRight(p.x + p.w - 10, y, rows[i].value, rows[i].color, small);
+        }
+    }
+    {
+        // The radios: two frequencies and the transponder, with the signal's strength moving.
+        const Rect& p = smallDisplayRect(kCommsDisplay);
+        background(p);
+        t.text(p.x + 10, p.y + 6, "COM 1", label, small);
+        textRight(p.x + 170, p.y + 4, "121.50", bright, medium);
+        t.text(p.x + 10, p.y + 32, "COM 2", label, small);
+        textRight(p.x + 170, p.y + 30, "243.00", dim, medium);
+        t.text(p.x + 10, p.y + 60, "IFF  MODE 3", dim, small);
+        for (int i = 0; i < 5; ++i) {
+            const float h = 8.0f + 10.0f * float(i), on = float(0.5 + 0.5 * std::sin(d.time * 1.3 + i)) > 0.25f ? 1.0f : 0.3f;
+            t.box(p.x + 190 + float(i) * 11, p.y + 70 - h, 7, h, {1, 0}, with(green, on), with(green, on * 0.7f));
+        }
+    }
+    {
+        // A radar scope: rings, the sweep turning, a few echoes.
+        const Rect& p = smallDisplayRect(kRadarDisplay);
+        background(p);
+        const float cx = p.x + 62, cy = p.y + 44, rr = 38;
+        for (float k : {1.0f, 0.66f, 0.33f}) t.arc(cx, cy, rr * k, 0.0f, 2.0f * kPiF, 1.2f, faint);
+        t.line(cx - rr, cy, cx + rr, cy, 1.0f, faint);
+        t.line(cx, cy - rr, cx, cy + rr, 1.0f, faint);
+        const float sweep = float(std::fmod(d.time * 1.6, 2.0 * kPi));
+        for (int k = 0; k < 6; ++k) {
+            const float a = sweep - float(k) * 0.08f;
+            t.line(cx, cy, cx + std::cos(a) * rr, cy + std::sin(a) * rr, 2.0f, with(green, 0.8f - 0.13f * float(k)));
+        }
+        const float echoes[3][2] = {{0.7f, 0.5f}, {2.4f, 0.8f}, {4.1f, 0.35f}};
+        for (const auto& e : echoes) t.disc(cx + std::cos(e[0]) * rr * e[1], cy + std::sin(e[0]) * rr * e[1], 3.0f, d.hasTarget ? amber : green);
+        t.text(p.x + 116, p.y + 8, "RADAR", label, small);
+        t.text(p.x + 116, p.y + 32, d.hasTarget ? "1 TARGET" : "CLEAR", d.hasTarget ? amber : green, medium);
+        t.text(p.x + 116, p.y + 60, "RNG 50 KM", dim, small);
+    }
     // The legends of the keys, each lit or not, with its little lamp over it; the placards.
     {
         const bool live[kLiveLegends] = {d.gearDown, d.landed, d.driveBusy, d.warning && blink, d.hasTarget, d.thrust > 0.02};
@@ -853,7 +922,7 @@ void CockpitRenderer::draw(const CockpitView& view) {
     std::vector<float> lightColor;
     for (int i = 0; i < 3; ++i) lightColor.insert(lightColor.end(), {0.0036f, 0.0085f, 0.0100f});
     for (size_t i = 0; i < room.accentColor.size(); ++i) lightColor.push_back(float(room.accentColor[i] * 0.013 * accent));
-    const GLsizei lightCount = GLsizei(std::min<size_t>(room.lightAt.size() / 3, 10));
+    const GLsizei lightCount = GLsizei(std::min<size_t>(room.lightAt.size() / 3, 16));
     const GLsizei strutCount = GLsizei(std::min<size_t>(room.struts.size() / 8, 64));
     for (GLuint program : {program_, glassProgram_}) {
         glUseProgram(program);

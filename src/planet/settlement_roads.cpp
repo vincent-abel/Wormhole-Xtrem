@@ -47,6 +47,19 @@ struct SettlementMap::RoadStore {
     std::vector<Entry> entries;
 };
 
+bool SettlementMap::parted(const dvec3& a, const dvec3& b) const {
+    if (!water_) return false;
+    const int n = std::max(1, int(std::ceil(length(b - a) * radiusKm_ / 0.2)));
+    int before = 0;
+    bool across = false;
+    for (int k = 0; k <= n; ++k) {
+        const int side = water_(normalize(a + (b - a) * (double(k) / n))).side;
+        if (side != 0 && before != 0 && side != before) across = !across;
+        before = side;
+    }
+    return across;
+}
+
 void SettlementMap::joinNeighbours() {
     linksOf_.assign(list_.size(), {});
     const double perCell = radiusKm_ / kGateReachKm;
@@ -109,6 +122,7 @@ void SettlementMap::joinNeighbours() {
             for (int k = 1; k <= 8; ++k) wet += height_(normalize(a.dir + (b.dir - a.dir) * (k / 9.0)), 8) < 0.0;
             if (wet > 2) continue;
         }
+        if (parted(a.dir, b.dir)) continue;      // nor over a river, for want of bridges
         RoadLink link;
         link.a = c.a;
         link.b = c.b;
@@ -201,6 +215,8 @@ void SettlementMap::layRoad(size_t index, RoadPath& out) const {
         dirs[k] = normalize(from + along0 * u + side * v);
         heights[k] = levelled(dirs[k], 16);
         if (sea_ && heights[k] < 0.004) burden[k] = 40.0;
+        // A river narrower than the steps of the grid would be stepped over.
+        if (water_ && water_(dirs[k]).bankKm < step * 0.0012) burden[k] = 40.0;
         if (const auto it = grid_.find(cellKey(dirs[k])); it != grid_.end())
             for (uint32_t other : it->second) {
                 const Settlement& s = list_[other];

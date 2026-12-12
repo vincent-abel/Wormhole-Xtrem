@@ -97,6 +97,14 @@ double settlementRadiusM(SettlementKind kind, CivilizationEra era);
 // Natural height of the ground (km, negative under the sea) at a direction, with that many octaves.
 using GroundHeight = std::function<double(const dvec3& dir, int octaves)>;
 
+// The river or the lake nearest to a direction: how far its bank is, about, and which side of it one is on
+// (-1 or 1; 0 when there is none near).
+struct WaterSide {
+    double bankKm = 1e9;
+    int side = 0;
+};
+using WaterNear = std::function<WaterSide(const dvec3& dir)>;
+
 // A road between two neighbouring settlements, from the edge of the fields of one to that of the other
 // (to the streets of the gate city, whatever its size in its era).
 struct RoadLink {
@@ -129,8 +137,9 @@ class SettlementMap {
 public:
     SettlementMap() = default;
     // `height`: the ground before the settlements are levelled (the gate's site already is), to find
-    // the way of the roads; without it no road goes past the fields.
-    SettlementMap(std::vector<Settlement> list, double radiusKm, GroundHeight height = {}, bool sea = false);
+    // the way of the roads; without it no road goes past the fields. `water`: the rivers, if there are any;
+    // the roads stay on their side of them.
+    SettlementMap(std::vector<Settlement> list, double radiusKm, GroundHeight height = {}, bool sea = false, WaterNear water = {});
 
     const std::vector<Settlement>& list() const { return list_; }
     bool empty() const { return list_.empty(); }
@@ -190,6 +199,8 @@ private:
     std::unordered_map<uint64_t, std::vector<uint32_t>> grid_;
     GroundHeight height_;
     bool sea_ = false;
+    WaterNear water_;
+    bool parted(const dvec3& a, const dvec3& b) const;   // whether a river runs between two places
     std::vector<RoadLink> links_;
     std::vector<std::vector<uint32_t>> linksOf_;
     std::unordered_map<uint64_t, std::vector<uint32_t>> roadGrid_;   // the roads that may pass by a cell

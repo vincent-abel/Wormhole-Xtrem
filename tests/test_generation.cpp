@@ -11,6 +11,7 @@
 #include "galaxy/universe.h"
 #include "planet/site.h"
 #include "planet/terrain.h"
+#include "planet/wild_cover.h"
 
 using namespace wx;
 
@@ -168,10 +169,144 @@ static void testVista() {
             CHECK(v.toward.x == w.toward.x && v.toward.y == w.toward.y && v.toward.z == w.toward.z);
             CHECK(std::fabs(length(v.dir) - 1.0) < 1e-9 && std::fabs(length(v.toward) - 1.0) < 1e-6);
             CHECK(std::fabs(dot(v.dir, v.toward)) < 1e-3 && std::fabs(v.dir.y) < 0.7);
-            if (a.hasSea()) CHECK(a.rawHeight(v.dir, kMaxOctaves) > 0.0);
+            double water;
+            CHECK(a.rawHeight(v.dir, kMaxOctaves, water) > water);
+            if (a.hasSea()) CHECK(water >= 0.0);
             const double there = a.surfaceHeight(v.dir), ahead = a.surfaceHeight(normalize(v.dir + v.toward * (0.05 / p.radiusKm)));
             CHECK(std::fabs(there - ahead) < 0.02);
         }
+}
+
+// What a landing shows: the highest angle of the skyline (degrees) in a field of 90 degrees towards the
+// heights, and how many of its 31 bearings meet water, or lava, in sight within 15 km.
+struct LandingView {
+    double skyline = -90;
+    int water = 0;
+};
+static LandingView landingView(const Terrain& t) {
+    const Terrain::Vista v = t.vista();
+    const dvec3 side = cross(v.toward, v.dir);
+    const double eye = t.surfaceHeight(v.dir) + 0.006, radius = t.radiusKm();
+    LandingView out;
+    for (int b = -45; b <= 45; b += 3) {
+        const dvec3 along = v.toward * std::cos(b * kPi / 180) + side * std::sin(b * kPi / 180);
+        double hidden = -90;
+        bool wet = false;
+        for (double km = 0.03; km < 40; km *= 1.12) {
+            const dvec3 d = normalize(v.dir + along * (km / radius));
+            double h, water;
+            const Terrain::Cover cover = t.cover(d, 18, h, water);
+            const double angle = std::atan2(std::max(h, water) - eye - km * km / (2 * radius), km) * 180 / kPi;
+            if (angle < hidden) continue;
+            hidden = angle;
+            wet = wet || (km < 15 && (h < water || (t.type() == PlanetType::Lava && cover.dry > 0.4f)));
+        }
+        out.skyline = std::max(out.skyline, hidden);
+        out.water += wet;
+    }
+    return out;
+}
+
+// Landings open on peaks on a living world, on the sea on an ocean one, on lava on a molten one.
+static void testLandingViews() {
+    for (PlanetType type : {PlanetType::Terran, PlanetType::Ocean, PlanetType::Lava}) {
+        int watered = 0;
+        for (uint64_t seed = 100; seed < 110; ++seed) {
+            Planet p;
+            p.type = type; p.seed = seed; p.radiusKm = 4000 + 400 * double(seed - 100); p.tempK = 285;
+            const LandingView view = landingView(Terrain(p));
+            watered += view.water > 0;
+            if (type == PlanetType::Terran) CHECK(view.skyline > 10.0);
+            if (type == PlanetType::Lava) CHECK(view.skyline > 8.0 && view.water > 0);
+        }
+        CHECK(watered >= (type == PlanetType::Terran ? 8 : 10));
+    }
+}
+
+// Rivers and lakes: there are some, well above the sea, each level across with ground above it on its
+// banks; nothing grows in them, and no settlement, field or thing to gather lies in one.
+static void testInlandWater() {
+    for (uint64_t seed : {7ull, 42ull, 99ull}) {
+        Planet p;
+        p.type = PlanetType::Terran; p.seed = seed; p.radiusKm = 6000; p.tempK = 285; p.atmosphere = true;
+        const Terrain t(p), again(p);
+        Rng rng(seed);
+        int wet = 0, high = 0, land = 0, level = 0, tried = 0;
+        std::vector<dvec3> lakes;
+        for (int i = 0; i < 60000; ++i) {
+            const dvec3 d = normalize(dvec3(rng.range(-1, 1), rng.range(-1, 1), rng.range(-1, 1)));
+            double h, water;
+            h = t.rawHeight(d, 16, water);
+            if (h > 0) ++land;
+            if (h >= water || water < 0.01) continue;
+            ++wet;
+            high += water > 0.2;
+            CHECK(t.nearWater(d, 0.6));
+            CHECK(std::fabs(t.surfaceHeight(d, 16) - water) < 1e-12 && again.surfaceHeight(d, 16) == t.surfaceHeight(d, 16));
+            // A hundred metres away the water stands as high, or there is ground over it.
+            const dvec3 side = normalize(cross(d, dvec3(0.3, 1, 0.2)));
+            double there;
+            const double ground = t.rawHeight(normalize(d + side * (0.1 / p.radiusKm)), 16, there);
+            ++tried;
+            level += ground > water - 0.002 || std::fabs(there - water) < 0.002;
+            if (lakes.size() < 20) lakes.push_back(d);
+        }
+        std::printf("inland water, seed %d: %.2f %% of the land, %d of %d samples over 200 m\n", int(seed), 100.0 * wet / std::max(land, 1), high, wet);
+        CHECK(wet > land / 500 && wet < land / 10 && high > 0);
+        CHECK(level == tried);
+        // Nothing wild stands in the water.
+        for (const dvec3& d : lakes) {
+            WildCover cover(t, p.seed);
+            for (int step = 0; step < 50 && !cover.update(d, 4000); ++step) {}
+            bool dry = true;
+            cover.visit([&](const WildThing& w) {
+                double water;
+                const dvec3 at = normalize(w.posKm);
+                dry = dry && t.rawHeight(at, kMaxOctaves, water) > water;
+            });
+            CHECK(dry);
+        }
+    }
+    // Settlements and their fields.
+    Galaxy g(42);
+    int places = 0, worlds = 0;
+    for (int x = 400; x < 412 && worlds < 3; ++x)
+        for (int z = 0; z < 8 && worlds < 3; ++z) {
+            GateWorld w;
+            if (!gateWorldOfCell(g, {1, x, 0, z}, w)) continue;
+            const Planet p = generateSystem(g, w.star, w.starData).planets[size_t(w.planet)];
+            if (p.type != PlanetType::Terran || !p.city) continue;
+            ++worlds;
+            const Terrain t(p);
+            bool dry = true;
+            for (const Settlement& s : t.settlements().list()) {
+                dvec3 east, north;
+                settlementAxes(s.dir, east, north);
+                const double reachKm = s.gate ? s.flatKm : fieldsRadiusM(s.kind) / 1000.0;
+                for (double r : {0.0, 0.3, 0.6, 0.85, 1.0})
+                    for (int k = 0; k < 24; ++k) {
+                        const double a = 2 * kPi * k / 24;
+                        double water;
+                        const double h = t.rawHeight(normalize(s.dir + (east * std::cos(a) + north * std::sin(a)) * (r * reachKm / p.radiusKm)), 16, water);
+                        dry = dry && (h >= water || water < 0.01);       // the sea may reach the last fields
+                    }
+                ++places;
+            }
+            CHECK(dry);
+            // Roads keep out of it.
+            size_t points = 0, wet = 0;
+            const SettlementMap& map = t.settlements();
+            for (size_t r = 0; r < map.roads().size(); r += 12)
+                for (const RoadPoint& q : map.road(r).points) {
+                    double water;
+                    const double h = t.rawHeight(q.dir, kMaxOctaves, water);
+                    ++points;
+                    wet += h < water && water > 0.01;
+                }
+            std::printf("%zu road points, %zu in a river or a lake\n", points, wet);
+            CHECK(points > 1000 && wet * 500 < points);
+        }
+    CHECK(worlds > 0 && places > 1000);
 }
 
 static void testChunksShareBorders() {
@@ -573,6 +708,8 @@ int main() {
     testStarsAndSystems();
     testTerrain();
     testVista();
+    testLandingViews();
+    testInlandWater();
     testChunksShareBorders();
     testUniverse();
     testGalaxyShapes();

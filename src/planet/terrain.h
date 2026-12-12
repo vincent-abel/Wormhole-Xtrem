@@ -42,10 +42,15 @@ public:
     // Raw terrain height in km relative to the reference radius. Negative means below sea level
     // on worlds that have a sea.
     double rawHeight(const dvec3& dir, int octaves) const;
+    // The same, with the level of the water there: the sea, a lake or a river, which covers the ground where
+    // it is lower. Where there is none near, far below any ground.
+    double rawHeight(const dvec3& dir, int octaves, double& waterKm) const;
+    // Whether a river or a lake (not the sea) lies within about that many km: up to twice as far or half.
+    bool nearWater(const dvec3& dir, double withinKm) const;
     // The same for several numbers of octaves at once (each out[i] for octaves[i]), for the cost of
-    // the largest alone.
+    // the largest alone. The valleys of the rivers are in all of them as the largest has them.
     void rawHeights(const dvec3& dir, const int* octaves, int count, double* out) const;
-    // Height of the surface one can stand on (sea surface included), in km above the radius.
+    // Height of the surface one can stand on (sea, lakes and rivers included), in km above the radius.
     double surfaceHeight(const dvec3& dir, int octaves = kMaxOctaves) const;
     // Colour of the ground at a point before the layers of SurfaceLayers are laid on it (for a giant,
     // its clouds). `slope` is 0 on flat ground and 1 on a vertical wall. Under the sea it is the colour
@@ -61,6 +66,9 @@ public:
         float bare = 0;      // bare rock, where nothing grows
     };
     Cover cover(const dvec3& dir, double rawH) const;
+    // The same with the height of the ground and the level of the water there (as rawHeight), for little
+    // more than the cost of the height alone.
+    Cover cover(const dvec3& dir, int octaves, double& rawH, double& waterKm) const;
     // Both at once, for the cost of one.
     void color(const dvec3& dir, double rawH, double slope, float rgb[3], Cover& cover) const;
 
@@ -95,13 +103,23 @@ public:
     SurfaceLayers layers() const;
 
     // A place in the wild worth landing on, the same on every visit: level ground in a valley or at
-    // the foot of the heights (a range, mesas, a volcano), with heights in view, and on a living world
-    // woods or meadow and water nearby. `toward` is the way to look from there, along the ground.
+    // the foot of the heights (a range, mesas, a volcano), with summits that rise well above the horizon;
+    // on a living world by a lake, a river or the sea where it can be, among woods or meadow; on a lava
+    // world by the lava. `toward` is the way to look from there, along the ground.
     struct Vista {
         dvec3 dir{0, 0, 1};
         dvec3 toward{1, 0, 0};
     };
     Vista vista() const;
+
+    // The volcanoes within some hundreds of km of a place.
+    struct Volcano {
+        dvec3 dir;                 // of its crater
+        double craterKm = 0;       // radius of the floor of the crater
+        double floorKm = 0;        // height of that floor
+        uint64_t key = 0;
+    };
+    std::vector<Volcano> volcanoes(const dvec3& dir) const;
 
 private:
     // The shape of the land of a kind of world: how high and how many of each kind of relief.
@@ -113,9 +131,10 @@ private:
         double plateauKm = 0;      // height of one step of the plateaus and mesas (0: none)
         double plateauSteps = 0;   // steps for one unit of their noise
         double plateauShare = 0;
-        double canyonKm = 0;       // depth of the canyons or river valleys (0: none)
+        double canyonKm = 0;       // depth of the canyons, with steep walls and a flat floor (0: none)
         double canyonShare = 0;
-        bool canyonFloor = false;  // canyons with steep walls and a flat floor (else valleys in a V)
+        bool canyonFloor = false;  // a land of canyons, with mesas as steep
+        double riverShare = 0;     // how much of the land has rivers and lakes, in their valleys (0: none)
         double duneKm = 0;         // height of the great dunes of the sand seas
         double volcanoKm = 0;      // height of the largest volcanoes (0: none)
         double craterShare = 0;    // how much of the ground the fields of great craters cover
@@ -130,15 +149,23 @@ private:
         double mountains = 0, hills = 0, plateau = 0, canyon = 0;
         double moisture = 0;       // -1 dry to 1 wet
         double special = 0;        // the kind's own region: sand seas, glaciers, crater fields, lava plains
+        double river = 0;          // the land of rivers, 0 far from any of them
+        double riverKm = 0;        // distance to the middle of the river, negative on one side of it
+        double lake = 0;           // how much the river widens into a lake there
+        // Worked out with the heights of the point (naturalHeights):
+        double valley = 0;         // the floor of the valley of a river
+        double water = 0;          // level of the water, km
+        double terrace = 0;        // steps of the plateaus and mesas below the point
     };
     static Shape landShape(PlanetType type, uint64_t seed);
     Regions regionsAt(const dvec3& dir) const;
     void naturalHeights(const dvec3& dir, const int* octaves, int count, double* out) const;
     // The same with the regions of the point already worked out.
-    void naturalHeights(const dvec3& dir, const Regions& r, const int* octaves, int count, double* out) const;
+    void naturalHeights(const dvec3& dir, Regions& r, const int* octaves, int count, double* out) const;
     void colorAt(const dvec3& dir, const Regions& r, double rawH, double slope, float rgb[3], Cover& cover) const;
     double naturalHeight(const dvec3& dir, int octaves) const;
     double flatten(const dvec3& dir, double h) const;
+    double drained(const dvec3& dir, double water) const;   // the level of the water, none on the ground of the gate
     double noise(const dvec3& p) const;
     // Sums of the first 0, 1, ... `octaves` octaves into sums[0..octaves].
     void fbm(dvec3 p, int octaves, double gain, double* sums) const;
@@ -152,6 +179,11 @@ private:
     // Volcanic cones with a crater at the top, one at most in each cell of a grid `cellKm` across;
     // `lava`, if given, takes the share of molten rock there, in the craters and the flows below them.
     double cones(const dvec3& posKm, double cellKm, double chance, uint64_t salt, double* lava = nullptr) const;
+
+    struct ConeFlow;
+    static ConeFlow coneFlow(uint64_t& k);
+    // Bearing of a flow at a distance x (0 to 1) down its volcano, round the axis.
+    double flowBearing(uint64_t key, const ConeFlow& flow, int index, double x) const;
 
     std::array<uint8_t, 512> perm_;
     double radius_;
@@ -173,6 +205,8 @@ private:
     struct VistaPlan;
     std::shared_ptr<VistaPlan> vista_;              // found the first time it is asked for
     Vista findVista() const;
+    struct Panorama;
+    Panorama lookRound(const dvec3& dir, double h, int bearings, const double* km, int count) const;
     Planet planet_;
 
     // It works out the regions of each vertex once, for its heights and its colour.
@@ -192,8 +226,9 @@ struct ChunkVertex {
     uint8_t dry, bare;        // Terrain::Cover, 0 to 255
     uint8_t pad;
     float height, parentHeight;
+    float water;              // level of the water there in km, above the ground where it is covered
 };
-static_assert(sizeof(ChunkVertex) == 32);
+static_assert(sizeof(ChunkVertex) == 36);
 struct ChunkMesh {
     dvec3 center;      // km, relative to the planet centre
     double radius;     // bounding radius around the centre, km

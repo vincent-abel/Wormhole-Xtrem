@@ -111,6 +111,7 @@ private:
     uint64_t generation_ = 0, frame_ = 0;
     GLuint terrainProgram_ = 0, skyProgram_ = 0, starProgram_ = 0, dotProgram_ = 0, ringProgram_ = 0;
     GLuint ringVao_ = 0, ringVbo_ = 0;
+    GLuint plumeProgram_ = 0;     // the smoke of volcanoes
     GLuint ringDotProgram_ = 0, rockProgram_ = 0, rockVao_ = 0, rockVbo_ = 0;
     GLsizei rockVertexCount_ = 0;
     std::vector<GLuint> ringTex_;   // profile of each planet's rings, 0 for a planet without

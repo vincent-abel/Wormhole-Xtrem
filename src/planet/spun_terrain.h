@@ -31,6 +31,7 @@ public:
     dvec3 siteEast() const { return fromBody(terrain_->siteEast()); }
     dvec3 siteNorth() const { return fromBody(terrain_->siteNorth()); }
     double rawHeight(const dvec3& dir, int octaves) const { return terrain_->rawHeight(toBody(dir), octaves); }
+    bool nearWater(const dvec3& dir, double withinKm) const { return terrain_->nearWater(toBody(dir), withinKm); }
     double surfaceHeight(const dvec3& dir, int octaves = kMaxOctaves) const { return terrain_->surfaceHeight(toBody(dir), octaves); }
 
 private:

@@ -330,8 +330,8 @@ SettlementGround SettlementMap::groundAt(const dvec3& dir) const {
     return countryRoadM(dir) < 1.5 ? SettlementGround::Road : SettlementGround::Wild;
 }
 
-SettlementMap::SettlementMap(std::vector<Settlement> list, double radiusKm, GroundHeight height, bool sea)
-    : list_(std::move(list)), radiusKm_(radiusKm), height_(std::move(height)), sea_(sea) {
+SettlementMap::SettlementMap(std::vector<Settlement> list, double radiusKm, GroundHeight height, bool sea, WaterNear water)
+    : list_(std::move(list)), radiusKm_(radiusKm), height_(std::move(height)), sea_(sea), water_(std::move(water)) {
     joinNeighbours();
     // Each settlement goes into every cell its eased ground or its fields reach.
     for (uint32_t index = 0; index < list_.size(); ++index) {

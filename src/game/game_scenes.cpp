@@ -534,6 +534,7 @@ void Game::placeScene(const std::string& scene) {
                 const double gateDistM = std::acos(clampd(dot(dir, terrain->siteDir()), -1.0, 1.0)) * p.radiusKm * 1000.0;
                 if (gateDistM <= 500.0) continue;
             }
+            if (terrain->nearWater(dir, 0.5)) continue;      // nor in a lake or a river
             const double rawH = terrain->rawHeight(dir, kMaxOctaves);
             const dvec3 rRef = std::abs(dir.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0);
             const dvec3 tangentA = normalize(cross(rRef, dir));

@@ -98,12 +98,12 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
     const SettlementGround claimed = terrain.settlements().groundAt(dir);
     if (claimed != SettlementGround::Wild && claimed != SettlementGround::Hedge) return false;
     if (length(dir - terrain.vista().dir) * terrain.radiusKm() < 0.06) return false;   // nor where a ship lands on the vista
-    const double h = terrain.rawHeight(dir, kMaxOctaves);
-    if (terrain.hasSea() && h < 0.004) return false;
+    double h, water;
+    const Terrain::Cover cover = terrain.cover(dir, kMaxOctaves, h, water);
+    if (h < water + (water > 0.0 ? 0.0015 : 0.004)) return false;      // in a lake, a river or the sea, or on the beach
 
     // The chances of each kind of thing, by the kind of world and the region: trees in the forests,
     // few plants on dry ground, none on bare rock; the plants grow in patches.
-    const Terrain::Cover cover = terrain.cover(dir, h);
     const double living = 1.0 - cover.bare;
     double rock = 0, shrub = 0, tree = 0;
     bool arid = false;

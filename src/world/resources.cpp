@@ -36,7 +36,7 @@ bool openGround(const Terrain& terrain, Rng& rng, dvec3& out) {
         // Nor in the middle of a field or a road: only between them.
         if (const SettlementGround g = terrain.settlements().groundAt(d); g != SettlementGround::Wild && g != SettlementGround::Hedge) continue;
         const double h = terrain.rawHeight(d, kOctaves);
-        if (terrain.hasSea() && h < 0.02) continue;
+        if ((terrain.hasSea() && h < 0.02) || terrain.nearWater(d, 0.4)) continue;
         double slope = 0;
         for (const auto& [e, n] : {std::pair{60.0, 0.0}, std::pair{-60.0, 0.0}, std::pair{0.0, 60.0}, std::pair{0.0, -60.0}}) {
             const double there = terrain.rawHeight(offsetOnGround(d, e, n, terrain.radiusKm()), kOctaves);

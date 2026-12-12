@@ -43,12 +43,13 @@ void groundAround(const Terrain& terrain, const Settlement& s, double builtM, Se
         for (int j = 0; j < kAround; ++j) {
             const double a = 2 * kPi * j / kAround;
             const dvec3 dir = normalize(s.dir + (east * std::cos(a) + north * std::sin(a)) * (r / radiusM));
-            const double h = i <= 2 ? s.heightKm : terrain.rawHeight(dir, 17);
+            double water = -1e9;      // none on the levelled ground
+            const double h = i <= 2 ? s.heightKm : terrain.rawHeight(dir, 17, water);
             PatchVertex& v = points[size_t(i * kAround + j)];
             v.x = float(r * std::cos(a));
             v.z = float(r * std::sin(a));
             v.y = float((h - s.heightKm) * 1000.0 - r * r / (2.0 * radiusM));
-            v.fertile = terrain.hasSea() && h < 0.0005 ? -1.0f : 1.0f - terrain.cover(dir, h).bare;
+            v.fertile = h < water + 0.0005 ? -1.0f : 1.0f - terrain.cover(dir, h).bare;
         }
     }
     // Nothing is sown on the steep stretches, where the terrain shows its rock.

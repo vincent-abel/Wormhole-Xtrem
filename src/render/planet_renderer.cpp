@@ -70,17 +70,18 @@ constexpr int kDetailOctaves = 24;
 constexpr double kDetailBaseKm = 0.002;
 
 const char* kTerrainVs = R"(#version 450 core
-layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(location=2) in vec4 aCol; layout(location=3) in vec2 aHeight; layout(location=4) in float aParentSlope; layout(location=5) in vec2 aCover;
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(location=2) in vec4 aCol; layout(location=3) in vec2 aHeight; layout(location=4) in float aParentSlope; layout(location=5) in vec2 aCover; layout(location=6) in float aWater;
 uniform mat4 uViewProj;
 uniform vec3 uOffset;
 uniform float uMorph;        // 1 / the distance at which the chunk's parent would be drawn in its place
-out vec3 vRel; out vec3 vLocal; out vec3 vNormal; out vec4 vCol; out float vHeight, vSlope; out vec2 vCover;
+out vec3 vRel; out vec3 vLocal; out vec3 vNormal; out vec4 vCol; out float vHeight, vSlope, vWater; out vec2 vCover;
 void main() {
     vRel = aPos + uOffset;
     vLocal = aPos;
     vNormal = aNormal;
     vCol = aCol;
     vCover = aCover;
+    vWater = aWater;
     // The heights of the colours go from the parent's, where the chunk has just replaced it, to its own
     // where it splits in turn; so they meet those of the neighbours of another level along the border.
     float own = clamp(2.0 - 2.0 * length(vRel) * uMorph, 0.0, 1.0);
@@ -89,7 +90,7 @@ void main() {
     gl_Position = uViewProj * vec4(vRel, 1.0);
 })";
 const char* kTerrainFsHead = R"(#version 450 core
-in vec3 vRel; in vec3 vLocal; in vec3 vNormal; in vec4 vCol; in float vHeight, vSlope; in vec2 vCover;
+in vec3 vRel; in vec3 vLocal; in vec3 vNormal; in vec4 vCol; in float vHeight, vSlope, vWater; in vec2 vCover;
 uniform vec3 uSunColor;
 uniform float uEmissive;
 uniform sampler3D uNoise;
@@ -178,11 +179,13 @@ vec3 ambientLight(vec3 point, vec3 n, vec3 dir) {
 }
 // The ground: its colour and materials, then the sun with the sheen each ground has (dull for grass and
 // dust, brighter for snow and wet sand).
-vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, float fw, float lat, float fine, float blotch, vec3 sunColor) {
+vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, float above0, float inland, float fw, float lat, float fine, float blotch, vec3 sunColor) {
     float slope = vSlope;
     vec3 albedo = vCol.rgb;
     // The shore is a band only so high: from far, a pixel spans much more and shows little of it.
-    float shore = uShoreKm > 0.0 ? (1.0 - above(h, 0.0, uShoreKm, fw)) * min(uShoreKm / fw, 1.0) : 0.0;
+    // Round a lake or along a river, a few metres of it.
+    float shoreKm = mix(uShoreKm, 0.0025, inland);
+    float shore = uShoreKm > 0.0 ? (1.0 - above(above0, 0.0, shoreKm, fw)) * min(shoreKm / fw, 1.0) : 0.0;
     float rockSteep = smoothstep(uRockSlope.x, uRockSlope.y, slope);
     float rockHigh = uRockHeight.y > 0.0 ? above(h, uRockHeight.x, uRockHeight.y, fw) : 0.0;
     // The snow line falls towards the poles, and lower still on the slopes that face them, where the
@@ -196,7 +199,7 @@ vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, flo
     float snow = uSnowLine.z > 0.0 ? above(h, line, line + uSnowLine.z, fw) * (1.0 - steepSnow) : 0.0;
     float latFw = max(fwidth(lat), 1e-5);
     snow = max(snow, above(lat + fine * 0.03, uPolarSnow - 0.004, uPolarSnow + 0.004, latFw));
-    albedo = mix(albedo, uShore * uTint, shore);
+    albedo = mix(albedo, mix(uShore, uShore * (0.6 + 0.4 * uEmissive), inland) * uTint, shore);
     if (uRockColored == 1) albedo = mix(albedo, uRock * uTint, max(rockSteep, rockHigh));
     albedo = mix(albedo, uSnow * uTint, snow);
     // The secondary ground where the region is dry, the rock where it is bare (Terrain::Cover).
@@ -244,27 +247,46 @@ vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, flo
     vec3 lit = pbrLight(albedo, 0.0, rough, n, -view, uSunDir, sunColor) + albedo * ambientLight(point, n, dir);
     if (uEmissive > 0.0) {
         // Molten rock in the craters and flows of the volcanoes, under a broken, cooling crust.
-        float hot = smoothstep(0.15, 0.5, vCover.x) * (0.45 + 0.55 * smoothstep(-0.3, 0.3, coarse + 0.5 * mid));
-        lit = mix(lit, mix(uDeep, uShallow, hot) * (0.8 + 1.0 * hot) * uEmissive, hot);
+        // The plates of crust are a few hundred metres wide from far off, some tens close by.
+        float close = 1.0 - smoothstep(1.0, 5.0, dist);
+        float wide = abs(noise(p2 * 5.0) + 0.5 * noise(p2 * 13.0)), small = abs(noise(p1 * 2.0) + 0.5 * noise(p1 * 5.0));
+        float crust = smoothstep(0.02, 0.16, mix(wide, small, close));
+        float molten = smoothstep(0.15, 0.5, vCover.x + 0.25 * coarse), hot = 1.0 - 0.8 * crust;
+        vec3 glow = mix(uDeep * 0.22, mix(uDeep, uShallow, hot * hot), hot) * (0.5 + 1.1 * hot);
+        lit = mix(lit, glow * uEmissive, molten);
+        // Its light on the ground beside it.
+        lit += albedo * uDeep * (2.5 * uEmissive * smoothstep(0.0, 0.2, vCover.x) * (1.0 - molten));
     }
     return lit;
 }
 // The sea, flat with small moving waves; frozen near the poles of a cold enough world; lava glows on
 // its own, brighter where it churns.
-vec3 shadeSea(float dist, vec3 view, vec3 point, vec3 dir, float h, float fw, float lat, float fine, float blotch, vec3 sunColor) {
+vec3 shadeSea(float dist, vec3 view, vec3 point, vec3 dir, float h, float above0, float inland, float fw, float lat, float fine, float blotch, vec3 sunColor) {
     vec3 p0 = vLocal / kTileKm.x + uTile0, p1 = vLocal / kTileKm.y + uTile1;
     vec3 drift = vec3(uTime * 0.06, uTime * 0.02, uTime * 0.045);
     vec3 wave = vec3(noise(p0 + drift), noise(p0.yzx * 2.0 - drift), noise(p0.zxy * 3.0 + drift.yzx));
     wave += vec3(noise(p1 * 4.0 + drift * 0.3), noise(p1.yzx * 5.0 - drift * 0.3), noise(p1.zxy * 6.0 + drift * 0.2));
     vec3 n = normalize(dir + (wave - dir * dot(wave, dir)) * 0.22);
-    float depth = uMottledSea == 1 ? clamp((fine + 0.5) * 0.8 + (blotch + 0.5) * 0.4, 0.0, 1.0) : clamp(-h / uDeepKm, 0.0, 1.0);
-    vec3 albedo = mix(uShallow, uDeep, depth);
+    float depth = uMottledSea == 1 ? clamp((fine + 0.5) * 0.8 + (blotch + 0.5) * 0.4, 0.0, 1.0) : clamp(-above0 / mix(uDeepKm, 0.045, inland), 0.0, 1.0);
+    // Lakes and rivers are darker and greener than the shallows of a sea.
+    vec3 albedo = mix(mix(uShallow, uShallow * vec3(1.0, 0.62, 0.45), inland * (1.0 - uEmissive)), uDeep, sqrt(depth) * inland + depth * (1.0 - inland));
+    if (uMottledSea == 1) {
+        // Plates of dark crust drift on the lava, with the glow between them.
+        vec3 flow = vec3(uTime * 0.002, 0.0, uTime * 0.0015);
+        float plates = abs(noise(p1 * 1.5 + flow) + 0.5 * noise(p1 * 4.0 - flow)) + 0.35 * abs(noise(p0 * 0.5 + flow));
+        albedo = mix(albedo, vec3(0.10, 0.025, 0.012), 0.85 * smoothstep(0.03, 0.16, plates));
+    }
     float latFw = max(fwidth(lat), 1e-5);
     float ice = above(lat + fine * 0.03, uSeaIce - 0.004, uSeaIce + 0.004, latFw);
+    // A lake among the snows is frozen too.
+    if (uSnowLine.z > 0.0) ice = max(ice, inland * smoothstep(-0.1, 0.1, h - (uSnowLine.x - lat * lat * uSnowLine.y)));
     albedo = mix(albedo, vec3(0.85, 0.90, 0.95), ice);
     vec3 col = albedo * max(dot(n, uSunDir), 0.0) * sunColor + albedo * ambientLight(point, n, dir);
     vec3 half_ = normalize(uSunDir - view);
     col += sunColor * pow(max(dot(n, half_), 0.0), 120.0) * 1.2 * (1.0 - uEmissive) * (1.0 - ice);
+    // The sky mirrored in it, more the lower one looks along it.
+    float mirror = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, -view), 0.0, 1.0), 5.0);
+    col = mix(col, skyColor(point) * 0.75, mirror * 0.8 * min(uAtmStrength, 1.0) * (1.0 - uEmissive) * (1.0 - ice));
     col += albedo * uEmissive * (1.3 + 1.2 * noise(p1 + vec3(uTime * 0.01)));
     return col;
 }
@@ -298,19 +320,22 @@ void main() {
     } else {
         // The height here, read between the vertices with the relief they are too far apart to hold;
         // where it crosses the sea level within the pixel, the sea and the shore share it.
-        float h = vHeight + heightDetail(dist);
+        // By a lake or a river, whose valley is level, that relief is slight.
+        float inland = uSea == 1 ? smoothstep(0.002, 0.01, vWater) : 0.0;
+        float h = vHeight + heightDetail(dist) * mix(1.0, mix(0.03, 1.0, smoothstep(0.03, 0.3, abs(vHeight - vWater))), inland);
+        float above0 = h - vWater;                      // the height over the water: the sea, a lake, a river
         float fw = max(fwidth(h), 1e-6);
         float lat = abs(dot(dir, uAxis));
         float fine = noise(dir * 75.0 + uSeed.yzx), blotch = noise(dir * 2.25 + uSeed);
-        float sea = uSea == 1 ? 1.0 - smoothstep(-fw * 0.5, fw * 0.5, h) : 0.0;
+        float sea = uSea == 1 ? 1.0 - smoothstep(-fw * 0.5, fw * 0.5, above0) : 0.0;
         // From afar the relief is drawn a little steeper than it is, so that the ranges, their lit and
         // their shaded sides, and the valleys between them read from orbit as they would by eye.
         float relief = 1.0 + 1.4 * smoothstep(4.0, 80.0, dist) + 1.6 * smoothstep(800.0, 6000.0, dist);
         float up = dot(n, dir);
         n = normalize(dir * up + (n - dir * up) * relief);
         col = vec3(0.0);
-        if (sea < 1.0) col = shadeLand(n, dist, view, point, dir, h, fw, lat, fine, blotch, sunColor);
-        if (sea > 0.0) col = mix(col, shadeSea(dist, view, point, dir, h, fw, lat, fine, blotch, sunColor), sea);
+        if (sea < 1.0) col = shadeLand(n, dist, view, point, dir, h, above0, inland, fw, lat, fine, blotch, sunColor);
+        if (sea > 0.0) col = mix(col, shadeSea(dist, view, point, dir, h, above0, inland, fw, lat, fine, blotch, sunColor), sea);
     }
     if (uClouds > 0.0) {
         // Clouds, seen from above them; they thin out as the ship goes down through their layer.
@@ -387,6 +412,42 @@ void main() {
         alpha = max(alpha, amount * smoothstep(-0.2, 0.1, dot(at, uSunDir)));
     }
     oCol = vec4(col, alpha);
+})";
+
+// The smoke of a volcano: a sheet that faces the camera, standing on the floor of the crater, on which a
+// column of billows rises, spreads and leans with the wind. Lengths are in km, in the planet's own frame.
+const char* kPlumeVs = R"(#version 450 core
+uniform mat4 uViewProj;
+uniform vec3 uFoot, uUpward, uAside;   // the crater's floor from the camera, the vertical there, the way across
+uniform float uHeight, uHalf;
+out vec2 vAt;                          // across -1 to 1, up 0 to 1
+void main() {
+    vAt = vec2(float(gl_VertexID & 1) * 2.0 - 1.0, float(gl_VertexID >> 1));
+    gl_Position = uViewProj * vec4(uFoot + uAside * (vAt.x * uHalf) + uUpward * (vAt.y * uHeight), 1.0);
+})";
+const char* kPlumeFs = R"(#version 450 core
+in vec2 vAt;
+uniform float uHeight, uHalf, uCrater, uLean, uTime, uSeedAt, uDay, uHaze;
+uniform vec3 uSunColor, uAir;
+uniform sampler3D uNoise;
+out vec4 oCol;
+float noise(vec3 p) { return texture(uNoise, p).r - 0.5; }
+void main() {
+    float t = vAt.y, x = vAt.x * uHalf - uLean * t * t;
+    float wide = uCrater * (1.0 + 6.0 * pow(t, 0.8));
+    // The billows grow and slow down as they rise.
+    vec3 q = vec3(x / wide * 0.22, pow(t, 0.6) * 1.5 - uTime * 0.012, uSeedAt + uTime * 0.003);
+    float billows = noise(q) + 0.5 * noise(q * 2.3 + 0.3) + 0.25 * noise(q * 5.1 + 0.7) + 0.12 * noise(q * 11.0);
+    float body = 1.0 - abs(x) / wide + billows * 1.5;
+    float alpha = smoothstep(0.1, 0.75, body) * (1.0 - smoothstep(0.45, 1.0, t + billows * 0.3)) * smoothstep(0.0, 0.02, t);
+    alpha *= smoothstep(1.0, 0.85, abs(vAt.x));
+    if (alpha < 0.004) discard;
+    vec3 ash = mix(vec3(0.16, 0.14, 0.13), vec3(0.34, 0.30, 0.28), clamp(0.5 + billows * 1.4 + 0.25 * x / wide, 0.0, 1.0));
+    vec3 col = ash * (uSunColor * uDay + 0.04);
+    // Lit from below by the crater.
+    col += vec3(1.0, 0.28, 0.05) * exp(-t * 14.0) * (0.5 + 1.2 * clamp(billows + 0.4, 0.0, 1.0));
+    col = mix(col, uAir, uHaze);
+    oCol = vec4(col, alpha * 0.9);
 })";
 
 // The star of the system, drawn at its true size on the whole screen: each pixel's ray is tested against
@@ -758,6 +819,7 @@ PlanetRenderer::PlanetRenderer(JobSystem& jobs) : jobs_(jobs) {
     ringProgram_ = makeProgram("ring", kRingVs, kRingFs);
     ringDotProgram_ = makeProgram("ring dot", kRingDotVs, kRingDotFs);
     rockProgram_ = makeProgram("ring rocks", kRockVs, kRockFs);
+    plumeProgram_ = makeProgram("volcano plume", kPlumeVs, kPlumeFs);
     noise_ = makeNoiseTexture3D();
     ground_ = makeGroundTextures();
 
@@ -817,6 +879,7 @@ PlanetRenderer::~PlanetRenderer() {
     glDeleteProgram(ringProgram_);
     glDeleteProgram(ringDotProgram_);
     glDeleteProgram(rockProgram_);
+    glDeleteProgram(plumeProgram_);
     glDeleteBuffers(1, &rockVbo_);
     glDeleteVertexArrays(1, &rockVao_);
     glDeleteBuffers(1, &ringVbo_);
@@ -975,6 +1038,8 @@ void PlanetRenderer::collectResults() {
             glVertexAttribPointer(4, 1, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, parentSlope)));
             glEnableVertexAttribArray(5);
             glVertexAttribPointer(5, 2, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, dry)));
+            glEnableVertexAttribArray(6);
+            glVertexAttribPointer(6, 1, GL_FLOAT, GL_FALSE, sizeof(ChunkVertex), reinterpret_cast<void*>(offsetof(ChunkVertex, water)));
             glBindVertexArray(0);
         }
         if (auto it = chunks_.find(r.key); it != chunks_.end()) recycle(it->second);
@@ -1247,6 +1312,49 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
         glDrawElements(GL_TRIANGLES, chunkIndexCount_, GL_UNSIGNED_INT, nullptr);
     }
     glBindVertexArray(0);
+
+    // The smoke of the volcanoes of a lava world that has air to hold it, far to near.
+    constexpr double kPlumesWithinKm = 300.0;
+    if (planet.type != PlanetType::Lava || atm.strength <= 0.0f || camR - radius > kPlumesWithinKm) return;
+    std::vector<Terrain::Volcano> smoking = terrain.volcanoes(up);
+    auto footOf = [&](const Terrain::Volcano& v) { return center + v.dir * (radius + v.floorKm); };
+    std::sort(smoking.begin(), smoking.end(), [&](const Terrain::Volcano& a, const Terrain::Volcano& b) { return length(footOf(a)) > length(footOf(b)); });
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    glUseProgram(plumeProgram_);
+    setMat4(plumeProgram_, "uViewProj", view.viewProj);
+    glBindTexture(GL_TEXTURE_3D, noise_);
+    setInt(plumeProgram_, "uNoise", 0);
+    glUniform3f(glGetUniformLocation(plumeProgram_, "uSunColor"), 0.6f + 0.4f * sunRgb[0], 0.6f + 0.4f * sunRgb[1], 0.6f + 0.4f * sunRgb[2]);
+    setFloat(plumeProgram_, "uTime", view.time);
+    glBindVertexArray(emptyVao_);
+    for (const Terrain::Volcano& v : smoking) {
+        const dvec3 foot = footOf(v);
+        const double dist = length(foot);
+        if (dist > kPlumesWithinKm) continue;
+        const double tall = 7.0 + 5.0 * double(v.key % 97) / 97.0, half = 9.0 * v.craterKm + 0.45 * tall;
+        // The wind blows along the parallels; what is seen of it is its share across the view.
+        const dvec3 across = cross(foot, v.dir);
+        if (length(across) < 1e-6) continue;
+        const dvec3 aside = normalize(across);
+        const double day = smoothstep(-0.1, 0.3, dot(v.dir, sunDir));
+        setVec3(plumeProgram_, "uFoot", foot);
+        setVec3(plumeProgram_, "uUpward", v.dir);
+        setVec3(plumeProgram_, "uAside", aside);
+        setFloat(plumeProgram_, "uHeight", tall);
+        setFloat(plumeProgram_, "uHalf", half);
+        setFloat(plumeProgram_, "uCrater", v.craterKm);
+        setFloat(plumeProgram_, "uLean", 0.4 * tall * dot(aside, normalize(cross(dvec3(0, 1, 0), v.dir))));
+        setFloat(plumeProgram_, "uSeedAt", double(v.key % 1009) / 1009.0);
+        setFloat(plumeProgram_, "uDay", day);
+        setFloat(plumeProgram_, "uHaze", (1.0 - std::exp(-dist / 160.0)) * atm.strength);
+        glUniform3f(glGetUniformLocation(plumeProgram_, "uAir"), atm.color[0] * float(day), atm.color[1] * float(day), atm.color[2] * float(day));
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+    glBindVertexArray(0);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
 }
 
 void PlanetRenderer::drawRingDot(int index, const FrameView& view, const float rgb[3]) {

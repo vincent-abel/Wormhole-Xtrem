@@ -35,6 +35,9 @@ Game::~Game() {
     audio_.reset();
     buildRenderer_.reset();
     siteRenderer_.reset();
+    if (settlementLoading_.valid()) settlementLoading_.wait();
+    settlementRenderer_.reset();
+    farSettlements_.reset();
     modelGpu_.reset();
     cockpit_.reset();
     ship_.reset();

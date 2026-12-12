@@ -62,6 +62,16 @@ void Game::callShip() {
             spot = fromSiteM(m);
         }
     }
+    // In a settlement, away from its walls.
+    if (settlementHere()) {
+        dvec3 m = toSettlementM(spot);
+        if (std::hypot(m.x, m.z) < double(settlementSite_.cityRadius) + 100.0) {
+            const dvec3 open = settlementSolid_.pushWalkerOut({m.x, m.y - kEyeM, m.z}, kShipHalfLength + 1.0);
+            m.x = open.x;
+            m.z = open.z;
+            spot = fromSettlementM(m);
+        }
+    }
     const dvec3 centre = system_.planets[size_t(nearPlanet_)].posKm;
     spot = centre + normalize(spot - centre) * (groundRadiusKm(nearPlanet_, spot) + kEyeHeightKm);
     arriveFromGround_ = shipIsHere() && parked_.planet == nearPlanet_ && length(parked_.posKm - spot) < 30.0;
@@ -229,6 +239,25 @@ void Game::updateOnFoot(double dt) {
             m.x = out.x;
             m.z = out.z;
             wanted = fromSiteM(m);
+        }
+    }
+    if (settlementHere()) {
+        // The walls of the settlement he is in, and the parked ship.
+        dvec3 m = toSettlementM(wanted);
+        if (std::hypot(m.x, m.z) < double(settlementSite_.cityRadius) + 100.0) {
+            const SiteFrame f = settlementFrame();
+            ShipFootprint ship;
+            const bool shipInWay = shipIsHere() && parked_.planet == nearPlanet_ && leavingShip_ <= 0 && shipArriving_ <= 0;
+            if (shipInWay) {
+                const dvec3 at = toSettlementM(parked_.posKm), fwd = basisFromQuat(parked_.rot).fwd;
+                const dvec3 dir = normalize(dvec3(dot(fwd, f.east), 0.0, dot(fwd, f.north)));
+                ship = {at.x, at.z, dir.x, dir.z, shipMeasures(shipDesign_).halfWidth + 0.2, kShipHalfLength + 0.2};
+            }
+            const dvec3 out = settlementSolid_.pushWalkerOut({m.x, m.y - kEyeM, m.z}, 0.4,
+                                                             shipInWay && std::fabs(toSettlementM(parked_.posKm).y - m.y) < 8.0 ? &ship : nullptr);
+            m.x = out.x;
+            m.z = out.z;
+            wanted = fromSettlementM(m);
         }
     }
     if (leavingShip_ <= 0) {

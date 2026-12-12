@@ -104,6 +104,7 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
 
     // Nothing on the levelled ground of a gate, in the sea or on its beach.
     if (terrain.hasSite() && length(dir - terrain.siteDir()) * terrain.radiusKm() < terrain.siteFlatKm() + 0.1) return false;
+    if (terrain.settlements().under(dir)) return false;   // nor on that of a settlement
     const double h = terrain.rawHeight(dir, kMaxOctaves);
     if (terrain.hasSea() && h < 0.004) return false;
     if (out.kind != WildKind::Rock && !arid && h > 2.2) out.kind = WildKind::Rock;   // above the trees

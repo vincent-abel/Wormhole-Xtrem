@@ -194,6 +194,8 @@ void Game::startWorld() {
     showLoading("Loading the cities");
     loadModels();
     siteRenderer_ = std::make_unique<SiteRenderer>(findAssetsDirectory(opt_.assetsDir), modelGpu_);
+    settlementRenderer_ = std::make_unique<SiteRenderer>(findAssetsDirectory(opt_.assetsDir), modelGpu_, false);
+    farSettlements_ = std::make_unique<SettlementRenderer>();
     buildRenderer_ = std::make_unique<build::BuildRenderer>(modelGpu_);
     resourceRenderer_ = std::make_unique<ResourceRenderer>();
     environment_ = std::make_unique<Environment>(findAssetsDirectory(opt_.assetsDir));
@@ -447,6 +449,7 @@ int Game::run() {
             naming_.update(dt);
             updateTraining(dt);
             updateWild();
+            updateSettlements();
             if (opt_.tracePlace) tracePlace();
         }
         if (net_.active()) net_.update(dt, netSituation());

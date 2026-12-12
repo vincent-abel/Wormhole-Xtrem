@@ -58,12 +58,14 @@ vec3 siteLight(vec3 albedo, float metal, float rough, vec3 n, vec3 toEye, float 
 const char* kGroundFs = R"(
 in vec3 vRel; in vec2 vSite;
 uniform float uCity, uRadius, uOpen;
+uniform float uGate;      // 1: the city round a gate, with its plaza and avenue; 0: a settlement
+uniform float uBlock;     // metres between street centres
 uniform vec2 uLobes;
 uniform vec3 uLawn;
 uniform vec4 uShip;
 uniform float uShipShadow;
 out vec4 oCol;
-const float kPlaza = 96.0, kBlock = 64.0;
+const float kPlaza = 96.0;
 void main() {
     float r = length(vSite), angle = atan(vSite.y, vSite.x);
     float dist = length(vRel) * 1000.0;
@@ -98,7 +100,7 @@ void main() {
             alpha = 1.0 - smoothstep(0.72, 0.98, r / uRadius + (coarse - 0.5) * 0.25 + (stain - 0.5) * 0.12);
         } else {
             // Winding earth paths radiating from central gate clearing into grassy village glades
-            float southPath = smoothstep(5.5, 1.8, abs(vSite.x + 2.8 * sin(vSite.y * 0.045))) * step(vSite.y, 8.0);
+            float southPath = smoothstep(5.5, 1.8, abs(vSite.x + 2.8 * sin(vSite.y * 0.045))) * step(vSite.y, 8.0) * uGate;
             float spoke = abs(sin(angle * 3.0 + 0.6 * sin(r * 0.035)));
             float dirtMask = clamp(max(1.0 - smoothstep(18.0, 48.0, r), max(southPath, 1.0 - smoothstep(0.10, 0.34, spoke))) * (0.75 + 0.35 * stain), 0.0, 1.0);
             vec3 earth = builtAlbedo(21.0, dirtTex, vec3(0.58, 0.43, 0.28)) * (0.72 + 0.48 * stain);
@@ -107,7 +109,7 @@ void main() {
             bump = mix(builtBump(8.0, vSite / 5.5) * 1.4, mix(builtBump(21.0, uv), builtBump(22.0, uv), wet) * 1.1, dirtMask);
             rough = 0.92;
             // Inner ancient flagstones directly under gate steps
-            float apron = 1.0 - smoothstep(10.5, 19.0, r + (stain - 0.5) * 3.0);
+            float apron = (1.0 - smoothstep(10.5, 19.0, r + (stain - 0.5) * 3.0)) * uGate;
             albedo = mix(albedo, builtAlbedo(23.0, stone, vec3(0.62, 0.58, 0.50)), apron);
             bump = mix(bump, builtBump(23.0, vSite / 3.0), apron);
             float rim = uRadius * (0.78 + 0.14 * sin(3.0 * angle + uLobes.x) + 0.08 * sin(5.0 * angle + uLobes.y));
@@ -115,7 +117,7 @@ void main() {
             // Warm bonfire/torch glow pools near clearing edge
             glow += vec3(1.0, 0.48, 0.14) * exp(-pow((r - 24.0) / 7.5, 2.0)) * max(0.0, sin(angle * 4.0)) * nightLit * 0.55;
         }
-    } else if (r < kPlaza) {
+    } else if (uGate > 0.5 && r < kPlaza) {
         if (uEra == 2 || uEra == 3) {
             // Medieval sandstone cobbles / Industrial granite cobbles across outer plaza
             float cobL = (uEra == 2) ? 12.0 : 13.0;
@@ -182,14 +184,32 @@ void main() {
             albedo = mix(albedo, vec3(0.06, 0.07, 0.09), line(r - 94.5, 0.6));
         }
     } else {
-        vec2 g = vSite / kBlock;
+        vec2 g = vSite / uBlock;
         vec2 lot = floor(g + 0.5);
-        vec2 d = abs(fract(g) - 0.5) * kBlock;
+        // Distances to the street measured as in blocks of 64 m: smaller blocks have narrower streets.
+        vec2 d = abs(fract(g) - 0.5) * 64.0;
         float across = min(d.x, d.y), other = max(d.x, d.y);
         float along = d.y < d.x ? vSite.x : vSite.y;
-        bool avenue = abs(vSite.x) < 40.0 && vSite.y < 0.0 && vSite.y > -min(420.0, uRadius * 0.55);
+        bool avenue = uGate > 0.5 && abs(vSite.x) < 40.0 && vSite.y < 0.0 && vSite.y > -min(420.0, uRadius * 0.55);
 
-        if (avenue) {
+        if (uBlock < 40.0) {
+            // A village: grass between the houses, crossed by winding lanes of beaten earth, with a
+            // trodden yard here and there.
+            vec2 bend = vSite + 4.0 * vec2(sin(vSite.y * 0.07 + lot.x), sin(vSite.x * 0.06 + lot.y));
+            vec2 w = abs(fract(bend / uBlock) - 0.5) * uBlock;
+            float lane = min(w.x, w.y);
+            vec2 uv = vSite / 6.0;
+            vec4 grass = builtColour(8.0, uv) * 0.6 + builtColour(8.0, uv.yx * 0.23 + 0.4) * 0.4;
+            albedo = uLawn * grass.rgb * 2.15 * (0.75 + 0.5 * stain);
+            bump = builtBump(8.0, uv) * 1.5;
+            rough = 0.9;
+            float yard = (1.0 - smoothstep(4.0, 9.0, length(vSite - lot * uBlock) + (stain - 0.5) * 6.0)) * step(0.55, hash(lot * 2.1 + 3.0));
+            float earth = max(1.0 - smoothstep(1.2, 2.6, lane + (coarse - 0.5) * 1.5), yard * 0.8);
+            vec4 dirt = builtColour(22.0, vSite / 3.0);
+            vec3 soil = uEra == 1 ? vec3(0.46, 0.36, 0.24) : uEra == 4 ? vec3(0.62, 0.62, 0.60) : vec3(0.55, 0.45, 0.32);
+            albedo = mix(albedo, builtAlbedo(22.0, dirt, soil) * (0.8 + 0.4 * stain), earth);
+            bump = mix(bump, builtBump(22.0, vSite / 3.0), earth);
+        } else if (avenue) {
             vec2 cell = floor(vSite / 4.0), f = fract(vSite / 4.0);
             float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)) * 4.0;
             float aveL = uEra == 2 ? 12.0 : uEra == 3 ? 13.0 : 3.0;
@@ -283,7 +303,7 @@ void main() {
             }
         } else {
             float kind = hash(lot * 1.37 + 5.0);
-            vec2 local = vSite - lot * kBlock;
+            vec2 local = vSite - lot * uBlock;
             float path = max(line(local.x + local.y, 1.2), line(local.x - local.y, 1.2));
             bool lawn = (kind < (uEra == 2 ? 0.65 : (uEra == 3 ? 0.20 : 0.48))) && path < 0.5;
             if (lawn) {
@@ -817,7 +837,8 @@ void bindInstanceAttribsAtOffset(GLuint instanceVbo, GLsizei baseInstance) {
 
 }  // namespace
 
-SiteRenderer::SiteRenderer(const std::string& assetsDirectory, const std::shared_ptr<ModelGpu>& models) : crowd_(assetsDirectory) {
+SiteRenderer::SiteRenderer(const std::string& assetsDirectory, const std::shared_ptr<ModelGpu>& models, bool withGate) : crowd_(assetsDirectory) {
+    if (withGate) gate_ = std::make_unique<GateRenderer>();
     if (models) models_ = std::make_unique<ModelRenderer>(models);
     const std::string groundFs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kSiteMaterialGlsl + kGroundFs;
     const std::string buildingFs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kSiteMaterialGlsl + kBuildingFs;
@@ -1058,6 +1079,8 @@ void SiteRenderer::draw(const SiteView& given) {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     use(groundProgram_, view);
     setFloat(groundProgram_, "uCity", site_.city ? 1.0 : 0.0);
+    setFloat(groundProgram_, "uGate", site_.gate ? 1.0 : 0.0);
+    setFloat(groundProgram_, "uBlock", site_.block);
     setFloat(groundProgram_, "uRadius", site_.city ? double(site_.cityRadius) : kGatePavingM);
     setFloat(groundProgram_, "uPlanetR", view.planetRadiusM);
     setFloat(groundProgram_, "uOpen", view.gateOpen);
@@ -1116,7 +1139,7 @@ void SiteRenderer::draw(const SiteView& given) {
     }
     {
         WX_TRACE("site-gate");
-        gate_.draw(view);
+        if (gate_ && site_.gate) gate_->draw(view);
     }
     {
         WX_TRACE("site-crowd");
@@ -1124,7 +1147,7 @@ void SiteRenderer::draw(const SiteView& given) {
     }
     {
         WX_TRACE("site-surface");
-        gate_.drawSurface(view);
+        if (gate_ && site_.gate) gate_->drawSurface(view);
     }
     if (models_) models_->drawBlended(view);
     glBindVertexArray(0);

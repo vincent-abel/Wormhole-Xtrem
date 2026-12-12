@@ -32,6 +32,7 @@ bool openGround(const Terrain& terrain, Rng& rng, dvec3& out) {
         const double y = rng.range(-0.75, 0.75), a = rng.range(0.0, 2.0 * kPi), r = std::sqrt(1.0 - y * y);
         const dvec3 d(r * std::cos(a), y, r * std::sin(a));
         if (terrain.hasSite() && dot(d, terrain.siteDir()) > 0.9999) continue;
+        if (terrain.settlements().under(d)) continue;
         const double h = terrain.rawHeight(d, kOctaves);
         if (terrain.hasSea() && h < 0.02) continue;
         double slope = 0;

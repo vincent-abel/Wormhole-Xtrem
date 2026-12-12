@@ -13,6 +13,7 @@
 #include "galaxy/galaxy.h"
 #include "galaxy/system.h"
 #include "planet/civilization.h"
+#include "planet/settlements.h"
 
 namespace wx {
 
@@ -79,6 +80,11 @@ struct WalkerState {
 constexpr double kCityRadiusM = 3600.0;   // of a metropolis of the last era, the largest of all
 struct Site {
     bool city = false;
+    // The city round a gate, with its plaza and its avenue; a settlement of the planet's land
+    // (settlements.h) has neither, and its streets may be closer (`block`).
+    bool gate = true;
+    SettlementKind kind = SettlementKind::Metropolis;
+    float block = 64.0f;          // metres between street centres
     CivilizationEra era = CivilizationEra::SciFi;
     SettlementState state = SettlementState::Metropolis;
     float cityRadius = float(kCityRadiusM);
@@ -88,7 +94,16 @@ struct Site {
     std::vector<Building> buildings;
     std::vector<Walker> walkers;
 };
-Site generateSite(const Planet& planet, const CivilizationProfile* civ = nullptr);
+// What makes a settlement other than the gate city: its kind, the radius of its built area and its
+// seed (Settlement).
+struct SiteShape {
+    SettlementKind kind = SettlementKind::Village;
+    float radiusM = 150.0f;
+    uint64_t seed = 0;
+    bool people = true;      // false: the buildings alone, for a settlement seen from afar
+};
+// The city round the gate of a planet, or with `shape` one of its other settlements.
+Site generateSite(const Planet& planet, const CivilizationProfile* civ = nullptr, const SiteShape* shape = nullptr);
 // The radius of a city of that era and state: the later the era, the larger by far.
 double cityRadiusM(CivilizationEra era, SettlementState state);
 WalkerState walkerState(const Walker& w, double time);
@@ -109,7 +124,7 @@ struct PlazaThing {
     float halfW = 0, halfD = 0, yaw = 0, height = 0;
 };
 std::vector<PlazaThing> plazaThings();
-// Whether a city has a formal plaza with these things: not a village, and not in ruins.
+// Whether a city has a formal plaza with these things: a gate city, not a village, and not in ruins.
 bool hasFormalPlaza(const Site& site);
 // How far a point is outside a thing's footprint, 0 inside it.
 double plazaThingDistance(const PlazaThing& thing, double x, double z);

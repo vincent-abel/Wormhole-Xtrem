@@ -52,7 +52,13 @@ std::vector<SolidBox> buildingTiers(const Building& b, CivilizationEra era) {
     return {{x, z, w, d, 12.0}, {x, z, w * 0.86, d * 0.86, h * 0.55}, {x, z, w * 0.66, d * 0.66, h * 0.88}, {x, z, w * 0.46, d * 0.46, h * 1.10}, {x, z, 0.5, 0.5, h * 1.32}};
 }
 
-SiteCollision::SiteCollision(const Site& site, bool trees, const model::SiteDressing* dressing) : city_(site.city) {
+SiteCollision::SiteCollision(const Site& site, bool trees, const model::SiteDressing* dressing) : city_(site.city), gate_(site.gate) {
+    // A box goes into every lot its footprint reaches, so that one may stand across the edge of a lot.
+    auto file = [&](const SolidBox& box) {
+        for (int lx = lotOf(box.x - box.halfW); lx <= lotOf(box.x + box.halfW); ++lx)
+            for (int lz = lotOf(box.z - box.halfD); lz <= lotOf(box.z + box.halfD); ++lz) lots_[lotKey(lx, lz)].push_back(uint32_t(boxes_.size()));
+        boxes_.push_back(box);
+    };
     // What stands on the plaza of a city: a walker goes round the basin, the planter, the pole, the
     // channel or the bench; the ship meets the basin's rim, the tree's crown or the pole.
     if (hasFormalPlaza(site))
@@ -71,16 +77,25 @@ SiteCollision::SiteCollision(const Site& site, bool trees, const model::SiteDres
             // Every box of the model in the building's own lot, as a building's tiers are.
             const uint64_t lot = lotKey(lotOf(b.x), lotOf(b.z));
             for (const model::Box& s : d->solids) {
-                lots_[lot].push_back(uint32_t(boxes_.size()));
                 // A gap no higher than a step is none: the box stands on the ground.
                 const double bottom = double(s.bottom) > kStepM ? double(s.bottom) : 0.0;
-                boxes_.push_back({double(s.cx), double(s.cz), double(s.halfW), double(s.halfD), double(s.top), bottom});
+                const SolidBox box{double(s.cx), double(s.cz), double(s.halfW), double(s.halfD), double(s.top), bottom};
+                if (site.gate) {
+                    lots_[lot].push_back(uint32_t(boxes_.size()));
+                    boxes_.push_back(box);
+                } else {
+                    file(box);
+                }
             }
             continue;
         }
         for (const SolidBox& box : buildingTiers(b, site.era)) {
-            lots_[lotKey(lotOf(box.x), lotOf(box.z))].push_back(uint32_t(boxes_.size()));
-            boxes_.push_back(box);
+            if (site.gate) {
+                lots_[lotKey(lotOf(box.x), lotOf(box.z))].push_back(uint32_t(boxes_.size()));
+                boxes_.push_back(box);
+            } else {
+                file(box);
+            }
         }
     }
 }
@@ -98,7 +113,7 @@ void SiteCollision::forBoxesNear(double x, double z, double reach, Fn&& fn) cons
 }
 
 double SiteCollision::floorUnder(double x, double z, double feetY) const {
-    double floor = gatePlatformHeightM(x, z);
+    double floor = gate_ ? gatePlatformHeightM(x, z) : 0.0;
     forBoxesNear(x, z, 0.0, [&](const SolidBox& box) {
         if (std::fabs(x - box.x) <= box.halfW && std::fabs(z - box.z) <= box.halfD && box.top <= feetY + kStepM) floor = std::max(floor, box.top);
     });
@@ -117,7 +132,7 @@ dvec3 SiteCollision::pushWalkerOut(dvec3 pos, double radius, const ShipFootprint
             moved = pushCircleOutOfRect(pos.x, pos.z, radius, box.x, box.z, box.halfW, box.halfD) || moved;
         });
         // The two sides of the ring, where it comes down to the platform; its opening stays free.
-        if (pos.y < kGateCentreHeightM + kGateRadiusM) {
+        if (gate_ && pos.y < kGateCentreHeightM + kGateRadiusM) {
             // (They are as deep as the stone blocks that hold the ring's foot.)
             const double inner = kGateBoreM - 1.4, outer = kGateRadiusM + kRingMinorM;
             for (double side : {-1.0, 1.0})
@@ -144,7 +159,7 @@ dvec3 SiteCollision::pushWalkerOut(dvec3 pos, double radius, const ShipFootprint
             }
         }
         // The console.
-        if (pos.y < 1.3) moved = pushCircleOutOfRect(pos.x, pos.z, radius, 0.0, -kConsoleDistanceM, 0.65, 0.50) || moved;
+        if (gate_ && pos.y < 1.3) moved = pushCircleOutOfRect(pos.x, pos.z, radius, 0.0, -kConsoleDistanceM, 0.65, 0.50) || moved;
         // The parked ship: its rectangle is turned, so the walker is taken into the ship's own axes.
         if (ship) {
             const double dx = pos.x - ship->x, dz = pos.z - ship->z;
@@ -189,10 +204,11 @@ bool SiteCollision::pushBallOut(dvec3& c, double radius, dvec3* normal) const {
     });
     // The platform: a ball over it is lifted onto it; one that comes at a step from the side is lifted
     // or kept off, whichever is the shorter way.
-    const double under = gatePlatformHeightM(c.x, c.z);
+    const double under = gate_ ? gatePlatformHeightM(c.x, c.z) : 0.0;
     if (under > 0 && c.y - radius < under) push({0, 1, 0}, under + radius - c.y);
     const double r = std::hypot(c.x, c.z);
     for (const auto& step : kSteps) {
+        if (!gate_) break;
         const double up = step[1] + radius - c.y, side = step[0] + radius - r;
         if (up <= 0 || side <= 0 || r < step[0]) continue;
         if (up < side) push({0, 1, 0}, up);
@@ -208,7 +224,7 @@ bool SiteCollision::pushBallOut(dvec3& c, double radius, dvec3* normal) const {
         else push({1, 0, 0}, side);
     }
     // The ring: a torus standing in the plane z = 0.
-    {
+    if (gate_) {
         const double dy = c.y - kGateCentreHeightM;
         const double fromAxis = std::hypot(c.x, dy);
         const double inPlane = fromAxis - kGateRadiusM;

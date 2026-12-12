@@ -580,6 +580,8 @@ void Game::render() {
                 siteView = sv;
             }
         }
+        // The settlement the ship is at, drawn in full.
+        std::optional<SiteView> townView = settlementView(view);
         // The parcels near enough to be seen, each with the view it is drawn with.
         std::vector<std::pair<size_t, build::BuildView>> parcelViews;
         if (nearPlanet_ >= 0 && !builder_.parcels().empty()) {
@@ -644,11 +646,12 @@ void Game::render() {
                 sunSite = {dot(sun, east), dot(sun, up), dot(sun, north)};
             };
             if (siteView) frameSun(siteView->sunDir, siteView->east, siteView->up, siteView->north);
+            else if (townView) frameSun(townView->sunDir, townView->east, townView->up, townView->north);
             else if (!parcelViews.empty()) {
                 const build::BuildView& bv = parcelViews.front().second;
                 frameSun(bv.sunDir, bv.east, bv.up, bv.north);
             } else if (resourceView) frameSun(resourceView->sunDir, resourceView->east, resourceView->up, resourceView->north);
-            if ((siteView || !parcelViews.empty() || resourceView) && nearPlanet_ >= 0 && system_.planets[size_t(nearPlanet_)].atmosphere) {
+            if ((siteView || townView || !parcelViews.empty() || resourceView) && nearPlanet_ >= 0 && system_.planets[size_t(nearPlanet_)].atmosphere) {
                 strength = 1.0;
                 night = 1.0 - smoothstep(-0.10, 0.15, sunSite.y);
             }
@@ -657,12 +660,13 @@ void Game::render() {
         // The sun's shadows: what stands near the camera is drawn as seen from the sun, in the frame of
         // the site, or else of the nearest parcel.
         sunShadows_->off();
-        if (shadowsWanted() && (siteView || !parcelViews.empty())) {
+        if (shadowsWanted() && (siteView || townView || !parcelViews.empty())) {
             SunShadowMaps::Fit fit;
-            if (siteView) {
-                fit.originKm = siteView->originKm;
-                fit.east = siteView->east; fit.up = siteView->up; fit.north = siteView->north;
-                fit.sunDir = siteView->sunDir;
+            if (siteView || townView) {
+                const SiteView& sv = siteView ? *siteView : *townView;
+                fit.originKm = sv.originKm;
+                fit.east = sv.east; fit.up = sv.up; fit.north = sv.north;
+                fit.sunDir = sv.sunDir;
             } else {
                 const build::BuildView& bv = parcelViews.front().second;
                 fit.originKm = bv.originKm;
@@ -682,6 +686,11 @@ void Game::render() {
                         sv.viewProj = sunShadows_->caster(i);
                         siteRenderer_->draw(sv);
                     }
+                    if (townView) {
+                        SiteView tv = *townView;
+                        tv.viewProj = sunShadows_->caster(i);
+                        settlementRenderer_->draw(tv);
+                    }
                     drawParcels(&sunShadows_->caster(i));
                     if (resourceView) {
                         SiteView rv = *resourceView;
@@ -696,6 +705,7 @@ void Game::render() {
                 sunShadows_->end();
                 // The parked ship is in the maps: no need for the patch of shade painted under it.
                 if (siteView && ship) siteView->shipShadow = 0.0;
+                if (townView && ship) townView->shipShadow = 0.0;
                 glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
                 glViewport(0, 0, fbW_, fbH_);
             }
@@ -703,6 +713,11 @@ void Game::render() {
         {
             WX_TRACE("planets");
             planets_->draw(view);
+        }
+        drawSettlements(view);
+        if (townView) {
+            WX_TRACE("settlement");
+            settlementRenderer_->draw(*townView);
         }
         if (siteView) {
             WX_TRACE("site");

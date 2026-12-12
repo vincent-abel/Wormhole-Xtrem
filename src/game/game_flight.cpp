@@ -21,6 +21,16 @@ double Game::groundRadiusKm(int planet, const dvec3& posKm) const {
             radius += (floor + drop) / 1000.0;
         }
     }
+    if (planet == settlementPlanet_ && settlementHere()) {
+        // The roofs of the settlement the ship is at.
+        const dvec3 m = toSettlementM(posKm);
+        const double r = std::hypot(m.x, m.z);
+        if (r < double(settlementSite_.cityRadius) + 100.0) {
+            const double floor = settlementSolid_.floorUnder(m.x, m.z, m.y - kEyeM);
+            const double drop = floor > 2.5 ? r * r / (2.0 * p.radiusKm * 1000.0) : 0.0;
+            radius += (floor + drop) / 1000.0;
+        }
+    }
     if (planet == nearPlanet_ && !builder_.parcels().empty()) {
         const dvec3 relKm = posKm - p.posKm;
         for (const ActiveParcel& ap : builder_.parcels()) {
@@ -67,6 +77,30 @@ void Game::collideShip(const dvec3& beforeKm) {
                 sysKm_ = fromSiteM(end);
                 altitudeKm_ = std::min(altitudeKm_, planets_->altitude(nearPlanet_, sysKm_));
                 // Standing on a roof or on the platform is being landed.
+                if (normal.y > 0.7) landed_ = true;
+                anyHit = true;
+            }
+        }
+    }
+    if (settlementHere()) {
+        // The buildings of the settlement the ship is at, as those of the gate city.
+        const dvec3 to = toSettlementM(sysKm_);
+        if (std::hypot(to.x, to.z) <= double(settlementSite_.cityRadius) + 200.0 && to.y <= 400.0) {
+            dvec3 from = toSettlementM(beforeKm);
+            if (length(to - from) > 5000.0) from = to;
+            const SiteFrame f = settlementFrame();
+            std::vector<BodyBall> balls;
+            balls.reserve(13);
+            for (const auto& ball : kHull) {
+                const dvec3 w = b.right * ball[0] + b.up * ball[1] - b.fwd * ball[2];
+                balls.push_back({{dot(w, f.east), dot(w, f.up), dot(w, f.north)}, ball[3]});
+            }
+            bool hit = false;
+            dvec3 normal;
+            const dvec3 end = settlementSolid_.moveBody(from, to, balls, &hit, &normal);
+            if (hit) {
+                sysKm_ = fromSettlementM(end);
+                altitudeKm_ = std::min(altitudeKm_, planets_->altitude(nearPlanet_, sysKm_));
                 if (normal.y > 0.7) landed_ = true;
                 anyHit = true;
             }

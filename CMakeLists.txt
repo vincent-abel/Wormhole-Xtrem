@@ -39,6 +39,7 @@ add_library(wx_core STATIC
   src/planet/terrain.cpp
   src/planet/wild_cover.cpp
   src/planet/site.cpp
+  src/planet/settlements.cpp
   src/planet/collision.cpp
   src/planet/civilization.cpp
   src/world/address.cpp
@@ -148,6 +149,7 @@ if(WX_BUILD_GAME)
     src/render/ground_textures.cpp
     src/render/texture_synth.cpp
     src/render/site_renderer.cpp
+    src/render/settlement_renderer.cpp
     src/render/gate_renderer.cpp
     src/render/gate_textures.cpp
     src/render/crowd_renderer.cpp
@@ -183,6 +185,7 @@ if(WX_BUILD_GAME)
     src/game/game_naming.cpp
     src/game/game_training.cpp
     src/game/game_wild.cpp
+    src/game/game_settlements.cpp
     src/game/game_net.cpp
     src/game/game_progress.cpp
     src/game/game_render.cpp
@@ -355,6 +358,9 @@ add_test(NAME draw_list COMMAND test_draw_list)
 add_executable(test_era_cities tests/test_era_cities.cpp)
 target_link_libraries(test_era_cities PRIVATE wx_core)
 add_test(NAME era_cities COMMAND test_era_cities)
+add_executable(test_settlements tests/test_settlements.cpp)
+target_link_libraries(test_settlements PRIVATE wx_core)
+add_test(NAME settlements COMMAND test_settlements)
 
 if(WX_BUILD_SERVER)
   find_package(PkgConfig REQUIRED)

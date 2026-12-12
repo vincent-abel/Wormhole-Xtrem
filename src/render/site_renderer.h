@@ -1,4 +1,4 @@
-// Draws a gate site: its paved ground and, on worlds with a city, the streets and the buildings, in
+// Draws a gate site, or a settlement without a gate: its paved ground and, on worlds with a city, the streets and the buildings, in
 // physically based materials and with the shadows the buildings cast. The gate itself and what moves on
 // the site are drawn by their own renderers, in the right order.
 #pragma once
@@ -20,7 +20,8 @@ class SiteRenderer {
 public:
     // `assetsDirectory`: where the game's files are (the figures of the crowd); may be empty.
     // `models`: the models on the card, or null when there are none.
-    explicit SiteRenderer(const std::string& assetsDirectory, const std::shared_ptr<ModelGpu>& models = nullptr);
+    // `withGate`: it may draw a gate city; without, only the settlements that have no gate.
+    explicit SiteRenderer(const std::string& assetsDirectory, const std::shared_ptr<ModelGpu>& models = nullptr, bool withGate = true);
     ~SiteRenderer();
     SiteRenderer(const SiteRenderer&) = delete;
     SiteRenderer& operator=(const SiteRenderer&) = delete;
@@ -38,7 +39,7 @@ private:
     void use(GLuint program, const SiteView& view) const;
 
     Site site_;
-    GateRenderer gate_;
+    std::unique_ptr<GateRenderer> gate_;   // absent from a renderer of settlements
     CrowdRenderer crowd_;
     std::unique_ptr<ModelRenderer> models_;   // absent when there are no models
     ArchMeshLibrary meshes_;

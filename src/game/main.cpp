@@ -31,7 +31,7 @@ void usage() {
         "  --cockpit           start in the cockpit view instead of the chase view\n"
         "  --look YAW,PITCH    for scripted checks: turn the view YAW degrees to the left and PITCH degrees up\n"
         "  --scene NAME        start at: far, disk, system, star, orbit, surface, tour, city, gate, gatetour,\n"
-        "                      ship, portrait, outpost, outpost-night, resource, resource-ore, resource-debris,\n"
+        "                      ship, portrait, settlement, outpost, outpost-night, resource, resource-ore, resource-debris,\n"
         "                      nebula, blackhole, stellarhole, activehole,\n"
         "                      capture or intergalactic (stellarhole: the nearest stellar black hole; activehole:\n"
         "                      the central hole if it blows jets, else the nearest stellar hole that does)\n"
@@ -39,6 +39,8 @@ void usage() {
         "                      (resource: on foot, 8 m from energy cores on a world of a dormant gate's system;\n"
         "                      resource-ore: from a deposit; resource-debris: in a dead city. They are played\n"
         "                      by the rules, as with --play-rules; --planet TYPE asks for a kind of world)\n"
+        "                      (settlement: the ship hovers by the settlement of a city world nearest to its gate\n"
+        "                      of the kind given with --settlement)\n"
         "                      (tour: a demonstration from interstellar space down to a city, then\n"
         "                      on foot through its gate)\n"
         "  --planet TYPE       planet used by the system, orbit, surface and tour scenes:\n"
@@ -80,6 +82,8 @@ void usage() {
         "  --era ERA             on the world of the gate, show this era instead of its own:\n"
         "                        prehistoric, medieval, industrial or scifi\n"
         "  --state STATE         and this state: wild, ruins, outpost or metropolis\n"
+        "  --settlement KIND     the settlement scene's kind: hamlet, village, town, city or metropolis (default village)\n"
+        "  --settlement-view D,H the settlement scene's camera: D metres from the settlement's centre, H metres up\n"
         "  --portrait-first N    in the portrait scene, the figure of the cast that stands first in the row\n"
         "                      (default: wormhole-xtrem/settings.txt in your configuration directory)\n"
         "  --lesson N          play lesson N of the tutorial (1 to 6)\n"
@@ -166,6 +170,8 @@ int main(int argc, char** argv) {
         else if (a == "--jump-galaxy") { if (std::sscanf(value().c_str(), "%lld,%lld,%lld", &opt.jumpGalaxyX, &opt.jumpGalaxyY, &opt.jumpGalaxyZ) != 3) { usage(); return 2; } opt.hasJumpGalaxy = true; }
         else if (a == "--list-galaxies") listGalaxies = true;
         else if (a == "--planet") opt.planetType = value();
+        else if (a == "--settlement") opt.settlement = value();
+        else if (a == "--settlement-view") { if (std::sscanf(value().c_str(), "%lf,%lf", &opt.settlementViewM, &opt.settlementViewHeightM) != 2) { usage(); return 2; } }
         else if (a == "--orbit-view") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf", &opt.orbitViewAzimuth, &opt.orbitViewElevation, &opt.orbitViewDistance) != 3) { usage(); return 2; } opt.hasOrbitView = true; }
         else if (a == "--star") opt.starName = value();
         else if (a == "--star-radii") opt.starRadii = std::atof(value().c_str());

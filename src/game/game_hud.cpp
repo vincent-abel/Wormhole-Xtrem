@@ -481,6 +481,29 @@ void Game::drawHud() {
         }
     }
 
+    // The settlements round the ship while it flies low, discreetly: their kind and how far, only
+    // those in sight.
+    if (inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < 25.0 && planets_->terrain(nearPlanet_)->solid()) {
+        const Planet& p = system_.planets[size_t(nearPlanet_)];
+        const Quat turned = spin(nearPlanet_);
+        std::vector<std::pair<double, size_t>> near;
+        const std::vector<Settlement>& list = planets_->terrain(nearPlanet_)->settlements().list();
+        for (size_t i = 0; i < list.size(); ++i) {
+            if (list[i].gate) continue;
+            const dvec3 at = p.posKm + turned.rotate(list[i].dir) * (p.radiusKm + list[i].heightKm);
+            const double away = length(at - sysKm_);
+            if (away < 30.0 && away > double(list[i].radiusM) / 1000.0 + 0.3) near.emplace_back(away, i);
+        }
+        std::sort(near.begin(), near.end());
+        for (size_t k = 0; k < std::min<size_t>(near.size(), 6); ++k) {
+            const Settlement& s = list[near[k].second];
+            const dvec3 up = turned.rotate(s.dir), at = p.posKm + up * (p.radiusKm + s.heightKm + 0.03);
+            float x, y;
+            if (dot(sysKm_ - at, up) > 0 && project(at - sysKm_, x, y) && x > 0 && x < W && y > 0 && y < H)
+                ui.marker(x, y, settlementKindName(s.kind), formatDistanceKm(near[k].first), Tone::Text, 0.55f);
+        }
+    }
+
     drawResourceMarkers();
 
     ui.reticle(cx, cy);

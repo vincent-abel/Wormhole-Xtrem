@@ -3,10 +3,12 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "core/math.h"
 #include "galaxy/system.h"
+#include "planet/settlements.h"
 
 namespace wx {
 
@@ -33,6 +35,9 @@ public:
     // Axes of the site on the ground: east and north, perpendicular to siteDir().
     dvec3 siteEast() const;
     dvec3 siteNorth() const;
+    // Every settlement of the planet, the gate city first when there is one (settlements.h); their
+    // ground is levelled as the gate's is. Planned the first time it is needed, on any thread.
+    const SettlementMap& settlements() const;
 
     // Raw terrain height in km relative to the reference radius. Negative means below sea level
     // on worlds that have a sea.
@@ -105,6 +110,9 @@ private:
     bool site_ = false;
     dvec3 siteDir_{0, 0, 1};
     double siteHeight_ = 0, siteFlatKm_ = 0, siteBlendKm_ = 0;
+    struct SettlementPlan;
+    std::shared_ptr<SettlementPlan> settlements_;   // shared by the copies of this terrain
+    Planet planet_;
 };
 
 struct ChunkVertex {

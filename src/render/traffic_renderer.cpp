@@ -351,6 +351,7 @@ void TrafficRenderer::setSite(const Site& site, const model::SiteDressing& dress
     waited_.clear();
     lastTime_ = -1;
     if (!site.city || site.era != CivilizationEra::SciFi || site.state == SettlementState::Ruins) return;
+    if (!site.gate && site.kind < SettlementKind::Town) return;   // no aircars over a village
     const double reach = 0.70 * double(site.cityRadius);
     auto paint = [](Rng& rng, Route& r) {
         // Mostly sober colours, as cars are; one in five is bright.

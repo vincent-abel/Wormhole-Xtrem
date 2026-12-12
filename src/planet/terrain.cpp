@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <numeric>
 
 #include "core/hash.h"
+#include "planet/site.h"
 
 namespace wx {
 
@@ -25,7 +27,13 @@ void mixRgb(float out[3], const float a[3], const float b[3], double t) {
 
 }  // namespace
 
-Terrain::Terrain(const Planet& planet) : radius_(planet.radiusKm), type_(planet.type), tempK_(planet.tempK) {
+struct Terrain::SettlementPlan {
+    std::once_flag once;
+    SettlementMap map;
+};
+
+Terrain::Terrain(const Planet& planet)
+    : radius_(planet.radiusKm), type_(planet.type), tempK_(planet.tempK), settlements_(std::make_shared<SettlementPlan>()), planet_(planet) {
     Rng rng(hashCombine(planet.seed, 0x7E44A1ull));
     std::array<uint8_t, 256> p;
     std::iota(p.begin(), p.end(), uint8_t(0));
@@ -67,6 +75,30 @@ Terrain::Terrain(const Planet& planet) : radius_(planet.radiusKm), type_(planet.
         siteBlendKm_ = planet.city ? 6.5 : 0.7;
         site_ = true;
     }
+}
+
+const SettlementMap& Terrain::settlements() const {
+    std::call_once(settlements_->once, [this] {
+        std::vector<Settlement> list;
+        Settlement gate;
+        gate.dir = siteDir_;
+        gate.heightKm = siteHeight_;
+        gate.flatKm = siteFlatKm_;
+        gate.blendKm = siteBlendKm_;
+        gate.kind = SettlementKind::Metropolis;
+        gate.gate = true;
+        gate.seed = planet_.seed;
+        if (site_ && planet_.city) {
+            const CivilizationProfile civ = classifyPlanet(planet_);
+            gate.radiusM = float(cityRadiusM(civ.era, civ.state));
+            list.push_back(gate);
+        }
+        const GroundHeight height = [this](const dvec3& dir, int octaves) { return naturalHeight(dir, octaves); };
+        std::vector<Settlement> planned = planSettlements(planet_, radius_, sea_, site_ ? &gate : nullptr, height);
+        list.insert(list.end(), planned.begin(), planned.end());
+        settlements_->map = SettlementMap(std::move(list), radius_);
+    });
+    return settlements_->map;
 }
 
 dvec3 Terrain::siteEast() const { return normalize(cross(dvec3(0, 1, 0), siteDir_)); }
@@ -116,6 +148,7 @@ void Terrain::ridged(dvec3 p, int octaves, double* sums) const {
 }
 
 double Terrain::flatten(const dvec3& dir, double h) const {
+    h = settlements().flatten(dir, h);
     if (!site_) return h;
     // Level ground around the gate, easing back into the natural relief.
     const double distanceKm = length(dir - siteDir_) * radius_;

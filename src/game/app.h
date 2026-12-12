@@ -45,6 +45,8 @@ struct Options {
     int portraitFirst = 0;        // and which figure of the cast is the first of the row
     std::string era;              // on the world of the gate, this era instead of its own: prehistoric, medieval, industrial or scifi
     std::string state;            // and this state: wild, ruins, outpost or metropolis
+    std::string settlement = "village";   // the `settlement` scene: the kind of settlement it starts at
+    double settlementViewM = 0, settlementViewHeightM = 0;   // and from how far and how high (0: framed)
     std::string modelFile;        // the `model` scene: this model file, loaded besides those of the assets
     std::string prefab;           // the `model` scene: this prefab (or model) of the library instead
     std::string modelCamera;      // the `model` scene: "x,y,z,yaw,pitch,fov" of the camera (metres of the site, degrees); empty: framed

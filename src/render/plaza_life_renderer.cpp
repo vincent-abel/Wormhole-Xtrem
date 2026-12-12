@@ -587,7 +587,7 @@ PlazaLifeRenderer::~PlazaLifeRenderer() {
 
 void PlazaLifeRenderer::setSite(const Site& site) {
     site_ = site;
-    city_ = site.city && site.state != SettlementState::Ruins && site.era != CivilizationEra::Prehistoric;
+    city_ = site.city && site.gate && site.state != SettlementState::Ruins && site.era != CivilizationEra::Prehistoric;
     flags_.clear();
     fountains_.clear();
     trees_.clear();
@@ -609,6 +609,7 @@ void PlazaLifeRenderer::placeProps(const Site& site) {
         props_[i].instances.clear();
         byKind[props_[i].kind].push_back(i);
     }
+    if (!site.gate) return;   // a settlement's lots are planted by its buildings' own parts
     Rng rng(hashCombine(site.seed, 0x50524F50ull));
     auto place = [&](int kind, double x, double base, double z, double height, double sway) {
         const std::vector<size_t>& list = byKind[kind];

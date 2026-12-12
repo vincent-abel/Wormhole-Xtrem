@@ -85,6 +85,7 @@
 #include "render/effects_renderer.h"
 #include "render/scan_renderer.h"
 #include "render/site_renderer.h"
+#include "render/settlement_renderer.h"
 #include "render/starfield.h"
 #include "render/text.h"
 #include "scan/probes.h"
@@ -749,6 +750,40 @@ private:
     dvec3 shipVelDir_{0, 0, -1};
     double rampDown_ = 0;               // 0..1, boarding ramp of the parked ship
     SiteCollision solid_;               // what is solid on the gate site of the current system
+    // The settlements of the planet the ship is near, besides its gate city (game_settlements.cpp):
+    // the nearest drawn in full and solid when the ship is close to it, the others as blocks and lights.
+    struct SettlementLoad {
+        Site site;
+        model::SiteDressing dressing;
+        SiteCollision solid;
+    };
+    std::unique_ptr<SiteRenderer> settlementRenderer_;
+    std::unique_ptr<SettlementRenderer> farSettlements_;
+    int settlementPlanet_ = -1, settlementIndex_ = -1;   // the one drawn in full: index into Terrain::settlements()
+    Site settlementSite_;
+    SiteCollision settlementSolid_;
+    std::future<SettlementLoad> settlementLoading_;
+    int loadingPlanet_ = -1, loadingIndex_ = -1;
+    int blocksPlanet_ = -1;
+    std::vector<int> blockSlots_;                         // the settlements drawn as blocks, slot by slot
+    struct FarSettlement {
+        std::vector<Building> buildings;
+        std::vector<PatchVertex> ground;   // its built ground and its fields, slot 0
+        float core = 0;                    // the built ground's share of the radius of the fields
+    };
+    std::unordered_map<int, FarSettlement> blockBuildings_;   // the settlements drawn as blocks, kept while near
+    double blocksTime_ = -1e9;
+    void updateSettlements();
+    void drawSettlements(const FrameView& view);
+    std::optional<SiteView> settlementView(const FrameView& view) const;
+    bool settlementHere() const { return settlementIndex_ >= 0 && settlementPlanet_ == nearPlanet_ && inSystem_; }
+    const Settlement& settlementData() const;
+    SiteFrame settlementFrame() const;
+    dvec3 toSettlementM(const dvec3& posKm) const;
+    dvec3 fromSettlementM(const dvec3& metres) const;
+    // The era and state of one settlement of a planet, from the planet's civilization.
+    CivilizationProfile settlementCivilization(int planet, const Settlement& s) const;
+    void placeSettlementScene();          // the `settlement` scene
     SiteView shadowSite_;               // the site drawn this frame, and its map of roof heights (0: none)
     GLuint shadowTex_ = 0;
     std::unique_ptr<SunShadowMaps> sunShadows_;   // the sun's shadows near the camera

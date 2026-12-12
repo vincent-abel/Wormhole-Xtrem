@@ -641,9 +641,9 @@ void Game::placeScene(const std::string& scene) {
     }
     const bool footScene = scene == "city" || scene == "gate" || scene == "gatetour" || scene == "ship" || scene == "portrait" || scene == "model";
     // The scenes on foot need a world with a gate and a city, and the tour ends on one.
-    if ((footScene || scene == "tour") && opt_.planetType.empty()) opt_.planetType = "city";
-    if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour" && !footScene)
-        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, star, orbit, surface, tour, city, gate, gatetour, ship, portrait, outpost, outpost-night, resource, resource-ore, resource-debris, nebula, blackhole, stellarhole, activehole, capture, intergalactic or model)");
+    if ((footScene || scene == "tour" || scene == "settlement") && opt_.planetType.empty()) opt_.planetType = "city";
+    if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour" && scene != "settlement" && !footScene)
+        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, star, orbit, surface, tour, city, gate, gatetour, ship, portrait, settlement, outpost, outpost-night, resource, resource-ore, resource-debris, nebula, blackhole, stellarhole, activehole, capture, intergalactic or model)");
     StarHit hit;
     int planetIndex = 0;
     if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no suitable planet found near the starting point for this seed");
@@ -658,6 +658,10 @@ void Game::placeScene(const std::string& scene) {
         return;
     }
     enterSystem(hit);
+    if (scene == "settlement") {
+        placeSettlementScene();
+        return;
+    }
     if (footScene) {
         if (sitePlanet_ < 0) throw std::runtime_error("the planet found has no gate");
         // The ship is parked on the plaza; the pilot stands in front of the gate.

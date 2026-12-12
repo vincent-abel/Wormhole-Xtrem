@@ -1,6 +1,7 @@
-// The player's ship: a long-range courier built from code. A lifting body with a rounded nose, a
-// glazed canopy, delta wings blended into the hull, an engine nacelle through each wing, two canted
-// fins, two large engine bells aft, landing gear and boarding stairs on the right side. It is shaded
+// The player's ship: a long-range courier built from code. A faceted hull with a wedge nose and a
+// strake along its chines, a glazed canopy, swept wings with turned-down winglets, two armoured engine
+// housings aft with their intakes, stabilisers and petalled nozzles, a smaller engine in the tail
+// between them, landing gear and boarding stairs on the right side. It is shaded
 // physically (painted plating with a livery, thermal tiles underneath, bare metal), its engines throw
 // flames that are drawn as glowing gas, and it is drawn in front of the chase camera, round the
 // cockpit or parked.
@@ -12,10 +13,10 @@
 namespace wx {
 
 // Size of the ship, for the code that places the camera and the pilot: metres from the origin.
-constexpr double kShipHalfLength = 23.4, kShipHalfWidth = 9.5;
+constexpr double kShipHalfLength = 23.4, kShipHalfWidth = 9.7;
 // The mouths of the two main engines, either side of the middle (metres, ship frame), and their radius:
-// the exhaust starts there.
-constexpr double kMainNozzleX = 2.20, kMainNozzleY = 1.35, kMainNozzleZ = 19.0, kMainNozzleR = 1.18;
+// the exhaust starts there. The tail engine's mouth is between them, on the middle.
+constexpr double kMainNozzleX = 2.60, kMainNozzleY = 1.35, kMainNozzleZ = 19.0, kMainNozzleR = 1.02;
 // Where the pilot's eyes are at rest, in the ship's frame (metres: x right, y up, bow towards -z): under
 // the glazed canopy on the hull's back, 8.2 m behind the nose and 2.3 m above it. The canopy's panes and
 // struts are those of the room drawn by render/cockpit_renderer.cpp, which is built round this point.

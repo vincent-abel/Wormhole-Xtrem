@@ -74,7 +74,9 @@ static void testSceneHour() {
     h = WorldClock::sceneHour(-1.0, "city", "orbit");
     CHECK(h && h->hour == 10.0 && h->tourStart == 7.5);
     CHECK(!WorldClock::sceneHour(-1.0, "city", "city"));        // a scene on foot in a city keeps its own light
-    CHECK(!WorldClock::sceneHour(-1.0, "rock", "surface"));
+    CHECK(!WorldClock::sceneHour(-1.0, "rock", "orbit"));
+    h = WorldClock::sceneHour(-1.0, "terran", "surface");       // a landing in the wild is shown in the morning
+    CHECK(h && std::fabs(h->hour - 9.5) < 1e-9);
     h = WorldClock::sceneHour(25.0, "nightcity", "city");
     CHECK(h && h->hour == 1.0 && h->tourStart == 1.0);
     h = WorldClock::sceneHour(0.0, "", "");      // midnight asked

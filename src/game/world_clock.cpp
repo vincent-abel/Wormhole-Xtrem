@@ -19,6 +19,8 @@ std::optional<WorldClock::SceneHour> WorldClock::sceneHour(double asked, const s
     // The scenes on foot in a city have their own light (see Game::placeScene); the others see it in the morning.
     if (hour < 0 && planetType == "city" && !footScene) hour = 10.0;
     if (hour < 0 && scene.rfind("resource", 0) == 0) hour = 9.5;
+    // A landing on the vista of a world (Terrain::vista) is shown in the morning, the low sun drawing out its relief.
+    if (hour < 0 && scene == "surface") hour = 9.5;
     if (hour < 0) return std::nullopt;
     hour = std::fmod(std::fmod(hour, 24.0) + 24.0, 24.0);
     // Unless an hour was asked, the demonstration starts early in the morning (or in the evening), so

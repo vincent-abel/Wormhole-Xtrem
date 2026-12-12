@@ -57,7 +57,7 @@ public:
     // where it is dry and the rock where it is bare, and the wild cover plants its trees in the forests.
     struct Cover {
         float forest = 0;    // trees grow here, in their patches
-        float dry = 0;       // dry ground: sand, dirt or stones (the secondary material)
+        float dry = 0;       // dry ground: sand, dirt or stones (the secondary material); on a lava world, molten rock
         float bare = 0;      // bare rock, where nothing grows
     };
     Cover cover(const dvec3& dir, double rawH) const;
@@ -85,6 +85,7 @@ public:
         float snowLineKm = 0, snowLineLatitude = 0, snowWidthKm = 0;   // snow above a line (width 0: none)
         float polarSnowLatitude = 2; // snow past this sine of the latitude (2: none)
         float snow[3] = {0, 0, 0};
+        float strata = 0;            // how much the layers of the rock show as bands in the steep ground (0: none)
         float flatsNoise[2] = {0, 0}; // secondary ground in patches of the coarse noise (both 0: none)
         float tint[3] = {1, 1, 1};   // the planet's own shade of every colour of the land
         // Height in km of the relief's features one kilometre across; a feature w km across rises
@@ -92,6 +93,15 @@ public:
         float detailKm = 0;
     };
     SurfaceLayers layers() const;
+
+    // A place in the wild worth landing on, the same on every visit: level ground in a valley or at
+    // the foot of the heights (a range, mesas, a volcano), with heights in view, and on a living world
+    // woods or meadow and water nearby. `toward` is the way to look from there, along the ground.
+    struct Vista {
+        dvec3 dir{0, 0, 1};
+        dvec3 toward{1, 0, 0};
+    };
+    Vista vista() const;
 
 private:
     // The shape of the land of a kind of world: how high and how many of each kind of relief.
@@ -124,6 +134,9 @@ private:
     static Shape landShape(PlanetType type, uint64_t seed);
     Regions regionsAt(const dvec3& dir) const;
     void naturalHeights(const dvec3& dir, const int* octaves, int count, double* out) const;
+    // The same with the regions of the point already worked out.
+    void naturalHeights(const dvec3& dir, const Regions& r, const int* octaves, int count, double* out) const;
+    void colorAt(const dvec3& dir, const Regions& r, double rawH, double slope, float rgb[3], Cover& cover) const;
     double naturalHeight(const dvec3& dir, int octaves) const;
     double flatten(const dvec3& dir, double h) const;
     double noise(const dvec3& p) const;
@@ -133,10 +146,12 @@ private:
     void ridged(dvec3 p, int octaves, double gain, double* sums) const;
     // The relief one walks on, from a few metres to a few kilometres across, of the planet's kind:
     // dunes, craters, ice ridges, hills. Each feature comes in with the octaves fine enough to show it.
-    double groundRelief(const dvec3& dir, const Regions& r, int octaves) const;
+    // Added to out[i] for octaves[i], each feature worked out once.
+    void groundRelief(const dvec3& dir, const Regions& r, const int* octaves, int count, double* out) const;
     double craters(const dvec3& posKm, double cellKm, double chance, uint64_t salt) const;
-    // Volcanic cones with a crater at the top, one at most in each cell of a grid `cellKm` across.
-    double cones(const dvec3& posKm, double cellKm, double chance, uint64_t salt) const;
+    // Volcanic cones with a crater at the top, one at most in each cell of a grid `cellKm` across;
+    // `lava`, if given, takes the share of molten rock there, in the craters and the flows below them.
+    double cones(const dvec3& posKm, double cellKm, double chance, uint64_t salt, double* lava = nullptr) const;
 
     std::array<uint8_t, 512> perm_;
     double radius_;
@@ -155,7 +170,13 @@ private:
     double siteHeight_ = 0, siteFlatKm_ = 0, siteBlendKm_ = 0;
     struct SettlementPlan;
     std::shared_ptr<SettlementPlan> settlements_;   // shared by the copies of this terrain
+    struct VistaPlan;
+    std::shared_ptr<VistaPlan> vista_;              // found the first time it is asked for
+    Vista findVista() const;
     Planet planet_;
+
+    // It works out the regions of each vertex once, for its heights and its colour.
+    friend struct ChunkMesh buildChunk(const Terrain& terrain, int face, int level, int ci, int cj);
 };
 
 struct ChunkVertex {

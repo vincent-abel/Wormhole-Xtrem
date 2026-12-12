@@ -97,6 +97,7 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
     // Nor in its fields or on its roads; only along the hedges between the fields.
     const SettlementGround claimed = terrain.settlements().groundAt(dir);
     if (claimed != SettlementGround::Wild && claimed != SettlementGround::Hedge) return false;
+    if (length(dir - terrain.vista().dir) * terrain.radiusKm() < 0.06) return false;   // nor where a ship lands on the vista
     const double h = terrain.rawHeight(dir, kMaxOctaves);
     if (terrain.hasSea() && h < 0.004) return false;
 

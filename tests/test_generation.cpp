@@ -156,6 +156,24 @@ static void testTerrain() {
     CHECK(!gas.solid() && gas.surfaceHeight(d) == 0.0);
 }
 
+// The landing site with a view: the same for the same world, dry, away from the poles and nearly level.
+static void testVista() {
+    for (PlanetType type : {PlanetType::Terran, PlanetType::Ocean, PlanetType::Desert, PlanetType::Ice, PlanetType::Lava, PlanetType::Barren})
+        for (uint64_t seed : {7ull, 42ull, 1234ull}) {
+            Planet p;
+            p.type = type; p.seed = seed; p.radiusKm = 5500; p.tempK = 285;
+            const Terrain a(p), b(p);
+            const Terrain::Vista v = a.vista(), w = b.vista();
+            CHECK(v.dir.x == w.dir.x && v.dir.y == w.dir.y && v.dir.z == w.dir.z);
+            CHECK(v.toward.x == w.toward.x && v.toward.y == w.toward.y && v.toward.z == w.toward.z);
+            CHECK(std::fabs(length(v.dir) - 1.0) < 1e-9 && std::fabs(length(v.toward) - 1.0) < 1e-6);
+            CHECK(std::fabs(dot(v.dir, v.toward)) < 1e-3 && std::fabs(v.dir.y) < 0.7);
+            if (a.hasSea()) CHECK(a.rawHeight(v.dir, kMaxOctaves) > 0.0);
+            const double there = a.surfaceHeight(v.dir), ahead = a.surfaceHeight(normalize(v.dir + v.toward * (0.05 / p.radiusKm)));
+            CHECK(std::fabs(there - ahead) < 0.02);
+        }
+}
+
 static void testChunksShareBorders() {
     Planet p;
     p.type = PlanetType::Barren; p.seed = 99; p.radiusKm = 3000; p.tempK = 200;
@@ -554,6 +572,7 @@ int main() {
     testGalaxyShape();
     testStarsAndSystems();
     testTerrain();
+    testVista();
     testChunksShareBorders();
     testUniverse();
     testGalaxyShapes();

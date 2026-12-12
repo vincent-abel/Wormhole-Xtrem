@@ -113,6 +113,7 @@ uniform vec3 uShallow, uDeep, uShore, uRock, uSnow, uTint;
 uniform float uDeepKm, uSeaIce, uShoreKm, uPolarSnow;
 uniform vec3 uRockSlope;     // steepness where the rock starts and is full, and its share there
 uniform vec2 uRockHeight, uFlats;
+uniform float uStrata;
 uniform vec3 uSnowLine;      // snow line at the equator, its fall towards the poles, width
 // The relief smaller than the mesh holds: sizes of 2 m, 4 m, 8 m... of the noise, each placed like
 // uTile*, with a height growing with their size as the planet's own small relief does.
@@ -154,6 +155,8 @@ float heightDetail(float dist) {
     }
     return sum;
 }
+// The thickness of the clouds over a point (Q: its direction, scaled and drifting with the wind).
+float cloudField(vec3 q) { return noise(q) * 0.6 + noise(q * 2.7 + 0.4) * 0.3 + noise(q * 7.9 + 0.8) * 0.15 + noise(q * 23.0) * 0.07; }
 // How much of a pixel, whose heights spread over `fw`, lies above a ramp from lo to hi.
 float above(float h, float lo, float hi, float fw) { return smoothstep(lo - fw * 0.5, hi + fw * 0.5, h); }
 // Share of the sunlight that reaches a point (km from the planet centre) through the rings.
@@ -182,8 +185,15 @@ vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, flo
     float shore = uShoreKm > 0.0 ? (1.0 - above(h, 0.0, uShoreKm, fw)) * min(uShoreKm / fw, 1.0) : 0.0;
     float rockSteep = smoothstep(uRockSlope.x, uRockSlope.y, slope);
     float rockHigh = uRockHeight.y > 0.0 ? above(h, uRockHeight.x, uRockHeight.y, fw) : 0.0;
-    float line = uSnowLine.x - lat * lat * uSnowLine.y + fine * 0.3;
-    float snow = uSnowLine.z > 0.0 ? above(h, line, line + uSnowLine.z, fw) * (1.0 - smoothstep(0.6, 0.9, slope)) : 0.0;
+    // The snow line falls towards the poles, and lower still on the slopes that face them, where the
+    // sun hardly reaches; it is ragged, the snow lingering in some hollows and gone from some spurs.
+    // The snow slides off what is too steep for it to hold, and the rock shows through there in streaks.
+    vec3 pole = uAxis * (dot(dir, uAxis) >= 0.0 ? 1.0 : -1.0);
+    float shaded = dot(n - dir * dot(n, dir), pole);
+    float ragged = noise(dir * 1900.0 + uSeed.zxy) + 0.5 * noise(dir * 7300.0 + uSeed);
+    float line = uSnowLine.x - lat * lat * uSnowLine.y + fine * 0.3 - shaded * 1.6 + ragged * 0.6;
+    float steepSnow = smoothstep(0.32, 0.58, slope + 0.12 * ragged);
+    float snow = uSnowLine.z > 0.0 ? above(h, line, line + uSnowLine.z, fw) * (1.0 - steepSnow) : 0.0;
     float latFw = max(fwidth(lat), 1e-5);
     snow = max(snow, above(lat + fine * 0.03, uPolarSnow - 0.004, uPolarSnow + 0.004, latFw));
     albedo = mix(albedo, uShore * uTint, shore);
@@ -221,11 +231,23 @@ vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, flo
     float coarse = noise(p2) + noise(p2.yzx * 2.0 + 0.13);
     float macro = noise(dir * 6.0 + uSeed) + 0.6 * noise(dir * 19.0 + uSeed.yzx) + 0.4 * noise(dir * 61.0 + uSeed.zxy);
     albedo *= ground.rgb * 2.0 * clamp(1.0 + 0.40 * mid + 0.45 * coarse + 0.55 * macro, 0.4, 1.7);
+    if (uStrata > 0.0) {
+        // The layers of the rock in the walls of mesas and canyons, some tens of metres thick, until
+        // they are finer than a pixel.
+        float bands = sin(h * 47.0 + 2.0 * coarse) * 0.5 + sin(h * 113.0 + 3.0 * coarse) * 0.3 + sin(h * 290.0 + 4.0 * mid) * 0.2;
+        albedo *= 1.0 + uStrata * bands * smoothstep(0.12, 0.35, slope) * (1.0 - smoothstep(0.006, 0.018, fw));
+    }
     n = normalize(n + (bump - n * dot(bump, n)) * (1.0 - smoothstep(1.0, 6.0, dist)));
     // Roughness of the six grounds: grass, rock, sand, snow, regolith, basalt; the hollows are duller.
     const float kRough[6] = float[6](0.92, 0.74, 0.68, 0.50, 0.88, 0.58);
     float rough = clamp(mix(kRough[uLayers[first]], kRough[uLayers[second]], blend) + 0.25 * (0.5 - ground.a), 0.3, 1.0);
-    return pbrLight(albedo, 0.0, rough, n, -view, uSunDir, sunColor) + albedo * ambientLight(point, n, dir);
+    vec3 lit = pbrLight(albedo, 0.0, rough, n, -view, uSunDir, sunColor) + albedo * ambientLight(point, n, dir);
+    if (uEmissive > 0.0) {
+        // Molten rock in the craters and flows of the volcanoes, under a broken, cooling crust.
+        float hot = smoothstep(0.15, 0.5, vCover.x) * (0.45 + 0.55 * smoothstep(-0.3, 0.3, coarse + 0.5 * mid));
+        lit = mix(lit, mix(uDeep, uShallow, hot) * (0.8 + 1.0 * hot) * uEmissive, hot);
+    }
+    return lit;
 }
 // The sea, flat with small moving waves; frozen near the poles of a cold enough world; lava glows on
 // its own, brighter where it churns.
@@ -257,6 +279,14 @@ void main() {
     float sunFade;
     float sunShare = sunShadowAt(uSpin * (vRel + vNormal * 0.0002), sunFade);
     vec3 sunColor = uSunColor * (sunShare < 0.0 ? 1.0 : mix(sunShare, 1.0, sunFade)) * ringShadow(point);
+    // The clouds, a layer some kilometres up, and their shadows on the ground: what tells them from snow.
+    vec3 cloudQ = dir * 2.3 + uSeed + vec3(uTime * 0.0006, 0.0, 0.0);
+    if (uClouds > 0.0 && uGiant == 0) {
+        float sunUp = dot(dir, uSunDir);
+        vec3 toCloud = (uSunDir - dir * sunUp) * (8.0 / (uPlanetR * max(sunUp, 0.15)));
+        float shade = smoothstep(0.03, 0.16, cloudField(cloudQ + toCloud * 2.3)) * uClouds;
+        sunColor *= 1.0 - 0.55 * shade;
+    }
     vec3 col;
     if (uGiant == 1) {
         // Gas: turbulent bands along the latitude.
@@ -273,21 +303,27 @@ void main() {
         float lat = abs(dot(dir, uAxis));
         float fine = noise(dir * 75.0 + uSeed.yzx), blotch = noise(dir * 2.25 + uSeed);
         float sea = uSea == 1 ? 1.0 - smoothstep(-fw * 0.5, fw * 0.5, h) : 0.0;
+        // From afar the relief is drawn a little steeper than it is, so that the ranges, their lit and
+        // their shaded sides, and the valleys between them read from orbit as they would by eye.
+        float relief = 1.0 + 1.4 * smoothstep(4.0, 80.0, dist) + 1.6 * smoothstep(800.0, 6000.0, dist);
+        float up = dot(n, dir);
+        n = normalize(dir * up + (n - dir * up) * relief);
         col = vec3(0.0);
         if (sea < 1.0) col = shadeLand(n, dist, view, point, dir, h, fw, lat, fine, blotch, sunColor);
         if (sea > 0.0) col = mix(col, shadeSea(dist, view, point, dir, h, fw, lat, fine, blotch, sunColor), sea);
     }
     if (uClouds > 0.0) {
         // Clouds, seen from above them; they thin out as the ship goes down through their layer.
-        vec3 q = dir * 2.3 + uSeed + vec3(uTime * 0.0006, 0.0, 0.0);
-        float c = noise(q) * 0.6 + noise(q * 2.7 + 0.4) * 0.3 + noise(q * 7.9 + 0.8) * 0.15 + noise(q * 23.0) * 0.07;
-        float cover = smoothstep(0.02, 0.13, c) * uClouds * smoothstep(5.0, 30.0, uAlt);
+        float cover = smoothstep(0.02, 0.13, cloudField(cloudQ)) * uClouds * smoothstep(5.0, 30.0, uAlt);
         col = mix(col, vec3(0.95) * (max(dot(dir, uSunDir), 0.0) * uSunColor + 0.02), cover * 0.93);
     }
     if (uAtmStrength > 0.0) {
         vec2 range = shellRange(dot(view, uPlanetUp));
         float path = max(min(range.y, dist) - range.x, 0.0);
-        float weight = max(exp(-uAlt * 3.0 / uShell), 0.1);
+        float weight = max(exp(-uAlt * 3.0 / uShell), 0.06);
+        // Most of the haze lies in the first kilometres of air: the heights stand out of it.
+        float ground = max(length(point) - uPlanetR, 0.0);
+        weight *= 0.45 + 0.55 * exp(-ground / 1.5);
         float fog = 1.0 - exp(-path * weight * uAtmStrength * 0.22 / uShell);
         col = mix(col, skyColor(point), fog);
     }
@@ -1177,6 +1213,7 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
         glUniform3f(glGetUniformLocation(terrainProgram_, "uRockSlope"), l.rockSlope[0], l.rockSlope[1], l.rockSlopeShare);
         glUniform2fv(glGetUniformLocation(terrainProgram_, "uRockHeight"), 1, l.rockHeightKm);
         glUniform2fv(glGetUniformLocation(terrainProgram_, "uFlats"), 1, l.flatsNoise);
+        setFloat(terrainProgram_, "uStrata", l.strata);
         glUniform3f(glGetUniformLocation(terrainProgram_, "uSnowLine"), l.snowLineKm, l.snowLineLatitude, l.snowWidthKm);
         setFloat(terrainProgram_, "uDetailKm", l.detailKm);
         // A chunk is split when nearer than kSplitFactor of its bounding radii (about 0.83 of its edge),

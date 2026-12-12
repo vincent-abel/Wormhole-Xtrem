@@ -98,18 +98,13 @@ bool Game::findDemoSystem(StarHit& hit, int& planetIndex) const {
     return bestRank > 0;
 }
 
-// A point of a planet of the current system in daylight, the sun about 40 degrees up, on dry land.
+// Where a planet of the current system is landed on: on a gate world the plaza, a little south-east
+// of the gate; elsewhere the planet's vista (Terrain::vista), a valley at the foot of its heights.
 dvec3 Game::landingDirection(int planetIndex) const {
     const Planet& p = system_.planets[size_t(planetIndex)];
     const SpunTerrain terrain = planets_->ground(planetIndex);
-    const dvec3 sunDir = normalize(-p.posKm);
-    const dvec3 side = normalize(cross(sunDir, dvec3(0, 1, 0)));
-    // On a gate world, the landing ground is the plaza, a little south-east of the gate.
     if (terrain->hasSite()) return normalize(terrain->siteDir() + (terrain->siteEast() * 0.024 - terrain->siteNorth() * 0.046) / p.radiusKm);
-    dvec3 dir = normalize(sunDir + side * 1.2);
-    for (int i = 0; i < 400 && terrain->hasSea() && terrain->rawHeight(dir, kMaxOctaves) < 0.05; ++i)
-        dir = normalize(sunDir + side * (1.2 * std::cos(i * 0.3)) + dvec3(0, 1, 0) * (1.2 * std::sin(i * 0.3)) + side * (i * 0.004));
-    return dir;
+    return terrain->fromBody(terrain->body().vista().dir);
 }
 
 // Attitude of a ship standing at that point: looking along the ground, the sun off to one side.
@@ -121,10 +116,16 @@ Quat Game::groundView(int planetIndex, const dvec3& dir) const {
 }
 
 // Attitude of the ship when the demonstration lands it. On a gate world it stands with the gate on
-// its right, the side the pilot steps out on, so that the way to the console is clear.
+// its right, the side the pilot steps out on, so that the way to the console is clear; elsewhere it
+// faces the heights of the vista.
 Quat Game::landingView(int planetIndex, const dvec3& dir) const {
     const SpunTerrain terrain = planets_->ground(planetIndex);
-    if (!terrain->hasSite()) return groundView(planetIndex, dir);
+    if (!terrain->hasSite()) {
+        // Towards the heights of the vista.
+        const Terrain::Vista v = terrain->body().vista();
+        if (length(terrain->fromBody(v.dir) - dir) * terrain->radiusKm() > 1.0) return groundView(planetIndex, dir);
+        return quatLookAt(terrain->fromBody(v.toward), dir);
+    }
     const dvec3 toGate = terrain->siteDir() - dir * dot(terrain->siteDir(), dir);
     if (length(toGate) < 1e-9) return groundView(planetIndex, dir);
     return quatLookAt(cross(dir, normalize(toGate)), dir);
@@ -746,7 +747,7 @@ void Game::placeScene(const std::string& scene) {
         if (!isLandable(p.type)) throw std::runtime_error("a " + std::string(planetTypeName(p.type)) + " has no surface to stand on; use --scene orbit");
         const dvec3 dir = landingDirection(planetIndex);
         sysKm_ = p.posKm + dir * (p.radiusKm + planets_->ground(planetIndex)->surfaceHeight(dir) + kEyeHeightKm);
-        rot_ = groundView(planetIndex, dir);
+        rot_ = landingView(planetIndex, dir);
     }
     gal_ = system_.starPos + sysKm_ / kLyKm;
     referenceDistanceLy(&nearPlanet_, &altitudeKm_);

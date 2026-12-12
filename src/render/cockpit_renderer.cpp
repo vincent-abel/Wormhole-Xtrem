@@ -5,13 +5,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "core/hash.h"
 #include "render/gl_util.h"
-#include "render/ground_textures.h"
+#include "render/cockpit_mesh.h"
 #include "render/pbr_glsl.h"
 #include "render/site_common.h"
 #include "render/text.h"
@@ -20,469 +19,8 @@ namespace wx {
 
 namespace {
 
-// What a vertex is made of; the shader treats each differently.
-constexpr float kPlatePart = 0.0f, kPanelPart = 1.0f, kSteelPart = 2.0f, kScreenPart = 3.0f, kKeysPart = 4.0f, kSeatPart = 5.0f,
-                kGlassPart = 6.0f, kLampPart = 7.0f, kFloorPart = 8.0f, kLeverPart = 9.0f, kStickPart = 10.0f, kStripePart = 11.0f;
-
-// The room, in metres from the pilot's eyes at rest: x right, y up, the bow towards -z.
-constexpr double kFloorY = -1.15, kSillY = canopy::kSillY, kTopY = canopy::kTopY, kBackZ = 1.05, kWallX = canopy::kWallX, kConsoleY = -0.45;
-// Where the throttle and the stick are hinged (the vertex shader turns them about these points).
-constexpr double kLeverX = -0.95, kLeverY = -0.47, kLeverZ = 0.00, kStickX = 0.95, kStickY = -0.45, kStickZ = -0.02;
-
-// The canopy: the feet and heads of its pillars (render/ship_design.h), shared with the hull's glass.
-using canopy::footA, canopy::headA, canopy::footB, canopy::headB, canopy::footC, canopy::headC;
-
-using Pane = std::array<dvec3, 4>;
-// The panes of glass: the windscreen, a quarter pane and a side window on either side, two in the roof.
-std::vector<Pane> canopyPanes() {
-    const dvec3 roofFront = headA(0), roofBack = headB(0);
-    return {{footA(-1), footA(1), headA(1), headA(-1)},
-            {footA(1), footB(1), headB(1), headA(1)},
-            {footA(-1), footB(-1), headB(-1), headA(-1)},
-            {footB(1), footC(1), headC(1), headB(1)},
-            {footB(-1), footC(-1), headC(-1), headB(-1)},
-            {headA(-1), roofFront, roofBack, headB(-1)},
-            {roofFront, headA(1), headB(1), roofBack}};
-}
-constexpr int kPaneCount = 7;
-
-// The dashboard follows this line round the pilot (x, z of the edge of its glare shield, left to
-// right); the glare shield runs down from it to the sill, at the points of the second table (x, z).
-constexpr int kLipPoints = 6;
-constexpr double kLip[kLipPoints][2] = {{-0.88, -0.30}, {-0.74, -0.72}, {-0.30, -0.92}, {0.30, -0.92}, {0.74, -0.72}, {0.88, -0.30}};
-constexpr double kLipSill[kLipPoints][2] = {{-kWallX, canopy::kPillarBZ0}, {-canopy::kScreenFootX, canopy::kScreenFootZ}, {-0.30, canopy::kScreenFootZ},
-                                            {0.30, canopy::kScreenFootZ},    {canopy::kScreenFootX, canopy::kScreenFootZ}, {kWallX, canopy::kPillarBZ0}};
-dvec3 lipSill(int i) { return {kLipSill[i][0], canopy::sillAt(kLipSill[i][1]), kLipSill[i][1]}; }
-// Low enough for the eyes to see the nose over it, as over the windscreen's sill.
-constexpr double kLipY = -0.300;
-// The dashboard's section: {metres towards the pilot from that line, height}. The face that carries
-// the instruments runs from the fourth point to the fifth.
-constexpr int kProfilePoints = 7;
-constexpr double kProfile[kProfilePoints][2] = {{0.000, kLipY}, {0.014, -0.311}, {0.014, -0.333}, {-0.030, -0.343},
-                                                {0.120, -0.715}, {0.120, -0.755}, {-0.150, kFloorY}};
-constexpr int kFaceFrom = 3, kFaceTo = 4;
-
-// The texture the screens are drawn into, and the part of it each screen shows (pixels, from the top left).
-constexpr int kAtlasW = 512, kAtlasH = 256;
-constexpr float kScreenTextScale = 0.62f;   // the text of the screens: about 14 pixels a line in the atlas
-struct Rect {
-    float x, y, w, h;
-};
-constexpr Rect kSpeedRect{4, 4, 240, 102}, kNavRect{260, 4, 240, 102}, kAttitudeRect{4, 136, 300, 80};
-
-struct CockpitVertex {
-    float px, py, pz;
-    float nx, ny, nz;
-    float r, g, b;        // tint of the material; for glass, r and g are its own metres across the pane
-    float part;
-    float u, v;           // screens: place in their texture; keys: metres; glass: 0..1 across the pane
-    float open;           // 1 in the open room .. 0 in a recess no light reaches
-};
-
-struct Color {
-    float r, g, b;
-};
-constexpr Color kFrame{0.78f, 0.79f, 0.82f}, kWall{0.95f, 0.96f, 0.98f}, kWallDark{0.55f, 0.56f, 0.60f}, kVisor{0.030f, 0.031f, 0.034f},
-    kFace{0.060f, 0.063f, 0.070f}, kConsole{0.085f, 0.088f, 0.095f}, kTrim{0.30f, 0.31f, 0.33f}, kDarkTrim{0.12f, 0.12f, 0.13f},
-    kCloth{0.050f, 0.056f, 0.070f}, kClothLight{0.085f, 0.090f, 0.105f}, kDeck{0.40f, 0.41f, 0.44f}, kLampWarm{1.0f, 0.88f, 0.70f},
-    kLampGreen{0.10f, 1.0f, 0.30f}, kRedPaint{0.45f, 0.03f, 0.02f}, kBlack{0.0f, 0.0f, 0.0f}, kDoor{0.36f, 0.38f, 0.42f};
-
-struct Frame {
-    dvec3 o{0, 0, 0}, ax{1, 0, 0}, ay{0, 1, 0}, az{0, 0, 1};
-    dvec3 at(double x, double y, double z) const { return o + ax * x + ay * y + az * z; }
-};
-
-dvec3 lerp3(const dvec3& a, const dvec3& b, double t) { return a + (b - a) * t; }
-// A frame at `a` whose z axis runs to `b`, for a tube between the two.
-Frame tubeFrame(const dvec3& a, const dvec3& b) {
-    Frame f;
-    f.o = a;
-    f.az = normalize(b - a);
-    f.ax = normalize(cross(std::fabs(f.az.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0), f.az));
-    f.ay = cross(f.az, f.ax);
-    return f;
-}
-
-class MeshBuilder {
-public:
-    std::vector<CockpitVertex> verts;
-    float open = 1.0f;      // given to everything added from now on
-
-    // A flat triangle whose normal agrees with `facing`.
-    void tri(const dvec3& a, const dvec3& b, const dvec3& c, Color col, float part, const dvec3& facing, const double (*uv)[2] = nullptr) {
-        const dvec3 cr = cross(b - a, c - a);
-        const double area = 0.5 * length(cr);
-        if (area < 1e-10) return;
-        dvec3 n = cr / (2.0 * area);
-        if (dot(n, facing) < 0) n = -n;
-        const dvec3 corners[3] = {a, b, c};
-        for (int i = 0; i < 3; ++i) {
-            const dvec3& p = corners[i];
-            verts.push_back({float(p.x), float(p.y), float(p.z), float(n.x), float(n.y), float(n.z), col.r, col.g, col.b, part,
-                             uv ? float(uv[i][0]) : 0.0f, uv ? float(uv[i][1]) : 0.0f, open});
-            flat_.push_back(n);
-            area_.push_back(area);
-        }
-    }
-    void quad(const dvec3& a, const dvec3& b, const dvec3& c, const dvec3& d, Color col, float part, const dvec3& facing) {
-        tri(a, b, c, col, part, facing);
-        tri(a, c, d, col, part, facing);
-    }
-    // The same with a place in a picture: `a` at (u0, v0), `b` at (u1, v0), `c` at (u1, v1), `d` at (u0, v1).
-    void picture(const dvec3& a, const dvec3& b, const dvec3& c, const dvec3& d, Color col, float part, const dvec3& facing, double u0, double v0,
-                 double u1, double v1) {
-        const double first[3][2] = {{u0, v0}, {u1, v0}, {u1, v1}}, second[3][2] = {{u0, v0}, {u1, v1}, {u0, v1}};
-        tri(a, b, c, col, part, facing, first);
-        tri(a, c, d, col, part, facing, second);
-    }
-    // A flat shape given by its corners in order, facing `facing`.
-    void fan(const std::vector<dvec3>& corners, Color col, float part, const dvec3& facing) {
-        for (size_t i = 1; i + 1 < corners.size(); ++i) tri(corners[0], corners[i], corners[i + 1], col, part, facing);
-    }
-    // A box with chamfered edges, which the smoothing then rounds.
-    void box(const Frame& f, const dvec3& half, double bevel, Color col, float part) {
-        const double b = std::min(bevel, 0.45 * std::min(half.x, std::min(half.y, half.z)));
-        auto ring = [&](double z, double hx, double hy, double ch) {
-            const double pts[8][2] = {{hx - ch, hy}, {-hx + ch, hy}, {-hx, hy - ch}, {-hx, -hy + ch}, {-hx + ch, -hy}, {hx - ch, -hy}, {hx, -hy + ch}, {hx, hy - ch}};
-            std::array<dvec3, 8> r;
-            for (int i = 0; i < 8; ++i) r[size_t(i)] = f.at(pts[i][0], pts[i][1], z);
-            return r;
-        };
-        std::vector<std::array<dvec3, 8>> rings;
-        if (b > 0) rings = {ring(-half.z, half.x - b, half.y - b, 0.4 * b), ring(-half.z + b, half.x, half.y, b), ring(half.z - b, half.x, half.y, b),
-                            ring(half.z, half.x - b, half.y - b, 0.4 * b)};
-        else rings = {ring(-half.z, half.x, half.y, 0), ring(half.z, half.x, half.y, 0)};
-        for (size_t s = 0; s + 1 < rings.size(); ++s)
-            for (size_t i = 0; i < 8; ++i) {
-                const dvec3 &a = rings[s][i], &b2 = rings[s][(i + 1) % 8], &c = rings[s + 1][(i + 1) % 8], &d = rings[s + 1][i];
-                const dvec3 out = (a + b2 + c + d) * 0.25 - f.at(0, 0, 0.5 * (dot(a - f.o, f.az) + dot(d - f.o, f.az)));
-                tri(a, b2, c, col, part, out);
-                tri(a, c, d, col, part, out);
-            }
-        for (int end = 0; end < 2; ++end) {
-            const std::array<dvec3, 8>& r = end == 0 ? rings.front() : rings.back();
-            for (size_t i = 1; i + 1 < 8; ++i) tri(r[0], r[i], r[i + 1], col, part, f.az * (end == 0 ? -1.0 : 1.0));
-        }
-    }
-    void box(const dvec3& lo, const dvec3& hi, double bevel, Color col, float part) {
-        Frame f;
-        f.o = (lo + hi) * 0.5;
-        box(f, (hi - lo) * 0.5, bevel, col, part);
-    }
-    // A bar from a to b: `width` across, `depth` towards `inward`, into which it is shifted by `sink`.
-    void beam(const dvec3& a, const dvec3& b, const dvec3& inward, double width, double depth, double sink, double bevel, Color col, float part) {
-        Frame f;
-        f.az = normalize(b - a);
-        f.ay = normalize(inward - f.az * dot(inward, f.az));
-        f.ax = cross(f.ay, f.az);
-        f.o = (a + b) * 0.5 + f.ay * sink;
-        box(f, {0.5 * width, 0.5 * depth, 0.5 * length(b - a)}, bevel, col, part);
-    }
-    // A round body along the frame's z axis through {z, radius} stations.
-    void tube(const Frame& f, const std::vector<std::array<double, 2>>& stations, Color col, float part, bool capFirst, bool capLast, int sides = 16) {
-        auto point = [&](size_t s, int i) {
-            const double a = 2.0 * kPi * i / sides;
-            return f.at(stations[s][1] * std::cos(a), stations[s][1] * std::sin(a), stations[s][0]);
-        };
-        for (size_t s = 0; s + 1 < stations.size(); ++s)
-            for (int i = 0; i < sides; ++i) {
-                const dvec3 a = point(s, i), b = point(s, i + 1), c = point(s + 1, i + 1), d = point(s + 1, i);
-                const dvec3 mid = (a + b + c + d) * 0.25;
-                dvec3 out = mid - f.at(0, 0, dot(mid - f.o, f.az));
-                if (length(out) < 1e-9) out = f.az * (stations[s + 1][0] > stations[s][0] ? 1.0 : -1.0);
-                tri(a, b, c, col, part, out);
-                tri(a, c, d, col, part, out);
-            }
-        for (int end = 0; end < 2; ++end) {
-            if (!(end == 0 ? capFirst : capLast)) continue;
-            const size_t s = end == 0 ? 0 : stations.size() - 1;
-            for (int i = 1; i + 1 < sides; ++i) tri(point(s, 0), point(s, i), point(s, i + 1), col, part, f.az * (end == 0 ? -1.0 : 1.0));
-        }
-    }
-    // Rounds the shading: every vertex takes the average, weighted by area, of the faces that meet at
-    // its position and face within 50 degrees of its own face. Chamfers turn into rounded edges, flat
-    // faces stay flat.
-    void smooth() {
-        struct Key {
-            int x, y, z;
-            bool operator==(const Key& o) const { return x == o.x && y == o.y && z == o.z; }
-        };
-        struct KeyHash {
-            size_t operator()(const Key& k) const { return size_t(hashCombine(uint64_t(uint32_t(k.x)), uint64_t(uint32_t(k.y)), uint64_t(uint32_t(k.z)))); }
-        };
-        std::unordered_map<Key, std::vector<uint32_t>, KeyHash> at;
-        auto key = [&](size_t i) { return Key{int(std::lround(verts[i].px * 5000)), int(std::lround(verts[i].py * 5000)), int(std::lround(verts[i].pz * 5000))}; };
-        for (size_t i = 0; i < verts.size(); ++i) at[key(i)].push_back(uint32_t(i));
-        const double crease = std::cos(50.0 * kPi / 180.0);
-        for (size_t i = 0; i < verts.size(); ++i) {
-            dvec3 sum;
-            for (uint32_t j : at[key(i)])
-                if (dot(flat_[j], flat_[i]) > crease) sum += flat_[j] * area_[j];
-            const dvec3 n = normalize(sum);
-            verts[i].nx = float(n.x); verts[i].ny = float(n.y); verts[i].nz = float(n.z);
-        }
-    }
-
-private:
-    std::vector<dvec3> flat_;
-    std::vector<double> area_;
-};
-
-// The dashboard's line round the pilot: at each of its points, the direction along which its section
-// is laid (towards the pilot, lengthened at the corners so that the faces meet), and for each stretch
-// between two points, the direction it runs along and the one it faces.
-struct DashLine {
-    dvec3 point[kLipPoints], mitre[kLipPoints];
-    dvec3 along[kLipPoints - 1], facing[kLipPoints - 1];
-    double length[kLipPoints - 1];
-};
-DashLine dashLine() {
-    DashLine d;
-    for (int i = 0; i < kLipPoints; ++i) d.point[i] = {kLip[i][0], 0.0, kLip[i][1]};
-    for (int i = 0; i + 1 < kLipPoints; ++i) {
-        const dvec3 step = d.point[i + 1] - d.point[i];
-        d.length[i] = length(step);
-        d.along[i] = step / d.length[i];
-        dvec3 n(-d.along[i].z, 0.0, d.along[i].x);
-        if (dot(n, (d.point[i] + d.point[i + 1]) * -0.5) < 0) n = -n;      // the pilot sits at x = z = 0
-        d.facing[i] = n;
-    }
-    for (int i = 0; i < kLipPoints; ++i) {
-        const dvec3 before = d.facing[std::max(i - 1, 0)], after = d.facing[std::min(i, kLipPoints - 2)];
-        d.mitre[i] = (before + after) / (1.0 + dot(before, after));
-    }
-    return d;
-}
-// A point of the dashboard: `i` along its line, `j` round its section.
-dvec3 dashPoint(const DashLine& d, int i, int j) { return d.point[i] + d.mitre[i] * kProfile[j][0] + dvec3(0, kProfile[j][1], 0); }
-// The way the face that carries the instruments looks, on a stretch of the line.
-dvec3 faceNormal(const DashLine& d, int stretch) {
-    const double dd = kProfile[kFaceTo][0] - kProfile[kFaceFrom][0], dy = kProfile[kFaceTo][1] - kProfile[kFaceFrom][1];
-    return normalize(d.facing[stretch] * -dy + dvec3(0, dd, 0));
-}
-// A point on that face: `along` metres from the start of the stretch, `down` from 0 (top) to 1
-// (bottom), `lift` metres off the face.
-dvec3 facePoint(const DashLine& d, int stretch, double along, double down, double lift) {
-    return d.point[stretch] + d.along[stretch] * along + d.facing[stretch] * lerp(kProfile[kFaceFrom][0], kProfile[kFaceTo][0], down) +
-           dvec3(0, lerp(kProfile[kFaceFrom][1], kProfile[kFaceTo][1], down), 0) + faceNormal(d, stretch) * lift;
-}
-// Where the three screens are on it: the corners (top left, top right, bottom right, bottom left).
-struct ScreenPlace {
-    int stretch;
-    double from, to, top, bottom;
-    Rect rect;
-};
-constexpr ScreenPlace kScreens[3] = {{1, 0.163, 0.423, 0.04, 0.313, kSpeedRect}, {3, 0.060, 0.320, 0.04, 0.313, kNavRect}, {2, 0.10, 0.50, 0.04, 0.30, kAttitudeRect}};
-std::array<dvec3, 4> screenCorners(const DashLine& d, const ScreenPlace& s, double lift) {
-    return {facePoint(d, s.stretch, s.from, s.top, lift), facePoint(d, s.stretch, s.to, s.top, lift), facePoint(d, s.stretch, s.to, s.bottom, lift),
-            facePoint(d, s.stretch, s.from, s.bottom, lift)};
-}
-
-// Builds the cockpit: what is solid first, then the glass; `glassStart` receives the index of the
-// first vertex of glass.
-std::vector<CockpitVertex> buildCockpit(size_t& glassStart) {
-    MeshBuilder m;
-    const dvec3 up(0, 1, 0), down(0, -1, 0), aft(0, 0, 1), fore(0, 0, -1);
-    const dvec3 middle(0, 0.05, -0.35);      // of the room: what the frame's bars sink towards
-
-    // ---- The shell: floor, walls under the sills, the wall behind, the ceiling aft of the roof panes.
-    auto onFloor = [](dvec3 p) { return dvec3(p.x, kFloorY, p.z); };
-    m.fan({{-kWallX, kFloorY, kBackZ}, {kWallX, kFloorY, kBackZ}, onFloor(footB(1)), onFloor(footA(1)), onFloor(footA(-1)), onFloor(footB(-1))}, kDeck, kFloorPart, up);
-    m.quad(onFloor(footA(-1)), onFloor(footA(1)), footA(1), footA(-1), kWallDark, kPlatePart, aft);
-    for (double s : {-1.0, 1.0}) {
-        const dvec3 in(-s, 0, 0);
-        m.quad(onFloor(footA(s)), onFloor(footB(s)), footB(s), footA(s), kWallDark, kPlatePart, in);
-        m.quad(onFloor(footB(s)), {s * kWallX, kFloorY, kBackZ}, {s * kWallX, kSillY, kBackZ}, footB(s), kWall, kPlatePart, in);
-        m.quad(footC(s), {s * kWallX, kSillY, kBackZ}, {s * canopy::kHeadBX, kTopY, kBackZ}, headC(s), kWall, kPlatePart, in);
-    }
-    m.fan({{-kWallX, kFloorY, kBackZ}, {kWallX, kFloorY, kBackZ}, {kWallX, kSillY, kBackZ}, {canopy::kHeadBX, kTopY, kBackZ}, {-canopy::kHeadBX, kTopY, kBackZ}, {-kWallX, kSillY, kBackZ}},
-          kWall, kPlatePart, fore);
-    m.quad(headB(-1), headB(1), {canopy::kHeadBX, kTopY, kBackZ}, {-canopy::kHeadBX, kTopY, kBackZ}, kWall, kPlatePart, down);
-
-    // ---- The frame of the canopy: pillars, sills, the header over the windscreen, the roof's bars.
-    for (double s : {-1.0, 1.0}) {
-        auto bar = [&](const dvec3& a, const dvec3& b, double width, double depth) {
-            m.beam(a, b, middle - (a + b) * 0.5, width, depth, 0.30 * depth, 0.012, kFrame, kPlatePart);
-        };
-        bar(footA(s), headA(s), 0.075, 0.10);
-        bar(footB(s), headB(s), 0.085, 0.10);
-        bar(footC(s), headC(s), 0.10, 0.10);
-        bar(footA(s), footB(s), 0.07, 0.07);
-        bar(footB(s), footC(s), 0.07, 0.07);
-        bar(headA(s), headB(s), 0.07, 0.08);
-        bar(headB(s), headC(s), 0.07, 0.08);
-        // A grab handle on the first pillar.
-        const dvec3 foot = lerp3(footA(s), headA(s), 0.50), head = lerp3(footA(s), headA(s), 0.68), into = normalize(middle - foot) * 0.085;
-        m.tube(tubeFrame(foot + into, head + into), {{0.0, 0.011}, {length(head - foot), 0.011}}, kDarkTrim, kSteelPart, true, true, 10);
-        for (const dvec3& end : {foot, head}) m.tube(tubeFrame(end + into * 0.35, end + into), {{0.0, 0.009}, {length(into) * 0.65, 0.009}}, kDarkTrim, kSteelPart, false, false, 8);
-    }
-    m.beam(footA(-1), footA(1), middle - footA(0), 0.07, 0.07, 0.02, 0.012, kFrame, kPlatePart);
-    m.beam(headA(-1), headA(1), dvec3(0, -1, 0.6), 0.09, 0.10, 0.03, 0.012, kFrame, kPlatePart);
-    m.beam(headB(-1), headB(1), dvec3(0, -1, 0), 0.10, 0.09, 0.03, 0.012, kFrame, kPlatePart);
-    m.beam(headA(0), headB(0), dvec3(0, -1, 0), 0.05, 0.06, 0.018, 0.010, kFrame, kPlatePart);
-
-    // ---- The dashboard: its section carried along its line, and the glare shield up to the windscreen.
-    const DashLine dash = dashLine();
-    {
-        const Color colours[kProfilePoints - 1] = {kVisor, kVisor, kVisor, kFace, kTrim, kVisor};
-        const float parts[kProfilePoints - 1] = {kPanelPart, kPanelPart, kPanelPart, kPanelPart, kSteelPart, kPanelPart};
-        const float openness[kProfilePoints - 1] = {1.0f, 1.0f, 0.55f, 0.85f, 0.6f, 0.3f};
-        for (int i = 0; i + 1 < kLipPoints; ++i) {
-            for (int j = 0; j + 1 < kProfilePoints; ++j) {
-                const double dd = kProfile[j + 1][0] - kProfile[j][0], dy = kProfile[j + 1][1] - kProfile[j][1];
-                m.open = openness[j];
-                m.quad(dashPoint(dash, i, j), dashPoint(dash, i + 1, j), dashPoint(dash, i + 1, j + 1), dashPoint(dash, i, j + 1), colours[j], parts[j],
-                       dash.facing[i] * -dy + dvec3(0, dd, 0));
-            }
-            m.open = 1.0f;
-            const dvec3 a = dashPoint(dash, i, 0), b = dashPoint(dash, i + 1, 0);
-            m.quad(a, b, lipSill(i + 1), lipSill(i), kVisor, kPanelPart, up);
-        }
-        // Where it ends against the side consoles.
-        for (int end : {0, kLipPoints - 1}) {
-            const double s = end == 0 ? -1.0 : 1.0;
-            const dvec3 lip = dashPoint(dash, end, 0);
-            m.tri(lip, {s * kWallX, kSillY, -0.55}, {s * kWallX, kSillY, lip.z}, kVisor, kPanelPart, up);
-            std::vector<dvec3> upper, lower;
-            for (int j = 0; j <= kFaceFrom; ++j) upper.push_back(dashPoint(dash, end, j));
-            upper.push_back({s * kWallX, kProfile[kFaceFrom][1], lip.z});
-            upper.push_back({s * kWallX, kSillY, lip.z});
-            for (int j = kFaceFrom; j < kProfilePoints; ++j) lower.push_back(dashPoint(dash, end, j));
-            lower.push_back({s * kWallX, kFloorY, lip.z});
-            lower.push_back({s * kWallX, kProfile[kFaceFrom][1], lip.z});
-            m.fan(upper, kVisor, kPanelPart, aft);
-            m.open = 0.5f;
-            m.fan(lower, kVisor, kPanelPart, aft);
-            m.open = 1.0f;
-        }
-    }
-    // The three screens, each in a frame, with a row of keys under it.
-    for (const ScreenPlace& s : kScreens) {
-        const dvec3 n = faceNormal(dash, s.stretch);
-        const std::array<dvec3, 4> c = screenCorners(dash, s, 0.004);
-        const double u0 = s.rect.x / kAtlasW, u1 = (s.rect.x + s.rect.w) / kAtlasW, v0 = 1.0 - s.rect.y / kAtlasH, v1 = 1.0 - (s.rect.y + s.rect.h) / kAtlasH;
-        m.picture(c[0], c[1], c[2], c[3], kBlack, kScreenPart, n, u0, v0, u1, v1);
-        for (int e = 0; e < 4; ++e) {
-            const dvec3 a = c[size_t(e)], b = c[size_t((e + 1) % 4)], out = normalize(cross(n, b - a));     // away from the picture
-            m.beam(a + out * 0.009 - normalize(b - a) * 0.016, b + out * 0.009 + normalize(b - a) * 0.016, n, 0.018, 0.014, 0.0, 0.004, kDarkTrim, kSteelPart);
-        }
-        const double width = s.to - s.from, keysTop = s.bottom + 0.075, keysBottom = keysTop + 0.105;
-        m.picture(facePoint(dash, s.stretch, s.from, keysTop, 0.002), facePoint(dash, s.stretch, s.to, keysTop, 0.002),
-                  facePoint(dash, s.stretch, s.to, keysBottom, 0.002), facePoint(dash, s.stretch, s.from, keysBottom, 0.002), kFace, kKeysPart, n, 0.0, 0.0, width, 0.042);
-    }
-    // Keys on either side of the middle screen and on the outer faces, and two knobs.
-    {
-        auto keys = [&](int stretch, double from, double to, double top, double bottom) {
-            const double faceLength = std::hypot(kProfile[kFaceTo][0] - kProfile[kFaceFrom][0], kProfile[kFaceTo][1] - kProfile[kFaceFrom][1]);
-            m.picture(facePoint(dash, stretch, from, top, 0.002), facePoint(dash, stretch, to, top, 0.002), facePoint(dash, stretch, to, bottom, 0.002),
-                      facePoint(dash, stretch, from, bottom, 0.002), kFace, kKeysPart, faceNormal(dash, stretch), 0.0, 0.0, to - from, (bottom - top) * faceLength);
-        };
-        keys(2, 0.012, 0.085, 0.05, 0.42);
-        keys(2, 0.515, 0.588, 0.05, 0.42);
-        keys(0, 0.06, 0.38, 0.06, 0.46);
-        keys(4, 0.06, 0.38, 0.06, 0.46);
-        for (int stretch : {1, 3}) {
-            const double at = stretch == 1 ? 0.458 : 0.025;
-            for (double downAt : {0.12, 0.30}) {
-                Frame f;
-                f.o = facePoint(dash, stretch, at, downAt, 0.0);
-                f.az = faceNormal(dash, stretch);
-                f.ax = dash.along[stretch];
-                f.ay = cross(f.az, f.ax);
-                m.tube(f, {{0.0, 0.017}, {0.004, 0.017}, {0.006, 0.013}, {0.024, 0.012}}, kDarkTrim, kSteelPart, false, true, 14);
-            }
-        }
-    }
-    // On the glare shield: a low housing in the middle and the slots that blow air on the windscreen.
-    // The shield slopes down from the lip to the windscreen's sill.
-    auto shieldY = [](double z) { return kLipY + (z - kLip[2][1]) * (canopy::kScreenFootY - kLipY) / (canopy::kScreenFootZ - kLip[2][1]); };
-    m.box({-0.07, shieldY(-1.24) - 0.035, -1.36}, {0.07, shieldY(-1.24) + 0.012, -1.24}, 0.010, kVisor, kPanelPart);
-    for (double x : {-0.40, 0.40}) m.box({x - 0.14, shieldY(-1.70) - 0.02, -1.72}, {x + 0.14, shieldY(-1.70) + 0.005, -1.68}, 0.003, kDarkTrim, kSteelPart);
-
-    // ---- The side consoles, level with the sills, from the dashboard to behind the seat.
-    for (double s : {-1.0, 1.0}) {
-        auto span = [&](double a, double b) { return std::array<double, 2>{std::min(s * a, s * b), std::max(s * a, s * b)}; };
-        const auto body = span(0.80, kWallX);
-        m.box({body[0], kFloorY, -0.26}, {body[1], kConsoleY, 0.82}, 0.025, kConsole, kPanelPart);
-        // Keys forward and along the wall, a pad for the forearm.
-        auto keys = [&](double x0, double x1, double z0, double z1) {
-            const auto x = span(x0, x1);
-            m.picture({x[0], kConsoleY + 0.002, z0}, {x[1], kConsoleY + 0.002, z0}, {x[1], kConsoleY + 0.002, z1}, {x[0], kConsoleY + 0.002, z1}, kFace, kKeysPart, up, 0.0, 0.0,
-                      x[1] - x[0], z1 - z0);
-        };
-        keys(0.84, 1.26, -0.23, -0.13);
-        keys(1.12, 1.26, 0.20, 0.76);
-        const auto pad = span(0.83, 1.08);
-        m.box({pad[0], kConsoleY - 0.01, 0.20}, {pad[1], kConsoleY + 0.035, 0.76}, 0.018, kClothLight, kSeatPart);
-        const auto plate = span(0.85, 1.05);
-        m.box({plate[0], kConsoleY - 0.01, -0.10}, {plate[1], kConsoleY + 0.012, 0.13}, 0.006, kTrim, kSteelPart);
-    }
-    // The throttle, to the left: a lever with a bar across its head.
-    m.tube(Frame{{kLeverX, kLeverY, kLeverZ}, {1, 0, 0}, {0, 0, 1}, {0, 1, 0}}, {{0.0, 0.011}, {0.17, 0.011}}, kTrim, kLeverPart, false, false, 10);
-    m.tube(Frame{{kLeverX - 0.055, kLeverY + 0.175, kLeverZ}, {0, 0, 1}, {0, 1, 0}, {1, 0, 0}}, {{0.0, 0.012}, {0.004, 0.019}, {0.106, 0.019}, {0.11, 0.012}}, kDarkTrim, kLeverPart,
-           true, true, 12);
-    // The stick, to the right: a boot, the stick, a grip with a head.
-    m.tube(Frame{{kStickX, kConsoleY + 0.01, kStickZ}, {1, 0, 0}, {0, 0, 1}, {0, 1, 0}}, {{0.0, 0.050}, {0.02, 0.040}, {0.045, 0.018}}, kDarkTrim, kPanelPart, false, false, 14);
-    m.tube(Frame{{kStickX, kStickY, kStickZ}, {1, 0, 0}, {0, 0, 1}, {0, 1, 0}}, {{0.0, 0.010}, {0.10, 0.010}, {0.105, 0.021}, {0.21, 0.023}, {0.225, 0.016}}, kDarkTrim, kStickPart, false,
-           true, 12);
-    m.box({kStickX - 0.022, kStickY + 0.20, kStickZ - 0.040}, {kStickX + 0.022, kStickY + 0.245, kStickZ + 0.016}, 0.008, kDarkTrim, kStickPart);
-
-    // ---- The seat: cushion, bolsters, the back up to the shoulders, on a pedestal.
-    m.box({-0.24, -0.87, -0.34}, {0.24, -0.77, 0.20}, 0.035, kCloth, kSeatPart);
-    for (double s : {-1.0, 1.0}) {
-        m.box({s * 0.27 - 0.045, -0.86, -0.32}, {s * 0.27 + 0.045, -0.72, 0.20}, 0.03, kCloth, kSeatPart);
-        m.box({s * 0.26 - 0.045, -0.74, 0.16}, {s * 0.26 + 0.045, -0.26, 0.31}, 0.03, kCloth, kSeatPart);
-    }
-    m.box({-0.24, -0.80, 0.20}, {0.24, -0.24, 0.31}, 0.04, kCloth, kSeatPart);
-    m.open = 0.6f;
-    m.box({-0.16, kFloorY, -0.22}, {0.16, -0.87, 0.16}, 0.02, kDarkTrim, kSteelPart);
-    for (double x : {-0.20, 0.20}) m.box({x - 0.025, kFloorY, -0.45}, {x + 0.025, kFloorY + 0.03, 0.45}, 0.008, kTrim, kSteelPart);
-    // Two pedals in the footwell.
-    m.open = 0.4f;
-    for (double x : {-0.16, 0.16}) m.box(Frame{{x, -0.98, -0.88}, {1, 0, 0}, {0, 0.80, -0.60}, {0, 0.60, 0.80}}, {0.055, 0.085, 0.008}, 0.004, kTrim, kSteelPart);
-    m.open = 1.0f;
-
-    // ---- Overhead: a panel of switches aft of the roof panes, two strips of lamps, two conduits.
-    m.box({-0.30, kTopY - 0.065, -0.34}, {0.30, kTopY, 0.14}, 0.015, kConsole, kPanelPart);
-    m.picture({-0.27, kTopY - 0.067, -0.31}, {0.27, kTopY - 0.067, -0.31}, {0.27, kTopY - 0.067, 0.11}, {-0.27, kTopY - 0.067, 0.11}, kFace, kKeysPart, down, 0.0, 0.0, 0.54, 0.42);
-    for (double s : {-1.0, 1.0}) {
-        m.box({s * 0.50 - 0.022, kTopY - 0.022, -0.25}, {s * 0.50 + 0.022, kTopY - 0.004, 0.95}, 0.004, kLampWarm, kLampPart);
-        m.box({s * 0.50 - 0.032, kTopY - 0.012, -0.27}, {s * 0.50 + 0.032, kTopY, 0.97}, 0.004, kDarkTrim, kSteelPart);
-        m.tube(Frame{{s * 0.40, kTopY - 0.016, -0.34}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {{0.0, 0.013}, {kBackZ + 0.34, 0.013}}, kTrim, kSteelPart, false, false, 10);
-    }
-
-    // ---- Behind: the door to the rest of the ship in its frame, a lamp over it, two racks, an extinguisher.
-    m.box({-0.40, kFloorY, kBackZ - 0.02}, {0.40, 0.44, kBackZ + 0.02}, 0.012, kDoor, kPlatePart);
-    for (double x : {-0.44, 0.44}) m.box({x - 0.04, kFloorY, kBackZ - 0.05}, {x + 0.04, 0.52, kBackZ}, 0.012, kTrim, kSteelPart);
-    m.box({-0.48, 0.44, kBackZ - 0.05}, {0.48, 0.52, kBackZ}, 0.012, kFrame, kStripePart);
-    m.box({-0.40, -0.47, kBackZ - 0.026}, {0.40, -0.44, kBackZ - 0.018}, 0.004, kTrim, kSteelPart);     // a rail across it
-    m.box({-0.13, 0.04, kBackZ - 0.028}, {0.13, 0.22, kBackZ - 0.018}, 0.004, kBlack, kScreenPart);     // its dark window
-    m.box({0.25, -0.38, kBackZ - 0.040}, {0.29, -0.22, kBackZ - 0.018}, 0.006, kTrim, kSteelPart);      // its handle
-    m.box({-0.05, 0.535, kBackZ - 0.03}, {0.05, 0.565, kBackZ - 0.005}, 0.006, kLampGreen, kLampPart);
-    for (double s : {-1.0, 1.0}) {
-        const double x0 = std::min(s * 0.56, s * 1.24), x1 = std::max(s * 0.56, s * 1.24);
-        m.box({x0, kFloorY, 0.84}, {x1, -0.52, kBackZ}, 0.02, kConsole, kPanelPart);
-        m.picture({x0 + 0.04, -0.58, 0.838}, {x1 - 0.04, -0.58, 0.838}, {x1 - 0.04, -0.98, 0.838}, {x0 + 0.04, -0.98, 0.838}, kFace, kKeysPart, fore, 0.0, 0.0, x1 - x0 - 0.08, 0.40);
-    }
-    m.tube(Frame{{0.62, -0.28, kBackZ - 0.07}, {1, 0, 0}, {0, 0, 1}, {0, 1, 0}}, {{0.0, 0.055}, {0.30, 0.055}, {0.34, 0.030}, {0.38, 0.022}}, kRedPaint, kPanelPart, true, true, 16);
-
-    m.smooth();
-
-    // ---- The glass, drawn after everything else.
-    glassStart = m.verts.size();
-    for (const Pane& p : canopyPanes()) {
-        const dvec3 centre = (p[0] + p[1] + p[2] + p[3]) * 0.25, n = normalize(cross(p[1] - p[0], p[3] - p[0]));
-        const dvec3 across = normalize(p[1] - p[0]), rise = cross(n, across);
-        const dvec3 inward = dot(n, middle - centre) > 0 ? n : -n;
-        const double corner[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
-        for (int i : {0, 1, 2, 0, 2, 3}) {
-            const dvec3& q = p[size_t(i)];
-            m.verts.push_back({float(q.x), float(q.y), float(q.z), float(inward.x), float(inward.y), float(inward.z), float(dot(q, across)), float(dot(q, rise)), 0.0f, kGlassPart,
-                               float(corner[i][0]), float(corner[i][1]), 1.0f});
-        }
-    }
-    return m.verts;
-}
+using namespace cockpit;
+constexpr float kPiF = float(kPi);
 
 // What the shader needs to know of the panes to let the sun through them: for each, its plane and the
 // four planes through its edges, which look into it.
@@ -588,12 +126,14 @@ void turnAbout(inout vec3 p, inout vec3 n, vec3 hinge, float forward, float righ
 }
 void main() {
     vec3 p = aPos, n = aNormal;
-    if (aPart > 8.5 && aPart < 9.5) turnAbout(p, n, uLever, uThrottle, 0.0);
-    if (aPart > 9.5 && aPart < 10.5) turnAbout(p, n, uStickAt, uStick.y, uStick.x);
+    // The moving parts carry their motion above their material: 16 for the throttle, 32 for the stick.
+    float motion = floor(aPart / 16.0 + 0.01);
+    if (motion == 1.0) turnAbout(p, n, uLever, uThrottle, 0.0);
+    if (motion == 2.0) turnAbout(p, n, uStickAt, uStick.y, uStick.x);
     vModel = p;
     vModelN = n;
     vCol = aCol;
-    vPart = aPart;
+    vPart = aPart - 16.0 * motion;
     vUv = aUv;
     vOpen = aOpen;
     vTowers = texelFetch(uTowers, ivec2(0), 0).r;
@@ -607,11 +147,12 @@ uniform vec3 uEye;
 uniform vec3 uSunDir, uSunModel, uSunColor, uSkyUp, uSkyAbove, uSkyBelow;
 uniform vec3 uBounce;          // sunlight thrown about the room by what it falls on
 uniform vec3 uCabin;           // the strips of lamps under the roof
+uniform float uAccent;         // the strips of accent light: what they send, 0..1
 uniform float uTime, uTowersShare, uScreenGain, uKeysGain;
 uniform vec4 uPane[35];        // per pane: its plane, then the planes through its four edges
-uniform vec3 uGlowAt[3];       // the screens as lamps: where, and what they send
-uniform vec3 uGlowColor[3];
-uniform sampler2DArray uAlbedo, uNormalMap;
+uniform int uLightCount;
+uniform vec3 uLightAt[10];     // the screens and the accent strips as lamps: where, and what they send
+uniform vec3 uLightColor[10];
 uniform sampler2D uInstruments, uDirt;
 out vec4 oCol;
 float hash21(vec2 p) {
@@ -645,110 +186,135 @@ vec3 toDisplay(vec3 col) { return pow(1.0 - exp(-col * 1.15), vec3(1.0 / 2.2)); 
 )";
 
 const char* kFsSolid = R"(
-// A material laid on the model along its three axes, as on the hull: colour (height in alpha) and the
-// bump of its normal map, in the model's axes.
-void material(float layer, vec3 p, vec3 w, out vec4 colour, out vec3 bump) {
-    colour = texture(uAlbedo, vec3(p.zy, layer)) * w.x + texture(uAlbedo, vec3(p.zx, layer)) * w.y + texture(uAlbedo, vec3(p.xy, layer)) * w.z;
-    vec2 tx = texture(uNormalMap, vec3(p.zy, layer)).xy * 2.0 - 1.0;
-    vec2 ty = texture(uNormalMap, vec3(p.zx, layer)).xy * 2.0 - 1.0;
-    vec2 tz = texture(uNormalMap, vec3(p.xy, layer)).xy * 2.0 - 1.0;
-    bump = w.x * vec3(0.0, tx.y, tx.x) + w.y * vec3(ty.y, 0.0, ty.x) + w.z * vec3(tz.x, tz.y, 0.0);
+// A grain that fades out where it would be finer than the pixels.
+float grain(vec2 q) {
+    float fine = clamp(1.5 - 0.8 * (fwidth(q.x) + fwidth(q.y)), 0.0, 1.0);
+    return mix(0.5, vnoise(q), fine);
 }
 void main() {
     vec3 nModel = normalize(vModelN);
     vec3 view = uShip * normalize(uEye - vModel);
-    vec3 w = pow(abs(nModel), vec3(6.0));
-    w /= w.x + w.y + w.z;
     vec3 albedo = vCol, glow = vec3(0.0), bump = vec3(0.0);
-    float metal = 0.0, rough = 0.6;
+    float metal = 0.0, rough = 0.6, coat = 0.0;
     // Less of the sky's light low in the room and in its recesses.
     float ao = vOpen * (0.60 + 0.40 * smoothstep(-1.15, -0.30, vModel.y));
-    if (vPart < 0.5 || vPart > 10.5) {
-        // The hull's own painted plating, in smaller plates, with the grime of a room that is lived in.
-        vec4 fine; vec3 fineBump;
-        material(0.0, vModel / 2.6 + 0.21, w, fine, fineBump);
-        vec3 paint = mix(vec3(1.0), fine.rgb / 0.34, 0.7);      // kept cleaner than outside
-        paint *= 0.95 + 0.10 * hash21(floor(vec2(vModel.z / 0.9 + 0.3, vModel.y / 0.6 + step(0.0, vModel.x))));
-        float grime = vnoise(vModel.zy * vec2(1.3, 5.0) + vModel.x) * 0.6 + vnoise(vModel.zx * vec2(4.0, 9.0)) * 0.4;
-        albedo = 0.40 * vCol * paint * (0.86 + 0.20 * grime);
-        bump = fineBump * 1.2;
-        rough = clamp(0.62 - 0.35 * (fine.a - 0.5) - 0.18 * grime, 0.28, 0.85);
-        metal = 0.25 * smoothstep(0.26, 0.14, dot(fine.rgb, vec3(0.333)));
-        ao *= 0.55 + 0.45 * smoothstep(0.25, 0.55, fine.a);
-        if (vPart > 10.5) {
-            // Over the door: the slanted black and yellow stripes of the hangar bays.
-            float stripe = step(0.5, fract((vModel.x + vModel.y) * 9.0));
-            albedo = mix(vec3(0.02), vec3(0.62, 0.42, 0.02), stripe) * (0.6 + 0.5 * grime);
-            rough = 0.6;
+    // Two directions along the surface, for the materials that have a grain.
+    vec3 t1 = normalize(cross(nModel, abs(nModel.y) < 0.8 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+    vec3 t2 = cross(nModel, t1);
+    vec2 st = vec2(dot(vModel, t1), dot(vModel, t2));
+    if (vPart < 0.5) {
+        // Satin paint, the livery's: a faint orange peel under a clear coat.
+        float peel = grain(st * 900.0);
+        albedo = vCol * (0.97 + 0.05 * vnoise(st * 6.0));
+        bump = (t1 * (grain(st * 900.0 + 7.1) - 0.5) + t2 * (peel - 0.5)) * 0.05;
+        rough = 0.34;
+        coat = 0.6;
+    } else if (vPart < 1.5) {
+        // Padded and covered in a soft, finely grained skin, with a stitched seam along each joint
+        // (v: metres from the nearest), or perforated where it is a rest (v below zero).
+        float g = grain(st * 1500.0) * 0.6 + grain(st * 400.0) * 0.4;
+        albedo = vCol * (0.88 + 0.22 * g);
+        rough = 0.70 + 0.12 * g;
+        bump = (t1 * (grain(st * 1500.0 + 3.7) - 0.5) + t2 * (g - 0.5)) * 0.18;
+        if (vUv.y >= 0.0) {
+            float row = 1.0 - smoothstep(0.0004, 0.0009, abs(vUv.y - 0.0065));
+            float stitch = row * step(0.40, fract(vUv.x / 0.0055));
+            float fade = clamp(1.6 - 1500.0 * fwidth(vUv.y), 0.0, 1.0);
+            albedo = mix(albedo, vec3(0.32, 0.33, 0.35), stitch * fade);
+            ao *= 0.55 + 0.45 * smoothstep(0.0, 0.0035, vUv.y);
+        } else if (vUv.y < -1.5) {
+            vec2 q = vec2(dot(vModel, t1), dot(vModel, t2)) / 0.006;
+            vec2 f = fract(q + vec2(0.5 * step(0.5, fract(floor(q.y) * 0.5)), 0.0)) - 0.5;
+            float hole = (1.0 - smoothstep(0.12, 0.20, length(f))) * clamp(1.6 - 2.0 * fwidth(q.x), 0.0, 1.0);
+            albedo *= 1.0 - 0.55 * hole;
         }
-    } else if ((vPart > 1.5 && vPart < 2.5) || (vPart > 8.5 && vPart < 10.5)) {
-        // Bare metal, brushed.
-        vec4 tex; vec3 texBump;
-        material(6.0, vModel / 0.55, w, tex, texBump);
-        albedo = vCol * tex.rgb / 0.42 * (0.8 + 0.3 * vnoise(vModel.zy * 60.0));
-        bump = texBump * 0.4;
+    } else if (vPart < 2.5) {
+        // Brushed metal: fine streaks along the surface.
+        float streak = grain(vec2(st.x * 30.0, st.y * 2600.0)) * 0.6 + grain(vec2(st.x * 6.0, st.y * 900.0)) * 0.4;
+        albedo = vCol * (0.82 + 0.30 * streak);
         metal = 1.0;
-        rough = 0.36 + 0.2 * vnoise(vModel.xz * 90.0 + vModel.y * 40.0);
-    } else if (vPart > 0.5 && vPart < 1.5) {
-        // The dashboard and the consoles: a dull grained coating that mirrors nothing.
-        float grain = vnoise(vModel.xz * 260.0 + vModel.y * 190.0);
-        albedo = vCol * (0.82 + 0.36 * grain);
-        rough = 0.72 + 0.12 * grain;
-    } else if (vPart > 4.5 && vPart < 5.5) {
-        // The seat: a woven cloth with its seams.
-        vec2 q = (abs(nModel.y) > 0.6 ? vModel.xz : (abs(nModel.x) > 0.6 ? vModel.zy : vModel.xy)) * 420.0;
-        float weave = 0.5 + 0.25 * sin(q.x) * sin(q.y) + 0.25 * vnoise(q * 0.07);
-        float seam = smoothstep(0.004, 0.0, abs(fract(vModel.z * 7.0 + 0.5) - 0.5) / 7.0) * step(0.5, abs(nModel.y) + abs(nModel.z));
-        albedo = vCol * (0.70 + 0.55 * weave) * (1.0 - 0.5 * seam);
-        rough = 0.92;
-    } else if (vPart > 7.5 && vPart < 8.5) {
-        // The floor: tread plate, worn where the pilot walks.
-        vec2 q = vModel.xz * 38.0;
-        vec2 cell = floor(q), f = fract(q) - 0.5;
-        float turned = mod(cell.x + cell.y, 2.0);
-        vec2 g = turned > 0.5 ? f.yx : f;
-        float stud = smoothstep(0.42, 0.30, abs(g.x) * 2.4 + abs(g.y) * 0.55 + 0.18);
-        float worn = vnoise(vModel.xz * 5.0) * smoothstep(0.75, 0.1, abs(vModel.x));
-        albedo = 0.36 * vCol * (0.75 + 0.35 * stud + 0.3 * worn) * (0.85 + 0.3 * vnoise(vModel.xz * 21.0));
-        bump = vec3(g.x, 0.0, g.y) * stud * -0.9;
-        metal = 0.55 + 0.3 * worn;
-        rough = 0.50 - 0.15 * worn;
-    } else if (vPart > 3.5 && vPart < 4.5) {
-        // A field of keys, each with a lit legend: most blue-white, some amber, a few green or red.
-        vec2 g = vUv / 0.021;
-        vec2 id = floor(g), f = fract(g);
-        float fine = clamp(1.3 - 1.6 * (fwidth(g.x) + fwidth(g.y)), 0.0, 1.0);      // 0 where the keys are too small to tell apart
-        float cap = smoothstep(0.07, 0.15, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)));
-        float h1 = hash21(id + floor(vModel.xy * 3.0)), h2 = hash21(id + 7.3);
-        albedo = mix(vec3(0.012), vec3(0.050, 0.052, 0.058), mix(0.75, cap, fine));
-        float legend = cap * step(abs(f.y - 0.5), 0.09) * step(abs(f.x - 0.5), 0.14 + 0.18 * h2);
-        vec3 tint = h1 < 0.62 ? vec3(0.50, 0.82, 1.0) : (h1 < 0.84 ? vec3(1.0, 0.70, 0.22) : (h1 < 0.93 ? vec3(0.25, 1.0, 0.40) : vec3(1.0, 0.18, 0.10)));
-        float on = step(0.42, h2) * (h1 > 0.93 ? 0.35 + 0.65 * step(0.5, fract(uTime * 0.6 + h2 * 5.0)) : 1.0);
-        glow = tint * on * uKeysGain * mix(0.10, legend, fine);
-        rough = 0.45;
-    } else if (vPart > 2.5 && vPart < 3.5) {
+        rough = 0.26 + 0.14 * streak;
+    } else if (vPart < 3.5) {
         // A screen: its picture behind glass, the dots of the panel just showing from close.
         vec3 picture = texture(uInstruments, vUv).rgb;
-        vec2 dots = vUv * vec2(512.0, 256.0);
-        float mesh = 0.88 + 0.12 * clamp(sin(dots.x * 6.2832) * sin(dots.y * 6.2832) + 0.7, 0.0, 1.0) * clamp(1.5 - 2.0 * fwidth(dots.x), 0.0, 1.0);
+        vec2 dots = vUv * vec2(1024.0);
+        float mesh = 0.90 + 0.10 * clamp(sin(dots.x * 6.2832) * sin(dots.y * 6.2832) + 0.7, 0.0, 1.0) * clamp(1.5 - 2.0 * fwidth(dots.x), 0.0, 1.0);
         glow = picture * mesh * uScreenGain;
-        albedo = vec3(0.012);
-        rough = 0.16;
+        albedo = vec3(0.010);
+        rough = 0.08;
+    } else if (vPart < 4.5) {
+        // A key: a cap of satin plastic; on its top, the legend lit from behind.
+        albedo = vCol * (0.92 + 0.12 * grain(st * 700.0));
+        rough = 0.40;
+        if (vUv.x >= 0.0) {
+            vec3 legend = texture(uInstruments, vUv).rgb;
+            glow = legend * uKeysGain;
+            albedo += legend * 0.18;
+        }
+    } else if (vPart < 5.5) {
+        // The seat: leather; its middle quilted in diamonds and perforated.
+        float g = grain(st * 1300.0);
+        albedo = vCol * (0.86 + 0.24 * g);
+        rough = 0.62 + 0.1 * g;
+        if (vUv.y < -1.5) {
+            vec2 q = vec2(vModel.x + vModel.z, vModel.x - vModel.z) / 0.075;
+            if (abs(nModel.y) < 0.6) q = vec2(vModel.x + vModel.y, vModel.x - vModel.y) / 0.075;
+            vec2 f = abs(fract(q) - 0.5);
+            float line = 1.0 - smoothstep(0.015, 0.05, min(f.x, f.y));
+            albedo *= 1.0 - 0.45 * line * smoothstep(0.6, 0.3, abs(vModel.x) / 0.22);
+            ao *= 1.0 - 0.3 * line;
+        }
     } else if (vPart > 6.5 && vPart < 7.5) {
-        glow = vCol * (vCol.g > 0.95 && vCol.r < 0.5 ? vec3(0.5) : uCabin * 38.0);
+        // A lamp: the cabin's, an accent strip, or one that shows its own colour.
+        float kind = vUv.x;
+        glow = kind < 0.5 ? vCol * uCabin * 38.0 : (kind < 1.5 ? vCol * uAccent * 0.55 : vCol * 0.6);
         albedo = vec3(0.2);
+        rough = 0.3;
+    } else if (vPart < 8.5) {
+        // The floor: a dark rubber with fine ribs across it.
+        float rib = smoothstep(0.25, 0.45, abs(fract(vModel.z / 0.012) - 0.5));
+        albedo = vCol * (0.75 + 0.35 * rib) * (0.9 + 0.2 * grain(vModel.xz * 40.0));
+        bump = vec3(0.0, 0.0, (fract(vModel.z / 0.012) - 0.5) * rib * 0.6);
+        rough = 0.82;
+    } else if (vPart < 9.5) {
+        // A hard panel: a dark composite under a satin coat.
+        float g = grain(st * 1100.0);
+        albedo = vCol * (0.90 + 0.16 * g);
+        bump = (t1 * (g - 0.5) + t2 * (grain(st * 1100.0 + 9.3) - 0.5)) * 0.06;
+        rough = 0.46 + 0.08 * g;
+        coat = 0.25;
+    } else if (vPart < 10.5) {
+        // Over the door: the slanted black and yellow stripes of the hangar bays.
+        float stripe = step(0.5, fract((vModel.x + vModel.y) * 9.0));
+        albedo = mix(vec3(0.02), vec3(0.62, 0.42, 0.02), stripe);
+        rough = 0.45;
+        coat = 0.4;
+    } else if (vPart < 11.5) {
+        // Rubber: the grips, the boot, the pedals.
+        float g = grain(st * 1800.0);
+        albedo = vCol * (0.85 + 0.3 * g);
+        rough = 0.80 + 0.1 * g;
+    } else {
+        // A placard: white letters printed on a dark plate.
+        float ink = dot(texture(uInstruments, vUv).rgb, vec3(0.333));
+        albedo = mix(vCol, vec3(0.62, 0.63, 0.65), clamp(ink * 1.4, 0.0, 1.0));
+        rough = 0.5;
     }
-    vec3 n = normalize(uShip * (nModel + (bump - nModel * dot(bump, nModel)) * 0.9));
+    vec3 n = normalize(uShip * normalize(nModel + bump));
     // The sun through the panes, the light of the sky through them, what the sunlit parts throw back,
-    // the lamps under the roof, and the glow of the screens.
+    // the lamps under the roof, and the screens and strips of light round the room.
     float sun = dot(uSunColor, vec3(1.0)) > 1e-4 ? sunThrough(vModel) * mix(1.0, vTowers, uTowersShare) * smoothstep(0.35, 0.8, vOpen) : 0.0;
-    vec3 col = pbrLight(albedo, metal, rough, n, view, uSunDir, uSunColor * (0.88 * sun));
+    vec3 sunLight = uSunColor * (0.88 * sun);
+    vec3 col = pbrLight(albedo, metal, rough, n, view, uSunDir, sunLight);
+    // A clear coat: a second, sharper gloss over the paint.
+    col += coat * 0.06 * pbrLight(vec3(1.0), 1.0, 0.12, n, view, uSunDir, sunLight);
     col += pbrAmbient(albedo, metal, rough, n, view, ao, uSkyUp, uSkyAbove, uSkyBelow) * 0.7;
-    col += albedo * ao * (uBounce + uCabin * (0.45 + 0.55 * max(nModel.y * -0.6 + 0.4, 0.0)));
-    for (int i = 0; i < 3; ++i) {
-        vec3 l = uGlowAt[i] - vModel;
+    vec3 diffuse = albedo * (1.0 - 0.7 * metal) + 0.04 * metal;
+    col += diffuse * ao * (uBounce + uCabin * (0.45 + 0.55 * max(nModel.y * -0.6 + 0.4, 0.0)));
+    for (int i = 0; i < uLightCount; ++i) {
+        vec3 l = uLightAt[i] - vModel;
         float d2 = dot(l, l);
-        col += albedo * (1.0 - 0.6 * metal) * uGlowColor[i] * (0.25 + 0.75 * max(dot(nModel, l) * inversesqrt(d2), 0.0)) / (0.05 + d2);
+        col += diffuse * uLightColor[i] * (0.20 + 0.80 * max(dot(nModel, l) * inversesqrt(d2), 0.0)) / (0.04 + d2) * (0.4 + 0.6 * vOpen);
     }
     oCol = vec4(toDisplay(col + glow), 1.0);
 })";
@@ -799,23 +365,29 @@ CockpitRenderer::CockpitRenderer() {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, towersTex_, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-    size_t glassStart = 0;
-    const std::vector<CockpitVertex> verts = buildCockpit(glassStart);
-    solidCount_ = GLsizei(glassStart);
-    glassCount_ = GLsizei(verts.size() - glassStart);
+    const Mesh mesh = buildMesh();
+    const std::vector<Vertex>& verts = mesh.verts;
+    solidCount_ = GLsizei(mesh.glassStart);
+    glassCount_ = GLsizei(verts.size() - mesh.glassStart);
+    // The lamps of the room: the three screens, whose colour is set each frame, then the strips of accent light.
+    for (const dvec3& at : mesh.screens) lightAt_.insert(lightAt_.end(), {float(at.x), float(at.y), float(at.z)});
+    for (const RoomLight& l : mesh.accents) {
+        lightAt_.insert(lightAt_.end(), {float(l.at.x), float(l.at.y), float(l.at.z)});
+        accentColor_.insert(accentColor_.end(), {l.r, l.g, l.b});
+    }
     glGenVertexArrays(1, &vao_);
     glGenBuffers(1, &vbo_);
     glBindVertexArray(vao_);
     glBindBuffer(GL_ARRAY_BUFFER, vbo_);
-    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(verts.size() * sizeof(CockpitVertex)), verts.data(), GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(verts.size() * sizeof(Vertex)), verts.data(), GL_STATIC_DRAW);
     const struct {
         GLint size;
         size_t offset;
-    } attributes[] = {{3, offsetof(CockpitVertex, px)}, {3, offsetof(CockpitVertex, nx)}, {3, offsetof(CockpitVertex, r)},
-                      {1, offsetof(CockpitVertex, part)}, {2, offsetof(CockpitVertex, u)},  {1, offsetof(CockpitVertex, open)}};
+    } attributes[] = {{3, offsetof(Vertex, px)}, {3, offsetof(Vertex, nx)}, {3, offsetof(Vertex, r)},
+                      {1, offsetof(Vertex, part)}, {2, offsetof(Vertex, u)},  {1, offsetof(Vertex, open)}};
     for (GLuint i = 0; i < 6; ++i) {
         glEnableVertexAttribArray(i);
-        glVertexAttribPointer(i, attributes[i].size, GL_FLOAT, GL_FALSE, sizeof(CockpitVertex), reinterpret_cast<void*>(attributes[i].offset));
+        glVertexAttribPointer(i, attributes[i].size, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(attributes[i].offset));
     }
     glBindVertexArray(0);
 
@@ -827,6 +399,7 @@ CockpitRenderer::CockpitRenderer() {
     glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA8, kAtlasW, kAtlasH);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY, 8.0f);      // the keys are often seen at a slant
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glGenFramebuffers(1, &instrumentFbo_);
@@ -868,124 +441,290 @@ void CockpitRenderer::drawInstruments(TextRenderer& t, const CockpitInstruments&
     // The screens are a texture of their own: their text has one size whatever the window's (the HUD
     // sets the renderer's scale from the window), and the HUD sets it again for its own frame.
     const float hudScale = t.scale();
-    t.setScale(kScreenTextScale);
-    const Rgba cyan{0.45f, 0.92f, 1.0f, 1.0f}, faint{0.45f, 0.92f, 1.0f, 0.45f}, label{0.62f, 0.90f, 1.0f, 0.85f}, amber{1.0f, 0.80f, 0.35f, 1.0f},
-        track{0.30f, 0.50f, 0.60f, 0.40f}, green{0.35f, 1.0f, 0.50f, 1.0f}, red{1.0f, 0.30f, 0.22f, 1.0f};
-    const float cw = float(t.charWidth()), lh = float(t.lineHeight());
-    auto fit = [&](const std::string& s, float width) { return s.size() * cw <= width ? s : s.substr(0, size_t(std::max(1.0f, width / cw - 1.0f))) + "~"; };
-    auto frame = [&](const Rect& r) {
-        t.rect(r.x, r.y, r.w, r.h, {0.010f, 0.035f, 0.055f, 1.0f});
-        t.rect(r.x, r.y, r.w, 1, faint);
-        t.rect(r.x, r.y + r.h - 1, r.w, 1, faint);
-        t.rect(r.x, r.y, 1, r.h, faint);
-        t.rect(r.x + r.w - 1, r.y, 1, r.h, faint);
+    t.setScale(1.0f);
+    // The graphs keep a sample every quarter of a second, the last half minute.
+    constexpr size_t kSamples = 120;
+    if (d.time < lastSample_ - 1.0) {
+        speedHistory_.clear();
+        rangeHistory_.clear();
+        lastSample_ = -1;
+    }
+    if (lastSample_ < 0 || d.time >= lastSample_ + 0.25) {
+        lastSample_ = d.time;
+        speedHistory_.push_back(float(saturate(d.speedFraction)));
+        rangeHistory_.push_back(float(saturate(d.rangeFraction)));
+        if (speedHistory_.size() > kSamples) speedHistory_.erase(speedHistory_.begin());
+        if (rangeHistory_.size() > kSamples) rangeHistory_.erase(rangeHistory_.begin());
+    }
+    const bool blink = std::fmod(d.time, 1.0) < 0.6;
+
+    auto rgba = [](float r, float g, float b, float a = 1.0f) { return Rgba{r, g, b, a}; };
+    const Rgba cyan = rgba(0.50f, 0.92f, 1.0f), bright = rgba(0.82f, 0.97f, 1.0f), dim = rgba(0.36f, 0.66f, 0.78f, 0.75f), faint = rgba(0.40f, 0.75f, 0.90f, 0.22f),
+               label = rgba(0.60f, 0.80f, 0.90f, 0.85f), amber = rgba(1.0f, 0.72f, 0.25f), green = rgba(0.40f, 1.0f, 0.55f), red = rgba(1.0f, 0.32f, 0.24f),
+               ink = rgba(0.01f, 0.03f, 0.05f), track = rgba(0.30f, 0.55f, 0.68f, 0.28f);
+    const TextStyle small{FontFace::SemiBold, 17.0f, 1.5f, 0.0f}, medium{FontFace::SemiBold, 22.0f, 1.0f, 0.0f}, body{FontFace::Medium, 20.0f, 0.5f, 0.0f},
+        big{FontFace::SemiBold, 44.0f, 0.0f, 0.0f};
+    auto with = [](Rgba c, float a) { return Rgba{c.r, c.g, c.b, c.a * a}; };
+    auto textRight = [&](float x, float y, const std::string& s, Rgba c, const TextStyle& st) { t.text(x - t.textWidth(s, st), y, s, c, st); };
+    auto textCentre = [&](float x, float y, const std::string& s, Rgba c, const TextStyle& st) { t.text(x - 0.5f * t.textWidth(s, st), y, s, c, st); };
+    // A text cut to a width, with a mark where it was cut.
+    auto fit = [&](const std::string& s, float width, const TextStyle& st) {
+        if (t.textWidth(s, st) <= width) return s;
+        std::string cut = s;
+        while (!cut.empty() && t.textWidth(cut + "~", st) > width) cut.pop_back();
+        return cut + "~";
     };
-    // A bar from left to right with marks along it.
-    auto bar = [&](float x, float y, float w, double fraction, Rgba color, const std::vector<std::pair<double, const char*>>& marks) {
-        t.rect(x, y, w, 7, track);
-        t.rect(x, y, w * float(saturate(fraction)), 7, color);
-        t.rect(x + w * float(saturate(fraction)) - 1, y - 3, 3, 13, color);
-        for (const auto& [at, name] : marks) {
-            const float mx = x + w * float(at);
-            t.rect(mx, y + 8, 1, 5, faint);
-            const float tw = float(t.textWidth(name));
-            t.text(std::clamp(mx - tw / 2, x - 4, x + w + 4 - tw), y + 14, name, label);
+    // The glass of a screen: a deep blue fading down, a fine grid, a frame of light along its edge.
+    auto background = [&](const Rect& r) {
+        t.box(r.x, r.y, r.w, r.h, {}, rgba(0.016f, 0.044f, 0.068f), rgba(0.006f, 0.018f, 0.030f));
+        for (float x = r.x + 32; x < r.x + r.w; x += 32) t.rect(x, r.y + 34, 1, r.h - 40, rgba(0.4f, 0.75f, 0.9f, 0.035f));
+        for (float y = r.y + 50; y < r.y + r.h; y += 32) t.rect(r.x + 4, y, r.w - 8, 1, rgba(0.4f, 0.75f, 0.9f, 0.035f));
+        t.boxOutline(r.x + 2, r.y + 2, r.w - 4, r.h - 4, {6, 0}, 1.5f, with(cyan, 0.35f));
+    };
+    // The page's tabs along the top, the first one chosen, and a title on the right.
+    auto tabs = [&](const Rect& r, std::initializer_list<const char*> names, const std::string& title, Rgba titleColor) {
+        float x = r.x + 10;
+        bool first = true;
+        for (const char* name : names) {
+            const float w = t.textWidth(name, small) + 20;
+            if (first) {
+                t.box(x, r.y + 8, w, 24, {3, 0}, cyan, with(cyan, 0.8f));
+                textCentre(x + w / 2, r.y + 8 + (24 - t.lineHeight(small)) / 2, name, ink, small);
+            } else {
+                t.boxOutline(x, r.y + 8, w, 24, {3, 0}, 1.0f, faint);
+                textCentre(x + w / 2, r.y + 8 + (24 - t.lineHeight(small)) / 2, name, dim, small);
+            }
+            x += w + 6;
+            first = false;
         }
+        textRight(r.x + r.w - 12, r.y + 8 + (24 - t.lineHeight(small)) / 2, title, titleColor, small);
+        t.rect(r.x + 8, r.y + 38, r.w - 16, 1, faint);
     };
+    // A dial of 270 degrees on a logarithmic scale: its track, the arc to the value, marks with names
+    // and finer marks between, a pointer, and in its middle a name and the value.
+    auto dial = [&](float cx, float cy, float radius, double fraction, Rgba color, const std::vector<std::pair<double, const char*>>& marks, double minorStep,
+                    const std::string& name, const std::string& value) {
+        const float from = 0.75f * kPiF, sweep = 1.5f * kPiF, f = float(saturate(fraction));
+        t.arc(cx, cy, radius, from, from + sweep, 10.0f, track);
+        if (f > 0.002f) t.arc(cx, cy, radius, from, from + sweep * f, 10.0f, color);
+        t.arc(cx, cy, radius - 16, from, from + sweep, 1.2f, faint);
+        for (double m = 0.0; m <= 1.0001; m += minorStep) {
+            const float a = from + sweep * float(m), c = std::cos(a), s = std::sin(a);
+            t.line(cx + c * (radius - 20), cy + s * (radius - 20), cx + c * (radius - 13), cy + s * (radius - 13), 1.2f, dim);
+        }
+        for (const auto& [at, text] : marks) {
+            const float a = from + sweep * float(at), c = std::cos(a), s = std::sin(a);
+            t.line(cx + c * (radius - 24), cy + s * (radius - 24), cx + c * (radius + 6), cy + s * (radius + 6), 2.0f, bright);
+            const float lx = cx + c * (radius + 22), ly = cy + s * (radius + 20);
+            textCentre(lx, ly - t.lineHeight(small) / 2, text, label, small);
+        }
+        const float a = from + sweep * f, c = std::cos(a), s = std::sin(a);
+        t.triangle(cx + c * (radius - 8), cy + s * (radius - 8), cx + c * (radius - 30) - s * 7, cy + s * (radius - 30) + c * 7, cx + c * (radius - 30) + s * 7,
+                   cy + s * (radius - 30) - c * 7, bright);
+        t.disc(cx + c * radius, cy + s * radius, 6.5f, bright);
+        textCentre(cx, cy - 32, name, label, small);
+        const TextStyle& vs = t.textWidth(value, big) < radius * 1.7f ? big : medium;
+        textCentre(cx, cy - 10, fit(value, radius * 2.0f - 12.0f, vs), color, vs);
+    };
+    // A bar of segments that light up to a share.
+    auto segments = [&](float x, float y, float w, float h, double fraction, Rgba color, int count) {
+        const float gap = 3, sw = (w - gap * float(count - 1)) / float(count);
+        const int lit = int(std::lround(saturate(fraction) * count));
+        for (int i = 0; i < count; ++i) t.box(x + float(i) * (sw + gap), y, sw, h, {1.5f, 0}, i < lit ? color : track, i < lit ? with(color, 0.75f) : track);
+    };
+    // A graph of the last moments: a grid, the line, the area under it.
+    auto graph = [&](const Rect& g, const std::vector<float>& samples, Rgba color, const char* name) {
+        t.box(g.x, g.y, g.w, g.h, {4, 0}, rgba(0.0f, 0.02f, 0.035f, 0.85f), rgba(0.0f, 0.03f, 0.05f, 0.85f));
+        t.boxOutline(g.x, g.y, g.w, g.h, {4, 0}, 1.0f, faint);
+        for (int i = 1; i < 4; ++i) t.rect(g.x + 2, g.y + g.h * float(i) / 4, g.w - 4, 1, rgba(0.4f, 0.75f, 0.9f, 0.10f));
+        for (int i = 1; i < 6; ++i) t.rect(g.x + g.w * float(i) / 6, g.y + 2, 1, g.h - 4, rgba(0.4f, 0.75f, 0.9f, 0.07f));
+        t.text(g.x + 8, g.y + 5, name, dim, small);
+        textRight(g.x + g.w - 8, g.y + 5, "30 S", with(dim, 0.7f), small);
+        if (samples.size() < 2) return;
+        const float step = (g.w - 8) / float(kSamples - 1), x0 = g.x + g.w - 4 - step * float(samples.size() - 1);
+        auto yOf = [&](float v) { return g.y + g.h - 4 - (g.h - 8) * v; };
+        for (size_t i = 0; i + 1 < samples.size(); ++i) {
+            const float xa = x0 + step * float(i), xb = xa + step;
+            t.shape(xa, yOf(samples[i]), xb, yOf(samples[i + 1]), xb, g.y + g.h - 4, xa, g.y + g.h - 4, with(color, 0.16f));
+            t.line(xa, yOf(samples[i]), xb, yOf(samples[i + 1]), 2.0f, color);
+        }
+        t.disc(x0 + step * float(samples.size() - 1), yOf(samples.back()), 4.0f, bright);
+    };
+
     glBindFramebuffer(GL_FRAMEBUFFER, instrumentFbo_);
     glViewport(0, 0, kAtlasW, kAtlasH);
     glDisable(GL_SCISSOR_TEST);
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    // Left: the speed, the throttle and the push of the engines.
+    // Left: the speed on a dial, the throttle and the push of the engines, the speed of the last moments.
     {
         const Rect& r = kSpeedRect;
-        frame(r);
+        background(r);
         const Rgba color = d.speedAlert ? amber : cyan;
-        t.text(r.x + 8, r.y + 4, "SPEED", label);
-        t.text(r.x + r.w - 8 - float(t.textWidth(d.speedText)), r.y + 4, d.speedText, color);
-        bar(r.x + 12, r.y + 26, r.w - 24, d.speedFraction, color, {{0.0, "m/s"}, {0.354, "km/s"}, {0.708, "1000"}, {1.0, "c"}});
-        const std::string throttle = "THR x" + std::to_string(d.throttle).substr(0, d.throttle >= 10.0 ? 5 : 4);
-        t.text(r.x + 8, r.y + 60, throttle, label);
-        t.rect(r.x + 100, r.y + 66, r.w - 112, 6, track);
-        t.rect(r.x + 100, r.y + 66, (r.w - 112) * float(saturate(std::log(d.throttle / 0.02) / std::log(2500.0))), 6, cyan);
-        t.text(r.x + 8, r.y + 60 + lh, "PWR", label);
-        t.rect(r.x + 100, r.y + 66 + lh, r.w - 112, 6, track);
-        t.rect(r.x + 100, r.y + 66 + lh, (r.w - 112) * float(saturate(d.thrust)), 6, amber);
+        char throttle[24];
+        std::snprintf(throttle, sizeof throttle, "THR x%.*f", d.throttle >= 10.0 ? 1 : 2, d.throttle);
+        tabs(r, {"FLT", "ENG", "PWR", "SYS"}, d.speedAlert ? "FASTER THAN LIGHT" : "FLIGHT", d.speedAlert ? amber : label);
+        dial(r.x + 148, r.y + 116, 64, d.speedFraction, color, {{0.0, "1"}, {0.354, "KM"}, {0.708, "1K"}, {1.0, "C"}}, 1.0 / 8.477, "SPEED", d.speedText);
+        const float x = r.x + 290, w = r.w - 300;
+        t.text(x, r.y + 44, throttle, bright, medium);
+        textRight(x + w, r.y + 46, "THROTTLE", label, small);
+        segments(x, r.y + 72, w, 10, std::log(d.throttle / 0.02) / std::log(2500.0), cyan, 24);
+        t.text(x, r.y + 86, "PWR", bright, medium);
+        char thrust[16];
+        std::snprintf(thrust, sizeof thrust, "%d %%", int(std::lround(saturate(d.thrust) * 100.0)));
+        textRight(x + w, r.y + 88, thrust, amber, small);
+        segments(x, r.y + 114, w, 10, d.thrust, amber, 24);
+        graph({x, r.y + 132, w, 52}, speedHistory_, color, "SPD");
     }
-    // Right: the distance to what is near, the target and the hyperdrive.
+    // Right: the distance to what is near on a dial, the target, the hyperdrive and its charge.
     {
         const Rect& r = kNavRect;
-        frame(r);
+        background(r);
         const Rgba color = d.rangeAlert ? amber : cyan;
-        t.text(r.x + 8, r.y + 4, d.rangeTitle, label);
-        t.text(r.x + r.w - 8 - float(t.textWidth(d.rangeText)), r.y + 4, d.rangeText, color);
-        const float barY = r.y + lh + 8, rows = barY + 14 + lh + 2;     // under the bar's marks
-        bar(r.x + 12, barY, r.w - 24, d.rangeFraction, color, {{0.0, "1m"}, {0.188, "km"}, {0.375, "1000"}, {0.699, "AU"}, {1.0, "ly"}});
-        t.text(r.x + 8, rows, fit(d.targetText, r.w - 16), d.hasTarget ? amber : faint);
-        t.text(r.x + 8, rows + lh, fit(d.driveText, r.w - 16), d.driveBusy ? amber : cyan);
-        t.text(r.x + 8, rows + 2 * lh, fit(d.driveHint, r.w - 16), label);
-        t.rect(r.x + 8, r.y + r.h - 5, r.w - 16, 2, track);
-        if (d.driveProgress >= 0) t.rect(r.x + 8, r.y + r.h - 5, (r.w - 16) * float(saturate(d.driveProgress)), 2, amber);
+        tabs(r, {"NAV", "MAP", "JMP", "COM"}, d.driveBusy ? "DRIVE ACTIVE" : "NAVIGATION", d.driveBusy ? amber : label);
+        dial(r.x + 148, r.y + 116, 64, d.rangeFraction, color, {{0.0, "1M"}, {0.188, "KM"}, {0.375, "1K"}, {0.699, "AU"}, {1.0, "LY"}}, 1.0 / 16.0, d.rangeTitle, d.rangeText);
+        const float x = r.x + 290, w = r.w - 300;
+        // The target, in a box.
+        t.box(x, r.y + 44, w, 28, {4, 0}, with(d.hasTarget ? amber : dim, 0.12f), with(d.hasTarget ? amber : dim, 0.06f));
+        t.boxOutline(x, r.y + 44, w, 28, {4, 0}, 1.0f, with(d.hasTarget ? amber : dim, 0.6f));
+        t.text(x + 8, r.y + 44 + (28 - t.lineHeight(body)) / 2, fit(d.targetText, w - 16, body), d.hasTarget ? amber : dim, body);
+        // The drive: its state, its charge, what the jump key does.
+        const Rgba drive = d.driveBusy ? amber : green;
+        t.disc(x + 7, r.y + 91, 5.0f, drive);
+        if (d.driveBusy) t.boxGlow(x + 2, r.y + 86, 10, 10, {5, 0}, 6, with(amber, 0.5f));
+        t.text(x + 20, r.y + 78, fit(d.driveText, w - 20, medium), drive, medium);
+        segments(x, r.y + 106, w, 8, d.driveProgress >= 0 ? d.driveProgress : (d.driveBusy ? 0.0 : 1.0), d.driveProgress >= 0 ? amber : with(green, 0.6f), 30);
+        t.text(x, r.y + 118, fit(d.driveHint, w, small), label, small);
+        graph({x, r.y + 142, w, 42}, rangeHistory_, color, d.rangeTitle.c_str());
     }
-    // Middle: the heading on a tape, the horizon, four lamps.
+    // Middle: the heading on a tape, the horizon with its ladder and the roll's scale, the pitch and
+    // the roll in figures, four lamps.
     const Rect& r = kAttitudeRect;
-    const float ballX = r.x + 96, ballW = 108, cx = ballX + ballW / 2, cy = r.y + r.h / 2;
+    const float ballX = r.x + 250, ballW = 380, ballY = r.y + 62, ballH = r.h - 70, cx = ballX + ballW / 2, cy = ballY + ballH / 2 + 8;
+    const double degrees = std::fmod(d.heading * 180.0 / kPi + 720.0, 360.0);
     {
-        frame(r);
-        const double degrees = std::fmod(d.heading * 180.0 / kPi + 720.0, 360.0);
-        char text[16];
-        std::snprintf(text, sizeof text, "HDG %03d", int(degrees + 0.5) % 360);
-        t.text(r.x + 14, r.y + 8, text, cyan);
-        const float tapeX = r.x + 48, tapeY = r.y + 40;
-        t.rect(r.x + 8, tapeY + 12, 80, 1, faint);
-        t.shape(tapeX - 5, tapeY - 6, tapeX + 5, tapeY - 6, tapeX, tapeY, tapeX, tapeY, amber);
-        for (int mark = 0; mark < 360; mark += 10) {
+        background(r);
+        // The tape.
+        const float tapeY = r.y + 8, tapeH = 46, tapeX = r.x + 250, tapeW = 380, mid = tapeX + tapeW / 2, perDegree = 4.2f;
+        t.box(tapeX, tapeY, tapeW, tapeH, {4, 0}, rgba(0.0f, 0.03f, 0.05f, 0.9f), rgba(0.0f, 0.02f, 0.035f, 0.9f));
+        t.boxOutline(tapeX, tapeY, tapeW, tapeH, {4, 0}, 1.0f, faint);
+        for (int mark = 0; mark < 360; mark += 5) {
             const double away = std::remainder(double(mark) - degrees, 360.0);
-            if (std::fabs(away) > 36.0) continue;
-            const float x = tapeX + float(away);
-            t.rect(x, tapeY + (mark % 30 == 0 ? 2.0f : 7.0f), 1, mark % 30 == 0 ? 10.0f : 5.0f, label);
-            if (mark % 90 == 0 && std::fabs(away) < 30.0) t.text(x - cw / 2, tapeY + 15, std::string(1, "NESW"[mark / 90]), cyan);
+            const float x = mid + float(away) * perDegree;
+            if (x < tapeX + 6 || x > tapeX + tapeW - 6) continue;
+            const bool major = mark % 10 == 0;
+            t.rect(x, tapeY + tapeH - (major ? 14.0f : 8.0f), major ? 2.0f : 1.0f, major ? 12.0f : 6.0f, major ? label : dim);
+            if (mark % 30 == 0 && std::fabs(away) < 40.0) {
+                char text[8];
+                if (mark % 90 == 0) std::snprintf(text, sizeof text, "%c", "NESW"[mark / 90]);
+                else std::snprintf(text, sizeof text, "%02d", mark / 10);
+                textCentre(x, tapeY + 4, text, mark % 90 == 0 ? bright : label, medium);
+            }
         }
+        char hdg[16];
+        std::snprintf(hdg, sizeof hdg, "%03d", int(degrees + 0.5) % 360);
+        t.box(mid - 34, tapeY + tapeH - 2, 68, 28, {4, 0}, ink, ink);
+        t.boxOutline(mid - 34, tapeY + tapeH - 2, 68, 28, {4, 0}, 1.5f, amber);
+        t.triangle(mid - 7, tapeY + tapeH - 2, mid + 7, tapeY + tapeH - 2, mid, tapeY + tapeH - 10, amber);
+        textCentre(mid, tapeY + tapeH + 1, hdg, amber, medium);
+        // On the left, the pitch and the roll in figures, and the reference of the horizon.
+        auto readout = [&](float y, const char* name, double value) {
+            char text[16];
+            std::snprintf(text, sizeof text, "%+.1f", value);
+            t.text(r.x + 18, y, name, label, small);
+            t.box(r.x + 16, y + 22, 210, 46, {5, 0}, rgba(0.0f, 0.03f, 0.05f, 0.9f), rgba(0.0f, 0.02f, 0.04f, 0.9f));
+            t.boxOutline(r.x + 16, y + 22, 210, 46, {5, 0}, 1.0f, faint);
+            textRight(r.x + 206, y + 24, text, bright, big);
+            t.text(r.x + 210, y + 26, "o", dim, small);
+        };
+        t.text(r.x + 18, r.y + 12, "ATTITUDE", label, medium);
+        t.text(r.x + 18, r.y + 40, d.ground ? "REF  GROUND" : "REF  GALACTIC", dim, small);
+        readout(r.y + 72, "PITCH", d.pitch * 180.0 / kPi);
+        readout(r.y + 150, "ROLL", d.roll * 180.0 / kPi);
+        // On the right, the four lamps: the gear, the ground, the drive and the warning.
         const struct {
             const char* name;
             bool on;
             Rgba color;
-        } lamps[4] = {{"GEAR", d.gearDown, green}, {"LAND", d.landed, green}, {"HYPR", d.driveBusy, amber}, {"WARN", d.warning, red}};
+        } lamps[4] = {{"GEAR", d.gearDown, green}, {"LAND", d.landed, green}, {"HYPR", d.driveBusy, amber}, {"WARN", d.warning && blink, red}};
+        t.text(r.x + 652, r.y + 12, "STATUS", label, medium);
         for (int i = 0; i < 4; ++i) {
-            const float x = r.x + 212 + float(i % 2) * 43, y = r.y + 9 + float(i / 2) * 33, w = 40, h = 28;
+            const float x = r.x + 652 + float(i % 2) * 112, y = r.y + 48 + float(i / 2) * 92, w = 104, h = 82;
             const Rgba c = lamps[i].color;
-            t.rect(x, y, w, h, lamps[i].on ? c : Rgba{c.r, c.g, c.b, 0.06f});
-            t.text(x + (w - float(t.textWidth(lamps[i].name))) / 2, y + (h - lh) / 2, lamps[i].name, lamps[i].on ? Rgba{0.0f, 0.02f, 0.03f, 1.0f} : Rgba{c.r, c.g, c.b, 0.40f});
+            if (lamps[i].on) {
+                t.boxGlow(x, y, w, h, {6, 0}, 10, with(c, 0.45f));
+                t.box(x, y, w, h, {6, 0}, c, with(c, 0.8f));
+            } else {
+                t.box(x, y, w, h, {6, 0}, with(c, 0.07f), with(c, 0.04f));
+            }
+            t.boxOutline(x, y, w, h, {6, 0}, 1.5f, with(c, lamps[i].on ? 1.0f : 0.45f));
+            textCentre(x + w / 2, y + (h - t.lineHeight(medium)) / 2, lamps[i].name, lamps[i].on ? ink : with(c, 0.55f), medium);
+        }
+    }
+    // The legends of the keys, each lit or not, with its little lamp over it; the placards.
+    {
+        const bool live[kLiveLegends] = {d.gearDown, d.landed, d.driveBusy, d.warning && blink, d.hasTarget, d.thrust > 0.02};
+        for (int i = 0; i < kLegendCount; ++i) {
+            const Rect c = legendCell(i);
+            const Legend& l = kLegends[i];
+            const bool on = i < kLiveLegends ? live[i] : l.lit;
+            const Rgba tint = l.glow == Glow::Cyan ? cyan : l.glow == Glow::Amber ? amber : l.glow == Glow::Green ? green : l.glow == Glow::Red ? red : rgba(0.92f, 0.94f, 0.96f);
+            t.box(c.x + c.w / 2 - 22, c.y + 4, 44, 5, {2, 0}, on ? tint : with(tint, 0.12f), on ? tint : with(tint, 0.12f));
+            textCentre(c.x + c.w / 2, c.y + 12, l.text, on ? tint : with(rgba(0.80f, 0.84f, 0.88f), 0.42f), medium);
+        }
+        for (int i = 0; i < kPlacardCount; ++i) {
+            const Rect c = placardCell(i);
+            textCentre(c.x + c.w / 2, c.y + (c.h - t.lineHeight(small)) / 2, kPlacards[i], rgba(1.0f, 1.0f, 1.0f), small);
         }
     }
     t.flush(kAtlasW, kAtlasH);
-    // The horizon, cut to its window: the sky and the ground turn and slide behind a fixed pair of wings.
+    // The horizon, cut to its window: the sky and the ground turn and slide behind a fixed symbol.
     {
         glEnable(GL_SCISSOR_TEST);
-        glScissor(int(ballX), kAtlasH - int(r.y + r.h - 2), int(ballW), int(r.h - 4));
-        const float perRadian = 115.0f;
+        glScissor(int(ballX), kAtlasH - int(ballY + ballH), int(ballW), int(ballH));
+        const float perRadian = 260.0f;
         const float upX = float(std::sin(d.roll)), upY = float(-std::cos(d.roll)), alongX = -upY, alongY = upX;
-        const float hx = cx - upX * float(d.pitch) * perRadian, hy = cy - upY * float(d.pitch) * perRadian, reach = 400.0f;
+        const float hx = cx - upX * float(d.pitch) * perRadian, hy = cy - upY * float(d.pitch) * perRadian, reach = 600.0f;
+        const Rgba sky = d.ground ? rgba(0.10f, 0.34f, 0.60f) : rgba(0.03f, 0.12f, 0.24f), ground = d.ground ? rgba(0.36f, 0.22f, 0.10f) : rgba(0.02f, 0.06f, 0.11f);
         t.shape(hx - alongX * reach, hy - alongY * reach, hx + alongX * reach, hy + alongY * reach, hx + alongX * reach + upX * reach, hy + alongY * reach + upY * reach,
-                hx - alongX * reach + upX * reach, hy - alongY * reach + upY * reach, d.ground ? Rgba{0.08f, 0.30f, 0.52f, 1.0f} : Rgba{0.03f, 0.13f, 0.24f, 1.0f});
+                hx - alongX * reach + upX * reach, hy - alongY * reach + upY * reach, sky);
         t.shape(hx - alongX * reach, hy - alongY * reach, hx + alongX * reach, hy + alongY * reach, hx + alongX * reach - upX * reach, hy + alongY * reach - upY * reach,
-                hx - alongX * reach - upX * reach, hy - alongY * reach - upY * reach, d.ground ? Rgba{0.30f, 0.19f, 0.09f, 1.0f} : Rgba{0.02f, 0.06f, 0.11f, 1.0f});
-        t.line(hx - alongX * reach, hy - alongY * reach, hx + alongX * reach, hy + alongY * reach, 1.5f, {0.9f, 0.95f, 1.0f, 1.0f});
-        for (int mark = -80; mark <= 80; mark += 10) {
+                hx - alongX * reach - upX * reach, hy - alongY * reach - upY * reach, ground);
+        t.line(hx - alongX * reach, hy - alongY * reach, hx + alongX * reach, hy + alongY * reach, 2.0f, rgba(0.92f, 0.96f, 1.0f));
+        for (int mark = -90; mark <= 90; mark += 5) {
             if (mark == 0) continue;
-            const float offset = float(mark * kPi / 180.0) * perRadian, half = mark % 20 == 0 ? 16.0f : 8.0f;
+            const float offset = float(mark * kPi / 180.0) * perRadian, half = mark % 10 == 0 ? 40.0f : 18.0f;
             const float mx = hx + upX * offset, my = hy + upY * offset;
-            t.line(mx - alongX * half, my - alongY * half, mx + alongX * half, my + alongY * half, 1.0f, {0.9f, 0.95f, 1.0f, 0.7f});
+            t.line(mx - alongX * half, my - alongY * half, mx + alongX * half, my + alongY * half, mark % 10 == 0 ? 2.0f : 1.2f, rgba(0.92f, 0.96f, 1.0f, 0.85f));
+            if (mark % 10 == 0) {
+                const std::string n = std::to_string(std::abs(mark));
+                for (float side : {-1.0f, 1.0f}) textCentre(mx + alongX * (half + 18) * side, my + alongY * (half + 18) * side - 9, n, rgba(0.92f, 0.96f, 1.0f, 0.85f), small);
+            }
         }
         t.flush(kAtlasW, kAtlasH);
         glDisable(GL_SCISSOR_TEST);
-        t.line(cx - 34, cy, cx - 12, cy, 2.0f, amber);
-        t.line(cx + 12, cy, cx + 34, cy, 2.0f, amber);
-        t.rect(cx - 2, cy - 2, 4, 4, amber);
-        t.rect(ballX, r.y + 2, 1, r.h - 4, faint);
-        t.rect(ballX + ballW, r.y + 2, 1, r.h - 4, faint);
+        // The roll's scale over it, its pointer turning with the horizon, and the fixed symbol of the ship.
+        const float rollR = ballH * 0.5f - 6;
+        for (int mark : {-60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60}) {
+            const float a = -0.5f * kPiF + float(mark) * kPiF / 180.0f, c = std::cos(a), s = std::sin(a), len = mark % 30 == 0 ? 14.0f : 8.0f;
+            t.line(cx + c * rollR, cy + s * rollR, cx + c * (rollR - len), cy + s * (rollR - len), 2.0f, rgba(0.92f, 0.96f, 1.0f, 0.9f));
+        }
+        t.arc(cx, cy, rollR, -0.5f * kPiF - kPiF / 3, -0.5f * kPiF + kPiF / 3, 1.2f, rgba(0.92f, 0.96f, 1.0f, 0.6f));
+        {
+            const float a = -0.5f * kPiF - float(d.roll), c = std::cos(a), s = std::sin(a), rr = rollR - 16;
+            t.triangle(cx + c * rr, cy + s * rr, cx + c * (rr - 13) - s * 7, cy + s * (rr - 13) + c * 7, cx + c * (rr - 13) + s * 7, cy + s * (rr - 13) - c * 7, amber);
+        }
+        t.line(cx - 78, cy, cx - 30, cy, 4.0f, ink);
+        t.line(cx + 30, cy, cx + 78, cy, 4.0f, ink);
+        t.line(cx - 76, cy, cx - 32, cy, 2.5f, amber);
+        t.line(cx + 32, cy, cx + 76, cy, 2.5f, amber);
+        t.line(cx - 32, cy, cx - 16, cy + 12, 2.5f, amber);
+        t.line(cx - 16, cy + 12, cx, cy, 2.5f, amber);
+        t.line(cx, cy, cx + 16, cy + 12, 2.5f, amber);
+        t.line(cx + 16, cy + 12, cx + 32, cy, 2.5f, amber);
+        t.disc(cx, cy, 3.0f, amber);
+        t.boxOutline(ballX, ballY, ballW, ballH, {6, 0}, 1.5f, with(cyan, 0.5f));
         t.flush(kAtlasW, kAtlasH);
     }
     t.setScale(hudScale);
@@ -1063,8 +802,12 @@ void CockpitRenderer::draw(const CockpitView& view) {
     const Mat4 viewProj = viewProjection(view.camera, view.fovY, view.aspect, 0.00004);
     const float axes[9] = {float(b.right.x), float(b.right.y), float(b.right.z), float(b.up.x), float(b.up.y), float(b.up.z), float(-b.fwd.x), float(-b.fwd.y), float(-b.fwd.z)};
     static const std::vector<float> panes = paneUniforms();
-    static const DashLine dash = dashLine();
-    const GroundTextures& built = builtTextures();
+    // The lamps of the room: the screens, bluish, then the strips of accent light, brighter at night.
+    const double accent = 0.30 + 0.70 * (1.0 - bright);
+    std::vector<float> lightColor;
+    for (int i = 0; i < 3; ++i) lightColor.insert(lightColor.end(), {0.0036f, 0.0085f, 0.0100f});
+    for (size_t i = 0; i < accentColor_.size(); ++i) lightColor.push_back(float(accentColor_[i] * 0.010 * accent));
+    const GLsizei lightCount = GLsizei(std::min<size_t>(lightAt_.size() / 3, 10));
     for (GLuint program : {program_, glassProgram_}) {
         glUseProgram(program);
         setMat4(program, "uViewProj", viewProj);
@@ -1089,12 +832,10 @@ void CockpitRenderer::draw(const CockpitView& view) {
         setFloat(program, "uScreenGain", 1.25);
         setFloat(program, "uKeysGain", 0.45);
         glUniform4fv(glGetUniformLocation(program, "uPane"), kPaneCount * 5, panes.data());
-        for (int i = 0; i < 3; ++i) {
-            const std::array<dvec3, 4> c = screenCorners(dash, kScreens[i], 0.03);
-            const std::string index = "[" + std::to_string(i) + "]";
-            setVec3(program, ("uGlowAt" + index).c_str(), (c[0] + c[1] + c[2] + c[3]) * 0.25);
-            glUniform3f(glGetUniformLocation(program, ("uGlowColor" + index).c_str()), 0.0036f, 0.0085f, 0.0100f);
-        }
+        setFloat(program, "uAccent", accent);
+        glUniform1i(glGetUniformLocation(program, "uLightCount"), lightCount);
+        glUniform3fv(glGetUniformLocation(program, "uLightAt"), lightCount, lightAt_.data());
+        glUniform3fv(glGetUniformLocation(program, "uLightColor"), lightCount, lightColor.data());
         glActiveTexture(GL_TEXTURE4);
         glBindTexture(GL_TEXTURE_2D, towersTex_);
         setInt(program, "uTowers", 4);
@@ -1104,12 +845,6 @@ void CockpitRenderer::draw(const CockpitView& view) {
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D, instrumentTex_);
         setInt(program, "uInstruments", 2);
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, built.normal);
-        setInt(program, "uNormalMap", 1);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, built.albedo);
-        setInt(program, "uAlbedo", 0);
     }
     glBindVertexArray(vao_);
     glUseProgram(program_);

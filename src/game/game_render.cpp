@@ -341,6 +341,7 @@ CockpitInstruments Game::cockpitInstruments() const {
     c.gearDown = world && altitudeKm_ < 0.05;
     c.landed = landed_;
     c.warning = hole_.falling() || hole_.danger() || c.rangeAlert;
+    c.time = time_;
     return c;
 }
 

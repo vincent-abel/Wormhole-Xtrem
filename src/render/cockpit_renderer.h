@@ -1,13 +1,16 @@
 // The inside of the player's ship, seen from the pilot's seat (kCockpitEye in render/ship_design.h):
-// the glazed canopy on the hull's back, built from code like the hull and clad in the
-// same plating. A canopy of struts and glass, a dashboard under a glare shield with three screens that
-// show the flight (drawn every frame into a texture), side consoles with the throttle and the stick, a
-// seat, a door behind. The sun comes in through the panes and the struts throw their shadows; at night
-// and in space the screens, the keys and two strips of lamps are what lights the room.
+// the glazed canopy on the hull's back, in the ship's livery (white satin frame, graphite panels, orange
+// accents). Its mesh is built by render/cockpit_mesh.cpp: the canopy's rounded members and glass, a
+// padded dashboard under its glare shield with three framed displays that show the flight (drawn every
+// frame into a texture, with the lit legends of the keys), banks of keys, switches and knobs, side
+// consoles with the throttle and the stick, a seat, a door behind. The sun comes in through the panes
+// and the struts throw their shadows; at night and in space the screens, the keys, strips of accent
+// light and two strips of lamps are what lights the room.
 #pragma once
 #include <epoxy/gl.h>
 
 #include <string>
+#include <vector>
 
 #include "core/math.h"
 #include "render/ship_renderer.h"
@@ -37,6 +40,7 @@ struct CockpitInstruments {
     bool ground = false;              // the horizon is that of a world below
     double heading = 0;               // radians from north towards east
     bool gearDown = false, landed = false, warning = false;
+    double time = 0;                  // seconds, for what blinks and for the graphs of the last moments
 };
 
 struct CockpitView {
@@ -67,6 +71,10 @@ private:
     GLsizei solidCount_ = 0, glassCount_ = 0;
     GLuint instrumentFbo_ = 0, instrumentTex_ = 0, dirtTex_ = 0, towersFbo_ = 0, towersTex_ = 0;
     double lastTime_ = -1, hyper_ = 0;     // 0..1, how much of the light is that of the tunnel
+    std::vector<float> lightAt_, accentColor_;     // the lamps of the room: the screens first, then the accent strips
+    // What the screens' graphs show: the speed and the range of the last moments, one sample a step.
+    std::vector<float> speedHistory_, rangeHistory_;
+    double lastSample_ = -1;
 };
 
 }  // namespace wx

@@ -354,7 +354,7 @@ SiteView Game::townView(const Town& town, const FrameView& view) const {
     sv.gateOpen = 0;
     sv.locks = 0;
     sv.planetRadiusM = (p.radiusKm + s.heightKm) * 1000.0;
-    const float lawn[3][3] = {{0.16f, 0.30f, 0.10f}, {0.50f, 0.39f, 0.26f}, {0.72f, 0.76f, 0.80f}};
+    const float lawn[3][3] = {{0.17f, 0.21f, 0.095f}, {0.50f, 0.39f, 0.26f}, {0.72f, 0.76f, 0.80f}};
     const int ground = p.type == PlanetType::Desert ? 1 : (p.type == PlanetType::Ice ? 2 : 0);
     for (int i = 0; i < 3; ++i) sv.lawn[i] = lawn[ground][i];
     auto toTown = [&](const dvec3& posKm) {

@@ -782,6 +782,7 @@ private:
     double wetGear_ = 0;                // 0..1, how far the legs are folded for the water under them
     double bobHeaveM_ = 0, bobRoll_ = 0, bobPitch_ = 0;     // how it rides the waves
     double restPitch_ = 0, restRoll_ = 0;   // how it leans along the slope it stands on, eased (ShipRest)
+    double restLegs_[kMostFeet] = {};       // how much longer than at rest each leg is, to reach the ground, eased (ShipRest::legM)
     double nextHullRing_ = 0;           // when the waves next break against it
     bool wasAfloat_ = false;
     double shipGear() const;            // 0 folded .. 1 down

@@ -2,6 +2,7 @@
 // its ring and its console, and the parked ship. Coordinates are the site's metres: x east, y up from
 // the levelled ground at the gate, z north.
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <unordered_map>
@@ -55,6 +56,62 @@ struct BodyBall {
     dvec3 offset;
     double radius;
 };
+
+// Moves a body of balls from one position to another in steps of half its smallest ball, pushing each
+// ball out with `push(centre, radius, normal)` (true when it touched something) and sliding along what
+// it meets; `hit` and `normal` as SiteCollision::moveBody. One ball round the whole body is tried first,
+// over the whole way and then at each step, and the body's own balls only where it touches something:
+// `push` must then leave a ball alone that lies in a larger ball it leaves alone, wherever `broad`
+// (centre, radius) says so.
+template <class Push, class Broad>
+dvec3 sweepBody(const dvec3& from, const dvec3& to, const std::vector<BodyBall>& balls, bool* hit, dvec3* normal, Push&& push, Broad&& broad) {
+    if (hit) *hit = false;
+    if (balls.empty()) return to;
+    double smallest = 1e9;
+    dvec3 lo(1e30, 1e30, 1e30), hi(-1e30, -1e30, -1e30);
+    for (const BodyBall& b : balls) {
+        smallest = std::min(smallest, b.radius);
+        lo = {std::min(lo.x, b.offset.x), std::min(lo.y, b.offset.y), std::min(lo.z, b.offset.z)};
+        hi = {std::max(hi.x, b.offset.x), std::max(hi.y, b.offset.y), std::max(hi.z, b.offset.z)};
+    }
+    // The ball round the body.
+    const dvec3 middle = (lo + hi) * 0.5;
+    double around = 0;
+    for (const BodyBall& b : balls) around = std::max(around, length(b.offset - middle) + b.radius);
+    auto clear = [&](const dvec3& centre, double radius) {
+        if (!broad(centre, radius)) return false;
+        dvec3 c = centre, n;
+        return !push(c, radius, n);
+    };
+    const double way = length(to - from);
+    if (clear((from + to) * 0.5 + middle, around + 0.5 * way)) return to;
+    // Steps of half the smallest ball: a wall cannot be stepped over.
+    const double stride = std::max(0.5 * smallest, 0.05);
+    const int steps = std::clamp(int(std::ceil(way / stride)), 1, 4000);
+    const dvec3 delta = (to - from) / double(steps);
+    // What the obstacles have added to the straight path so far; with none, the body ends exactly at `to`.
+    dvec3 pushed;
+    dvec3 pos = from;
+    for (int i = 0; i < steps; ++i) {
+        pos = (i + 1 == steps ? to : from + delta * double(i + 1)) + pushed;
+        if (clear(pos + middle, around)) continue;
+        for (int round = 0; round < 2; ++round) {
+            bool moved = false;
+            for (const BodyBall& b : balls) {
+                dvec3 c = pos + b.offset;
+                dvec3 n;
+                if (!push(c, b.radius, n)) continue;
+                pushed += c - b.offset - pos;
+                pos = c - b.offset;
+                moved = true;
+                if (hit) *hit = true;
+                if (normal) *normal = n;
+            }
+            if (!moved) break;
+        }
+    }
+    return pos;
+}
 
 class SiteCollision {
 public:

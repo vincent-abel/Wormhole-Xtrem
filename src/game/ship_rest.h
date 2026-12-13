@@ -13,6 +13,9 @@ inline constexpr double kShipStandM = 1.8;       // from the ship's centre down 
 inline constexpr double kShipDraughtM = 0.6;     // how deep its centre lies under the water that carries it
 inline constexpr double kBerthSlackM = 0.7;      // ground that rises and falls by less than this under the hull is level
 inline constexpr double kRestSlopeMost = 0.175;  // radians (10 degrees): on a steeper slope the ship stands level, as on a bad berth
+inline constexpr double kLegReachM = 1.0;        // how much longer than at rest a leg can stretch to find the ground
+inline constexpr double kLegGiveM = 0.2;         // and how much shorter it can sink into itself under a bump
+inline constexpr int kMostFeet = 4;
 
 // The ground at a place: the height of what one sees of it (the water where there is any), and the
 // depth of that water; metres, the heights all from one same level.
@@ -34,6 +37,10 @@ struct ShipRest {
     double pitch = 0, roll = 0;
     // The ground is too steep or too rough under it to lie along: it stands level on its centre.
     bool steep = false;
+    // How much longer than at rest each leg is (metres, along the ship's up; negative: shorter), in the
+    // order of shipFeet(design), so that each foot stands on the ground under it as far as the legs
+    // reach (kLegReachM, kLegGiveM). 0 afloat.
+    double legM[kMostFeet] = {};
 };
 ShipRest shipRest(const GroundUnder& ground, ShipDesign design = ShipDesign::Modern);
 

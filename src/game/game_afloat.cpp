@@ -155,19 +155,17 @@ void Game::updateShipAfloat(double dt) {
     wasAfloat_ = down;
     // Standing on its feet on a gentle slope it leans along it: parked, or landed by the pilot, not on
     // a roof or a deck, nor in the air.
-    double pitch = 0, roll = 0;
+    // Its legs stretch or sink into themselves so that each foot finds the ground, on a steep slope too.
+    double pitch = 0, roll = 0, legs[kMostFeet] = {};
     if (here && rest_.centreM > 0 && std::fabs(surfaceKm * 1000.0 - rest_.centreM) < 0.6 && (parked ? shipArriving_ <= 0 : landed_ && !onStructure_)) {
         pitch = rest_.pitch;
         roll = rest_.roll;
+        for (int i = 0; i < kMostFeet; ++i) legs[i] = rest_.legM[i];
     }
-    if (dt > 0) {
-        const double ease = std::min(1.0, 3.0 * dt);
-        restPitch_ += (pitch - restPitch_) * ease;
-        restRoll_ += (roll - restRoll_) * ease;
-    } else {
-        restPitch_ = pitch;
-        restRoll_ = roll;
-    }
+    const double ease = dt > 0 ? std::min(1.0, 3.0 * dt) : 1.0;
+    restPitch_ += (pitch - restPitch_) * ease;
+    restRoll_ += (roll - restRoll_) * ease;
+    for (int i = 0; i < kMostFeet; ++i) restLegs_[i] += (legs[i] - restLegs_[i]) * ease;
 }
 
 }  // namespace wx

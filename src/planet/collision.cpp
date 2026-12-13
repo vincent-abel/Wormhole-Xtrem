@@ -291,35 +291,11 @@ double SiteCollision::freeFraction(const dvec3& from, const dvec3& to, double ra
 }
 
 dvec3 SiteCollision::moveBody(const dvec3& from, const dvec3& to, const std::vector<BodyBall>& balls, bool* hit, dvec3* normal) const {
-    if (hit) *hit = false;
-    double smallest = 1e9;
-    for (const BodyBall& b : balls) smallest = std::min(smallest, b.radius);
-    if (balls.empty()) return to;
-    // Steps of half the smallest ball: a wall cannot be stepped over.
-    const double stride = std::max(0.5 * smallest, 0.05);
-    const int steps = std::clamp(int(std::ceil(length(to - from) / stride)), 1, 4000);
-    const dvec3 delta = (to - from) / double(steps);
-    // What the obstacles have added to the straight path so far; with none, the body ends exactly at `to`.
-    dvec3 pushed;
-    dvec3 pos = from;
-    for (int i = 0; i < steps; ++i) {
-        pos = (i + 1 == steps ? to : from + delta * double(i + 1)) + pushed;
-        for (int round = 0; round < 2; ++round) {
-            bool moved = false;
-            for (const BodyBall& b : balls) {
-                dvec3 c = pos + b.offset;
-                dvec3 n;
-                if (!pushBallOut(c, b.radius, &n)) continue;
-                pushed += c - b.offset - pos;
-                pos = c - b.offset;
-                moved = true;
-                if (hit) *hit = true;
-                if (normal) *normal = n;
-            }
-            if (!moved) break;
-        }
-    }
-    return pos;
+    // The platform and its steps lift a ball by where its centre is: no ball round the body near them.
+    const double platform = 9.0;
+    return sweepBody(
+        from, to, balls, hit, normal, [&](dvec3& c, double radius, dvec3& n) { return pushBallOut(c, radius, &n); },
+        [&](const dvec3& c, double radius) { return !gate_ || std::hypot(c.x, c.z) > platform + radius; });
 }
 
 }  // namespace wx

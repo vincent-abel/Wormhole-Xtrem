@@ -888,9 +888,31 @@ void Game::placeScene(const std::string& scene) {
         rot_ = quatLookAt(p.posKm - sysKm_, dvec3(0, 1, 0));
     } else {
         if (!isLandable(p.type)) throw std::runtime_error("a " + std::string(planetTypeName(p.type)) + " has no surface to stand on; use --scene orbit");
-        const dvec3 dir = landingDirection(planetIndex);
-        sysKm_ = p.posKm + dir * (p.radiusKm + planets_->ground(planetIndex)->surfaceHeight(dir) + kEyeHeightKm);
+        dvec3 dir = landingDirection(planetIndex);
         rot_ = landingView(planetIndex, dir);
+        if (opt_.slopeDeg > 0) {
+            // For scripted checks: the nearest ground round the landing place that slopes about as asked
+            // under the ship as it would stand there, dry, and even enough for it to lie along.
+            const SpunTerrain ground = planets_->ground(planetIndex);
+            const dvec3 from = dir, east = normalize(cross(dvec3(0, 1, 0), from)), north = cross(from, east);
+            for (int i = 1; i < 60000; ++i) {
+                const double r = 0.012 * std::sqrt(double(i)), a = double(i) * 2.399963229728653;
+                const dvec3 d = normalize(from + (east * std::cos(a) + north * std::sin(a)) * (r / p.radiusKm));
+                if (ground->waterDepth(d) > 0) continue;
+                const Quat view = groundView(planetIndex, d);
+                const ShipRest rest = shipRestAt(planetIndex, p.posKm + d * (p.radiusKm + ground->surfaceHeight(d)), basisFromQuat(view));
+                const double lean = std::hypot(rest.pitch, rest.roll) * 180.0 / kPi;
+                double reach = 0;
+                for (double leg : rest.legM) reach = std::max(reach, std::fabs(leg));
+                if (rest.steep || rest.depthM > 0 || std::fabs(lean - opt_.slopeDeg) > 0.75 || reach < opt_.roughM) continue;
+                dir = d;
+                rot_ = view;
+                std::printf("slope: %.1f degrees (%.1f nose up, %.1f right down), legs %+.2f %+.2f %+.2f %+.2f m, %.0f m from the landing place\n", lean,
+                            rest.pitch * 180.0 / kPi, rest.roll * 180.0 / kPi, rest.legM[0], rest.legM[1], rest.legM[2], rest.legM[3], r * 1000.0);
+                break;
+            }
+        }
+        sysKm_ = p.posKm + dir * (p.radiusKm + planets_->ground(planetIndex)->surfaceHeight(dir) + kEyeHeightKm);
     }
     gal_ = system_.starPos + sysKm_ / kLyKm;
     referenceDistanceLy(&nearPlanet_, &altitudeKm_);

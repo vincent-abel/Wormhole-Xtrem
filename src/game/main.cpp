@@ -44,6 +44,9 @@ void usage() {
         "                      (wild-forest, wild-mountain, wild-meadow, wild-desert, wild-coast, wild-alien, wild-night,\n"
         "                      wild-herd, wild-birds, wild-fish: on foot in the open country among its plants or animals)\n"
         "  --from-height KM    the lake, river and sea scenes start in the ship instead, KM kilometres over the water\n"
+        "  --slope DEG[,M]     for scripted checks: the surface scene lands near the landing place on ground that slopes\n"
+        "                      about DEG degrees under the ship (up to 10, beyond which it stands level), so rough that\n"
+        "                      a leg stretches or shortens by M metres or more if M is given\n"
         "                      (tour: a demonstration from interstellar space down to a city, then\n"
         "                      on foot through its gate)\n"
         "  --planet TYPE       planet used by the system, orbit, surface and tour scenes:\n"
@@ -188,6 +191,10 @@ int main(int argc, char** argv) {
         else if (a == "--save-file") opt.saveFile = value();
         else if (a == "--save-at") opt.saveAt = std::atof(value().c_str());
         else if (a == "--from-height") opt.fromHeightKm = std::atof(value().c_str());
+        else if (a == "--slope") {
+            if (std::sscanf(value().c_str(), "%lf,%lf", &opt.slopeDeg, &opt.roughM) < 1) { usage(); return 2; }
+            opt.slopeDeg = std::clamp(opt.slopeDeg, 0.0, 10.0);
+        }
         else if (a == "--walk") opt.walkMS = std::atof(value().c_str());
         else if (a == "--menu") opt.menu = value();
         else if (a == "--lesson") opt.lesson = std::atoi(value().c_str());

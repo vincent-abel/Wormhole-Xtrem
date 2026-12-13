@@ -286,33 +286,9 @@ double ParcelCollision::freeFraction(const dvec3& from, const dvec3& to, double 
 
 dvec3 ParcelCollision::moveBody(const dvec3& from, const dvec3& to, const std::vector<BodyBall>& balls,
                                 bool* hit, dvec3* normal) const {
-    if (hit) *hit = false;
-    if (balls.empty()) return to;
-    double smallest = 1e9;
-    for (const BodyBall& b : balls) smallest = std::min(smallest, b.radius);
-    const double stride = std::max(0.5 * smallest, 0.05);
-    const int steps = std::clamp(int(std::ceil(length(to - from) / stride)), 1, 4000);
-    const dvec3 delta = (to - from) / double(steps);
-    dvec3 pushed;
-    dvec3 pos = from;
-    for (int i = 0; i < steps; ++i) {
-        pos = (i + 1 == steps ? to : from + delta * double(i + 1)) + pushed;
-        for (int round = 0; round < 2; ++round) {
-            bool moved = false;
-            for (const BodyBall& b : balls) {
-                dvec3 c = pos + b.offset;
-                dvec3 n;
-                if (!pushBallOut(c, b.radius, &n)) continue;
-                pushed += c - b.offset - pos;
-                pos = c - b.offset;
-                moved = true;
-                if (hit) *hit = true;
-                if (normal) *normal = n;
-            }
-            if (!moved) break;
-        }
-    }
-    return pos;
+    return sweepBody(
+        from, to, balls, hit, normal, [&](dvec3& c, double radius, dvec3& n) { return pushBallOut(c, radius, &n); },
+        [](const dvec3&, double) { return true; });
 }
 
 bool ParcelCollision::raycast(const dvec3& origin, const dvec3& dir, double maxDist,

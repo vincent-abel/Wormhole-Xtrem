@@ -22,6 +22,7 @@ struct ShipView {
     bool hyperspace;      // engines burn blue-white
     double gear;          // 0 = landing gear folded, 1 = down
     double ramp = 0;      // 0 = boarding stairs folded into the hull, 1 = down
+    double legM[4] = {};  // how much longer than at rest each leg is, in the order of shipFeet (ShipRest::legM)
     double time = 0;      // seconds, for the lights, the sensor and the flames
     double heat = 0;      // 0..1, glow of the hull rubbing against the air
     bool cockpitOpen = false;   // seen from the pilot's seat: the canopy is left out (CockpitRenderer draws its inside)

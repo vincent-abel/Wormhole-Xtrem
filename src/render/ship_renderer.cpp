@@ -24,6 +24,10 @@ using shipmesh::Point;
 using shipmesh::ShipVertex;
 using shipmesh::kEngineLamp;
 
+// The ship is drawn from its light mesh from kLightAtKm on, from its full one nearer than kLightFromKm,
+// and dissolves from one into the other between them.
+constexpr double kLightFromKm = 0.24, kLightAtKm = 0.36;
+
 // ---- Shaders ----
 
 const char* kVs = R"(#version 450 core
@@ -35,10 +39,21 @@ uniform vec3 uPosition;    // km, relative to the camera
 uniform float uGear, uRamp, uSpin;
 uniform vec4 uStairs;      // the hinge of the stairs (x, y), their slope when down, the turn that folds them
 uniform vec3 uMoves;       // the sensor's axis (x, z), and how much the folded stairs shorten
+uniform vec4 uLegs[4];     // each foot's place (x, z) and how much longer its leg is (metres; negative: shorter)
+uniform float uGroundY;    // where the soles are at rest
 out vec3 vNormal; out vec3 vRel; out vec3 vCol; out vec3 vModel; out vec3 vModelN; out float vPart; out vec4 vExtra;
 void main() {
     vec3 p = aPos, n = aNormal;
     if (aPart > 2.5 && aPart < 3.5) {                                             // a leg swings up about its top
+        // Standing, it stretches or sinks into itself to find the ground: what is below its sleeve
+        // goes down with the foot, the piston between them lengthens.
+        float stretch = 0.0, nearest = 1e9;
+        for (int i = 0; i < 4; ++i) {
+            vec2 d = p.xz - uLegs[i].xy;
+            if (dot(d, d) < nearest) { nearest = dot(d, d); stretch = uLegs[i].z; }
+        }
+        float top = aExtra.x, sleeve = top - 0.67 * (top - uGroundY), foot = uGroundY + 0.5;
+        p.y -= stretch * smoothstep(0.9, 1.0, uGear) * clamp((sleeve - p.y) / max(sleeve - foot, 0.05), 0.0, 1.0);
         float a = (1.0 - uGear) * 1.75 * aExtra.z, c = cos(a), s = sin(a);
         vec2 d = vec2(p.z - aExtra.y, p.y - aExtra.x);
         p.z = aExtra.y + d.x * c - d.y * s;
@@ -86,6 +101,7 @@ uniform sampler2DArray uAlbedo, uNormalMap;
 uniform sampler2D uMarks;      // the hull's number, as the distance to its strokes
 uniform vec3 uSiteOrigin;      // km, relative to the camera
 uniform mat3 uSiteAxes;        // columns: east, up, north
+uniform vec2 uKeep;            // the share of the pixels this mesh draws while the two meshes cross over (0..1, from..to)
 out vec4 oCol;
 )";
 const char* kFsBody = R"(
@@ -183,6 +199,9 @@ vec3 hazard(float x) {
 }
 
 void main() {
+    // Between near and far the full and the light mesh share the pixels, in a fine scattered pattern.
+    float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    if (dither < uKeep.x || dither >= uKeep.y) discard;
     bool gear = vPart > 2.5 && vPart < 3.5, stairs = vPart > 5.5 && vPart < 6.5;
     if ((gear && uGear < 0.02) || (stairs && uRamp < 0.02)) discard;
     vec3 P = vModel, nModel = normalize(vModelN), gn = normalize(vNormal);
@@ -835,8 +854,10 @@ void ShipRenderer::draw(const ShipView& shown) {
     }
     const bool shadow = sunShadowState().drawing;
     const Look& look = looks_[int(view.design)];
-    // The light mesh for the shadow maps and for a ship that is small on the screen.
-    const int mesh = !view.cockpitOpen && (shadow || length(view.positionKm) > 0.30) ? 1 : 0;
+    // The light mesh for the shadow maps and for a ship that is small on the screen; between the two
+    // distances both are drawn, each in a share of the pixels that changes smoothly with the distance,
+    // so that the full one dissolves into the light one rather than being swapped for it at once.
+    const double far = view.cockpitOpen ? 0.0 : shadow ? 1.0 : smoothstep(kLightFromKm, kLightAtKm, length(view.positionKm));
     const GLuint program = shadow ? depthProgram_ : look.program;
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_GREATER);
@@ -856,6 +877,17 @@ void ShipRenderer::draw(const ShipView& shown) {
     setFloat(program, "uSpin", std::fmod(view.time * 0.9, 2.0 * kPi));
     glUniform4fv(glGetUniformLocation(program, "uStairs"), 1, look.stairs);
     glUniform3fv(glGetUniformLocation(program, "uMoves"), 1, look.moves);
+    {
+        const ShipFeet feet = shipFeet(view.design);
+        float legs[16] = {};
+        for (int i = 0; i < 4; ++i) {
+            legs[4 * i + 0] = i < feet.count ? float(feet.foot[i].x) : 1e6f;
+            legs[4 * i + 1] = i < feet.count ? float(feet.foot[i].z) : 1e6f;
+            legs[4 * i + 2] = i < feet.count ? float(view.legM[i]) : 0.0f;
+        }
+        glUniform4fv(glGetUniformLocation(program, "uLegs"), 4, legs);
+        setFloat(program, "uGroundY", shipmesh::kGroundY);
+    }
     const double burn = !view.enginesOn ? 0.0 : (view.hyperspace ? 1.0 : 0.06 + 0.94 * view.thrust);
     if (!shadow) {
         setVec3(program, "uSunDir", view.sunDir);
@@ -901,7 +933,14 @@ void ShipRenderer::draw(const ShipView& shown) {
         setInt(program, "uAlbedo", 0);
     }
     glBindVertexArray(look.vao);
-    glDrawArrays(GL_TRIANGLES, look.first[mesh], look.count[mesh] - (mesh == 0 && view.cockpitOpen ? look.canopyCount : 0));
+    if (far < 1.0) {
+        if (!shadow) glUniform2f(glGetUniformLocation(program, "uKeep"), float(far), 1.0f);
+        glDrawArrays(GL_TRIANGLES, look.first[0], look.count[0] - (view.cockpitOpen ? look.canopyCount : 0));
+    }
+    if (far > 0.0) {
+        if (!shadow) glUniform2f(glGetUniformLocation(program, "uKeep"), 0.0f, float(far));
+        glDrawArrays(GL_TRIANGLES, look.first[1], look.count[1]);
+    }
     if (!shadow) {
         // Flames and glows are light, not matter: added to the picture, without hiding anything (over
         // the finished picture, screened so that they never go past white).

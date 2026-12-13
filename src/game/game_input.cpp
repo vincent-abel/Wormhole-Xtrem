@@ -91,7 +91,9 @@ void Game::setMouseLook(bool on) {
 // of the free look; on foot, the walker's look, rolling a little with the steps.
 Quat Game::viewRotation() const {
     if (onFoot_) return (rot_ * Quat::axisAngle({0, 0, 1}, 0.006 * footBobAmount_ * std::sin(footBob_) - wader_.rollRad())).normalized();
-    return (rot_ * Quat::axisAngle({0, 1, 0}, camYaw_) * Quat::axisAngle({1, 0, 0}, camPitch_)).normalized();
+    // From the pilot's seat the view leans with the hull when it stands on a slope.
+    const Quat ship = chaseView_ ? rot_ : restLean(rot_);
+    return (ship * Quat::axisAngle({0, 1, 0}, camYaw_) * Quat::axisAngle({1, 0, 0}, camPitch_)).normalized();
 }
 
 void Game::onMouseButton(GLFWwindow* w, int button, int action, int) {

@@ -336,8 +336,10 @@ void Game::tracePlace() {
         const dvec3 m = toSiteM(sysKm_);
         std::printf("  site %.3f %.3f %.3f", m.x, m.y, m.z);
     }
-    if (ship) std::printf("  ship moved %.4f m, leaning %.2f deg nose up, %.2f deg right down%s", length(shipMoved), restPitch_ * 180.0 / kPi, restRoll_ * 180.0 / kPi,
-                          rest_.steep ? " (steep: level)" : "");
+    if (ship) std::printf("  ship moved %.4f m", length(shipMoved));
+    if (ship || (!onFoot_ && landed_))
+        std::printf("  ship leaning %.2f deg nose up, %.2f deg right down%s, legs %+.2f %+.2f %+.2f %+.2f m", restPitch_ * 180.0 / kPi, restRoll_ * 180.0 / kPi,
+                    rest_.steep ? " (steep: level)" : "", restLegs_[0], restLegs_[1], restLegs_[2], restLegs_[3]);
     std::printf("  sun %.3f\n", dot(normalize(sysKm_ - p.posKm), normalize(-p.posKm)));
     std::fflush(stdout);
 }

@@ -327,7 +327,7 @@ CockpitInstruments Game::cockpitInstruments() const {
     c.hasTarget = target_.has_value();
     c.targetText = target_ ? "TGT " + target_->name + "  " + formatDistanceKm(length(targetOffsetLy(*target_)) * kLyKm) : "NO TARGET";
     // The horizon is the ground's near a world, the plane of the galaxy elsewhere.
-    const Basis ship = basisFromQuat(rot_);
+    const Basis ship = basisFromQuat(restLean(rot_));      // as it stands, leaning along a slope
     dvec3 up(0, 1, 0), north(0, 0, -1);
     c.ground = nearGround;
     if (nearGround) {
@@ -356,7 +356,8 @@ dvec3 Game::cockpitHeadM() const {
 
 void Game::render() {
     const Basis basis = viewBasis();                 // the camera's axes
-    const Basis shipBasis = basisFromQuat(rot_);     // the ship's own
+    // The ship's own; seen from the pilot's seat, leant along the slope it stands on, as the view is.
+    const Basis shipBasis = basisFromQuat(!chaseView_ && !onFoot_ ? restLean(rot_) : rot_);
     const double aspect = double(fbW_) / fbH_;
     const double tanHalf = std::tan(fovY() * 0.5);
     const double pixelsPerRadian = fbH_ / (2.0 * tanHalf);
@@ -487,6 +488,7 @@ void Game::render() {
         ship.hyperspace = !parkedInSight && hyperdrive_.phase() == Drive::Hyper;
         ship.gear = shipGear();
         ship.ramp = parkedInSight ? rampDown_ : 0.0;
+        for (int i = 0; i < kMostFeet; ++i) ship.legM[i] = restLegs_[i];
         ship.time = time_;
         ship.heat = parkedInSight ? 0.0 : shipHeat_;
         ship.velDir = shipVelDir_;

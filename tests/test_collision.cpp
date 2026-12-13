@@ -169,6 +169,19 @@ int main() {
         const dvec3 c = end + b.offset;
         CHECK(c.y - b.radius >= wall.top - 1e-6 || toFootprint(wall, c.x, c.z) >= b.radius - 1e-6);
     }
+    // The ball round the whole body changes nothing: a long hull of many balls, flown low through the
+    // streets, ends where it would if each of its balls had been tried at every step.
+    std::vector<BodyBall> many;
+    for (int i = 0; i < 41; ++i) many.push_back({{(i % 5 - 2) * 1.8, 1.0 + 0.1 * (i % 3), -22.0 + i * 1.05}, 1.2 + 0.07 * (i % 7)});
+    for (int run = 0; run < 24; ++run) {
+        const dvec3 a{-400.0 + 13.0 * run, 4.0 + 3.0 * (run % 4), -300.0 + 21.0 * run}, b{350.0 - 9.0 * run, 6.0 + 2.0 * (run % 3), 280.0 - 17.0 * run};
+        bool quickHit = false, slowHit = false;
+        dvec3 quickN, slowN;
+        const dvec3 quick = solid.moveBody(a, b, many, &quickHit, &quickN);
+        const dvec3 slow = sweepBody(
+            a, b, many, &slowHit, &slowN, [&](dvec3& c, double r, dvec3& n) { return solid.pushBallOut(c, r, &n); }, [](const dvec3&, double) { return false; });
+        CHECK(quick.x == slow.x && quick.y == slow.y && quick.z == slow.z && quickHit == slowHit);
+    }
     // In the open sky it goes where it was sent.
     hit = true;
     const dvec3 high = solid.moveBody({0, 900, 0}, {500, 900, 200}, hull, &hit);

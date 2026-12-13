@@ -1,5 +1,6 @@
 // Where the ship comes to rest: on its legs on land and in shallow water, on its hull in deep water;
 // on a gentle slope leaning along it with every foot on the ground, on a steep one level.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -77,15 +78,42 @@ int main() {
                     worst = std::max(worst, std::fabs(sole.y - height(sole.x, sole.z)));
                 }
                 CHECK(worst < 0.01);
+                for (int i = 0; i < feet.count; ++i) CHECK(std::fabs(r.legM[i]) < 1e-6);
                 // Its up is square to the ground.
                 const dvec3 normal = normalize(dvec3(-a, 1.0, -b));
                 CHECK(dot(lean.rotate(up), normal) > 1.0 - 1e-9);
                 if (degrees == 0.0) CHECK(r.pitch == 0 && r.roll == 0 && std::fabs(r.centreM - kShipStandM) < 1e-9);
             }
         }
-        // Too steep, or a hump under the hull: it stands level on its centre, as before.
+        // Rough ground: a stone under one foot and a hollow under another on a gentle slope. Each leg
+        // sinks into itself or stretches, so that every foot stands on the ground.
+        for (int stone = 0; stone < feet.count; ++stone) {
+            const int hollow = (stone + 1) % feet.count;
+            auto height = [&](double right, double aft) {
+                double h = 40.0 + 0.06 * right - 0.04 * aft;
+                if (std::hypot(right - feet.foot[stone].x, aft - feet.foot[stone].z) < 1.5) h += 0.15;
+                if (std::hypot(right - feet.foot[hollow].x, aft - feet.foot[hollow].z) < 1.5) h -= 0.6;
+                return h;
+            };
+            const ShipRest r = shipRest([&](double right, double aft) { return GroundAt{height(right, aft), 0.0}; }, design);
+            CHECK(!r.steep);
+            const Quat lean = Quat::axisAngle(dvec3(0, 0, -1), r.roll) * Quat::axisAngle(dvec3(1, 0, 0), r.pitch);
+            const dvec3 centre(0, height(0, 0) + r.centreM, 0);
+            for (int i = 0; i < feet.count; ++i) {
+                CHECK(r.legM[i] >= -kLegGiveM - 1e-9 && r.legM[i] <= kLegReachM + 1e-9);
+                const dvec3 sole = centre + lean.rotate(dvec3(feet.foot[i].x, -kShipStandM - r.legM[i], feet.foot[i].z));
+                CHECK(std::fabs(sole.y - height(feet.foot[i].x, feet.foot[i].z)) < 0.03);
+            }
+            CHECK(r.legM[hollow] > 0.2);
+        }
+        // Too steep, or a hump under the hull: it stands level on its centre, as before, its legs
+        // stretching down the slope and sinking into themselves up it, as far as they go.
         const ShipRest steep = shipRest([](double right, double aft) { return GroundAt{40.0 + 0.3 * right + 0.1 * aft, 0.0}; }, design);
         CHECK(steep.steep && steep.pitch == 0 && steep.roll == 0 && steep.centreM == kShipStandM);
+        for (int i = 0; i < feet.count; ++i) {
+            const double below = -(0.3 * feet.foot[i].x + 0.1 * feet.foot[i].z);
+            CHECK(std::fabs(steep.legM[i] - std::clamp(below, -kLegGiveM, kLegReachM)) < 1e-9);
+        }
         const ShipRest hump = shipRest([](double right, double aft) { return GroundAt{40.0 + 2.5 * std::exp(-(right * right + aft * aft) / 30.0), 0.0}; }, design);
         CHECK(hump.steep && hump.pitch == 0 && hump.roll == 0);
         // On a sloping bed under shallow water it leans too; afloat it does not.

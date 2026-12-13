@@ -30,6 +30,10 @@ BridgeLamps bridgeLamps(const Bridge& b, CivilizationEra era);
 // The triangles of the bridge.
 std::vector<BridgeVertex> buildBridge(const Bridge& b, CivilizationEra era, bool ruins);
 
+// The middle line of a rib of the arch of a newer bridge (CivilizationEra::SciFi), `t` from 0 at one foot to
+// 1 at the other, on the side `side` (-1 or 1), in the frame of the bridge (x from its middle).
+dvec3 bridgeArchAt(const Bridge& b, double t, double side);
+
 // What of it stops the ship: the deck, its sides and, of a newer one, the arch, as boxes whose x and z are
 // those of the frame.
 std::vector<SolidBox> bridgeSolids(const Bridge& b, CivilizationEra era);

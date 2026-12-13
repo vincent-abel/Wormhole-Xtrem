@@ -361,7 +361,8 @@ void Game::render() {
     const double aspect = double(fbW_) / fbH_;
     const double tanHalf = std::tan(fovY() * 0.5);
     const double pixelsPerRadian = fbH_ / (2.0 * tanHalf);
-    const Mat4 viewProj = viewProjection(basis, fovY(), aspect, nearPlaneKm());
+    // The view as it is; the scene may be drawn through one moved a fraction of a pixel aside (below).
+    const Mat4 steadyViewProj = viewProjection(basis, fovY(), aspect, nearPlaneKm());
 
     // The eye takes about a second to close down in front of a sun, and longer to open again.
     {
@@ -391,6 +392,16 @@ void Game::render() {
         });
     }
     holeSkyReady_ = lensing;
+    // Near the ground of a world, in a plain view (not remade by a black hole, a jump or a gate's
+    // tunnel), the scene is drawn a fraction of a pixel aside each frame and blended with the frames
+    // before it (TemporalAntialiasing): the far houses of a city and the thin edges stop shimmering.
+    // The sky, the ships and what is drawn over the finished picture keep the steady view.
+    bool temporal = false;
+    if (temporalWanted() && inSystem_ && nearPlanet_ >= 0 && !lensing && gate_.transit() <= 0 && !hole_.falling() &&
+        hyperdrive_.phase() == Drive::Normal && lastDrive_ != Drive::Hyper && time_ - hyperExitTime_ >= 1.5)
+        temporal = planets_->altitude(nearPlanet_, sysKm_) < 120.0;
+    const dvec3 jitterPx = temporal ? TemporalAntialiasing::jitter(temporalDraws_++) : dvec3();
+    const Mat4 viewProj = temporal ? TemporalAntialiasing::applyJitter(steadyViewProj, jitterPx, fbW_, fbH_) : steadyViewProj;
     environment_->bind(dvec3(0, 1, 0), 0.0, 0.0);
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
     glViewport(0, 0, fbW_, fbH_);
@@ -399,8 +410,8 @@ void Game::render() {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     {
         WX_TRACE("sky");
-        far_->draw(frame_, gal_, viewProj, pixelsPerRadian, eye_);
-        stars_->draw(gal_, viewProj, exposure, pixelsPerRadian, inSystem_ ? &system_.id : nullptr, glowGain());
+        far_->draw(frame_, gal_, steadyViewProj, pixelsPerRadian, eye_);
+        stars_->draw(gal_, steadyViewProj, exposure, pixelsPerRadian, inSystem_ ? &system_.id : nullptr, glowGain());
         nebulaRenderer_->draw(stars_->nebulae(), gal_, basis, tanHalf, aspect, pixelsPerRadian, fbW_, fbH_, 0.45 * eye_);
     }
 
@@ -472,7 +483,7 @@ void Game::render() {
         ship.positionKm = parkedInSight ? parked_.posKm - sysKm_ - cameraOffsetKm : -cameraOffsetKm;
         if (afloat_ > 0 && nearPlanet_ >= 0) ship.positionKm += shipBobKm(normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm));
         ship.ship = parkedInSight ? basisFromQuat(restLean(parked_.rot)) : shipBasis;
-        ship.viewProj = viewProj;
+        ship.viewProj = steadyViewProj;
         // Lit by the star of the system; between the stars, by the glow of the galaxy's centre.
         float rgb[3] = {1.0f, 0.93f, 0.85f};
         if (inSystem_) temperatureToRgb(system_.star.temp, rgb);
@@ -553,6 +564,7 @@ void Game::render() {
                 sv.afar = smoothstep(11.0, 36.0, length(origin));
                 sv.cityKm = double(site_.cityRadius) / 1000.0;
                 sv.pixelM = site_.city ? 1000.0 / pixelsPerRadian : 0.0;
+                sv.steady = temporal ? 1.0 : 0.0;
                 sv.era = int(civ.era);
                 sv.lampEra = civ.state == SettlementState::Ruins || civ.state == SettlementState::Wild ? 0 : int(civ.era);
                 sv.lampPeople = int(civ.people);
@@ -783,6 +795,7 @@ void Game::render() {
                 const CivilizationProfile civ = planetCivilization(nearPlanet_);
                 const Terrain& terrain = *planets_->terrain(nearPlanet_);
                 shoreLights_.collect(*places, terrain, civ.era, civ.state, lights.lights);
+                hideBehindBridges(lights);
                 keepNearestWaterLights(lights.lights);
                 waterLightShade_.apply(*places, terrain, lights.lights);
             }
@@ -854,9 +867,9 @@ void Game::render() {
             const double au = std::max(length(toStar) / kAuKm, 1e-9);
             const double inner = starDiscHalf(12.0 * blackHoleRadiusKm(), length(toStar), tanHalf);
             const double light = 0.1 * double(system_.star.lum) / (au * au) * (1.0 - smoothstep(0.01, 0.08, inner));
-            if (light > 0.0) stars_->drawGlare(toStar, model.discTemp, light, viewProj, aspect, inner);
+            if (light > 0.0) stars_->drawGlare(toStar, model.discTemp, light, steadyViewProj, aspect, inner);
         } else {
-            stars_->drawGlare(toStar, system_.star.temp, starLight(), viewProj, aspect,
+            stars_->drawGlare(toStar, system_.star.temp, starLight(), steadyViewProj, aspect,
                               starDiscHalf(system_.star.radius * kSolarRadiusKm, length(toStar), tanHalf));
         }
     }
@@ -906,7 +919,7 @@ void Game::render() {
             rship.design = rp.shipDesign < kShipDesignCount ? ShipDesign(rp.shipDesign) : ShipDesign::Modern;
             rship.positionKm = relKm;
             rship.ship = basisFromQuat(other.shipRot);
-            rship.viewProj = viewProj;
+            rship.viewProj = steadyViewProj;
             float rgb[3] = {1.0f, 0.93f, 0.85f};
             temperatureToRgb(system_.star.temp, rgb);
             for (int i = 0; i < 3; ++i) rship.sunColor[i] = float(0.5 + 0.5 * rgb[i]);
@@ -914,6 +927,7 @@ void Game::render() {
             rship.thrust = rp.onFoot ? 0.0f : rp.thrust;
             rship.hyperspace = false;
             rship.gear = rp.gear;
+            for (int i = 0; i < kMostFeet; ++i) rship.legM[i] = rp.legM[i];
             rship.ramp = rp.onFoot ? 1.0 : 0.0;
             rship.enginesOn = !rp.onFoot;
             if (rp.zone.planet >= 0 && rp.zone.planet < int(system_.planets.size()) && system_.planets[size_t(rp.zone.planet)].atmosphere)
@@ -925,12 +939,13 @@ void Game::render() {
         }
     };
     const bool occlude = settings_.ambientOcclusion && !opt_.noAmbientOcclusion && nearGround > 0.0 && scene == hdrColor_;
-    if (!shipsOver && !occlude) {
+    temporal = temporal && !shipsOver && !inTunnel && scene == hdrColor_;
+    if (!shipsOver && !occlude && !temporal) {
         glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
         glViewport(0, 0, fbW_, fbH_);
         drawShips(false);
     }
-    resolveHdr(occlude);
+    resolveHdr(occlude || temporal);
     if (occlude) {
         AmbientOcclusion::View ao;
         ao.camera = basis;
@@ -946,7 +961,7 @@ void Game::render() {
         // ships come after it, so that their smooth hulls keep no smudges of it. With antialiasing the
         // darkened picture goes back into every sample of the scene's target first, the ships are drawn
         // there against the scene's depth, and the whole is averaged again.
-        if (!shipsOver) {
+        if (!shipsOver && !temporal) {
             glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
             glViewport(0, 0, fbW_, fbH_);
             if (samples_ > 1) {
@@ -965,6 +980,42 @@ void Game::render() {
             hdrResolved_ = false;
             resolveHdr(false);
         }
+    }
+    if (temporal) {
+        // The scene blended with the frames before it, followed back through the planet's own frame,
+        // which the camera is carried in; then the ships, on the steady view, into the result.
+        const Planet& p = system_.planets[size_t(nearPlanet_)];
+        const Quat spinNow = spin(nearPlanet_);
+        const dvec3 cameraBodyKm = spinNow.conjugate().rotate(sysKm_ + cameraOffsetKm - p.posKm);
+        TemporalAntialiasing::View tv;
+        tv.camera = basis;
+        tv.tanHalf = tanHalf;
+        tv.aspect = aspect;
+        tv.nearKm = nearPlaneKm();
+        tv.previousViewProj = temporalPast_.viewProj;
+        tv.reset = !temporalPast_.valid || temporalPast_.planet != nearPlanet_;
+        if (!tv.reset) {
+            // A point relative to the camera now, then on the planet, then relative to the camera before.
+            const Quat turn = temporalPast_.spin * spinNow.conjugate();
+            const dvec3 cols[3] = {turn.rotate({1, 0, 0}), turn.rotate({0, 1, 0}), turn.rotate({0, 0, 1})};
+            for (int c = 0; c < 3; ++c) {
+                tv.turn[0 * 3 + c] = cols[c].x;
+                tv.turn[1 * 3 + c] = cols[c].y;
+                tv.turn[2 * 3 + c] = cols[c].z;
+            }
+            tv.shiftM = temporalPast_.spin.rotate(cameraBodyKm - temporalPast_.cameraBodyKm) * 1000.0;
+            tv.reset = length(tv.shiftM) > 400.0;      // a jump to another place, not a motion
+        }
+        temporal_->resolve(hdrColor_, hdrDepth_, fbW_, fbH_, tv);
+        temporalPast_ = {true, nearPlanet_, spinNow, cameraBodyKm, steadyViewProj};
+        glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
+        glViewport(0, 0, fbW_, fbH_);
+        temporal_->present(0.7);
+        drawShips(false);
+        hdrResolved_ = false;
+        resolveHdr(false);
+    } else {
+        temporalPast_.valid = false;
     }
     if (bloomGain > 0.0) bloom_->compute(scene, fbW_, fbH_, bloomThreshold);
 
@@ -1066,7 +1117,7 @@ void Game::render() {
     const bool shipFlyingIn = parkedInSight && shipArriving_ > 0;
     if (!inTunnel && ((!onFoot_ && !hole_.falling()) || shipFlyingIn)) {
         EffectsView ev;
-        ev.viewProj = viewProj;
+        ev.viewProj = steadyViewProj;
         ev.camera = basis;
         ev.shipKm = shipFlyingIn ? parked_.posKm - sysKm_ - cameraOffsetKm : -cameraOffsetKm;
         ev.ship = shipFlyingIn ? basisFromQuat(parked_.rot) : shipBasis;
@@ -1109,7 +1160,7 @@ void Game::render() {
     // The scanner's spheres, over the picture and under the cockpit.
     if (!inTunnel && !onFoot_) {
         ScanView view;
-        view.viewProj = viewProj;
+        view.viewProj = steadyViewProj;
         view.camera = basis;
         addScanSpheres(scanner_, scanSituation(), cameraOffsetKm, view.spheres);
         if (!view.spheres.empty()) {

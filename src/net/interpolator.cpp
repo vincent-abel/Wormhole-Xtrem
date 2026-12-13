@@ -126,6 +126,7 @@ std::vector<RemotePlayerState> PlayerInterpolator::sampleAll(double localNowSec)
                 s.rot = slerpQuat(a.state.rot, b.state.rot, u);
                 s.thrust = float(lerp(a.state.thrust, b.state.thrust, u));
                 s.gear = float(lerp(a.state.gear, b.state.gear, u));
+                for (int k = 0; k < kNetShipFeet; ++k) s.legM[k] = float(lerp(a.state.legM[k], b.state.legM[k], u));
                 s.walked = float(lerp(a.state.walked, b.state.walked, u));
                 out.push_back(s);
                 break;

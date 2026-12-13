@@ -289,12 +289,38 @@ void BridgeRenderer::waterLights(const SettlementView& view, WaterLights& out) c
         if (night <= 0.0) continue;
         const Bridge& b = m.bridge;
         auto at = [&](double along, double high, double side) { return origin + (x * (along - 0.5 * b.length) + y * high + z * side) / 1000.0; };
-        // Its deck over the water, level there, hides the lamps from the water under it.
+        // What it is built of hides the lamps beyond it from the water under it: its deck, level over the
+        // water, the ramps that climb to it from the banks, in two stretches each, and the ribs of an arch.
+        WaterBridge pieces;
+        pieces.first = int(out.decks.size());
+        std::vector<WaterDeck> own;
+        const double mid = 0.5 * (b.bankA + b.bankB), half = 0.5 * (b.bankB - b.bankA) + 6.0;
+        own.push_back({at(mid, b.deck, 0.0), x * (half / 1000.0), z * (b.halfWidth / 1000.0)});
+        auto stretch = [&](double from, double to) {
+            const dvec3 p0 = at(from, b.deckAt(from), 0.0), p1 = at(to, b.deckAt(to), 0.0);
+            own.push_back({(p0 + p1) * 0.5, (p1 - p0) * 0.5, z * (b.halfWidth / 1000.0)});
+        };
+        stretch(0.0, 0.5 * b.bankA);
+        stretch(0.5 * b.bankA, b.bankA - 6.0);
+        stretch(b.bankB + 6.0, 0.5 * (b.bankB + b.length));
+        stretch(0.5 * (b.bankB + b.length), b.length);
+        if (scifi) {
+            constexpr int kRibStretches = 4;
+            for (double side : {-1.0, 1.0})
+                for (int k = 0; k < kRibStretches; ++k) {
+                    const dvec3 r0 = bridgeArchAt(b, double(k) / kRibStretches, side), r1 = bridgeArchAt(b, double(k + 1) / kRibStretches, side);
+                    const dvec3 p0 = at(r0.x + 0.5 * b.length, r0.y, r0.z), p1 = at(r1.x + 0.5 * b.length, r1.y, r1.z);
+                    own.push_back({(p0 + p1) * 0.5, (p1 - p0) * 0.5, z * 0.0008});
+                }
+        }
         int deck = -1;
-        if (out.decks.size() < size_t(kMaxWaterDecks)) {
-            deck = int(out.decks.size());
-            const double mid = 0.5 * (b.bankA + b.bankB), half = 0.5 * (b.bankB - b.bankA) + 6.0;
-            out.decks.push_back({at(mid, b.deck, 0.0), x * (half / 1000.0), z * (b.halfWidth / 1000.0)});
+        if (out.decks.size() + own.size() <= size_t(kMaxWaterDecks)) {
+            deck = pieces.first;
+            pieces.count = int(own.size());
+            pieces.centreKm = origin;
+            pieces.reachKm = (0.5 * b.length + 150.0) / 1000.0;
+            out.decks.insert(out.decks.end(), own.begin(), own.end());
+            out.bridges.push_back(pieces);
         }
         // As bright as the lamps' glass (the draw above), fading out before the reflections are thinner than a pixel.
         const double bright = 3.0 * night * (1.0 - smoothstep(kMirroredWithinKm * 0.7, kMirroredWithinKm, km));
@@ -304,6 +330,7 @@ void BridgeRenderer::waterLights(const SettlementView& view, WaterLights& out) c
             light.toKm = to;
             for (int i = 0; i < 3; ++i) light.rgb[i] = float(lamp[i] * bright * scale);
             light.deck = deck;
+            light.decks = deck >= 0 ? int(own.size()) : 0;
             out.lights.push_back(light);
         };
         if (m.lamps.count >= 2) {

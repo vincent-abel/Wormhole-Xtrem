@@ -35,6 +35,9 @@ struct Settings {
     // Lighting effects, each of which can be turned off on a slow card: the sun's shadow maps, the
     // darkening of corners (ambient occlusion) and the glow round bright lights (bloom).
     bool shadows = true, ambientOcclusion = true, bloom = true;
+    // Temporal antialiasing near the ground: each frame drawn a fraction of a pixel aside and blended
+    // with the frames before, so that far houses and thin edges do not shimmer as the view moves.
+    bool temporalAA = true;
     // The multiplayer server last joined from the menu ("host" or "host:port") and the name shown to
     // the other players. Empty server: none yet.
     std::string server;

@@ -111,6 +111,11 @@ void testProtocolRoundTrip() {
         in.shipKm = {1234.4, -67.5, 89.0};
         in.shipRot = Quat::axisAngle(normalize(dvec3(0.1, 0.3, 0.9)), 0.4);
         in.shipDesign = 2;
+        // His ship stands on a slope: one leg stretched, one sunk into itself, two as at rest.
+        in.legM[0] = 0.83f;
+        in.legM[1] = -0.2f;
+        in.legM[2] = 0.0f;
+        in.legM[3] = 0.4125f;
         in.serverTimeMs = 123456;
 
         RemotePlayerState out;
@@ -127,6 +132,25 @@ void testProtocolRoundTrip() {
         // A message of the protocol before the design (one byte short) is refused rather than misread.
         CHECK(!decodePlayerState(bytes.data(), bytes.size() - 1, out));
         CHECK(kProtoVersion >= 5);
+        // The legs come through to the half centimetre, one byte each: a message of the version before
+        // them, four bytes short, is refused.
+        for (int i = 0; i < kNetShipFeet; ++i) CHECK(std::fabs(out.legM[i] - in.legM[i]) <= 0.0026f);
+        CHECK(out.legM[2] == 0.0f);      // a leg at rest is told exactly
+        CHECK(kProtoVersion >= 6);
+        {
+            RemotePlayerState back;
+            std::vector<uint8_t> v5(bytes.begin(), bytes.end() - 12);     // the same without the legs
+            v5.insert(v5.end(), bytes.end() - 8, bytes.end());
+            CHECK(!decodePlayerState(v5.data(), v5.size(), back));
+            // Out of reach of the byte, or not a number: kept to what it can say, never misread.
+            RemotePlayerState wild = in;
+            wild.legM[0] = 9.0f;
+            wild.legM[1] = -3.0f;
+            wild.legM[2] = std::numeric_limits<float>::quiet_NaN();
+            const auto w = encodePlayerState(wild);
+            CHECK(w.size() == bytes.size() && decodePlayerState(w.data(), w.size(), back));
+            CHECK(back.legM[0] > 1.0f && back.legM[0] < 1.1f && std::fabs(back.legM[1] + 0.25f) < 1e-6f && std::isfinite(back.legM[2]));
+        }
         CHECK(out.id == in.id && std::string(out.name) == "Nomad" && out.zone == in.zone && out.onFoot == in.onFoot);
         CHECK(length(out.posKm - in.posKm) == 0.0 && out.rot.w == in.rot.w && out.walked == in.walked);
         CHECK(out.shipHere && length(out.shipKm - in.shipKm) == 0.0 && out.shipRot.w == in.shipRot.w);
@@ -329,6 +353,7 @@ void testInterpolator() {
     s1.velKmS = {2.0, 0.0, 0.0};
     s1.rot = Quat::axisAngle({0, 1, 0}, 0.0);
     s1.thrust = 0.0f;
+    s1.legM[1] = 0.2f;
     s1.serverTimeMs = 900000;  // huge clock skew vs localNowSec=10.0
 
     RemotePlayerState s2 = s1;
@@ -336,6 +361,7 @@ void testInterpolator() {
     Quat q90 = Quat::axisAngle({0, 1, 0}, kPi * 0.5);
     s2.rot = {-q90.w, -q90.x, -q90.y, -q90.z};  // negated hemisphere: must still take shortest path
     s2.thrust = 1.0f;
+    s2.legM[1] = 0.6f;
     s2.serverTimeMs = 900100;
 
     interp.pushSnapshot(s1, 10.0);
@@ -346,6 +372,7 @@ void testInterpolator() {
     CHECK(mid.size() == 1);
     CHECK(std::fabs(mid[0].posKm.x - 5.0) < 1e-6);
     CHECK(std::fabs(mid[0].thrust - 0.5f) < 1e-4);
+    CHECK(std::fabs(mid[0].legM[1] - 0.4f) < 1e-4 && mid[0].legM[0] == 0.0f);   // a leg stretches smoothly too
     const dvec3 fwd = mid[0].rot.rotate({0, 0, -1});
     const dvec3 expectedFwd = Quat::axisAngle({0, 1, 0}, kPi * 0.25).rotate({0, 0, -1});
     CHECK(length(fwd - expectedFwd) < 1e-6);

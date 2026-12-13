@@ -48,6 +48,7 @@ Game::~Game() {
     sunShadows_.reset();
     occlusion_.reset();
     bloom_.reset();
+    temporal_.reset();
     environment_.reset();
     effects_.reset();
     scanRenderer_.reset();
@@ -91,6 +92,9 @@ NetSituation Game::netSituation() const {
     ps.thrust = float(thrust_);
     ps.gear = float(shipGear());
     ps.walked = float(std::fmod(walkedM_, 100000.0));
+    // The legs of the ship he stands by or sits in, stretched to the slope under it.
+    static_assert(kNetShipFeet == kMostFeet, "every foot of a ship is sent");
+    for (int i = 0; i < kMostFeet; ++i) ps.legM[i] = float(restLegs_[i]);
     if (onFoot_ && shipIsHere() && nearPlanet_ >= 0 && parked_.planet == nearPlanet_) {
         const Quat toBody = spin(nearPlanet_).conjugate();
         ps.shipHere = true;

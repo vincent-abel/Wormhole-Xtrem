@@ -98,6 +98,8 @@ struct SiteView {
     double afar = 0;              // 1 from so far that its houses are seen as one patch, its lamps as one pool of light
     double cityKm = 1;            // the radius of the city
     double pixelM = 0;            // metres a pixel spans a kilometre away; 0: its details are never run together
+    double steady = 0;            // 1 when the picture is blended over the frames (temporal antialiasing): the
+                                  // houses can be left apart until they are smaller, they no longer seethe
     SitePortrait portrait;
     std::vector<PilotFigure> pilots;
 };
@@ -119,7 +121,7 @@ uniform float uTime;
 uniform float uHazeKm;
 uniform vec3 uLightsAfar, uRoofsAfar;
 uniform vec3 uCountry;        // the grass outside the city
-uniform float uAfar, uPixelM;
+uniform float uAfar, uPixelM, uSteady;
 uniform mat3 uToPlan;        // from a pixel to the ground of the site: its place there over the radius of the city
 uniform float uCityKm;
 uniform sampler3D uNoise;
@@ -194,7 +196,8 @@ vec3 haze(vec3 col, float distKm) {
     // already in part where a pixel spans a few metres, or the edges of the houses would seethe.
     vec3 lights = vec3(0.0);
     float stretched = uPixelM > 0.0 ? footprintM : 0.0, px = max(distKm * uPixelM, 0.5 * stretched);
-    float together = mix(max(smoothstep(2.2, 13.0, px), smoothstep(4.0, 14.0, stretched)), uAfar, uNight) * (1.0 - openCountry);
+    // Blended over the frames, a pixel holds the average of what it spans: they are left apart further.
+    float together = mix(max(smoothstep(mix(2.2, 5.0, uSteady), mix(13.0, 22.0, uSteady), px), smoothstep(mix(4.0, 7.0, uSteady), mix(14.0, 22.0, uSteady), stretched)), uAfar, uNight) * (1.0 - openCountry);
     if (together > 0.0 || uAfar > 0.0) {
         vec3 at = uToPlan * vec3(gl_FragCoord.xy, 1.0);
         vec2 plan = at.xy / at.z;
@@ -347,6 +350,7 @@ inline void setSiteCommon(GLuint prog, const SiteView& view, GLuint noise) {
     setVec3(prog, "uCountry", dvec3(view.lawn[0], view.lawn[1], view.lawn[2]) * 1.15);
     setFloat(prog, "uAfar", view.afar);
     setFloat(prog, "uPixelM", view.pixelM);
+    setFloat(prog, "uSteady", view.steady);
     if (view.afar > 0.0 || view.pixelM > 0.0) {
         // The window's x, y and 1 as linear functions of a point of its ground, and back.
         GLint port[4];

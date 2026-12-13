@@ -567,12 +567,14 @@ std::vector<std::pair<Game::Town*, SiteView>> Game::settlementViews(const FrameV
 // to the gate city, looking at it.
 void Game::placeSettlementScene() {
     if (sitePlanet_ < 0) throw std::runtime_error("the planet found has no gate");
-    if (opt_.settlement == "bridge" || opt_.settlement == "bridge-foot") return placeBridgeScene(opt_.settlement == "bridge-foot");
+    if (opt_.settlement == "bridge" || opt_.settlement == "bridge-foot" || opt_.settlement == "bridge-call")
+        return placeBridgeScene(opt_.settlement != "bridge", opt_.settlement == "bridge-call");
+    if (opt_.settlement == "shore") return placeShoreScene();
     SettlementKind kind = SettlementKind::Village;
     const bool cluster = opt_.settlement == "cluster";   // the place with the most others near it
     const bool gateCity = opt_.settlement == "gate";
     if (!cluster && !gateCity && !parseSettlementKind(opt_.settlement.c_str(), kind))
-        throw std::runtime_error("unknown settlement kind '" + opt_.settlement + "' (expected hamlet, village, town, city, metropolis, cluster, gate, bridge or bridge-foot)");
+        throw std::runtime_error("unknown settlement kind '" + opt_.settlement + "' (expected hamlet, village, town, city, metropolis, cluster, gate, bridge, bridge-foot, bridge-call or shore)");
     const Terrain* terrain = planets_->terrain(sitePlanet_);
     const std::vector<Settlement>& list = terrain->settlements().list();
     int best = -1;
@@ -610,6 +612,65 @@ void Game::placeSettlementScene() {
         if (length(others) * p.radiusKm > 0.1) from = normalize(others) * -1.0;
     }
     sysKm_ = centre + (from * away + up * high) / 1000.0;
+    rot_ = quatLookAt(centre - sysKm_, up);
+    lastRot_ = rot_;
+    gal_ = system_.starPos + sysKm_ / kLyKm;
+    referenceDistanceLy(&nearPlanet_, &altitudeKm_);
+    syncCurrentPlanetState();
+}
+
+// The `settlement` scene by the water: the ship hovers low past the edge of the water a settlement looks
+// down on, the one that stands nearest to water (the larger the better), a kilometre from it
+// (or --settlement-view), facing it across the water, where the lamps along its edge are mirrored at night.
+void Game::placeShoreScene() {
+    const Terrain* terrain = planets_->terrain(sitePlanet_);
+    const std::vector<Settlement>& list = terrain->settlements().list();
+    const double radiusKm = terrain->radiusKm();
+    constexpr int kBearings = 16;
+    int best = -1, bestBearing = 0;
+    double bestShoreM = 0, bestScore = 1e300;
+    for (size_t i = 0; i < list.size(); ++i) {
+        const Settlement& s = list[i];
+        // The one whose edge is nearest to water, a larger place counting as a few hundred metres nearer.
+        if (s.gate) continue;
+        const double bonusM = 250.0 * double(int(s.kind));
+        dvec3 east, north;
+        settlementAxes(s.dir, east, north);
+        for (int k = 0; k < kBearings; ++k) {
+            const double angle = k * 2.0 * kPi / kBearings;
+            auto wet = [&](double metres) {
+                double water = 0;
+                const dvec3 dir = normalize(s.dir + (east * std::cos(angle) + north * std::sin(angle)) * (metres / (radiusKm * 1000.0)));
+                return terrain->rawHeight(dir, 14, water) < water;
+            };
+            // Within reach of its lamps (ShoreLights).
+            for (double m = 0.0; m <= 1500.0 && m - bonusM < bestScore; m += m < 200.0 ? 25.0 : 60.0)
+                if (wet(double(s.radiusM) + m)) {
+                    best = int(i);
+                    bestBearing = k;
+                    bestShoreM = m;
+                    bestScore = m - bonusM;
+                    break;
+                }
+        }
+    }
+    if (best < 0) throw std::runtime_error("the city world found has no settlement by the water");
+    const Settlement& s = list[size_t(best)];
+    const Planet& p = system_.planets[size_t(sitePlanet_)];
+    nearPlanet_ = sitePlanet_;
+    const Quat turned = spin(sitePlanet_);
+    dvec3 east, north;
+    settlementAxes(s.dir, east, north);
+    // Past the near edge of the water, a kilometre from the place at least.
+    const double angle = bestBearing * 2.0 * kPi / kBearings;
+    const double away = opt_.settlementViewM > 0 ? opt_.settlementViewM : std::max(1000.0, double(s.radiusM) + bestShoreM + 250.0);
+    const dvec3 bodyDir = normalize(s.dir + (east * std::cos(angle) + north * std::sin(angle)) * (away / (radiusKm * 1000.0)));
+    double water = 0;
+    const double ground = std::max(terrain->rawHeight(bodyDir, 14, water), water);
+    const double high = opt_.settlementViewHeightM > 0 ? opt_.settlementViewHeightM : 25.0;
+    sysKm_ = p.posKm + turned.rotate(bodyDir) * (radiusKm + ground + high / 1000.0);
+    const dvec3 centre = p.posKm + turned.rotate(s.dir) * (radiusKm + s.heightKm);
+    const dvec3 up = turned.rotate(bodyDir);
     rot_ = quatLookAt(centre - sysKm_, up);
     lastRot_ = rot_;
     gal_ = system_.starPos + sysKm_ / kLyKm;

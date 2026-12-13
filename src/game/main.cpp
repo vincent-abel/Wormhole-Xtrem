@@ -26,12 +26,14 @@ void usage() {
         "  --no-shadows        no shadow maps of the sun (the city keeps its coarse shadows)\n"
         "  --no-ssao           no darkening of corners (screen-space ambient occlusion)\n"
         "  --no-bloom          no glow round bright lights\n"
+        "  --no-taa            no temporal antialiasing (the far city and its edges shimmer more as the view moves)\n"
         "  --aa N              antialiasing samples per pixel: 1 (off), 2, 4 or 8 (default: the settings, 4)\n"
         "  --ship DESIGN       the ship's design for this run, modern, classic or runic (default: the settings, modern)\n"
         "  --cockpit           start in the cockpit view instead of the chase view\n"
         "  --look YAW,PITCH    for scripted checks: turn the view YAW degrees to the left and PITCH degrees up\n"
         "  --scene NAME        start at: far, disk, system, star, orbit, surface, tour, city, gate, gatetour,\n"
-        "                      ship, portrait, settlement, lake, river, sea, outpost, outpost-night, resource, resource-ore, resource-debris,\n"
+        "                      ship, portrait, settlement, bridge-call (--settlement bridge-call), lake, river, sea, outpost,\n"
+        "                      outpost-night, resource, resource-ore, resource-debris,\n"
         "                      nebula, blackhole, stellarhole, activehole,\n"
         "                      capture or intergalactic (stellarhole: the nearest stellar black hole; activehole:\n"
         "                      the central hole if it blows jets, else the nearest stellar hole that does)\n"
@@ -92,7 +94,9 @@ void usage() {
         "                        six legs), vessik (crystal, three legs) or taluun (terraces and floating platforms)\n"
         "  --settlement KIND     the settlement scene's kind: hamlet, village, town, city or metropolis (default village),\n"
         "                        cluster: the place with the most others near it, gate: the gate city, or bridge\n"
-        "                        or bridge-foot: the bridge nearest to the gate city\n"
+        "                        or bridge-foot: the bridge nearest to the gate city, bridge-call: on foot past\n"
+        "                        its end, calling the ship parked beyond the other end, shore: low over the\n"
+        "                        water a settlement looks down on, facing it\n"
         "  --settlement-view D,H the settlement scene's camera: D metres from the settlement's centre, H metres up\n"
         "  --portrait-first N    in the portrait scene, the figure of the cast that stands first in the row\n"
         "                      (default: wormhole-xtrem/settings.txt in your configuration directory)\n"
@@ -164,6 +168,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-shadows") opt.noShadows = true;
         else if (a == "--no-ssao") opt.noAmbientOcclusion = true;
         else if (a == "--no-bloom") opt.noBloom = true;
+        else if (a == "--no-taa") opt.noTemporalAA = true;
         else if (a == "--aa") { const int n = std::atoi(value().c_str()); opt.antialiasing = n >= 8 ? 8 : (n >= 4 ? 4 : (n >= 2 ? 2 : 1)); }
         else if (a == "--ship") {
             opt.ship = value();
@@ -173,7 +178,11 @@ int main(int argc, char** argv) {
                 return 2;
             }
         }
-        else if (a == "--scene") opt.scene = value();
+        else if (a == "--scene") {
+            opt.scene = value();
+            // The scene that checks a called ship's way over a bridge is a settlement scene of its own.
+            if (opt.scene == "bridge-call") opt.scene = "settlement", opt.settlement = "bridge-call";
+        }
         else if (a == "--pos") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf", &opt.posX, &opt.posY, &opt.posZ) != 3) { usage(); return 2; } opt.hasPosition = true; }
         else if (a == "--jump") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf", &opt.jumpX, &opt.jumpY, &opt.jumpZ) != 3) { usage(); return 2; } opt.hasJump = true; }
         else if (a == "--galaxy") { if (std::sscanf(value().c_str(), "%lld,%lld,%lld", &opt.galaxyX, &opt.galaxyY, &opt.galaxyZ) != 3) { usage(); return 2; } opt.hasGalaxy = true; }

@@ -14,25 +14,40 @@ class Terrain;
 struct SettlementView;
 
 constexpr int kMaxWaterLights = 32;
-constexpr int kMaxWaterDecks = 8;
+constexpr int kMaxWaterDecks = 32;
 
 struct WaterLight {
     dvec3 relKm;               // the lamp, relative to the camera, in the frame of the system
     dvec3 toKm;                // the other end of a line of light (a strip along a deck); relKm for a lamp
     float rgb[3] = {0, 0, 0};  // the light of its reflection where the water mirrors it whole
-    int deck = -1;             // the deck under it (WaterLights::decks) that hides it from the water below
+    // The pieces of the bridge near it (WaterLights::decks, `decks` of them from `deck`) that hide it
+    // from the water they stand over; -1 for none.
+    int deck = -1, decks = 0;
 };
 
-// A deck over the water, which hides the lamps on it from the water under it: a flat rectangle, its
-// middle relative to the camera and half of each side as a vector, all in the frame of the system (km).
+// A piece of a bridge, which hides the lamps beyond it from the water under it: a flat rectangle (the
+// deck over the river, a stretch of a ramp, a stretch of a rib of an arch), its middle relative to the
+// camera and half of each side as a vector, all in the frame of the system (km).
 struct WaterDeck {
     dvec3 centreKm, halfAlong, halfAcross;
+};
+
+// The pieces of one bridge, decks[first] to decks[first + count - 1], and how far round its middle
+// a lamp is near enough to it to be hidden by them.
+struct WaterBridge {
+    dvec3 centreKm;
+    double reachKm = 0;
+    int first = 0, count = 0;
 };
 
 struct WaterLights {
     std::vector<WaterLight> lights;
     std::vector<WaterDeck> decks;
+    std::vector<WaterBridge> bridges;
 };
+
+// Gives each lamp that is not on a bridge the pieces of the nearest bridge it is near enough to.
+void hideBehindBridges(WaterLights& lights);
 
 // How far the nearest of its light is from the camera.
 double waterLightDistanceKm(const WaterLight& light);

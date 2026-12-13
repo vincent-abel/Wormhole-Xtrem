@@ -277,12 +277,13 @@ vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, flo
     return lit;
 }
 // The lamps by the water at night (WaterLight): where they are, relative to the camera, a line of light
-// running on to uLampTo, the light of their reflections, and the deck (three vectors in uDeck: middle,
-// half along, half across) that hides each from the water under it, -1 for none.
+// running on to uLampTo, the light of their reflections, and the pieces of a bridge (three vectors each
+// in uDeck: middle, half along, half across) that hide each from the water under them: uLampDecks[i]
+// of them from uLampDeck[i], -1 for none.
 uniform int uLamps;
 uniform vec3 uLampAt[32], uLampTo[32], uLampRgb[32];
-uniform int uLampDeck[32];
-uniform vec3 uDeck[24];
+uniform int uLampDeck[32], uLampDecks[32];
+uniform vec3 uDeck[96];
 // Whether the way from the water at p up to the lamp at l passes under the deck: 0 where it does.
 float pastDeck(int k, vec3 p, vec3 l) {
     vec3 c = uDeck[k * 3], u = uDeck[k * 3 + 1], v = uDeck[k * 3 + 2];
@@ -318,14 +319,18 @@ vec3 lampsOnWater(vec3 n, vec3 view, vec3 up, float unseen) {
             float t = den > 1e-12 * len2 ? (b * e - d) / den : 0.0;
             lamp += run * clamp(t, 0.0, 1.0);
         }
-        float shown = uLampDeck[i] >= 0 ? pastDeck(uLampDeck[i], vRel, lamp) : 1.0;
+        float shown = 1.0;
+        for (int k = uLampDeck[i]; k >= 0 && k < uLampDeck[i] + uLampDecks[i] && shown > 0.0; ++k) shown *= pastDeck(k, vRel, lamp);
         if (shown <= 0.0) continue;
         vec3 h = normalize(normalize(lamp - vRel) - view);
         // How far the ripple here, and the water as a whole, would have to lean to mirror the lamp to the eye.
         vec3 tilt = h - n * dot(h, n), lean = h - up * dot(h, up);
-        float a = dot(tilt, fwd) / (3.0 * sharp), c = dot(tilt, side) / sharp;
-        float b2 = dot(lean, fwd) / (2.5 * spread), d2 = dot(lean, side) / (0.4 * spread);
-        sum += uLampRgb[i] * shown * (exp(-a * a - c * c) * (1.0 - 0.5 * unseen) + 0.18 * exp(-b2 * b2 - d2 * d2));
+        // From a few hundred metres on, the streaks of lamps a few tens of metres apart would run into one
+        // band: the ripples there spread the light along the line of sight far more than across it.
+        float apart = mix(1.0, 0.3, smoothstep(0.25, 0.9, length(lamp)));
+        float a = dot(tilt, fwd) / (3.0 * sharp), c = dot(tilt, side) / (sharp * apart);
+        float b2 = dot(lean, fwd) / (2.5 * spread), d2 = dot(lean, side) / (0.4 * spread * apart);
+        sum += uLampRgb[i] * shown * (exp(-a * a - c * c) * (1.0 - 0.5 * unseen) + 0.18 * exp(-b2 * b2 - d2 * d2)) * (0.5 + 0.5 / apart);
     }
     return sum * fres;
 }
@@ -1360,7 +1365,7 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
         const int count = index == lightsPlanet_ ? int(std::min(lights.size(), size_t(kMaxWaterLights))) : 0;
         const int deckCount = count > 0 ? int(std::min(decks.size(), size_t(kMaxWaterDecks))) : 0;
         float at[kMaxWaterLights * 3], to[kMaxWaterLights * 3], rgb[kMaxWaterLights * 3];
-        int deckOf[kMaxWaterLights];
+        int deckOf[kMaxWaterLights], decksOf[kMaxWaterLights];
         float deck[kMaxWaterDecks * 9];
         auto put = [](float* out, const dvec3& v) { out[0] = float(v.x), out[1] = float(v.y), out[2] = float(v.z); };
         for (int i = 0; i < count; ++i) {
@@ -1368,7 +1373,9 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
             put(at + i * 3, unspin.rotate(l.relKm));
             put(to + i * 3, unspin.rotate(l.toKm));
             for (int c = 0; c < 3; ++c) rgb[i * 3 + c] = l.rgb[c];
-            deckOf[i] = l.deck < deckCount ? l.deck : -1;
+            const bool held = l.deck >= 0 && l.deck + l.decks <= deckCount;
+            deckOf[i] = held ? l.deck : -1;
+            decksOf[i] = held ? l.decks : 0;
         }
         for (int i = 0; i < deckCount; ++i) {
             const WaterDeck& d = decks[size_t(i)];
@@ -1382,6 +1389,7 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
             glUniform3fv(glGetUniformLocation(terrainProgram_, "uLampTo"), count, to);
             glUniform3fv(glGetUniformLocation(terrainProgram_, "uLampRgb"), count, rgb);
             glUniform1iv(glGetUniformLocation(terrainProgram_, "uLampDeck"), count, deckOf);
+            glUniform1iv(glGetUniformLocation(terrainProgram_, "uLampDecks"), count, decksOf);
             if (deckCount > 0) glUniform3fv(glGetUniformLocation(terrainProgram_, "uDeck"), deckCount * 3, deck);
         }
     }

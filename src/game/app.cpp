@@ -72,6 +72,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     sunShadows_ = std::make_unique<SunShadowMaps>(2048);
     occlusion_ = std::make_unique<AmbientOcclusion>();
     bloom_ = std::make_unique<Bloom>();
+    temporal_ = std::make_unique<TemporalAntialiasing>();
 
     jobs_ = std::make_unique<JobSystem>(std::max(2u, std::thread::hardware_concurrency() - 1));
     text_ = std::make_unique<TextRenderer>();

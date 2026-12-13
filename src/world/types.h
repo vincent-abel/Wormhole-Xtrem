@@ -114,6 +114,9 @@ struct ZoneKeyHash {
 //   day, whatever the clocks of the two machines say. Works on any planet, with or without a gate;
 //   double precision stays sub-millimetre even at 10,000 km radius.
 // `rot` and `velKmS` are given in the same frame as `posKm`.
+// The feet of a ship whose legs a player tells the others about (game/ship_rest.h's kMostFeet).
+constexpr int kNetShipFeet = 4;
+
 struct RemotePlayerState {
     PlayerId id = 0;
     char name[32]{};
@@ -132,6 +135,9 @@ struct RemotePlayerState {
     Quat shipRot;
     // The design of the ship he chose (render/ship_design.h's ShipDesign), in which the others draw it.
     uint8_t shipDesign = 0;
+    // How much longer than at rest each leg of that ship is, so that its feet stand on a slope as his do
+    // (metres, in the order of the design's feet; negative: shorter). Sent to the half centimetre.
+    float legM[kNetShipFeet] = {};
     uint64_t serverTimeMs = 0;
 };
 

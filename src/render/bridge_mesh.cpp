@@ -311,6 +311,8 @@ void arc(Builder& s, bool ruins) {
 
 }  // namespace
 
+dvec3 bridgeArchAt(const Bridge& b, double t, double side) { return Rib(b)(t, side); }
+
 BridgeLamps bridgeLamps(const Bridge& b, CivilizationEra era) {
     const auto every = [&](double metres) { return 1 + std::max(1, int(std::lround(b.length / metres))); };
     switch (era) {

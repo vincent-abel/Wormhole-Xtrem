@@ -17,7 +17,10 @@ constexpr uint16_t kFrameMagic = 0x5758;  // "WX"
 // in the directory and the table of the discoverers.
 // Version 4: a player on foot tells where the ship he left stands.
 // Version 5: a player tells the design of his ship, so that the others see it as he does.
-constexpr uint16_t kProtoVersion = 5;
+// Version 6: and how far each of its legs stretches, so that its feet stand on a slope there too.
+constexpr uint16_t kProtoVersion = 6;
+// The legs of a ship travel as one byte each: from kLegShortestM up, in steps of kLegStepM.
+constexpr double kLegShortestM = -0.25, kLegStepM = 0.005;
 constexpr uint32_t kMaxFrameBytes = 1024u * 1024u;
 constexpr size_t kFrameHeaderBytes = 8;
 

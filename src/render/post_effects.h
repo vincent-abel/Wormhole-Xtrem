@@ -3,7 +3,10 @@
 //    light. Measured at half resolution from the scene's depth, blurred without crossing edges, and kept
 //    as a factor the picture is multiplied by, strong in the shade and light in the sun;
 //  - bloom: the glow round bright lights (windows at night, lamps, the gate), from the brightest pixels,
-//    spread over a chain of ever smaller pictures and added back by the tone mapping.
+//    spread over a chain of ever smaller pictures and added back by the tone mapping;
+//  - temporal antialiasing: the scene is drawn each frame a fraction of a pixel aside, and each picture
+//    is averaged with the pictures before it, followed to where they show the same ground. A house a
+//    pixel wide far away no longer comes and goes as the camera moves.
 #pragma once
 #include <epoxy/gl.h>
 
@@ -66,6 +69,51 @@ private:
     int w_ = 0, h_ = 0;
     std::vector<Level> levels_;
     GLuint prefilterProgram_ = 0, downProgram_ = 0, upProgram_ = 0, vao_ = 0;
+};
+
+// Temporal antialiasing. The scene is drawn through a view moved by jitter(frame) (applyJitter), then
+// resolve() blends it with what the frames before made of the same place: each pixel is followed back
+// through the depth to where it was seen in the last frame, and that history is kept within the colours
+// round the pixel now, and dropped where it showed something else (a nearer thing, or the sky), so that
+// what moves leaves no trail. What is drawn after the resolve (the ships, the HUD) is not in it.
+class TemporalAntialiasing {
+public:
+    TemporalAntialiasing();
+    ~TemporalAntialiasing();
+    TemporalAntialiasing(const TemporalAntialiasing&) = delete;
+    TemporalAntialiasing& operator=(const TemporalAntialiasing&) = delete;
+
+    // The offset of the view at a frame, in pixels, each coordinate within half a pixel of the centre
+    // (the Halton sequence of bases 2 and 3, eight frames long).
+    static dvec3 jitter(uint64_t frame);
+    // Moves the picture drawn by `viewProj` by `pixels` (x right, y up) of a picture of w x h.
+    static Mat4 applyJitter(const Mat4& viewProj, const dvec3& pixels, int width, int height);
+
+    struct View {
+        Basis camera;
+        double tanHalf = 0.5, aspect = 1.0;   // of the vertical field of view
+        double nearKm = 0.0005;               // the projection's near plane (reversed, infinite depth)
+        // A point relative to the camera now (metres, in the frame of the system) as it was relative to
+        // the camera at the last frame: turn * p + shiftM. Points at infinity are turned only by
+        // skyTurn (the sky does not turn with the ground the camera stands on).
+        double turn[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};    // rows
+        dvec3 shiftM;
+        Mat4 previousViewProj;                // the last frame's, without its jitter
+        bool reset = false;                   // the history shows nothing of this view
+    };
+    // Blends the picture `color` (its depth `depth`, w x h) with its history; the result is result().
+    void resolve(GLuint color, GLuint depth, int width, int height, const View& view);
+    GLuint result() const { return tex_[current_]; }
+    // Draws the result, sharpened by `amount` (0 none .. 1), into the framebuffer bound, over all of it.
+    void present(double amount);
+    size_t bytes() const { return size_t(w_) * size_t(h_) * 8u * 2u; }
+
+private:
+    void resize(int width, int height);
+    int w_ = 0, h_ = 0, current_ = 0;
+    bool fresh_ = true;
+    GLuint tex_[2] = {0, 0}, fbo_[2] = {0, 0};
+    GLuint program_ = 0, sharpenProgram_ = 0, vao_ = 0;
 };
 
 }  // namespace wx

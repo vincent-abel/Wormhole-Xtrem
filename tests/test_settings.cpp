@@ -29,7 +29,7 @@ int main() {
     // Defaults: full volume, every action has a key and a name of its own.
     Settings d;
     CHECK(d.master == 1.0f && d.music == 1.0f && d.effects == 1.0f);
-    CHECK(d.shadows && d.ambientOcclusion && d.bloom);
+    CHECK(d.shadows && d.ambientOcclusion && d.bloom && d.temporalAA);
     CHECK(d.server.empty() && d.playerName == "Pilot");
     CHECK(d.ship == ShipDesign::Modern);
     std::set<std::string> ids, labels;
@@ -52,7 +52,7 @@ int main() {
     s.master = 0.5f; s.music = 0.25f; s.effects = 0.0f;
     s.key[int(Action::Forward)] = 265;      // the Up arrow
     s.key[int(Action::Jump)] = 32;          // Space
-    s.shadows = false; s.bloom = false;
+    s.shadows = false; s.bloom = false; s.temporalAA = false;
     s.server = "example.com:7778";
     s.playerName = "Nova";
     s.ship = ShipDesign::Classic;
@@ -62,7 +62,7 @@ int main() {
     CHECK(readSettings(path, r, error));
     CHECK(r.master == 0.5f && r.music == 0.25f && r.effects == 0.0f);
     for (int i = 0; i < kActionCount; ++i) CHECK(r.key[i] == s.key[i]);
-    CHECK(!r.shadows && r.ambientOcclusion && !r.bloom);
+    CHECK(!r.shadows && r.ambientOcclusion && !r.bloom && !r.temporalAA);
     CHECK(r.server == "example.com:7778" && r.playerName == "Nova");
     CHECK(r.ship == ShipDesign::Classic);
     r.ship = ShipDesign::Runic;

@@ -27,6 +27,21 @@ double waterLightDistanceKm(const WaterLight& light) {
     return length(light.relKm + d * t);
 }
 
+void hideBehindBridges(WaterLights& lights) {
+    for (WaterLight& light : lights.lights) {
+        if (light.deck >= 0) continue;
+        double nearest = 1e300;
+        for (const WaterBridge& b : lights.bridges) {
+            const double km = length(light.relKm - b.centreKm);
+            if (km < b.reachKm && km < nearest) {
+                nearest = km;
+                light.deck = b.first;
+                light.decks = b.count;
+            }
+        }
+    }
+}
+
 void keepNearestWaterLights(std::vector<WaterLight>& lights) {
     if (lights.size() <= size_t(kMaxWaterLights)) return;
     std::nth_element(lights.begin(), lights.begin() + kMaxWaterLights, lights.end(),

@@ -854,7 +854,7 @@ private:
     // frame of the system as the planet stands now; and how near the nearest edge of one is (metres).
     std::vector<FlightObstacle> bridgeObstacles(int planet, const dvec3& nearKm, double withinKm) const;
     double nearestBridgeM(int planet, const dvec3& posKm) const;
-    void placeBridgeScene(bool onFoot);
+    void placeBridgeScene(bool onFoot, bool call = false);
     int settlementPlanet_ = -1, settlementIndex_ = -1;   // the town nearest the ship: index into Terrain::settlements()
     std::future<SettlementLoad> settlementLoading_;
     int loadingPlanet_ = -1, loadingIndex_ = -1;
@@ -895,12 +895,26 @@ private:
     CivilizationProfile settlementCivilization(int planet, const Settlement& s) const;
     SiteShape settlementShape(int planet, const Settlement& s, bool people) const;
     void placeSettlementScene();          // the `settlement` scene
+    void placeShoreScene();               // and its settlement by the water
     SiteView shadowSite_;               // the site drawn this frame, and its map of roof heights (0: none)
     GLuint shadowTex_ = 0;
     std::unique_ptr<SunShadowMaps> sunShadows_;   // the sun's shadows near the camera
     bool shadowsWanted() const { return settings_.shadows && !opt_.noShadows; }
     std::unique_ptr<AmbientOcclusion> occlusion_;
     std::unique_ptr<Bloom> bloom_;
+    // Temporal antialiasing near the ground of a world (temporalWanted), and what the last picture it
+    // was used in needs to follow its pixels: the planet, its turn and the camera in its own frame, the
+    // view. A picture drawn again before the world moves on (while something loads) is one more sample.
+    std::unique_ptr<TemporalAntialiasing> temporal_;
+    bool temporalWanted() const { return settings_.temporalAA && !opt_.noTemporalAA; }
+    struct TemporalPast {
+        bool valid = false;
+        int planet = -1;
+        Quat spin;
+        dvec3 cameraBodyKm;
+        Mat4 viewProj;
+    } temporalPast_;
+    uint64_t temporalDraws_ = 0;        // pictures drawn with it, which step through its jitter
     std::unique_ptr<Environment> environment_;   // the photographed sky the city mirrors
     SitePortrait portrait_;             // the figures of the `portrait` scene
     double eye_ = 1.0;                  // 0..1, how much of the faint sky the eye lets through (1 in the dark)

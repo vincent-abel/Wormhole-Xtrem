@@ -141,6 +141,7 @@ bool writeSettings(const std::string& path, const Settings& s, std::string& erro
     out << "graphics_shadows " << (s.shadows ? 1 : 0) << "\n";
     out << "graphics_ambient_occlusion " << (s.ambientOcclusion ? 1 : 0) << "\n";
     out << "graphics_bloom " << (s.bloom ? 1 : 0) << "\n";
+    out << "graphics_temporal_aa " << (s.temporalAA ? 1 : 0) << "\n";
     out << "graphics_antialiasing " << s.antialiasing << "\n";
     out << "ship_design " << shipDesignId(s.ship) << "\n";
     if (!s.server.empty()) out << "multiplayer_server " << s.server << "\n";
@@ -185,6 +186,7 @@ bool readSettings(const std::string& path, Settings& s, std::string& error) {
         else if (name == "graphics_shadows") s.shadows = value != 0;
         else if (name == "graphics_ambient_occlusion") s.ambientOcclusion = value != 0;
         else if (name == "graphics_bloom") s.bloom = value != 0;
+        else if (name == "graphics_temporal_aa") s.temporalAA = value != 0;
         else if (name == "graphics_antialiasing") s.antialiasing = value >= 8 ? 8 : (value >= 4 ? 4 : (value >= 2 ? 2 : 1));
         else if (name.rfind("key_", 0) == 0 && value >= 32 && value <= 348) {
             for (int i = 0; i < kActionCount; ++i)

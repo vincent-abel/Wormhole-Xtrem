@@ -131,9 +131,9 @@ double Game::nearestBridgeM(int planet, const dvec3& posKm) const {
     return nearest;
 }
 
-// The `settlement` scene at a bridge: the ship hovers beside the one nearest to the gate city, or the pilot
-// stands on the road at its near end.
-void Game::placeBridgeScene(bool onFoot) {
+// The `settlement` scene at a bridge: the ship hovers beside the one nearest to the gate city, the pilot
+// stands on the road at its near end (onFoot), or calls the ship over it from the bank (call).
+void Game::placeBridgeScene(bool onFoot, bool call) {
     const Terrain* terrain = planets_->terrain(sitePlanet_);
     const std::vector<Bridge>& all = terrain->settlements().bridges();
     if (all.empty()) throw std::runtime_error("the city world found has no bridge");
@@ -145,7 +145,30 @@ void Game::placeBridgeScene(bool onFoot) {
     const Quat turned = spin(sitePlanet_);
     const Bridge::Frame f = best->frame(p.radiusKm);
     const dvec3 centre = p.posKm + turned.rotate(f.origin), along = turned.rotate(f.x), up = turned.rotate(f.y), across = turned.rotate(f.z);
-    if (onFoot) {
+    if (call) {
+        // The ship stands on the bank right beside the near ramp. The walker, on the other side of it and
+        // facing it, calls the ship a second in (--press call_ship): it lands between the walker and the
+        // bridge, and its hop from the ground must lift over the deck (CalledFlight::lifts).
+        const double alongM = 0.5 * best->bankA;
+        auto ground = [&](double asideM, double heightKm) {
+            const dvec3 at = centre + (along * (alongM - 0.5 * best->length) + across * asideM) / 1000.0;
+            return p.posKm + normalize(at - p.posKm) * (groundRadiusKm(sitePlanet_, at) + heightKm);
+        };
+        onFoot_ = true;
+        sysKm_ = ground(best->halfWidth + 72.0, (kEyeM + 0.2) / 1000.0);
+        parked_ = {true, frame_.cell, system_.id, sitePlanet_, ground(-best->halfWidth - 32.0, kEyeHeightKm), quatLookAt(along, up)};
+        footHeading_ = -across;
+        footPitch_ = 0.12;
+        rot_ = quatLookAt(footHeading_, up);
+        bool called = false;
+        for (const Options::KeyPress& press : opt_.presses) called = called || press.action == "call_ship";
+        if (!called) {
+            Options::KeyPress press;
+            press.action = "call_ship";
+            press.at = 1.0;
+            opt_.presses.push_back(press);
+        }
+    } else if (onFoot) {
         const dvec3 end = turned.rotate(best->a);
         onFoot_ = true;
         sysKm_ = p.posKm + end * (p.radiusKm + best->waterKm + (best->groundA + kEyeM + 0.2) / 1000.0);

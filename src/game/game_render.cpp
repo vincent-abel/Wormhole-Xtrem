@@ -555,6 +555,7 @@ void Game::render() {
                 sv.pixelM = site_.city ? 1000.0 / pixelsPerRadian : 0.0;
                 sv.era = int(civ.era);
                 sv.lampEra = civ.state == SettlementState::Ruins || civ.state == SettlementState::Wild ? 0 : int(civ.era);
+                sv.lampPeople = int(civ.people);
                 sv.time = time_;
                 // The surface is there a quarter of a second after the last lock; it fades as it tears up.
                 sv.gateOpen = gate_.closing() ? gate_.open() : (gate_.state() == GateRing::State::Open ? saturate(gate_.age() / 0.25) : 0.0);
@@ -608,6 +609,7 @@ void Game::render() {
                     sv.shipM = toSiteM(at);
                     sv.shipDir = {dot(hull.fwd, f.east), 0.0, dot(hull.fwd, f.north)};
                     sv.shipShadow = day * (1.0 - smoothstep(4.0, 60.0, sv.shipM.y));
+                    sv.shipHere = true;
                 }
                 sv.cameraM = toSiteM(view.camKm);
                 sv.portrait = portrait_;

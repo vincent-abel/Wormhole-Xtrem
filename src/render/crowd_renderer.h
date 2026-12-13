@@ -15,6 +15,7 @@
 namespace wx {
 
 class AlienRenderer;
+struct FolkCue;
 class TrafficRenderer;
 class PlazaLifeRenderer;
 
@@ -35,6 +36,8 @@ public:
     // The people of `view.pilots` alone, away from any city.
     void drawPilots(const SiteView& view);
     void drawWild(const SiteView& view, const std::vector<WildProp>& things);
+    // The calls of the folk of another people since the last time (alien_folk.h).
+    void takeFolkCues(std::vector<FolkCue>& out);
 
 private:
     struct FigureBuffers {

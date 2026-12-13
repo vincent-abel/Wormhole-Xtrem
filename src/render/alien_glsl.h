@@ -120,6 +120,26 @@ bool alienSurface(int kind, int style, float seed, vec3 N, vec3 toEye, float nig
         return true;
     }
     // Taluun.
+    if (kind == 0 && N.y > 0.8) {
+        // The floor of a roof or a terrace: tiles laid in squares round its middle, bands of colour
+        // between plain clay, a star at the centre; a pattern of its own on each house.
+        vec2 q = vTop;
+        float ring = max(abs(q.x), abs(q.y));
+        float band = floor(ring / 1.3);
+        vec3 a = vec3(0.70, 0.32, 0.18), b = vec3(0.80, 0.72, 0.56), c = seed < 0.5 ? vec3(0.14, 0.46, 0.48) : vec3(0.24, 0.26, 0.56);
+        float pick = mod(band + floor(seed * 3.0), 3.0);
+        vec3 floorCol = pick < 1.0 ? tint : pick < 2.0 ? mix(a, tint, 0.3) : (fract(seed * 7.0) < 0.5 ? b : mix(c, tint, 0.35));
+        // A star of the third colour along the diagonals in the middle, thin lines of it between bands.
+        float diag = 1.0 - smoothstep(0.10, 0.20, abs(abs(q.x) - abs(q.y)));
+        floorCol = mix(floorCol, c, diag * step(ring, 1.3 * (1.0 + floor(seed * 2.0))) * 0.85);
+        float lines = step(0.5, fract((band + 1.0) * 0.5)) * (1.0 - smoothstep(0.03, 0.07, abs(fract(ring / 1.3) - 0.5)));
+        floorCol = mix(floorCol, c, lines * visible(0.4, ring));
+        vec2 tile = abs(fract(q / 0.45) - 0.5);
+        float grout = (1.0 - smoothstep(0.42, 0.48, max(tile.x, tile.y))) * visible(0.25, q.x);
+        albedo = floorCol * (0.88 + 0.12 * grout) * (0.90 + 0.15 * stain);
+        rough = 0.75;
+        return true;
+    }
     if (kind == 0) {
         // Clay walls: rendered by hand, a painted frieze under the rim, arched windows in rows.
         float plaster = rich(vLocal * 0.45 + seed * 2.0), fine = rich(vLocal * 3.1);

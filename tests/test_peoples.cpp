@@ -11,6 +11,8 @@
 #include "planet/collision.h"
 #include "planet/peoples.h"
 #include "planet/site.h"
+#include "planet/site_obstacles.h"
+#include "render/alien_folk.h"
 #include "render/alien_meshes.h"
 
 using namespace wx;
@@ -36,6 +38,44 @@ Planet world(uint64_t seed) {
     p.gate = true;
     p.city = true;
     return p;
+}
+
+// Whether every parked ship's hull keeps a walker's way from the buildings, the gate, the plaza and
+// the other ships.
+bool hullsClear(const Site& site, const std::vector<AlienShipPlan>& ships) {
+    const SiteObstacles ground(site, 16.0);
+    for (size_t i = 0; i < ships.size(); ++i) {
+        const AlienShipPlan& s = ships[i];
+        if (!s.parked) continue;
+        const double hw = alienShipHalfWidth(site.people, s.design), hl = alienShipLength(site.people, s.design) * 0.5;
+        const double dx = std::sin(double(s.heading)), dz = std::cos(double(s.heading));
+        for (double t = -(hl - hw); t <= hl - hw + 1e-6; t += 0.5) {
+            const double x = s.x + dx * t, z = s.z + dz * t;
+            if (ground.distance(x, z) < hw + 2.5) return false;
+            for (size_t j = 0; j < ships.size(); ++j)
+                if (j != i && ships[j].parked && std::hypot(double(ships[j].x) - x, double(ships[j].z) - z) < hw + 1.0) return false;
+        }
+    }
+    return true;
+}
+
+// How many pairs of folk overlap by more than `by` metres, seen as the discs of their bodies.
+int overlaps(const AlienFolk& folk, const std::vector<FolkPose>& p, double by) {
+    const double r = folk.bodyRadius(), reach = folk.bodyReach();
+    int count = 0;
+    for (size_t i = 0; i < p.size(); ++i)
+        for (size_t j = i + 1; j < p.size(); ++j) {
+            if (std::fabs(p[i].x - p[j].x) > 8 || std::fabs(p[i].z - p[j].z) > 8) continue;
+            double least = 1e9;
+            for (double a : {-1.0, 1.0})
+                for (double b : {-1.0, 1.0}) {
+                    const double ax = p[i].x + std::sin(double(p[i].heading)) * reach * p[i].size * a, az = p[i].z + std::cos(double(p[i].heading)) * reach * p[i].size * a;
+                    const double bx = p[j].x + std::sin(double(p[j].heading)) * reach * p[j].size * b, bz = p[j].z + std::cos(double(p[j].heading)) * reach * p[j].size * b;
+                    least = std::min(least, std::hypot(ax - bx, az - bz) - r * (p[i].size + p[j].size));
+                }
+            if (least < -by) ++count;
+        }
+    return count;
 }
 
 }  // namespace
@@ -119,13 +159,15 @@ int main() {
                 const SiteCollision solid(site, false);
                 const Building& first = site.buildings.front();
                 CHECK(std::fabs(solid.highestWithin(first.x, first.z, 0.5) - first.height) < 0.01);
-                // Its ships: parked ones clear of every building.
+                // Its ships: parked ones clear of every building over their whole hull.
                 const std::vector<AlienShipPlan> ships = planAlienShips(site);
                 CHECK(!ships.empty());
-                for (const AlienShipPlan& s : ships) {
-                    if (!s.parked) continue;
-                    for (const Building& b : site.buildings) CHECK(!b.contains(s.x, s.z, alienShipLength(people, s.design) * 0.5));
-                }
+                CHECK(hullsClear(site, ships));
+                // Its lights: some, none in a building.
+                const std::vector<AlienLight> lights = alienLights(site);
+                CHECK(!lights.empty());
+                for (const AlienLight& l : lights)
+                    for (const Building& b : site.buildings) CHECK(!b.contains(l.x, l.z, 0.5));
             }
         // In ruins: no folk, no ships, buildings still.
         const Planet p = world(77);
@@ -186,6 +228,118 @@ int main() {
             CHECK(std::fabs(at[1] - 80.0f) < 4.01f);
             CHECK(std::fabs(at[4]) > 0.1f);
         }
+    }
+
+    // The gate city of each people: its parked ships keep off the plaza, its avenue and the gate; its
+    // plaza has the people's own lights and none of the human lamp posts.
+    for (int pi = 0; pi < kPeopleCount; ++pi) {
+        const People people = People(pi);
+        const Planet p = world(0x6A7Eull + uint64_t(pi));
+        const CivilizationProfile civ = civilizationProfile(p, CivilizationEra::Medieval, SettlementState::Metropolis, people);
+        const Site site = generateSite(p, &civ);
+        CHECK(site.gate && hasFormalPlaza(site));
+        int lampHeads = 0;
+        for (const ArchPart& part : cityParts(site)) lampHeads += part.building < 0 && part.kind == PartKind::Lamp;
+        if (people == People::Human) {
+            CHECK(lampHeads > 0 && alienLights(site).empty());
+            continue;
+        }
+        CHECK(lampHeads == 0);
+        const std::vector<AlienLight> lights = alienLights(site);
+        CHECK(lights.size() > 40);
+        const std::vector<AlienShipPlan> ships = planAlienShips(site);
+        CHECK(hullsClear(site, ships));
+        for (const AlienShipPlan& s : ships)
+            if (s.parked) CHECK(!(std::fabs(s.x) < 40.0f && s.z < 0.0f && s.z > -420.0f) && std::hypot(s.x, s.z) > kPlazaRadiusM);
+
+        // The folk: those who stand are spread out of each other and of what stands there.
+        AlienFolk folk;
+        folk.setSite(site, ships);
+        CHECK(folk.bodyRadius() > 0.3 && folk.bodyRadius() < 1.5);
+        int standing = 0, stuck = 0;
+        for (const Walker& w : folk.walkers()) {
+            if (w.kind == WalkerKind::Walks) continue;
+            ++standing;
+            stuck += folk.clearance(w.ax, w.az, w.facing) < -0.3;
+        }
+        CHECK(standing > 20 && stuck * 20 <= standing);
+        // Walking a minute, seen from above the plaza: far fewer of them overlap than on their bare
+        // loops, and hardly any stands in a wall.
+        FolkSurroundings sky;
+        sky.cameraM = dvec3(0, 120, -40);
+        int bare = 0, kept = 0;
+        for (int frame = 0; frame <= 1800; ++frame) {
+            const double t = 100.0 + frame / 30.0;
+            folk.update(t, sky);
+            if (frame % 30 != 0 || frame < 300) continue;
+            // The same folk on their bare loops, at the time of their own clocks.
+            std::vector<FolkPose> loops = folk.poses();
+            for (size_t i = 0; i < loops.size(); ++i) {
+                const WalkerState w = walkerState(folk.walkers()[i], t);
+                loops[i].x = w.x, loops[i].z = w.z, loops[i].heading = w.heading;
+            }
+            bare += overlaps(folk, loops, 0.25);
+            kept += overlaps(folk, folk.poses(), 0.25);
+        }
+        int inside = 0, near = 0;
+        for (const FolkPose& f : folk.poses()) {
+            if (std::hypot(f.x - sky.cameraM.x, f.z - sky.cameraM.z) > AlienFolk::kSimulatedWithinM) continue;
+            ++near;
+            inside += folk.clearance(f.x, f.z, f.heading, f.size) < -0.4;
+        }
+        std::printf("peoples: %s folk overlapping %d -> %d, %d of %d in a wall\n", peopleName(people), bare, kept, inside, near);
+        CHECK(kept * 4 <= bare + 4);
+        CHECK(near > 50 && inside * 25 <= near);
+
+        // A pilot who walks up to them: some stop and greet him, the shy step back, and they call.
+        std::vector<FolkCue> cues;
+        folk.takeCues(cues);
+        cues.clear();
+        int greeted = 0, shy = 0, backed = 0;
+        double t = 200.0;
+        for (size_t i = 0; i < folk.walkers().size() && i < 400; ++i) {
+            const Walker& w = folk.walkers()[i];
+            if (w.kind == WalkerKind::Walks) continue;
+            const FolkPose before = folk.poses()[i];
+            FolkSurroundings foot;
+            foot.onFoot = true;
+            foot.cameraM = dvec3(before.x + 3.0 * std::sin(double(before.heading)), 1.7, before.z + 3.0 * std::cos(double(before.heading)));
+            bool sawGreet = false, sawShy = false;
+            for (int frame = 0; frame < 90; ++frame) {
+                folk.update(t, foot);
+                t += 1.0 / 30.0;
+                sawGreet = sawGreet || folk.poses()[i].mood == FolkMood::Greet;
+                sawShy = sawShy || folk.poses()[i].mood == FolkMood::Shy;
+            }
+            const FolkPose after = folk.poses()[i];
+            greeted += sawGreet;
+            shy += sawShy;
+            if (sawShy && std::hypot(after.x - foot.cameraM.x, after.z - foot.cameraM.z) > std::hypot(before.x - foot.cameraM.x, before.z - foot.cameraM.z) + 0.8) ++backed;
+            // He walks away again.
+            FolkSurroundings gone;
+            gone.cameraM = dvec3(0, 120, -40);
+            for (int frame = 0; frame < 30; ++frame, t += 1.0 / 30.0) folk.update(t, gone);
+        }
+        folk.takeCues(cues);
+        std::printf("peoples: %s greeted %d, shy %d (stepped back %d), %zu calls\n", peopleName(people), greeted, shy, backed, cues.size());
+        CHECK(greeted > 0 && shy > 0 && backed * 2 >= shy && !cues.empty());
+
+        // A ship that comes down among them: those near run, and are further from it a few seconds on.
+        size_t who = 0;
+        while (who < folk.poses().size() && std::hypot(folk.poses()[who].x, folk.poses()[who].z) < 30.0) ++who;
+        CHECK(who < folk.poses().size());
+        const FolkPose start = folk.poses()[who];
+        FolkSurroundings landing;
+        landing.cameraM = dvec3(start.x + 10.0, 30.0, start.z);
+        landing.shipHere = true;
+        int fled = 0;
+        for (int frame = 0; frame < 120; ++frame, t += 1.0 / 30.0) {
+            landing.shipM = dvec3(start.x + 12.0, 30.0 - frame * 0.2, start.z);
+            folk.update(t, landing);
+            fled += folk.poses()[who].mood == FolkMood::Flee;
+        }
+        CHECK(fled > 60);
+        CHECK(std::hypot(folk.poses()[who].x - start.x - 12.0, folk.poses()[who].z - start.z) > 22.0);
     }
 
     if (failures) std::printf("%d failure(s)\n", failures);

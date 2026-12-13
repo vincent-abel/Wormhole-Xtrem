@@ -59,7 +59,7 @@ int main() {
     loud.setState(s);
     for (Sound sound : {Sound::Click, Sound::Target, Sound::JumpStart, Sound::JumpEnd, Sound::Land, Sound::Step, Sound::Board, Sound::GateLock,
                         Sound::GateOpen, Sound::GateClose, Sound::GateFail, Sound::GateTravel, Sound::Capture, Sound::Warning, Sound::Ping,
-                        Sound::Wade, Sound::Stroke, Sound::Splash, Sound::Drip})
+                        Sound::Wade, Sound::Stroke, Sound::Splash, Sound::Drip, Sound::FolkOomri, Sound::FolkVessik, Sound::FolkTaluun})
         loud.trigger(sound);
     Level l = measure(renderSeconds(loud, 8.0));
     std::printf("everything: peak %.3f rms %.4f\n", l.peak, l.rms);
@@ -68,7 +68,7 @@ int main() {
     // Each effect makes a sound and ends.
     for (Sound sound : {Sound::Click, Sound::Target, Sound::JumpStart, Sound::JumpEnd, Sound::Land, Sound::Step, Sound::Board, Sound::GateLock,
                         Sound::GateOpen, Sound::GateClose, Sound::GateFail, Sound::GateTravel, Sound::Capture, Sound::Warning, Sound::Ping,
-                        Sound::Wade, Sound::Stroke, Sound::Splash, Sound::Drip}) {
+                        Sound::Wade, Sound::Stroke, Sound::Splash, Sound::Drip, Sound::FolkOomri, Sound::FolkVessik, Sound::FolkTaluun}) {
         Synth quiet(1);
         AudioState off;
         off.music = 0;
@@ -82,6 +82,18 @@ int main() {
         CHECK(during.peak > before.peak + 0.02);
         CHECK(after.peak < 0.01);
     }
+    // The calls of the folk of another people stay soft, startled or not.
+    for (Sound sound : {Sound::FolkOomri, Sound::FolkVessik, Sound::FolkTaluun})
+        for (float pitch : {1.0f, 1.35f}) {
+            Synth quiet(3);
+            AudioState off;
+            off.music = 0;
+            quiet.setState(off);
+            renderSeconds(quiet, 1.0);
+            quiet.trigger(sound, 1.0f, pitch);
+            const Level call = measure(renderSeconds(quiet, 1.5));
+            CHECK(call.finite && call.peak > 0.03 && call.peak < 0.35);
+        }
     // Water laps round who stands in it; with the ears under it the high notes are gone.
     AudioState wet;
     wet.music = 0;

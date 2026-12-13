@@ -11,7 +11,7 @@ namespace wx {
 
 namespace {
 
-constexpr int kFolkFloats = 12, kShipFloats = 8;
+constexpr int kFolkFloats = 16, kShipFloats = 8;
 constexpr double kFineFolkM = 70.0, kFineShipM = 450.0;
 
 // Shared by both programs: turns, and the light of the sun dimmed by the city's shadows.
@@ -47,18 +47,24 @@ const char* kFolkVs = R"(
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(location=2) in vec3 aInfo;   // part, weight, mat
 layout(location=3) in vec4 aWhere;   // x, y, z, heading
 layout(location=4) in vec4 aGait;    // metres walked, 0 standing .. 1 at full pace, seed, attention to the pilot
-layout(location=5) in vec4 aLook;    // head turned (radians, from the body), raised, size, unused
+layout(location=5) in vec4 aLook;    // head turned (radians, from the body), raised, size, greeting 0..1
+layout(location=6) in vec4 aMood;    // fear 0..1, mood (alien_folk.h), unused, unused
 uniform int uPeople;
 uniform vec3 uPivot[12];
 out vec3 vRel, vNormal, vModel, vSite;
 out float vMat, vWeight;
-flat out float vSeed, vAlert;
+flat out float vSeed, vAlert, vGesture, vFear;
 void main() {
     int part = int(aInfo.x + 0.5);
     float w = aInfo.y;
     vec3 p = aPos, n = aNormal;
-    float walked = aGait.x, moving = aGait.y, seed = aGait.z, alert = aGait.w;
+    float walked = aGait.x, seed = aGait.z, alert = aGait.w;
+    // Running is a longer stride, not wilder legs.
+    float moving = min(aGait.y, 1.25);
+    float greet = aLook.w, fear = aMood.x;
     float t = uTime + seed * 61.0;
+    // A greeting comes and goes in beats.
+    float beat = greet * (0.5 + 0.5 * sin(t * 6.0));
     if (uPeople == 1) {
         // Six legs in two tripods: the front and back legs of one side with the middle one of the other.
         float ph = walked / 1.15 * 6.2831853;
@@ -66,22 +72,27 @@ void main() {
             int k = part - 1, side = k % 2, pair = k / 2;
             float off = ((pair + side) % 2 == 0) ? 0.0 : 3.14159265;
             float sw = sin(ph + off) * 0.38 * moving;
+            // Greeting, it lifts and paws with one front leg; afraid, it tucks its legs under it.
+            if (part == 1) sw -= greet * (0.7 + 0.35 * sin(t * 6.0));
+            sw += fear * 0.25 * (pair == 0 ? 1.0 : pair == 2 ? -1.0 : 0.0);
             vec3 piv = uPivot[part];
             p = piv + turnX(p - piv, sw);
             n = turnX(n, sw);
             p.y += max(0.0, cos(ph + off)) * 0.12 * moving * w;
         } else if (part == 7) {
             vec3 piv = uPivot[7];
-            float raise = aLook.y + 0.06 * sin(t * 0.6) - 0.05 * moving * sin(ph * 2.0);
+            // It nods as it greets, and draws its neck in when afraid.
+            float raise = aLook.y + 0.06 * sin(t * 0.6) - 0.05 * moving * sin(ph * 2.0) + 0.30 * beat - 0.45 * fear;
             p = piv + turnY(turnX(p - piv, raise), aLook.x);
             n = turnY(turnX(n, raise), aLook.x);
         } else if (part == 8) {
             vec3 piv = uPivot[8];
-            float sway = 0.28 * sin(t * 1.3 + ph * 0.5) * (0.4 + 0.6 * moving);
+            float sway = 0.28 * sin(t * 1.3 + ph * 0.5) * (0.4 + 0.6 * moving) + 0.35 * greet * sin(t * 9.0);
             p = piv + turnY(p - piv, sway);
             n = turnY(n, sway);
         }
         p.y += 0.035 * sin(ph * 2.0) * moving;
+        if (part == 0 || part >= 7) p.y -= 0.22 * fear;
     } else if (uPeople == 2) {
         // Three legs stepping one after the other; the body sways a little over them.
         float ph = walked / 1.7 * 6.2831853;
@@ -94,8 +105,9 @@ void main() {
             p.y += max(0.0, cos(ph + off)) * 0.16 * moving * w;
         } else if (part == 7) {
             vec3 piv = uPivot[7];
-            float raise = aLook.y + 0.04 * sin(t * 0.9);
-            p = piv + turnY(turnX(p - piv, raise), aLook.x + 0.15 * sin(t * 0.37) * (1.0 - alert));
+            // It bows its lens as it greets, and lifts it high when alarmed.
+            float raise = aLook.y + 0.04 * sin(t * 0.9) - 0.55 * greet * smoothstep(0.2, 0.9, 0.5 + 0.5 * sin(t * 2.6)) + 0.35 * fear;
+            p = piv + turnY(turnX(p - piv, raise), aLook.x + 0.15 * sin(t * 0.37) * (1.0 - alert) + 0.25 * fear * sin(t * 11.0));
             n = turnY(turnX(n, raise), aLook.x);
         }
         if (part == 0 || part == 7) {
@@ -104,23 +116,28 @@ void main() {
             n = turnZ(n, roll);
             p.y += 0.05 * sin(ph * 3.0 + 1.0) * moving;
         }
+        // Afraid, it crouches on its stilts.
+        if (part == 0 || part == 7) p.y -= 0.35 * fear;
+        else if (part >= 1 && part <= 3) p.y -= 0.35 * fear * (1.0 - w);
     } else {
         // A bell that pulses as it drifts, its tendrils trailing behind, its arms reaching for the pilot.
-        float pulse = sin(t * 2.1);
+        // Its bell beats faster as it greets or takes fright.
+        float pulse = sin(t * (2.1 + 2.5 * greet + 4.0 * fear));
         if (part == 0 && p.y > 1.3) {
             float rim = 1.0 - smoothstep(1.45, 2.18, p.y);
-            p.xz *= 1.0 + 0.07 * pulse * rim;
+            p.xz *= (1.0 + 0.07 * pulse * rim) * (1.0 - 0.10 * fear * rim);
         } else if (part >= 1 && part <= 8) {
             float k = float(part);
             float wt = pow(w, 1.5);
-            p += wt * vec3(0.10 * sin(t * 1.3 + k * 0.9), 0.05 * sin(t * 1.7 + k) + 0.10 * moving, 0.10 * cos(t * 1.1 + k * 1.3) - 0.55 * moving);
+            p += wt * vec3(0.10 * sin(t * 1.3 + k * 0.9), 0.05 * sin(t * 1.7 + k) + 0.10 * moving + 0.45 * fear, 0.10 * cos(t * 1.1 + k * 1.3) - 0.55 * moving);
         } else if (part == 9 || part == 10) {
             vec3 piv = uPivot[part];
-            float reach = alert * 1.05 + 0.10 * sin(t * 1.2 + float(part));
+            // Raised to the pilot, waved in greeting, folded up in fright.
+            float reach = alert * 1.05 * (1.0 - fear) + 0.10 * sin(t * 1.2 + float(part)) + greet * (0.9 + 0.55 * sin(t * 6.0 + float(part) * 1.7)) - 0.6 * fear;
             p = piv + turnX(p - piv, reach);
             n = turnX(n, reach);
         }
-        float tilt = -0.16 * moving + 0.10 * alert;
+        float tilt = -0.16 * moving + 0.10 * alert * (1.0 - fear) - 0.12 * fear;
         p = vec3(0.0, 1.5, 0.0) + turnX(p - vec3(0.0, 1.5, 0.0), tilt);
         n = turnX(n, tilt);
         p.y += 0.07 * sin(t * 1.05) + 0.03 * pulse;
@@ -135,13 +152,15 @@ void main() {
     vWeight = w;
     vSeed = seed;
     vAlert = alert;
+    vGesture = greet;
+    vFear = fear;
     gl_Position = uViewProj * vec4(vRel, 1.0);
 })";
 
 const char* kFolkFs = R"(
 in vec3 vRel, vNormal, vModel, vSite;
 in float vMat, vWeight;
-flat in float vSeed, vAlert;
+flat in float vSeed, vAlert, vGesture, vFear;
 out vec4 oCol;
 void main() {
     if (uCast > 0.5) { oCol = vec4(0.0, 0.0, 0.0, uShadowLight); return; }
@@ -163,7 +182,7 @@ void main() {
         col = shine(a, n, view, sun, 24.0, 0.10);
         if (mat == 2) {
             col = vec3(0.04);
-            glow = vec3(0.80, 1.0, 0.40) * (0.6 + 1.6 * uNight + 2.2 * vAlert);
+            glow = mix(vec3(0.80, 1.0, 0.40), vec3(1.0, 0.55, 0.30), vFear) * (0.6 + 1.6 * uNight + 2.2 * vAlert + 2.5 * vGesture);
         }
     } else if (uPeople == 2) {
         // Vessik: glossy plates of pale chitin, a lens of crystal lit from within.
@@ -176,7 +195,7 @@ void main() {
         if (mat == 2) {
             float pulse = 0.8 + 0.2 * sin(uTime * 3.0 + vSeed * 20.0);
             col = shine(vec3(0.05, 0.04, 0.10), n, view, sun, 200.0, 0.9);
-            glow = mix(vec3(0.55, 0.45, 1.0), vec3(0.85, 0.95, 1.0), vAlert) * (0.8 + 1.4 * uNight + 1.8 * vAlert) * pulse;
+            glow = mix(mix(vec3(0.55, 0.45, 1.0), vec3(0.85, 0.95, 1.0), vAlert), vec3(1.0, 0.35, 0.45), vFear) * (0.8 + 1.4 * uNight + 1.8 * vAlert + 3.0 * vGesture) * pulse;
         }
     } else {
         // Taluun: a bell as clear as a jelly, lighter at its rim, glowing at night; a warm core.
@@ -188,7 +207,7 @@ void main() {
         col = shine(a, n, view, sun, 40.0, 0.35);
         col += tint * fres * (0.25 + 0.9 * uNight) * (0.6 + 0.4 * veins);
         glow = tint * (0.02 + 0.25 * uNight) * (1.0 - vWeight * 0.7);
-        if (mat == 2) glow = vec3(1.0, 0.72, 0.36) * (0.7 + 1.8 * uNight + 1.5 * vAlert);
+        if (mat == 2) glow = mix(vec3(1.0, 0.72, 0.36), vec3(0.55, 0.85, 1.0), vFear) * (0.7 + 1.8 * uNight + 1.5 * vAlert + 2.0 * vGesture + 1.5 * vFear);
     }
     oCol = vec4(haze(col + glow, length(vRel)), 1.0);
 })";
@@ -338,10 +357,9 @@ void AlienRenderer::upload(Mesh& mesh, const std::vector<AlienVertex>& vertices,
 void AlienRenderer::setSite(const Site& site) {
     site_ = site;
     active_ = alienPeople(site.people) && site.city;
-    clock_.assign(site.walkers.size(), 0.0);
-    attention_.assign(site.walkers.size(), 0.0);
     lastTime_ = -1;
     ships_ = active_ ? planAlienShips(site) : std::vector<AlienShipPlan>{};
+    folk_.setSite(active_ ? site : Site{}, ships_);
     if (!active_ || built_ == site.people) return;
     release();
     for (int lod = 0; lod < kAlienLods; ++lod) {
@@ -361,19 +379,13 @@ void AlienRenderer::setSite(const Site& site) {
 void AlienRenderer::draw(const SiteView& view, bool shadows) {
     if (!active_) return;
     if (!shadows && view.time != lastTime_) {
-        // Each walker's clock runs slower the more it attends to the pilot, so that it stops where it
-        // stands and walks on from there; a jump in time is not played through.
-        const double step = lastTime_ < 0 || view.time < lastTime_ || view.time - lastTime_ > 0.5 ? 0.0 : view.time - lastTime_;
-        if (lastTime_ < 0)
-            for (double& c : clock_) c = view.time;
-        const bool onFoot = view.cameraM.y < 6.0;
-        for (size_t i = 0; i < site_.walkers.size(); ++i) {
-            const WalkerState s = walkerState(site_.walkers[i], clock_[i]);
-            const double d = std::hypot(double(s.x) - view.cameraM.x, double(s.z) - view.cameraM.z);
-            const double wanted = onFoot ? 1.0 - smoothstep(5.0, 11.0, d) : 0.0;
-            attention_[i] += clampd(wanted - attention_[i], -0.6 * step, 1.5 * step);
-            clock_[i] += step * (1.0 - attention_[i]);
-        }
+        FolkSurroundings around;
+        around.cameraM = view.cameraM;
+        around.onFoot = view.cameraM.y < 6.0;
+        around.shipHere = view.shipHere;
+        around.shipM = view.shipM;
+        around.shipDir = view.shipDir;
+        folk_.update(view.time, around);
         lastTime_ = view.time;
     }
     glEnable(GL_DEPTH_TEST);
@@ -389,26 +401,18 @@ void AlienRenderer::draw(const SiteView& view, bool shadows) {
 void AlienRenderer::drawFolk(const SiteView& view, bool shadows) {
     for (auto& r : rows_) r.clear();
     const double eyeY = view.cameraM.y;
-    for (size_t i = 0; i < site_.walkers.size(); ++i) {
-        const Walker& w = site_.walkers[i];
-        const WalkerState s = walkerState(w, clock_.empty() ? view.time : clock_[i]);
+    for (const FolkPose& s : folk_.poses()) {
         const double ground = -(double(s.x) * s.x + double(s.z) * s.z) / (2.0 * view.planetRadiusM);
         const dvec3 at(s.x, ground, s.z);
         const double dist = length(at - view.cameraM);
         if (dist > kFolkWithinM || (shadows && dist > 160.0)) continue;
-        const double attention = attention_.empty() ? 0.0 : attention_[i];
-        // It turns towards the pilot as it attends to him, its head first.
+        // Its head turns to the pilot as it attends to him, further than its body.
         const double toPilot = std::atan2(view.cameraM.x - s.x, view.cameraM.z - s.z);
-        const double turn = std::remainder(toPilot - double(s.heading), 2.0 * kPi);
-        const double heading = double(s.heading) + turn * attention * 0.75;
-        const double headTurn = clampd(std::remainder(toPilot - heading, 2.0 * kPi), -1.1, 1.1) * attention;
-        const double raise = std::atan2(eyeY - double(body_.height), std::max(dist, 1.0)) * attention;
-        const double moving = double(s.moving) * (1.0 - attention);
-        Rng rng(hashCombine(uint64_t(w.seed), 0x464F4C4Bull));
-        const float seed = float(rng.uniform()), size = float(rng.range(0.88, 1.10));
+        const double headTurn = clampd(std::remainder(toPilot - double(s.heading), 2.0 * kPi), -1.1, 1.1) * s.attention;
+        const double raise = std::atan2(eyeY - double(body_.height), std::max(dist, 1.0)) * s.attention;
         const int lod = dist < kFineFolkM ? 0 : 1;
-        rows_[lod].insert(rows_[lod].end(), {s.x, float(ground), s.z, float(heading), float(s.walked), float(moving), seed, float(attention), float(headTurn),
-                                             float(raise), size, 0.0f});
+        rows_[lod].insert(rows_[lod].end(), {s.x, float(ground), s.z, s.heading, float(s.walked), s.moving, s.seed, s.attention, float(headTurn), float(raise),
+                                             s.size, s.gesture, s.fear, float(int(s.mood)), 0.0f, 0.0f});
     }
     setSiteCommon(folkProgram_, view, noise_);
     setCast(folkProgram_, view, shadows);

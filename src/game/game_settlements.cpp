@@ -517,6 +517,7 @@ SiteView Game::townView(const Town& town, const FrameView& view) const {
     // The open country is veiled as the terrain round it is, much less than the streets of a great city.
     sv.hazeKm = float(p.radiusKm * 0.014 / 0.22);
     sv.fade = town.shown;
+    sv.lampPeople = int(town.site.people);
     sv.time = time_;
     sv.gateOpen = 0;
     sv.locks = 0;
@@ -540,6 +541,7 @@ SiteView Game::townView(const Town& town, const FrameView& view) const {
         sv.shipM = toTown(at);
         sv.shipDir = {dot(hull.fwd, f.east), 0.0, dot(hull.fwd, f.north)};
         sv.shipShadow = day * (1.0 - smoothstep(4.0, 60.0, sv.shipM.y));
+        sv.shipHere = true;
     }
     sv.cameraM = toTown(view.camKm);
     return sv;

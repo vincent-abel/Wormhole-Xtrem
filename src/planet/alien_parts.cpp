@@ -5,6 +5,7 @@
 
 #include "core/hash.h"
 #include "core/math.h"
+#include "planet/site_obstacles.h"
 
 namespace wx {
 
@@ -67,44 +68,64 @@ private:
 
 // ---------------------------------------------------------------------------------------------
 // Oomri: shells grown in clusters of bulbs, each swelling from a ring of coral and closing in a cap,
-// ringed by growth bands, with a low round portal; lantern pods on stalks round them.
+// ringed by growth bands, with a low round portal; lantern pods on stalks round them. Their shells
+// take the colours of the sea floor, their caps a stronger colour of their own, so that from the air a
+// town is a reef of tints and not a field of grey; and a house is grown in one of four habits.
 
-const Rgb kShells[4] = {{0.88f, 0.84f, 0.76f}, {0.90f, 0.74f, 0.66f}, {0.70f, 0.80f, 0.74f}, {0.84f, 0.76f, 0.60f}};
+const Rgb kShells[6] = {{0.92f, 0.85f, 0.72f}, {0.94f, 0.62f, 0.50f}, {0.54f, 0.78f, 0.66f},
+                        {0.92f, 0.73f, 0.42f}, {0.84f, 0.58f, 0.64f}, {0.50f, 0.68f, 0.74f}};
+const Rgb kCaps[5] = {{0.74f, 0.36f, 0.22f}, {0.30f, 0.56f, 0.48f}, {0.88f, 0.66f, 0.28f}, {0.58f, 0.34f, 0.46f}, {0.96f, 0.93f, 0.86f}};
 const Rgb kCoral{0.62f, 0.46f, 0.40f}, kPod{0.66f, 1.0f, 0.52f};
 
+// How a house is grown: 0 a cluster of bulbs, 1 a tall twisted conch, 2 a wide low limpet, 3 a bulb
+// grown on a bulb. The landmark is always the hive.
+int oomriHabit(const Building& b) {
+    if (b.style == kAlienLandmark) return -1;
+    const uint32_t h = uint32_t(mix64(uint64_t(b.seed) * 0x9E37ull + 0x4F48ull));
+    const uint32_t pick = h % 100;
+    return pick < 42 ? 0 : pick < 60 ? 1 : pick < 80 ? 2 : 3;
+}
+
+struct BulbForm {
+    float taper = 0.58f, bulge = 0.30f, exponent = 2.0f, twist = 0.0f;
+    float bottom = 0.0f;    // where its body starts: above 0 it is grown on another
+    float capShare = 1.0f;  // of the cap's height to the radius of its top
+};
+
 // One bulb of radius r standing at (x, z), its cap at `top`. Its widest part stays inside r.
-void oomriBulb(Parts& m, float x, float z, float r, float top, Rgb shell, float seed, bool ruins, bool door, float doorYaw) {
+void oomriBulb(Parts& m, float x, float z, float r, float top, Rgb shell, Rgb cap, float seed, bool ruins, bool door, float doorYaw, BulbForm form = {}) {
     LoftSpec body;
-    body.exponent = 2.0f;
-    body.taper = 0.58f;
-    body.bulge = 0.30f;
+    body.exponent = form.exponent;
+    body.taper = form.taper;
+    body.bulge = form.bulge;
+    body.twist = form.twist;
     const float capR = r * body.taper;
-    const float wallTop = std::max(top - capR * (1.05f + 0.25f * seed), std::min(1.4f, top * 0.6f));
+    const float wallTop = std::max(top - capR * (1.05f + 0.25f * seed) * form.capShare, std::max(form.bottom + 1.0f, std::min(1.4f, top * 0.6f)));
     const float capH = top - wallTop;
-    body.loftBottom = 0.0f;
+    body.loftBottom = form.bottom;
     body.loftTop = wallTop;
     // The bulge swells the outline by (1 + bulge) at mid-height over a mean scale (1 + taper) / 2.
     const float fit = 1.0f / std::max(1.0f, (0.5f * (1.0f + body.taper)) * (1.0f + body.bulge));
-    m.loft(LoftKind::Body, PartKind::Stone, x, z, r * 1.0f, r * 1.0f, -1.5f, 0.35f, kCoral, 0.0f, LoftSpec{}).shades = true;
-    m.loft(LoftKind::Body, PartKind::Facade, x, z, r * fit, r * fit, 0.0f, wallTop, shell, 0.0f, body).shades = true;
-    // Growth bands round it, a little proud of the shell.
-    const int bands = std::clamp(int(wallTop / 2.6f), 1, 5);
+    if (form.bottom <= 0.0f) m.loft(LoftKind::Body, PartKind::Stone, x, z, r * 1.0f, r * 1.0f, -1.5f, 0.35f, kCoral, 0.0f, LoftSpec{}).shades = true;
+    m.loft(LoftKind::Body, PartKind::Facade, x, z, r * fit, r * fit, form.bottom, wallTop, shell, 0.0f, body).shades = true;
+    // Growth bands round it, a little proud of the shell, in the colour of its cap.
+    const int bands = std::clamp(int((wallTop - form.bottom) / 2.6f), 1, 6);
     for (int k = 1; k <= bands; ++k) {
-        const float y = wallTop * float(k) / float(bands + 1);
-        m.loft(LoftKind::Band, PartKind::Roof, x, z, r * fit, r * fit, y - 0.09f, y + 0.09f, scaled(shell, 0.86f), 1.0f, body, 0.10f);
+        const float y = form.bottom + (wallTop - form.bottom) * float(k) / float(bands + 1);
+        m.loft(LoftKind::Band, PartKind::Roof, x, z, r * fit, r * fit, y - 0.11f, y + 0.11f, mixRgb(scaled(shell, 0.8f), cap, 0.45f), 1.0f, body, 0.10f);
     }
     if (!ruins || seed > 0.5f) {
-        m.add(ArchShape::Dome, PartKind::Roof, x, z, capR * fit * 1.02f, capR * fit * 1.02f, wallTop - 0.05f, wallTop + capH, 0.0f, mixRgb(shell, {0.96f, 0.94f, 0.90f}, 0.4f))
-            .shades = true;
+        m.add(ArchShape::Dome, PartKind::Roof, x, z, capR * fit * 1.02f, capR * fit * 1.02f, wallTop - 0.05f, wallTop + capH, 0.0f, cap).shades = true;
         // The small vent that crowns it.
         m.add(ArchShape::Cylinder, PartKind::Glass, x, z, capR * 0.16f, capR * 0.16f, wallTop + capH * 0.80f, top, 0.0f, kPod);
     }
     if (door) {
         const float reach = r * fit * 0.98f;
         const float dx = -std::sin(doorYaw) * reach, dz = std::cos(doorYaw) * reach;
-        const float dh = std::min(2.8f, wallTop * 0.7f);
-        m.add(ArchShape::Arch, PartKind::Stone, x + dx, z + dz, std::min(1.25f, r * 0.35f), 0.55f, 0.0f, dh, doorYaw, scaled(kCoral, 0.8f));
-        m.add(ArchShape::BevelBox, PartKind::Lamp, x + dx * 0.97f, z + dz * 0.97f, std::min(0.85f, r * 0.24f), 0.2f, 0.0f, dh * 0.8f, doorYaw, {0.70f, 1.0f, 0.55f});
+        const float dh = std::min(2.8f, (wallTop - form.bottom) * 0.7f);
+        m.add(ArchShape::Arch, PartKind::Stone, x + dx, z + dz, std::min(1.25f, r * 0.35f), 0.55f, form.bottom, form.bottom + dh, doorYaw, scaled(kCoral, 0.8f));
+        m.add(ArchShape::BevelBox, PartKind::Lamp, x + dx * 0.97f, z + dz * 0.97f, std::min(0.85f, r * 0.24f), 0.2f, form.bottom, form.bottom + dh * 0.8f, doorYaw,
+              {0.70f, 1.0f, 0.55f});
     }
 }
 
@@ -119,13 +140,15 @@ void oomriPod(Parts& m, float x, float z, float h) {
 void oomriBuilding(Parts& m, const Building& b, bool ruins) {
     Rng rng(hashCombine(uint64_t(b.seed), 0x4F4F4D52ull));
     const float seed = float(b.seed % 4096) / 4096.0f;
-    const Rgb shell = mixRgb(kShells[b.seed % 4], kShells[(b.seed >> 3) % 4], float(rng.uniform()) * 0.4f);
+    const Rgb shell = mixRgb(kShells[b.seed % 6], kShells[(b.seed >> 3) % 6], float(rng.uniform()) * 0.3f);
+    const Rgb cap = kCaps[(b.seed >> 6) % 5];
     const float rBase = std::min(b.halfW, b.halfD);
     if (b.style == kAlienLandmark) {
         // The great hive: three bulbs one upon the other, buttressed by roots, crowned by pods.
         const float r0 = rBase * 0.92f;
         const float h0 = b.height * 0.48f, h1 = b.height * 0.78f;
-        oomriBulb(m, b.x, b.z, r0, h0, shell, seed, ruins, true, 0.0f);
+        const Rgb hive = mixRgb(shell, {0.95f, 0.80f, 0.62f}, 0.35f);
+        oomriBulb(m, b.x, b.z, r0, h0, hive, cap, seed, ruins, true, 0.0f);
         if (!ruins) {
             LoftSpec upper;
             upper.exponent = 2.0f;
@@ -134,13 +157,13 @@ void oomriBuilding(Parts& m, const Building& b, bool ruins) {
             upper.loftBottom = h0 - r0 * 0.3f;
             upper.loftTop = h1;
             const float r1 = r0 * 0.48f;
-            m.loft(LoftKind::Body, PartKind::Facade, b.x, b.z, r1, r1, h0 - r0 * 0.3f, h1, mixRgb(shell, {0.95f, 0.92f, 0.86f}, 0.3f), 0.0f, upper).shades = true;
+            m.loft(LoftKind::Body, PartKind::Facade, b.x, b.z, r1, r1, h0 - r0 * 0.3f, h1, mixRgb(hive, {0.95f, 0.92f, 0.86f}, 0.3f), 0.0f, upper).shades = true;
             for (int k = 1; k <= 3; ++k) {
                 const float y = upper.loftBottom + (h1 - upper.loftBottom) * float(k) / 4.0f;
-                m.loft(LoftKind::Band, PartKind::Roof, b.x, b.z, r1, r1, y - 0.12f, y + 0.12f, scaled(shell, 0.85f), 1.0f, upper, 0.12f);
+                m.loft(LoftKind::Band, PartKind::Roof, b.x, b.z, r1, r1, y - 0.12f, y + 0.12f, cap, 1.0f, upper, 0.12f);
             }
             const float r2 = r1 * 0.6f;
-            m.add(ArchShape::Dome, PartKind::Roof, b.x, b.z, r2, r2, h1 - 0.1f, b.height - 2.5f, 0.0f, mixRgb(shell, {0.98f, 0.96f, 0.92f}, 0.5f)).shades = true;
+            m.add(ArchShape::Dome, PartKind::Roof, b.x, b.z, r2, r2, h1 - 0.1f, b.height - 2.5f, 0.0f, cap).shades = true;
             m.add(ArchShape::Cylinder, PartKind::Beacon, b.x, b.z, r2 * 0.22f, r2 * 0.22f, b.height - 3.2f, b.height, 0.0f, kPod);
             // A crown of pods round the shoulder of the lower bulb.
             for (int k = 0; k < 8; ++k) {
@@ -160,21 +183,69 @@ void oomriBuilding(Parts& m, const Building& b, bool ruins) {
         }
         return;
     }
-    // A cluster: the main bulb towards the back of the lot, its door to the front (+z), one to three
-    // smaller ones round it, pods between them.
-    const float r0 = rBase * (b.style == 2 ? 0.78f : 0.62f);
-    const float cx = b.x + (b.halfW - r0) * float(rng.range(-0.6, 0.6)), cz = b.z - (b.halfD - r0) * 0.55f;
-    oomriBulb(m, cx, cz, r0, b.height, shell, seed, ruins, true, 0.0f);
-    const int others = b.style == 2 ? 1 : 1 + int(rng.uniform() * 2.99);
+    const int habit = oomriHabit(b);
+    // A low wall of coral round the yard, its front left open.
+    if (!ruins && rng.uniform() < 0.55) {
+        const Rgb wall = mixRgb(kCoral, cap, 0.25f);
+        const float h = float(rng.range(0.6, 1.1));
+        for (float s : {-1.0f, 1.0f})
+            m.add(ArchShape::BevelBox, PartKind::Stone, b.x + s * (b.halfW - 0.3f), b.z, 0.3f, b.halfD * 0.92f, -0.3f, h, 0.0f, wall);
+        m.add(ArchShape::BevelBox, PartKind::Stone, b.x, b.z - (b.halfD - 0.3f), b.halfW * 0.92f, 0.3f, -0.3f, h, 0.0f, wall);
+    }
+    float cx = b.x, cz = b.z, r0 = rBase;
+    if (habit == 1) {
+        // A conch: one tall narrow shell, twisted, with two small bulbs at its foot.
+        r0 = rBase * float(rng.range(0.42, 0.55));
+        cx = b.x + (b.halfW - r0) * float(rng.range(-0.4, 0.4));
+        cz = b.z + (b.halfD - r0) * float(rng.range(-0.5, 0.1));
+        BulbForm conch;
+        conch.taper = 0.22f;
+        conch.bulge = 0.12f;
+        conch.exponent = 2.7f;
+        conch.twist = float(rng.range(0.8, 1.6)) * (rng.uniform() < 0.5 ? -1.0f : 1.0f);
+        conch.capShare = 2.2f;
+        oomriBulb(m, cx, cz, r0, b.height, shell, cap, seed, ruins, true, 0.0f, conch);
+    } else if (habit == 2) {
+        // A limpet: one wide low shell over the lot, ribbed, its cap broad.
+        r0 = rBase * 0.9f;
+        BulbForm limpet;
+        limpet.taper = 0.82f;
+        limpet.bulge = 0.10f;
+        limpet.capShare = 0.45f;
+        oomriBulb(m, cx, cz, r0, std::min(b.height, r0 * 0.75f + 2.0f), shell, cap, seed, ruins, true, 0.0f, limpet);
+    } else if (habit == 3) {
+        // A bulb grown upon a bulb, the upper one in a second tint.
+        r0 = rBase * 0.70f;
+        cx = b.x + (b.halfW - r0) * float(rng.range(-0.5, 0.5));
+        cz = b.z - (b.halfD - r0) * 0.4f;
+        const float lowTop = b.height * float(rng.range(0.45, 0.58));
+        BulbForm low;
+        low.capShare = 0.5f;
+        oomriBulb(m, cx, cz, r0, lowTop, shell, mixRgb(shell, cap, 0.5f), seed, ruins, true, 0.0f, low);
+        if (!ruins) {
+            BulbForm high;
+            high.bottom = lowTop - 0.6f;
+            high.taper = 0.5f;
+            oomriBulb(m, cx, cz, r0 * 0.55f, b.height, kShells[(b.seed >> 9) % 6], cap, float(rng.uniform()), ruins, false, 0.0f, high);
+        }
+    } else {
+        // A cluster: the main bulb somewhere towards the back of the lot, its door to the front (+z).
+        r0 = rBase * (b.style == 2 ? 0.78f : float(rng.range(0.52, 0.68)));
+        cx = b.x + (b.halfW - r0) * float(rng.range(-0.7, 0.7));
+        cz = b.z - (b.halfD - r0) * float(rng.range(0.2, 0.7));
+        oomriBulb(m, cx, cz, r0, b.height, shell, cap, seed, ruins, true, 0.0f);
+    }
+    // Smaller bulbs round it, each in a tint of its own.
+    const int others = habit == 2 ? int(rng.uniform() * 1.5) : habit == 1 ? 2 : b.style == 2 ? 1 : 1 + int(rng.uniform() * 3.99);
     for (int k = 0; k < others; ++k) {
-        const float r1 = r0 * float(rng.range(0.40, 0.58));
+        const float r1 = std::max(1.0f, r0 * float(rng.range(habit == 1 ? 0.55 : 0.36, habit == 1 ? 0.85 : 0.6)));
         // Somewhere in the lot clear of the main bulb.
-        for (int attempt = 0; attempt < 10; ++attempt) {
+        for (int attempt = 0; attempt < 12; ++attempt) {
             const float x = b.x + (b.halfW - r1) * float(rng.range(-1.0, 1.0)), z = b.z + (b.halfD - r1) * float(rng.range(-1.0, 1.0));
             if (std::hypot(x - cx, z - cz) < r0 * 0.92f + r1 * 0.75f) continue;
-            const float h = std::max(b.height * float(rng.range(0.38, 0.62)), r1 * 1.3f + 1.0f);
-            oomriBulb(m, x, z, r1, std::min(h, b.height), mixRgb(shell, kShells[(b.seed >> 5) % 4], 0.5f), float(rng.uniform()), ruins, rng.uniform() < 0.5,
-                      float(rng.rangeInt(0, 3)) * float(kPi) * 0.5f);
+            const float h = std::max(b.height * float(rng.range(0.25, 0.6)), r1 * 1.3f + 1.0f);
+            oomriBulb(m, x, z, r1, std::min(h, b.height), mixRgb(shell, kShells[(b.seed >> (5 + k)) % 6], 0.6f), kCaps[(b.seed >> (8 + k)) % 5], float(rng.uniform()),
+                      ruins, rng.uniform() < 0.5, float(rng.rangeInt(0, 3)) * float(kPi) * 0.5f);
             break;
         }
     }
@@ -299,6 +370,93 @@ void taluunPlatform(Parts& m, float x, float z, float r, float bottom, float top
     }
 }
 
+// What a Taluun roof carries, the side they show the sky: a garden of beds in rows with a tree, a
+// court under a great striped awning laid with rugs, a basin of water among pots, or cloths hung out to
+// dry over a mosaic floor. Within hw, hd of (x, z), from `y` to `top`.
+void taluunRoof(Parts& m, Rng& rng, float x, float z, float hw, float hd, float y, float top, Rgb cloth, bool terrace) {
+    const Rgb wood{0.36f, 0.24f, 0.16f};
+    const float room = top - y;
+    if (hw < 1.6f || hd < 1.6f || room < 0.8f) return;
+    const int motif = terrace ? (rng.uniform() < 0.6 ? 1 : 2) : rng.rangeInt(0, 3);
+    switch (motif) {
+    case 0: {
+        // Beds in rows, a path between each, and a tree in one corner.
+        const bool alongX = hw >= hd;
+        const float length = (alongX ? hw : hd) * 0.85f, across = (alongX ? hd : hw) * 0.85f;
+        const int rows = std::clamp(int(across / 1.4f), 1, 6);
+        for (int k = 0; k < rows; ++k) {
+            const float v = -across + across * (2.0f * float(k) + 1.0f) / float(rows);
+            const float bx = alongX ? x : x + v, bz = alongX ? z + v : z;
+            m.add(ArchShape::BevelBox, PartKind::Stone, bx, bz, alongX ? length : 0.42f, alongX ? 0.42f : length, y - 0.05f, y + 0.35f, 0.0f, {0.60f, 0.38f, 0.24f});
+            m.add(ArchShape::BevelBox, PartKind::Foliage, bx, bz, alongX ? length * 0.97f : 0.36f, alongX ? 0.36f : length * 0.97f, y + 0.3f,
+                  y + std::min(room, float(rng.range(0.5, 0.9))), 0.0f, {0.9f, 1.0f, 0.85f});
+        }
+        if (room > 2.5f) {
+            const float tx = x + hw * 0.7f * (rng.uniform() < 0.5 ? -1.0f : 1.0f), tz = z + hd * 0.7f * (rng.uniform() < 0.5 ? -1.0f : 1.0f);
+            const float r = std::min({hw * 0.3f, hd * 0.3f, 1.6f});
+            m.add(ArchShape::Cylinder, PartKind::Metal, tx, tz, 0.12f, 0.12f, y, y + std::min(room, 3.2f) * 0.5f, 0.0f, wood);
+            m.add(ArchShape::Foliage, PartKind::Foliage, tx, tz, r, r, y + std::min(room, 3.2f) * 0.35f, y + std::min(room, 3.2f), 0.0f, {0.95f, 1.0f, 0.88f});
+        }
+        break;
+    }
+    case 1: {
+        // A court: rugs laid on the floor, an awning on four poles over part of it.
+        for (int k = 0; k < 2; ++k) {
+            const float rw = hw * float(rng.range(0.25, 0.45)), rd = hd * float(rng.range(0.25, 0.45));
+            const float rx = x + (hw - rw) * float(rng.range(-0.9, 0.9)), rz = z + (hd - rd) * float(rng.range(-0.9, 0.9));
+            m.add(ArchShape::BevelBox, PartKind::Roof, rx, rz, rw, rd, y - 0.02f, y + 0.05f, 0.0f, kCloths[rng.rangeInt(0, 3)], 1.0f);
+        }
+        if (room > 2.4f) {
+            const float aw = hw * float(rng.range(0.45, 0.7)), ad = hd * float(rng.range(0.45, 0.7));
+            const float ax = x + (hw - aw) * float(rng.range(-0.8, 0.8)), az = z + (hd - ad) * float(rng.range(-0.8, 0.8));
+            const float h = std::min(room, 2.6f);
+            m.add(ArchShape::SlantRoof, PartKind::Roof, ax, az, aw, ad, y + h - 0.45f, y + h, rng.uniform() < 0.5 ? 0.0f : float(kPi), cloth, 1.0f);
+            for (float sx : {-1.0f, 1.0f})
+                for (float sz : {-1.0f, 1.0f})
+                    m.add(ArchShape::Cylinder, PartKind::Metal, ax + sx * (aw - 0.12f), az + sz * (ad - 0.12f), 0.06f, 0.06f, y, y + h - 0.3f, 0.0f, wood);
+        }
+        break;
+    }
+    case 2: {
+        // A basin of water rimmed in white, pots round it.
+        const float pw = hw * 0.45f, pd = hd * 0.45f;
+        m.add(ArchShape::BevelBox, PartKind::Stone, x, z, pw + 0.25f, pd + 0.25f, y - 0.05f, y + 0.32f, 0.0f, kRim);
+        m.add(ArchShape::BevelBox, PartKind::Water, x, z, pw, pd, y - 0.04f, y + 0.26f, 0.0f, {1, 1, 1});
+        for (int k = 0; k < 4; ++k) {
+            const float px = x + (k % 2 == 0 ? -1.0f : 1.0f) * (pw + 0.9f), pz = z + (k < 2 ? -1.0f : 1.0f) * (pd + 0.9f);
+            if (std::fabs(px - x) > hw - 0.3f || std::fabs(pz - z) > hd - 0.3f) continue;
+            m.add(ArchShape::Cylinder, PartKind::Stone, px, pz, 0.28f, 0.28f, y, y + 0.5f, 0.0f, {0.72f, 0.40f, 0.24f});
+            m.add(ArchShape::Foliage, PartKind::Foliage, px, pz, 0.38f, 0.38f, y + 0.4f, y + std::min(room, 1.3f), 0.0f, {0.95f, 1.0f, 0.88f});
+        }
+        break;
+    }
+    default: {
+        // Cloths hung out to dry on lines between posts, each of its own colour.
+        const bool alongX = hw >= hd;
+        const float length = (alongX ? hw : hd) * 0.8f;
+        const int lines = std::clamp(int((alongX ? hd : hw) / 1.6f), 1, 4);
+        const float h = std::min(room, 2.2f);
+        for (int k = 0; k < lines; ++k) {
+            const float v = ((alongX ? hd : hw) * 0.8f) * (2.0f * (float(k) + 0.5f) / float(lines) - 1.0f);
+            for (float s : {-1.0f, 1.0f}) {
+                const float px = alongX ? x + s * length : x + v, pz = alongX ? z + v : z + s * length;
+                m.add(ArchShape::Cylinder, PartKind::Metal, px, pz, 0.05f, 0.05f, y, y + h, 0.0f, wood);
+            }
+            const int cloths = std::max(1, int(length / 0.9f));
+            for (int c = 0; c < cloths; ++c) {
+                if (rng.uniform() < 0.3) continue;
+                const float u = -length + length * (2.0f * float(c) + 1.0f) / float(cloths);
+                const float cx = alongX ? x + u : x + v, cz = alongX ? z + v : z + u;
+                const float half = length / float(cloths) * 0.42f;
+                m.add(ArchShape::BevelBox, PartKind::Roof, cx, cz, alongX ? half : 0.02f, alongX ? 0.02f : half, y + h * float(rng.range(0.25, 0.45)), y + h - 0.05f, 0.0f,
+                      kCloths[rng.rangeInt(0, 3)], 1.0f);
+            }
+        }
+        break;
+    }
+    }
+}
+
 void taluunBuilding(Parts& m, const Building& b, bool ruins) {
     Rng rng(hashCombine(uint64_t(b.seed), 0x54414C55ull));
     const Rgb clay = mixRgb(kClays[b.seed % 4], kClays[(b.seed >> 4) % 4], float(rng.uniform()) * 0.35f);
@@ -307,7 +465,9 @@ void taluunBuilding(Parts& m, const Building& b, bool ruins) {
     const bool floats = !ruins && (landmark || b.style == 1 || b.style == 3) && b.height > 9.0f;
     // The terraces take the lower part of the height when a platform floats above them.
     const bool pavilion = !floats && !ruins && b.height > 8.0f;
-    const float built = floats ? b.height * (landmark ? 0.58f : 0.62f) : pavilion ? b.height - 3.0f : b.height;
+    // A plain roof keeps room under the building's height for what it carries (taluunRoof).
+    const float carried = rng.uniform() < 0.6 ? 1.4f : 2.8f;
+    const float built = floats ? b.height * (landmark ? 0.58f : 0.62f) : pavilion ? b.height - 3.0f : std::max(b.height - carried, 2.6f);
     const int levels = std::clamp(int(built / (landmark ? 5.5f : 4.2f)), 1, landmark ? 9 : 5);
     const float levelH = built / float(levels);
     float hw = b.halfW * 0.96f, hd = b.halfD * 0.96f, cz = b.z;
@@ -356,6 +516,17 @@ void taluunBuilding(Parts& m, const Building& b, bool ruins) {
         }
     }
     const float roofY = float(levels) * levelH;
+    // The top: what the roof carries, seen from the air. A pavilion or a platform leaves less room.
+    if (!ruins) {
+        const float headroom = floats ? std::min(4.0f, b.height - roofY - 1.0f) : pavilion ? 3.0f : b.height - roofY;
+        if (pavilion) {
+            // Round the pavilion only rugs fit.
+            Rng rugs(hashCombine(uint64_t(b.seed), 0x52554753ull));
+            taluunRoof(m, rugs, b.x, cz, hw * 0.9f, hd * 0.9f, roofY - 0.3f, roofY + 0.3f, cloth, true);
+        } else if (headroom > 0.8f) {
+            taluunRoof(m, rng, b.x, cz, hw * 0.88f, hd * 0.88f, roofY - 0.3f, roofY - 0.3f + headroom, cloth, floats);
+        }
+    }
     if (!floats) {
         if (pavilion) {
             // A light pavilion of cloth on the roof.
@@ -392,7 +563,14 @@ void shapeAlienSite(Site& site) {
         Building& b = site.buildings[i];
         const float narrow = std::min(b.halfW, b.halfD);
         switch (site.people) {
-        case People::Oomri: b.height = std::max(b.height * 0.72f, narrow * 1.05f + 1.0f); break;
+        case People::Oomri: {
+            // Their houses vary much in height: a conch stands tall over the low limpets.
+            const int habit = oomriHabit(b);
+            const float vary = 0.6f + 0.8f * float((b.seed >> 11) % 1000) / 1000.0f;
+            const float grown = habit == 1 ? 1.9f : habit == 2 ? 0.55f : habit == 3 ? 1.25f : 1.0f;
+            b.height = std::max(b.height * 0.72f * vary * grown, narrow * (habit == 2 ? 0.6f : 1.05f) + 1.0f);
+            break;
+        }
         case People::Vessik: b.height = std::max(b.height * 1.45f, narrow * 2.2f + 3.0f); break;
         case People::Taluun: b.height = std::max(b.height, 5.0f); break;
         case People::Human: break;
@@ -410,6 +588,162 @@ void shapeAlienSite(Site& site) {
     const float factor = site.people == People::Vessik ? 2.4f : site.people == People::Oomri ? 1.7f : 2.0f;
     const float least = site.people == People::Vessik ? 34.0f : site.people == People::Oomri ? narrow * 1.9f + 4.0f : 22.0f;
     mark.height = std::min(std::max(mark.height * factor, least), 420.0f);
+}
+
+std::vector<AlienLight> alienLights(const Site& site) {
+    std::vector<AlienLight> out;
+    if (!alienPeople(site.people) || !site.city || site.state == SettlementState::Ruins) return out;
+    Rng rng(hashCombine(site.seed, 0x4C494748ull));
+    const SiteObstacles ground(site, 4.0);
+    const double R = std::min(double(site.cityRadius) * 0.92, 1500.0);
+    constexpr size_t kMost = 3000;
+    // How far apart a people sets its lights along a way: the Taluun hang many small lanterns, the
+    // Vessik few bright crystals.
+    const double spacing = site.people == People::Oomri ? 21.0 : site.people == People::Vessik ? 34.0 : 16.0;
+    auto add = [&](double x, double z, bool check) {
+        if (out.size() >= kMost) return;
+        if (check && (ground.distance(x, z) < 0.9 || std::hypot(x, z) > R)) return;
+        AlienLight l{};
+        l.x = float(x);
+        l.z = float(z);
+        l.seed = float(rng.uniform());
+        l.form = rng.uniform() < (site.people == People::Taluun ? 0.25 : 0.3) ? 1 : 0;
+        const float* own = peopleLook(site.people).light;
+        Rgb c{own[0], own[1], own[2]};
+        switch (site.people) {
+        case People::Oomri:
+            // Green-gold, some more gold, some more green.
+            c = mixRgb({0.55f, 1.0f, 0.38f}, {1.0f, 0.84f, 0.36f}, float(rng.uniform()) * (l.form ? 0.4f : 0.8f));
+            l.height = l.form ? 1.1f : float(rng.range(3.2, 4.4));
+            break;
+        case People::Vessik:
+            c = rng.uniform() < 0.7 ? mixRgb({0.62f, 0.50f, 1.0f}, {0.86f, 0.62f, 1.0f}, float(rng.uniform())) : Rgb{0.50f, 0.84f, 1.0f};
+            l.height = l.form ? 1.6f : float(rng.range(2.6, 3.4));
+            break;
+        case People::Taluun:
+            c = mixRgb({1.0f, 0.70f, 0.32f}, rng.uniform() < 0.3 ? Rgb{1.0f, 0.46f, 0.40f} : Rgb{1.0f, 0.86f, 0.52f}, float(rng.uniform()));
+            l.height = l.form ? float(rng.range(4.5, 6.0)) : float(rng.range(2.6, 3.1));
+            break;
+        case People::Human: break;
+        }
+        l.rgb[0] = c.r;
+        l.rgb[1] = c.g;
+        l.rgb[2] = c.b;
+        out.push_back(l);
+    };
+    if (hasFormalPlaza(site)) {
+        // Where a human plaza has its lamp posts.
+        for (const PlazaThing& t : plazaThings())
+            if (t.kind == PlazaThingKind::Lamp) add(t.x, t.z, false);
+    } else if (site.gate) {
+        // A ring round the gate's clearing, off the paths that leave it.
+        for (int k = 0; k < 8; ++k) {
+            const double a = kPi * 0.25 * (k + 0.5);
+            add(24.0 * std::cos(a), 24.0 * std::sin(a), true);
+        }
+    }
+    // Along the lanes, on alternate sides.
+    for (const Lane& lane : site.lanes) {
+        const double len = std::hypot(double(lane.bx - lane.ax), double(lane.bz - lane.az));
+        if (len < 1.0) continue;
+        const double dx = (lane.bx - lane.ax) / len, dz = (lane.bz - lane.az) / len;
+        int side = rng.uniform() < 0.5 ? 1 : -1;
+        for (double s = spacing * rng.range(0.3, 0.8); s < len; s += spacing * rng.range(0.85, 1.2)) {
+            const double off = (double(lane.halfWidth) + 0.9) * side;
+            add(lane.ax + dx * s + dz * off, lane.az + dz * s - dx * off, true);
+            side = -side;
+        }
+    }
+    // Along the streets of the grid, on the pavements, away from the old core, the avenue and the plaza.
+    if (site.block >= 40.0f) {
+        const double block = site.block, street = block / 64.0, pave = 8.0 * street;
+        const int lines = int(R / block) + 1;
+        for (int axis = 0; axis < 2; ++axis)
+            for (int k = -lines; k < lines; ++k)
+                for (int side : {-1, 1}) {
+                    const double across = (k + 0.5) * block + side * pave;
+                    for (double along = -R + spacing * rng.range(0.0, 1.0); along < R; along += spacing * rng.range(0.9, 1.15)) {
+                        if (rng.uniform() < 0.35) continue;
+                        const double x = axis == 0 ? across : along, z = axis == 0 ? along : across, r = std::hypot(x, z);
+                        if (r > R) continue;
+                        if (!site.lanes.empty() && r < double(site.organicRadius) + 20.0) continue;
+                        if (site.gate && (r < kPlazaRadiusM + 6.0 || (std::fabs(x) < 40.0 && z < 0.0 && z > -std::min(420.0, double(site.cityRadius) * 0.55)))) continue;
+                        add(x, z, true);
+                    }
+                }
+    }
+    // A place without streets or lanes enough: a light by the door of one house in two or three.
+    if (out.size() * 3 < site.buildings.size())
+        for (const Building& b : site.buildings) {
+            if (rng.uniform() < 0.55) continue;
+            const double side = rng.range(-0.6, 0.6) * b.halfW, front = b.halfD + 1.6;
+            const double c = std::cos(double(b.yaw)), sn = std::sin(double(b.yaw));
+            add(b.x + side * c - front * sn, b.z + side * sn + front * c, true);
+        }
+    return out;
+}
+
+void alienLightParts(std::vector<ArchPart>& out, const Site& site, const std::vector<AlienLight>& lights) {
+    for (const AlienLight& l : lights) {
+        Parts m(out, -1, l.seed);
+        const Rgb glow{l.rgb[0], l.rgb[1], l.rgb[2]};
+        const float yaw = l.seed * kTau;
+        switch (site.people) {
+        case People::Oomri:
+            if (l.form == 0) {
+                oomriPod(m, l.x, l.z, l.height);
+                m.add(ArchShape::Dome, PartKind::Stone, l.x, l.z, 0.45f, 0.45f, -0.2f, 0.25f, 0.0f, kCoral);
+            } else {
+                // Glowcaps: three bulbs on short stems of different heights, from one root.
+                m.add(ArchShape::Dome, PartKind::Stone, l.x, l.z, 0.7f, 0.7f, -0.25f, 0.3f, 0.0f, kCoral);
+                for (int k = 0; k < 3; ++k) {
+                    const float a = yaw + kTau * float(k) / 3.0f, d = 0.32f, h = l.height * (0.55f + 0.25f * float(k));
+                    const float x = l.x + d * std::cos(a), z = l.z + d * std::sin(a), r = 0.20f + 0.06f * float(k);
+                    m.add(ArchShape::Cylinder, PartKind::Metal, x, z, 0.05f, 0.05f, 0.1f, h - r * 0.6f, 0.0f, {0.42f, 0.36f, 0.30f});
+                    m.add(ArchShape::Dome, PartKind::Glass, x, z, r, r, h - r * 0.7f, h + r * 0.5f, 0.0f, glow);
+                }
+            }
+            break;
+        case People::Vessik: {
+            m.add(ArchShape::BevelBox, PartKind::Stone, l.x, l.z, 0.42f, 0.42f, -0.2f, 0.32f, yaw, kBasalt);
+            const float w = l.form == 0 ? 0.20f : 0.15f;
+            vessikCrystal(m, l.x, l.z, w, 0.3f, l.height, yaw, glow, true, false);
+            if (l.form == 1)
+                for (int k = 0; k < 2; ++k) {
+                    const float a = yaw + float(k) * 2.6f + 1.0f;
+                    vessikCrystal(m, l.x + 0.32f * std::cos(a), l.z + 0.32f * std::sin(a), 0.09f, 0.3f, l.height * (0.55f + 0.15f * float(k)), a, glow, true, false);
+                }
+            break;
+        }
+        case People::Taluun: {
+            const Rgb wood{0.36f, 0.24f, 0.16f};
+            const Rgb cloth = kCloths[size_t(l.seed * 4.0f) % 4];
+            if (l.form == 0) {
+                // A crook: a post, an arm, a lantern hung from it under a cloth cap.
+                const float ax = std::cos(yaw), az = std::sin(yaw), reach = 0.55f, top = l.height + 0.7f;
+                m.add(ArchShape::Cylinder, PartKind::Metal, l.x, l.z, 0.07f, 0.07f, -0.2f, top, 0.0f, wood);
+                m.add(ArchShape::BevelBox, PartKind::Metal, l.x + ax * reach * 0.5f, l.z + az * reach * 0.5f, reach * 0.5f + 0.05f, 0.05f, top - 0.1f, top, yaw, wood);
+                const float lx = l.x + ax * reach, lz = l.z + az * reach;
+                m.add(ArchShape::Cylinder, PartKind::Metal, lx, lz, 0.015f, 0.015f, l.height + 0.25f, top - 0.05f, 0.0f, wood);
+                m.add(ArchShape::Cylinder, PartKind::Beacon, lx, lz, 0.17f, 0.17f, l.height - 0.28f, l.height + 0.12f, 0.0f, glow);
+                m.add(ArchShape::Cone, PartKind::Roof, lx, lz, 0.26f, 0.26f, l.height + 0.1f, l.height + 0.32f, 0.0f, cloth, 1.0f);
+            } else {
+                // A string of lanterns between two tall poles.
+                const float ax = std::cos(yaw), az = std::sin(yaw), half = 1.6f;
+                for (float s : {-1.0f, 1.0f})
+                    m.add(ArchShape::Cylinder, PartKind::Metal, l.x + ax * half * s, l.z + az * half * s, 0.06f, 0.06f, -0.2f, l.height + 0.4f, 0.0f, wood);
+                m.add(ArchShape::BevelBox, PartKind::Metal, l.x, l.z, half, 0.012f, l.height + 0.30f, l.height + 0.33f, yaw, wood);
+                for (int k = 0; k < 3; ++k) {
+                    const float t = (float(k) - 1.0f) * half * 0.55f;
+                    const Rgb c = k == 1 ? glow : mixRgb(glow, {1.0f, 0.5f, 0.45f}, 0.4f);
+                    m.add(ArchShape::Cylinder, PartKind::Beacon, l.x + ax * t, l.z + az * t, 0.13f, 0.13f, l.height - 0.05f, l.height + 0.25f, 0.0f, c);
+                }
+            }
+            break;
+        }
+        case People::Human: break;
+        }
+    }
 }
 
 void alienBuildingParts(std::vector<ArchPart>& out, const Site& site, const Building& b, int index, bool ruins) {

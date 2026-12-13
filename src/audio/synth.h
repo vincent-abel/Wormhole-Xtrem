@@ -28,7 +28,8 @@ struct AudioState {
 };
 
 enum class Sound { Click, Target, JumpStart, JumpEnd, Land, Step, Board, GateLock, GateOpen, GateFail, GateTravel, Capture, Warning, GateClose, Ping,
-                   Wade, Stroke, Splash, Drip };   // of a walker in the water
+                   Wade, Stroke, Splash, Drip,     // of a walker in the water
+                   FolkOomri, FolkVessik, FolkTaluun };   // the soft calls of the folk of another people
 
 class Synth {
 public:
@@ -36,6 +37,8 @@ public:
 
     void setState(const AudioState& state);
     void trigger(Sound sound, float level = 1);
+    // The same at a pitch of its own: 1 as usual, higher for a startled call.
+    void trigger(Sound sound, float level, float pitch);
     // Writes `frames` stereo frames (left, right, left, ...) in -1..1. Called from the audio thread.
     void render(float* out, int frames);
     int sampleRate() const { return rate_; }

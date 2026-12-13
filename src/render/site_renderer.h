@@ -9,6 +9,7 @@
 
 #include "model/draw_list.h"
 #include "model/site_dressing.h"
+#include "planet/alien_parts.h"
 #include "render/arch_meshes.h"
 #include "render/crowd_renderer.h"
 #include "render/gate_renderer.h"
@@ -40,6 +41,7 @@ struct SiteMesh {
     bool hasHeights = false;
     std::vector<float> laneMap;
     float laneHalfM = 0;
+    std::vector<AlienLight> lights;   // of another people's streets, whose pools the ground draws
 };
 
 class SiteRenderer {
@@ -56,6 +58,10 @@ public:
 
     // `dressing`: the buildings drawn from models instead of the built-in shapes.
     void setSite(const Site& site, const model::SiteDressing& dressing = {});
+    // The calls of the folk of another people in its own crowd since the last time.
+    void takeFolkCues(std::vector<FolkCue>& out) {
+        if (crowd_) crowd_->takeFolkCues(out);
+    }
     // The same in two steps: the work, on any thread, then what goes to the GPU.
     static std::shared_ptr<SiteMesh> prepare(const Site& site, const model::SiteDressing& dressing = {});
     void setSite(const SiteMesh& mesh);
@@ -84,6 +90,7 @@ private:
     float cityTopM_ = 330;       // the highest point of that map
     GLuint laneMap_ = 0;         // distance to the nearest lane of a village, over a square laneHalfM_ round it
     float laneHalfM_ = 0;
+    std::vector<AlienLight> lights_;
     GLuint groundVao_ = 0, groundVbo_ = 0;
     std::array<GLuint, kArchShapeCount> shapeVaos_{};
     std::array<GLsizei, kArchShapeCount> shapeOffsets_{};

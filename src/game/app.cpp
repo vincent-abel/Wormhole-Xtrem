@@ -2,6 +2,7 @@
 // The game: construction, the main loop, loading, audio, screenshots and the recorded soundtrack.
 #include "game/game.h"
 #include "game/post_shaders.h"
+#include "render/alien_folk.h"
 
 namespace wx {
 
@@ -276,6 +277,16 @@ void Game::updateAudio() {
     a.music *= settings_.music;
     synth_->setState(a);
 
+    // The folk of another people call softly as they greet the pilot or take fright, fainter further off.
+    std::vector<FolkCue> cues;
+    if (siteRenderer_) siteRenderer_->takeFolkCues(cues);
+    if (townCrowd_) townCrowd_->takeFolkCues(cues);
+    for (const FolkCue& c : cues) {
+        const Sound call = c.people == People::Oomri ? Sound::FolkOomri : c.people == People::Vessik ? Sound::FolkVessik : Sound::FolkTaluun;
+        const float near = float(1.0 - smoothstep(4.0, AlienFolk::kCueWithinM, double(c.distance)));
+        const bool startled = c.kind == FolkCueKind::Startle;
+        if (c.people != People::Human) synth_->trigger(call, (startled ? 0.7f : 0.5f) * (0.15f + 0.85f * near * near), startled ? 1.35f : 1.0f);
+    }
     if (landed_ && !wasLanded_ && !rest_.afloat) synth_->trigger(Sound::Land);
     wasLanded_ = landed_;
     if (hole_.danger() && time_ - warningTime_ > 2.0) {

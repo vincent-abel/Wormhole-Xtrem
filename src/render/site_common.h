@@ -75,6 +75,7 @@ struct SiteView {
     dvec3 shipM;              // where the ship is, in the site's metres, and the way it points
     dvec3 shipDir{0, 0, 1};
     double shipShadow = 0;    // 0 = no shadow of the ship on the ground .. 1 = the ship stands on it
+    bool shipHere = false;    // shipM and shipDir are those of the player's ship, at or over this place
     // The gate's machinery and its open surface.
     double bandTurn = 0;      // how far the band of signs has turned, in turns, clockwise seen from the south
     float lockMove[kGateLength] = {0, 0, 0, 0, 0, 0, 0};       // each lock: 0 released .. 1 clamped on its sign
@@ -90,6 +91,7 @@ struct SiteView {
     float cityTopM = 330;         // nothing on that map is higher
     int era = 0;                  // its civilization, as CivilizationEra
     int lampEra = 0;              // the civilization that lights it; 0 for none, as in ruins
+    int lampPeople = 0;           // and the people who built and light it, as People (peoples.h): its colours from afar
     double afar = 0;              // 1 from so far that its houses are seen as one patch, its lamps as one pool of light
     double cityKm = 1;            // the radius of the city
     double pixelM = 0;            // metres a pixel spans a kilometre away; 0: its details are never run together
@@ -310,7 +312,15 @@ inline void setSiteCommon(GLuint prog, const SiteView& view, GLuint noise) {
     static const dvec3 kPatch[5] = {{0.60, 0.55, 0.50}, {0.46, 0.38, 0.24}, {0.58, 0.41, 0.30}, {0.56, 0.51, 0.45}, {0.62, 0.64, 0.67}};
     // From further and further it takes the paler colour of its patch, which stands out through the mist.
     const double out = smoothstep(35.0, 120.0, length(view.originKm));
-    setVec3(prog, "uRoofsAfar", (kRoofs[std::clamp(view.era, 0, 4)] * (1.0 - out) + kPatch[std::clamp(view.era, 0, 4)] * out) * (view.lampEra == 0 ? 0.7 : 1.0));
+    dvec3 roofs = kRoofs[std::clamp(view.era, 0, 4)], patch = kPatch[std::clamp(view.era, 0, 4)];
+    if (alienPeople(People(view.lampPeople))) {
+        // Another people's roofs together: the Oomri's tinted shells, the Vessik's dark crystal, the
+        // Taluun's clay, tiles and gardens.
+        static const dvec3 kAlienRoofs[4] = {{0, 0, 0}, {0.44, 0.37, 0.31}, {0.19, 0.16, 0.29}, {0.40, 0.26, 0.16}};
+        roofs = kAlienRoofs[std::clamp(view.lampPeople, 1, 3)];
+        patch = roofs * 1.6;
+    }
+    setVec3(prog, "uRoofsAfar", (roofs * (1.0 - out) + patch * out) * (view.lampEra == 0 && !alienPeople(People(view.lampPeople)) ? 0.7 : 1.0));
     setVec3(prog, "uCountry", dvec3(view.lawn[0], view.lawn[1], view.lawn[2]) * 1.15);
     setFloat(prog, "uAfar", view.afar);
     setFloat(prog, "uPixelM", view.pixelM);
@@ -333,7 +343,12 @@ inline void setSiteCommon(GLuint prog, const SiteView& view, GLuint noise) {
     }
     // As bright as the middle of the pool of its patch (SettlementRenderer), which it stands in.
     static const dvec3 kLamp[5] = {{0, 0, 0}, dvec3(1.0, 0.45, 0.15) * 0.14, dvec3(1.0, 0.56, 0.23) * 0.34, dvec3(1.0, 0.66, 0.34) * 0.70, dvec3(0.85, 0.90, 1.0) * 0.85};
-    setVec3(prog, "uLightsAfar", kLamp[std::clamp(view.lampEra, 0, 4)] * (kGateGlow * view.afar));
+    dvec3 afarLamp = kLamp[std::clamp(view.lampEra, 0, 4)];
+    if (view.lampEra > 0 && alienPeople(People(view.lampPeople))) {
+        const float* own = peopleLook(People(view.lampPeople)).light;
+        afarLamp = dvec3(own[0], own[1], own[2]) * std::max(length(afarLamp) / std::sqrt(1.0 + 0.66 * 0.66 + 0.34 * 0.34), 0.45);
+    }
+    setVec3(prog, "uLightsAfar", afarLamp * (kGateGlow * view.afar));
     setFloat(prog, "uDissolve", 1.0 - view.fade);
     setFloat(prog, "uCityTop", view.cityTopM);
     setVec3(prog, "uSunSite", dvec3(dot(view.sunDir, view.east), dot(view.sunDir, view.up), dot(view.sunDir, view.north)));

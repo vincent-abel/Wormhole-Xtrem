@@ -705,6 +705,8 @@ CrowdRenderer::~CrowdRenderer() {
     glDeleteProgram(screenProgram_);
 }
 
+void CrowdRenderer::takeFolkCues(std::vector<FolkCue>& out) { aliens_->takeCues(out); }
+
 void CrowdRenderer::setSite(const Site& site, const model::SiteDressing& dressing) {
     site_ = site;
     aliens_->setSite(site);

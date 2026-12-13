@@ -832,6 +832,7 @@ void plazaFurniture(std::vector<ArchPart>& out, const Site& site, [[maybe_unused
             at(0.0f, 0.0f, ArchShape::BevelBox, scifi ? PartKind::Metal : PartKind::Stone, t.halfW, t.halfD, t.height - 0.09f, t.height, seat);
             break;
         case PlazaThingKind::Lamp:
+            if (alienPeople(site.people)) break;   // another people sets its own lights there (alienLights)
             m.add(ArchShape::BevelBox, PartKind::Stone, t.x, t.z, 0.22f, 0.22f, -0.2f, 0.5f, 0.0f, kerb);
             if (scifi) {
                 m.add(ArchShape::Cylinder, PartKind::Metal, t.x, t.z, 0.09f, 0.09f, 0.4f, 6.2f, 0.0f, pole);
@@ -890,6 +891,7 @@ std::vector<ArchPart> cityParts(const Site& site, const model::SiteDressing* dre
     }
     if ((site.era == CivilizationEra::SciFi || site.era == CivilizationEra::None) && !ruins && !alienPeople(site.people)) sciFiSkybridges(parts, site, dressing);
     if (hasFormalPlaza(site)) plazaFurniture(parts, site, true);
+    if (alienPeople(site.people)) alienLightParts(parts, site, alienLights(site));
     return parts;
 }
 

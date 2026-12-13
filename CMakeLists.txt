@@ -55,6 +55,7 @@ add_library(wx_core STATIC
   src/planet/civilization.cpp
   src/planet/peoples.cpp
   src/planet/alien_parts.cpp
+  src/planet/site_obstacles.cpp
   src/world/address.cpp
   src/world/gate_state.cpp
   src/world/resources.cpp
@@ -99,6 +100,7 @@ add_library(wx_core STATIC
   src/game/model_preview.cpp
   src/render/ship_mesh.cpp
   src/render/alien_meshes.cpp
+  src/render/alien_folk.cpp
   src/render/ship_modern.cpp
   src/render/ship_classic.cpp
   src/render/ship_runic.cpp

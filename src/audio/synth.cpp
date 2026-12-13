@@ -36,10 +36,12 @@ void Synth::setState(const AudioState& state) {
     target_ = state;
 }
 
-void Synth::trigger(Sound sound, float level) {
+void Synth::trigger(Sound sound, float level) { trigger(sound, level, 1.0f); }
+
+void Synth::trigger(Sound sound, float level, float pitch) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (voices_.size() >= 32) return;
-    Voice v{sound, 0.0, float(rng_.range(-0.3, 0.3)), float(rng_.range(0.92, 1.08)), level, {}, {}, {}};
+    Voice v{sound, 0.0, float(rng_.range(-0.3, 0.3)), float(rng_.range(0.92, 1.08)) * pitch, level, {}, {}, {}};
     v.bubbles.random = uint32_t(rng_.range(1.0, 4.0e9));
     for (float& x : v.vary) x = v.bubbles.chance() * 2.0f - 1.0f;
     voices_.push_back(v);
@@ -208,6 +210,38 @@ float Synth::oneShot(Voice& v, bool& alive) {
             const float stream = decay(0.34 + 0.08 * v.vary[0]) * float(saturate(t * 12.0));
             v.bubbles.pour(95.0 * stream + (t < 1.75 ? 7.0 : 0.0), 1.05, 2.9, 0.11f, dt_);
             return water(1700.0, 420.0) * stream * 0.50f + v.bubbles.sound(dt_) * 0.60f;
+        }
+        case Sound::FolkOomri: {
+            // A low warbling coo that rises, and the breath behind it.
+            alive = t < 0.8;
+            const double f = 190.0 * v.pitch, phase = kTau * (f * t + 0.55 * f * t * t) + 0.7 * std::sin(kTau * (7.5 + v.vary[0]) * t);
+            const float env = float(saturate(t * 25.0)) * decay(0.20 + 0.05 * v.vary[1]);
+            const float voice = float(std::sin(phase) + 0.30 * std::sin(2.0 * phase) + 0.12 * std::sin(3.0 * phase));
+            const float breath = lowpass(v.low[0], noise(), 900.0, dt_);
+            return (voice * 0.16f + breath * 0.5f) * env;
+        }
+        case Sound::FolkVessik: {
+            // Two strokes on a crystal: clear partials that are not a chord, ringing out.
+            alive = t < 1.3;
+            const double f = 880.0 * v.pitch * (1.0 + 0.03 * v.vary[0]);
+            auto struck = [&](double at, double hz, float level) {
+                if (t < at) return 0.0f;
+                const double u = t - at;
+                return level * float(std::sin(kTau * hz * u) * std::exp(-u / 0.45) + 0.45 * std::sin(kTau * hz * 2.76 * u) * std::exp(-u / 0.22) +
+                                     0.20 * std::sin(kTau * hz * 5.40 * u) * std::exp(-u / 0.10)) * float(saturate(u * 400.0));
+            };
+            return (struck(0.0, f, 1.0f) + struck(0.09 + 0.02 * v.vary[1], f * 1.5, 0.6f)) * 0.07f;
+        }
+        case Sound::FolkTaluun: {
+            // A breathy hum that swells and sinks, two voices beating against each other.
+            alive = t < 1.2;
+            const double f = 250.0 * v.pitch;
+            const float swell = hump(0.34 + 0.05 * v.vary[0], 0.20);
+            const double glide = f * t - 18.0 * t * t;
+            const float hum = float(std::sin(kTau * glide) + 0.8 * std::sin(kTau * (glide + 3.1 * t)) + 0.25 * std::sin(kTau * 2.0 * glide));
+            const float airIn = lowpass(v.low[0], noise(), 1300.0, dt_);
+            const float air = airIn - lowpass(v.low[1], airIn, 380.0, dt_);
+            return (hum * 0.06f + air * 0.35f) * swell;
         }
         case Sound::Warning:
             alive = t < 0.5;

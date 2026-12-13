@@ -6,6 +6,7 @@
 
 #include "core/hash.h"
 #include "core/math.h"
+#include "planet/site_obstacles.h"
 
 namespace wx {
 
@@ -445,6 +446,11 @@ float alienShipLength(People people, int design) {
     return 0.0f;
 }
 
+float alienShipHalfWidth(People people, int design) {
+    if (!alienPeople(people)) return 0.0f;
+    return buildAlienShip(people, design, 1).halfWidth;
+}
+
 std::vector<AlienShipPlan> planAlienShips(const Site& site) {
     std::vector<AlienShipPlan> out;
     if (!alienPeople(site.people) || !site.city || site.state == SettlementState::Ruins || site.buildings.empty()) return out;
@@ -454,27 +460,57 @@ std::vector<AlienShipPlan> planAlienShips(const Site& site) {
     float tallest = 0;
     for (const Building& b : site.buildings) tallest = std::max(tallest, b.height);
     const double R = std::max(double(site.cityRadius), 60.0);
+    // What a parked ship must keep off: the buildings, the gate, the things of the plaza and its
+    // avenue, the ships already parked; and with a margin, so that a walker still passes between.
+    constexpr double kMarginM = 3.0;
+    SiteObstacles ground(site, 16.0);
+    const bool formal = hasFormalPlaza(site);
+    if (formal) ground.addRect(0.0, -0.5 * std::min(420.0, R * 0.55), 40.0, 0.5 * std::min(420.0, R * 0.55), 0.0);
+    // Round a gate without a formal plaza lie boulders and wild trees, off the four paths that leave it
+    // (plaza_life_renderer.cpp): there a ship is parked along one of those paths.
+    const bool alongPaths = site.gate && !formal;
+    float halfWidth[kAlienShipDesigns];
+    for (int d = 0; d < kAlienShipDesigns; ++d) halfWidth[d] = alienShipHalfWidth(site.people, d);
+    auto fits = [&](double x, double z, double heading, int design) {
+        const double dx = std::sin(heading), dz = std::cos(heading);
+        const double hl = alienShipLength(site.people, design) * 0.5, hw = std::max(double(halfWidth[design]), 1.0);
+        const double span = std::max(hl - hw, 0.0);
+        for (double t = -span; t <= span + 1e-6; t += std::clamp(hw * 0.35, 0.5, 1.5)) {
+            const double px = x + dx * t, pz = z + dz * t;
+            if (ground.distance(px, pz) < hw + kMarginM) return false;
+            for (const Lane& l : site.lanes)
+                if (laneDistance(l, px, pz) < hw + 1.0) return false;
+        }
+        return true;
+    };
     for (int i = 0; i < count; ++i) {
         AlienShipPlan plan;
         plan.design = i % 3 == 0 ? 0 : 1;
         plan.seed = float(rng.uniform());
         plan.parked = i % 2 == 0;
         if (plan.parked) {
-            // Open ground: clear of the buildings, of the lanes' middles and of the other ships.
-            const double clear = alienShipLength(site.people, plan.design) * 0.55 + 3.0;
             bool found = false;
-            for (int attempt = 0; attempt < 60 && !found; ++attempt) {
-                const double r = rng.range(site.gate ? kPlazaRadiusM + 20.0 : R * 0.12, R * 0.92), a = rng.range(0.0, 2.0 * kPi);
-                const double x = r * std::cos(a), z = r * std::sin(a);
-                bool free = true;
-                for (const Building& b : site.buildings)
-                    if (b.contains(x, z, clear)) { free = false; break; }
-                for (const AlienShipPlan& o : out)
-                    if (free && o.parked && std::hypot(double(o.x) - x, double(o.z) - z) < clear + alienShipLength(site.people, o.design) * 0.55 + 3.0) free = false;
-                if (!free) continue;
+            for (int attempt = 0; attempt < 80 && !found; ++attempt) {
+                double x, z, heading;
+                if (alongPaths) {
+                    // In the middle of a path, along it: the boulders keep 9 m off its axis.
+                    if (halfWidth[plan.design] > 7.5f) break;
+                    const int axis = rng.rangeInt(0, 3);
+                    const double r = rng.range(36.0, 160.0);
+                    heading = axis * kPi * 0.5 + (rng.uniform() < 0.5 ? 0.0 : kPi);
+                    x = axis == 1 ? r : axis == 3 ? -r : 0.0;
+                    z = axis == 0 ? r : axis == 2 ? -r : 0.0;
+                } else {
+                    const double r = rng.range(site.gate ? kPlazaRadiusM + 20.0 : R * 0.12, R * 0.92), a = rng.range(0.0, 2.0 * kPi);
+                    x = r * std::cos(a);
+                    z = r * std::sin(a);
+                    heading = rng.range(0.0, 2.0 * kPi);
+                }
+                if (!fits(x, z, heading, plan.design)) continue;
                 plan.x = float(x);
                 plan.z = float(z);
-                plan.heading = float(rng.range(0.0, 2.0 * kPi));
+                plan.heading = float(heading);
+                ground.addHull(x, z, std::sin(heading), std::cos(heading), alienShipLength(site.people, plan.design) * 0.5, halfWidth[plan.design]);
                 found = true;
             }
             if (found) {

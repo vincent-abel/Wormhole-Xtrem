@@ -220,6 +220,19 @@ void main() {
         // Another people's own colours.
         wall = uPeopleWall * (0.8 + 0.4 * k);
         roof = uPeopleRoof * (0.8 + 0.4 * k2);
+        float k3 = fract(vSeed * 41.9);
+        if (uPeople == 1) {
+            // Oomri shells in the tints of a reef under caps of a stronger colour (alien_parts.cpp).
+            vec3 shells[6] = vec3[6](vec3(0.92, 0.85, 0.72), vec3(0.94, 0.62, 0.50), vec3(0.54, 0.78, 0.66), vec3(0.92, 0.73, 0.42), vec3(0.84, 0.58, 0.64), vec3(0.50, 0.68, 0.74));
+            vec3 caps[5] = vec3[5](vec3(0.74, 0.36, 0.22), vec3(0.30, 0.56, 0.48), vec3(0.88, 0.66, 0.28), vec3(0.58, 0.34, 0.46), vec3(0.96, 0.93, 0.86));
+            wall = shells[int(k * 5.999)] * 0.62;
+            roof = mix(caps[int(k2 * 4.999)], shells[int(k3 * 5.999)], 0.3) * 0.62;
+        } else if (uPeople == 3) {
+            // Taluun roofs: tiled floors, gardens, awnings, white rims, seen from above as their mean.
+            vec3 tops[5] = vec3[5](vec3(0.66, 0.40, 0.24), vec3(0.30, 0.42, 0.18), vec3(0.80, 0.52, 0.18), vec3(0.70, 0.66, 0.58), vec3(0.62, 0.22, 0.14));
+            roof = mix(tops[int(k2 * 4.999)], tops[int(k3 * 4.999)], 0.35);
+            wall = mix(uPeopleWall, vec3(0.70, 0.50, 0.32), k) * (0.85 + 0.3 * k3);
+        }
     }
     roof *= 0.8 + 0.45 * fract(vSeed * 29.3);
     // The tower that marks the place from afar: stone up to its point.
@@ -284,6 +297,8 @@ uniform float uLaneHalf;
 uniform vec2 uGrid;             // blocks of a city's streets (metres; 0: none), and from where they start
 uniform vec3 uSoil;             // the natural ground there
 uniform int uEra, uFields;
+uniform int uPeople;
+uniform vec3 uPeopleLight;
 uniform float uNight, uFull;
 out vec4 oCol;
 float laneDistance(vec2 p) {
@@ -410,7 +425,9 @@ void main() {
     vec3 col = farLit(ground, uUp, uUp);
     // Lamps along the lanes and roads at night, as a warm line from afar.
     float lamps = max(lampLine, roadCover * (1.0 - smoothstep(builtM * 0.8, builtM * 1.15, r)) * 0.6) * uNight;
-    col += (uEra >= 4 ? vec3(0.55, 0.75, 1.0) : vec3(1.0, 0.55, 0.20)) * lamps * (uEra >= 3 ? 0.35 : uEra == 2 ? 0.12 : 0.05);
+    // Another people's streets are lit with their own lights.
+    vec3 lampCol = uPeople > 0 ? uPeopleLight : uEra >= 4 ? vec3(0.55, 0.75, 1.0) : vec3(1.0, 0.55, 0.20);
+    col += lampCol * lamps * (uPeople > 0 ? 0.2 : uEra >= 3 ? 0.35 : uEra == 2 ? 0.12 : 0.05);
     oCol = vec4(farVeil(col, dist, -dot(normalize(vRel), uUp)), alpha);
 })";
 

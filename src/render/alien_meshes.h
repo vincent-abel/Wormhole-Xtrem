@@ -66,13 +66,15 @@ struct AlienShipPlan {
     float speed = 0;                      // flying: metres per second, negative clockwise seen from above
     float phase = 0, seed = 0;
 };
-// The ships of a site: none for humans or in ruins, more for a larger place. Each parked one is clear
-// of every building and of the others.
+// The ships of a site: none for humans or in ruins, more for a larger place. Each parked one is clear,
+// over the whole of its hull and with room to walk round it, of every building, of the gate, of the
+// things of a plaza and its avenue, of the lanes and of the others.
 std::vector<AlienShipPlan> planAlienShips(const Site& site);
 // Where a ship is at a time: x, y (over the levelled ground), z, heading (radians from north towards
 // east) and bank (radians, leaning to the right).
 void alienShipAt(const AlienShipPlan& plan, People people, double time, float out[5]);
-// The length of a ship of that design, without building its mesh.
+// The length of a ship of that design, without building its mesh, and its half width (from its coarse mesh).
 float alienShipLength(People people, int design);
+float alienShipHalfWidth(People people, int design);
 
 }  // namespace wx

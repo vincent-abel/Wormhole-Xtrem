@@ -1,12 +1,14 @@
 // What lives and moves in a settlement of another people (planet/peoples.h): its folk, who walk its
-// lanes and stand in small groups as the people of a human town do, but on their own bodies, and who
-// stop, turn and look at the pilot who comes near; and its ships, some parked on open ground between
-// the buildings, the others circling over it. The bodies and the ships are those of alien_meshes.h.
+// lanes and stand in small groups as the people of a human town do, but on their own bodies, keeping
+// out of each other's way and reacting to the pilot as alien_folk.h has them; and its ships, some
+// parked on open ground between the buildings, the others circling over it. The bodies and the ships
+// are those of alien_meshes.h.
 #pragma once
 #include <epoxy/gl.h>
 
 #include <vector>
 
+#include "render/alien_folk.h"
 #include "render/alien_meshes.h"
 #include "render/site_common.h"
 
@@ -27,6 +29,9 @@ public:
     void draw(const SiteView& view, bool shadows);
 
     const std::vector<AlienShipPlan>& ships() const { return ships_; }
+    // The calls of the folk since the last time, for the sound (alien_folk.h).
+    void takeCues(std::vector<FolkCue>& out) { folk_.takeCues(out); }
+    People people() const { return site_.people; }
 
 private:
     struct Mesh {
@@ -47,8 +52,7 @@ private:
     float shipCentre_[kAlienShipDesigns] = {0, 0};
     std::vector<AlienShipPlan> ships_;
     GLuint folkProgram_ = 0, shipProgram_ = 0, noise_ = 0;
-    // Each walker's own clock, which slows while it looks at the pilot, and how much it does.
-    std::vector<double> clock_, attention_;
+    AlienFolk folk_;
     double lastTime_ = -1;
     std::vector<float> rows_[kAlienLods];
 };

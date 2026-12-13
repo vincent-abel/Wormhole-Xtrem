@@ -9,6 +9,7 @@
 
 #include "core/frame_trace.h"
 #include "core/hash.h"
+#include "planet/alien_parts.h"
 #include "planet/city_parts.h"
 #include "planet/collision.h"
 #include "render/alien_glsl.h"
@@ -73,6 +74,48 @@ uniform float uShipShadow;
 // of the core they serve.
 uniform sampler2D uLaneMap;
 uniform float uLaneHalf, uOrganic;
+// Another people's ground (planet/peoples.h) has no human lamps: near, the pools of its own lights
+// (alienLights), the nearest of which are given here; from afar, the lines of light of the streets in
+// its own colour.
+uniform int uPeople;
+uniform vec3 uPeopleLight;
+uniform int uLights;
+uniform vec4 uLightAt[40];   // x, z, height of its glow, seed
+uniform vec3 uLightRgb[40];
+float gFar = 1.0;            // 0 near the camera .. 1 where the near pools have given way to the far lines
+vec3 lampTint(vec3 human) { return uPeople == 0 ? human : uPeopleLight * gFar; }
+vec3 peopleLights(vec2 p) {
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < uLights; ++i) {
+        vec4 at = uLightAt[i];
+        vec2 d = p - at.xy;
+        float seed = at.w, r2 = dot(d, d);
+        if (r2 > 400.0) continue;
+        float pool;
+        if (uPeople == 1) {
+            // Oomri pods: a soft round pool, mottled as light through a membrane, breathing slowly.
+            float breathe = 0.85 + 0.15 * sin(uTime * 1.3 + seed * 31.0);
+            float mottle = 0.65 + 0.7 * rich(vec3(p * 0.35, seed * 7.0));
+            pool = exp(-r2 / (0.5 * at.z * at.z + 1.0)) * breathe * mottle * 0.7;
+        } else if (uPeople == 2) {
+            // Vessik crystals: a crisp six-sided pool, the rays of the facets running out of it.
+            float a = seed * 6.2831;
+            vec2 q = abs(mat2(cos(a), -sin(a), sin(a), cos(a)) * d);
+            float hex = max(q.x * 0.8660 + q.y * 0.5, q.y);
+            float r = sqrt(r2), ang = atan(d.y, d.x) + a;
+            float rays = pow(abs(cos(3.0 * ang)), 24.0) * exp(-r / (at.z * 1.3));
+            pool = (1.0 - smoothstep(at.z * 0.85, at.z * 0.85 + 0.2, hex)) * 0.28 + exp(-r2 / (at.z * at.z * 0.45)) * 0.8 + rays * 0.55;
+        } else {
+            // Taluun lanterns: a warm pool that sways with its lantern, cut by the pattern of its shade.
+            vec2 sway = 0.10 * at.z * vec2(sin(uTime * 0.9 + seed * 7.0), cos(uTime * 0.7 + seed * 5.0));
+            vec2 e = d - sway;
+            float slats = 0.72 + 0.28 * smoothstep(0.35, 0.65, abs(fract(atan(e.y, e.x) * 1.2732 + seed) - 0.5) * 2.0);
+            pool = exp(-dot(e, e) / (1.1 * at.z * at.z + 1.0)) * slats * (0.92 + 0.08 * sin(uTime * 7.0 + seed * 40.0)) * 0.95;
+        }
+        sum += uLightRgb[i] * pool;
+    }
+    return sum;
+}
 out vec4 oCol;
 const float kPlaza = 96.0;
 float laneDist(vec2 p) {
@@ -109,6 +152,7 @@ float laneCover(vec2 p, float fray) { return 1.0 - smoothstep(-0.5, 0.9, laneDis
 void main() {
     float r = length(vSite), angle = atan(vSite.y, vSite.x);
     float dist = length(vRel) * 1000.0;
+    gFar = smoothstep(90.0, 170.0, dist);
     footprintM = max(length(dFdx(vSite)), length(dFdy(vSite)));
     float coarse = texture(uNoise, vec3(vSite * 0.013, 0.31)).r;
     float stain = rich(vec3(vSite * 0.047, 0.55)) * 0.6 + rich(vec3(vSite * 0.21, 0.71)) * 0.4;
@@ -171,7 +215,7 @@ void main() {
             // The paths go on out of the village, until the fields take them over.
             alpha = max(alpha, laneHere * (1.0 - smoothstep(uRadius * 1.12, uRadius * 1.3, r)));
             // Warm bonfire/torch glow pools near clearing edge
-            glow += vec3(1.0, 0.48, 0.14) * exp(-pow((r - 24.0) / 7.5, 2.0)) * max(0.0, sin(angle * 4.0)) * nightLit * 0.55;
+            glow += lampTint(vec3(1.0, 0.48, 0.14)) * exp(-pow((r - 24.0) / 7.5, 2.0)) * max(0.0, sin(angle * 4.0)) * nightLit * 0.55;
         }
     } else if (uGate > 0.5 && r < kPlaza) {
         if (uEra == 2 || uEra == 3) {
@@ -294,7 +338,7 @@ void main() {
             vec2 post = fract(vSite / 14.0) - 0.5;
             float lamp = exp(-dot(post, post) * 14.0) * exp(-pow(edge / 3.5, 2.0)) * step(0.45, hash(floor(vSite / 14.0)));
             lamp += 0.07 * exp(-max(edge, 0.0) / 9.0);
-            glow += (uEra >= 3 ? vec3(1.0, 0.72, 0.40) : vec3(1.0, 0.55, 0.20)) * lamp * nightLit * (uEra == 1 ? 0.8 : 1.5);
+            glow += lampTint(uEra >= 3 ? vec3(1.0, 0.72, 0.40) : vec3(1.0, 0.55, 0.20)) * lamp * nightLit * (uEra == 1 ? 0.8 : 1.5);
         } else if (avenue) {
             vec2 cell = floor(vSite / 4.0), f = fract(vSite / 4.0);
             float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)) * 4.0;
@@ -326,7 +370,7 @@ void main() {
             }
             vec2 lamp = vec2(abs(vSite.x) - 14.0, (fract(vSite.y / 16.0) - 0.5) * 16.0);
             vec3 lampCol = uEra == 4 ? vec3(0.45, 0.85, 1.0) : vec3(1.0, 0.70, 0.38);
-            glow += lampCol * exp(-dot(lamp, lamp) / 14.0) * nightLit * (uEra == 2 ? 0.65 : 1.05);
+            glow += lampTint(lampCol) * exp(-dot(lamp, lamp) / 14.0) * nightLit * (uEra == 2 ? 0.65 : 1.05);
         } else if (across < 6.5) {
             if (uEra == 2) {
                 // Medieval cobblestone street
@@ -373,7 +417,7 @@ void main() {
                 bump = builtBump(22.0, vSite / 3.0);
                 rough = 0.90;
                 vec2 torch = vec2(across - 7.8, (fract(along / 28.0) - 0.5) * 28.0);
-                glow += vec3(1.0, 0.62, 0.26) * exp(-dot(torch, torch) / 14.0) * nightLit * 0.70;
+                glow += lampTint(vec3(1.0, 0.62, 0.26)) * exp(-dot(torch, torch) / 14.0) * nightLit * 0.70;
             } else {
                 vec2 uv = vSite / 2.4;
                 vec4 pave = builtColour(uEra == 3 ? 2.0 : 5.0, uv);
@@ -385,7 +429,7 @@ void main() {
                 albedo = mix(albedo, vec3(0.84, 0.86, 0.90), kerb * (uEra == 4 ? 0.8 : 0.4));
                 vec2 lamp = vec2(across - 8.0, (fract(along / 32.0) - 0.5) * 32.0);
                 vec3 lCol = uEra == 4 ? vec3(0.45, 0.85, 1.0) : vec3(1.0, 0.68, 0.34);
-                glow += lCol * exp(-dot(lamp, lamp) / 18.0) * nightLit * 0.95;
+                glow += lampTint(lCol) * exp(-dot(lamp, lamp) / 18.0) * nightLit * 0.95;
             }
         } else {
             float kind = hash(lot * 1.37 + 5.0);
@@ -475,6 +519,7 @@ void main() {
         }
     }
 
+    if (uPeople > 0 && !ruins && gFar < 1.0) glow += peopleLights(vSite) * nightLit * (1.0 - gFar) * (1.0 - openCountry);
     albedo *= 1.0 - 0.6 * hollow;
     bump *= 1.0 - smoothstep(30.0, 220.0, dist);
     vec3 n = normalize(vec3(bump.x * 1.4, 1.0, bump.y * 1.4));
@@ -1102,6 +1147,7 @@ std::shared_ptr<SiteMesh> SiteRenderer::prepare(const Site& site, const model::S
     };
 
     const std::vector<ArchPart> parts = cityParts(site, &dressing);
+    m.lights = alienLights(site);
     // The meshes of the sculpted parts, each at both levels of detail, are made on all cores, then
     // joined in the order of the parts.
     struct LoftMesh {
@@ -1213,6 +1259,7 @@ void SiteRenderer::setSite(const SiteMesh& m) {
     }
     WX_TRACE("site-upload");
     lofts_ = m.lofts;
+    lights_ = m.lights;
     boxCount_ = GLsizei(m.boxCount);
     if (models_) models_->setInstances(m.instances);
 
@@ -1270,6 +1317,7 @@ void SiteRenderer::use(GLuint prog, const SiteView& view) const {
     setInt(prog, "uEra", int(site_.era));
     setInt(prog, "uState", int(site_.state));
     setInt(prog, "uPeople", int(site_.people));
+    glUniform3fv(glGetUniformLocation(prog, "uPeopleLight"), 1, peopleLook(site_.people).light);
     const GroundTextures& built = builtTextures();
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D_ARRAY, built.albedo);
@@ -1321,6 +1369,28 @@ void SiteRenderer::draw(const SiteView& given, CrowdRenderer* people) {
     glActiveTexture(GL_TEXTURE0);
     setFloat(groundProgram_, "uLaneHalf", laneMap_ && !site_.lanes.empty() ? double(laneHalfM_) : 0.0);
     setFloat(groundProgram_, "uOrganic", site_.lanes.empty() ? 0.0 : double(site_.organicRadius));
+    {
+        // The pools of the nearest lights of another people.
+        constexpr int kLights = 40;
+        std::vector<std::pair<double, size_t>> near;
+        for (size_t i = 0; i < lights_.size(); ++i) {
+            const double d = std::hypot(double(lights_[i].x) - view.cameraM.x, double(lights_[i].z) - view.cameraM.z);
+            if (d < 200.0 + std::max(view.cameraM.y, 0.0)) near.push_back({d, i});
+        }
+        const size_t count = std::min(near.size(), size_t(kLights));
+        std::partial_sort(near.begin(), near.begin() + std::ptrdiff_t(count), near.end());
+        float at[kLights * 4], rgb[kLights * 3];
+        for (size_t k = 0; k < count; ++k) {
+            const AlienLight& l = lights_[near[k].second];
+            at[k * 4] = l.x, at[k * 4 + 1] = l.z, at[k * 4 + 2] = l.height, at[k * 4 + 3] = l.seed;
+            rgb[k * 3] = l.rgb[0], rgb[k * 3 + 1] = l.rgb[1], rgb[k * 3 + 2] = l.rgb[2];
+        }
+        setInt(groundProgram_, "uLights", int(count));
+        if (count) {
+            glUniform4fv(glGetUniformLocation(groundProgram_, "uLightAt"), GLsizei(count), at);
+            glUniform3fv(glGetUniformLocation(groundProgram_, "uLightRgb"), GLsizei(count), rgb);
+        }
+    }
     glBindVertexArray(groundVao_);
     glDrawArrays(GL_TRIANGLES, 0, sunShadowState().drawing ? 0 : groundCount_);   // the ground casts no shadow
     glDisable(GL_BLEND);

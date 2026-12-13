@@ -5,7 +5,9 @@
 #include <string>
 
 #include "core/hash.h"
+#include "planet/sward.h"
 #include "render/crowd_common.h"
+#include "render/shadow_map.h"
 #include "render/wild_life_meshes.h"
 
 namespace wx {
@@ -13,6 +15,7 @@ namespace wx {
 namespace {
 
 constexpr double kWindHeading = 1.1;   // as PlazaLifeRenderer's
+constexpr double kMinWingPixels = 7.0; // the least span of a bird on the screen
 
 // The plants: they bend with the wind, more towards their top, and the grass and the leaves flutter.
 const char* kPlantVs = R"(
@@ -47,7 +50,7 @@ const char* kPlantFs = R"(
 in vec3 vLocal; in vec3 vRel; in vec3 vNormal; in vec3 vModel; in vec4 vData; in float vSeed;
 uniform vec3 uLeaf, uNeedle, uDryLeaf, uGrass, uBark, uAlienBody, uAlienTip, uGlow;
 uniform vec3 uBloom[3];
-uniform float uGlows;
+uniform float uGlows, uCasting;
 out vec4 oCol;
 float hash1(float x) { return fract(sin(x * 91.3458) * 47453.5453); }
 // Sharpens a cut-out mask to a pixel and dithers its edge, so that it neither blurs nor crawls.
@@ -82,6 +85,7 @@ void main() {
         float edge = 0.55 + 0.45 * abs(cos(a * petals * 0.5));
         if (cut(1.0 - smoothstep(edge * 0.9, edge, r))) discard;
     }
+    if (uCasting > 0.5) { oCol = vec4(0.0); return; }   // drawn into the shadow maps: only its depth counts
     vec3 n = normalize(vNormal);
     if (!gl_FrontFacing) n = -n;
     vec3 view = normalize(-vRel);
@@ -178,9 +182,9 @@ layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal;
 layout(location=2) in vec4 aData;    // part, then what the part needs
 layout(location=3) in vec4 aWhere;   // x, height, z, heading
 layout(location=4) in vec4 aLook;    // size, seed, gait, pace
-layout(location=5) in vec4 aMore;    // graze, alarm, pitch, 0
+layout(location=5) in vec4 aMore;    // graze (a fish: how much of it shows), alarm, pitch, depth of a fish
 uniform int uKind;
-out vec3 vLocal; out vec3 vRel; out vec3 vNormal; out vec3 vModel; out vec4 vData; out float vSeed;
+out vec3 vLocal; out vec3 vRel; out vec3 vNormal; out vec3 vModel; out vec4 vData; out float vSeed; out vec2 vMore;
 vec3 turnX(vec3 p, float a) { float c = cos(a), s = sin(a); return vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c); }
 vec3 turnZ(vec3 p, float a) { float c = cos(a), s = sin(a); return vec3(p.x * c - p.y * s, p.x * s + p.y * c, p.z); }
 void main() {
@@ -228,6 +232,7 @@ void main() {
     vec3 local = vec3(aWhere.x + p.x * c + p.z * s, aWhere.y + p.y, aWhere.z - p.x * s + p.z * c);
     vData = aData;
     vSeed = aLook.y;
+    vMore = vec2(aMore.x, aMore.w);
     vModel = aPos;
     vLocal = local;
     vRel = placed(local);
@@ -239,12 +244,13 @@ void main() {
     gl_Position = uViewProj * vec4(seen, 1.0);
 })";
 const char* kAnimalFs = R"(
-in vec3 vLocal; in vec3 vRel; in vec3 vNormal; in vec3 vModel; in vec4 vData; in float vSeed;
+in vec3 vLocal; in vec3 vRel; in vec3 vNormal; in vec3 vModel; in vec4 vData; in float vSeed; in vec2 vMore;
 uniform vec3 uCoatA, uCoatB, uGlow;
-uniform float uGlows, uUnderwater;
+uniform float uGlows, uUnderwater, uCasting;
 uniform int uKind;
 out vec4 oCol;
 void main() {
+    if (uCasting > 0.5) { oCol = vec4(0.0); return; }   // drawn into the shadow maps: only its depth counts
     int part = int(vData.x + 0.5);
     vec3 n = normalize(vNormal);
     if (!gl_FrontFacing) n = -n;
@@ -274,10 +280,88 @@ void main() {
     col += uSunColor * sun * pow(max(dot(n, normalize(uSunDir + view)), 0.0), 40.0) * gloss;
     float alpha = 1.0;
     if (uUnderwater > 0.5) {
-        col = mix(col, vec3(0.05, 0.22, 0.28) * (0.3 + 0.7 * (1.0 - uNight)), 0.3);
-        alpha = 0.7;
+        // Seen through the water: the deeper it swims, the more it takes the colour of the water and
+        // the less of it shows; looked at along the surface, the water mirrors the sky and hides it, as
+        // it does from far off.
+        float below = vMore.y;
+        float steep = abs(dot(view, uAxesUp));
+        float clear = exp(-below / 1.3) * smoothstep(0.12, 0.45, steep) * (1.0 - smoothstep(35.0, 70.0, length(vRel) * 1000.0));
+        vec3 water = vec3(0.05, 0.20, 0.22) * (0.25 + 0.75 * (1.0 - uNight));
+        col = mix(water, col, 0.35 + 0.5 * clear);
+        alpha = (0.25 + 0.6 * clear) * vMore.x * smoothstep(0.05, 0.25, steep);
+        // Its back darkens towards the edge of the body, as the water dims what it sees edge-on.
+        alpha *= 0.55 + 0.45 * abs(dot(n, view));
     }
     oCol = vec4(haze(col, length(vRel)) + glow, alpha);
+})";
+
+
+// The sward: tufts of short blades standing on the slope of the ground under them, in the colour of
+// that ground, darker at their feet, lighter and yellower to their tips; they ripple in the wind.
+const char* kSwardVs = R"(
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal;
+layout(location=2) in vec4 aData;    // part, along, shade, sway
+layout(location=3) in vec4 aWhere;   // x, height, z, heading
+layout(location=4) in vec4 aLook;    // height of the blades, seed, normal of the ground x, z
+layout(location=5) in vec4 aColour;  // the ground's colour, dryness
+uniform vec2 uWind;
+out vec3 vLocal; out vec3 vRel; out vec3 vNormal; out vec4 vData; out vec4 vColour; out float vSeed;
+void main() {
+    float h = aLook.x, seed = aLook.y, t = uTime;
+    float c = cos(aWhere.w), sn = sin(aWhere.w);
+    vec2 off = vec2(aPos.x * c + aPos.z * sn, -aPos.x * sn + aPos.z * c);
+    vec3 ground = vec3(aLook.z, sqrt(max(1.0 - aLook.z * aLook.z - aLook.w * aLook.w, 0.05)), aLook.w);
+    // The foot of each blade on the plane of the ground under the tuft.
+    float foot = -(ground.x * off.x + ground.z * off.y) / ground.y;
+    vec3 local = vec3(aWhere.x + off.x, aWhere.y + foot + aPos.y * h, aWhere.z + off.y);
+    float along = aData.y;
+    float wave = 0.55 + 0.45 * sin(t * 2.1 + local.x * 0.35 + local.z * 0.29 + seed * 2.0);
+    float gust = 0.6 + 0.4 * sin(t * 0.31 + local.x * 0.02) * sin(t * 0.17 + local.z * 0.03);
+    float sway = along * along * h * 0.35 * gust * wave;
+    local.xz += uWind * sway + vec2(-uWind.y, uWind.x) * sway * 0.3 * sin(t * 0.9 + seed * 5.0 + aPos.z * 7.0);
+    local.y -= sway * 0.2;
+    vLocal = local;
+    vRel = placed(local);
+    // A soft normal, between the blade's and the ground's, so that the tuft is lit as one with the ground.
+    vec3 bn = vec3(aNormal.x * c + aNormal.z * sn, aNormal.y, -aNormal.x * sn + aNormal.z * c);
+    float far = smoothstep(5.0, 25.0, length(vRel) * 1000.0);
+    vNormal = uAxes * normalize(mix(ground, bn, 0.3 * (1.0 - far)));
+    vData = aData;
+    vColour = aColour;
+    vSeed = seed;
+    gl_Position = uViewProj * vec4(vRel, 1.0);
+})";
+const char* kSwardFs = R"(
+in vec3 vLocal; in vec3 vRel; in vec3 vNormal; in vec4 vData; in vec4 vColour; in float vSeed;
+out vec4 oCol;
+void main() {
+    float u = vData.y, v = vData.z;
+    float d = length(vRel);
+    vec3 n = normalize(vNormal);
+    vec3 view = normalize(-vRel);
+    vec3 ground = vColour.rgb;
+    float lum = dot(ground, vec3(0.3, 0.55, 0.15));
+    vec3 straw = vec3(1.25, 1.05, 0.62) * lum;
+    // Further off the blades blur into one another and into the ground: less of the contrast, and the
+    // colour of the ground itself, so that the sward ends without a line where it shrinks away.
+    float far = smoothstep(5.0, 28.0, d);
+    vec3 base = mix(ground, straw, vColour.a * 0.8 * (1.0 - 0.7 * far));
+    // The blades are lit more simply than the ground under them: brightened to match it as a whole.
+    base *= 1.4 + 0.2 * far;
+    // Dark at its foot, in the shade of the others; lighter and a little yellower to its tip.
+    vec3 tip = base * vec3(1.12, 1.22, 0.86) + vec3(0.01, 0.014, 0.0);
+    vec3 albedo = mix(base * mix(0.68, 1.0, far), mix(tip, base * 1.08, far), smoothstep(0.0, 1.0, u)) * mix((0.88 + 0.24 * v) * (0.9 + 0.2 * fract(vSeed * 13.7)), 1.0, far * 0.6);
+    float open = mix(mix(0.6, 0.95, far), 1.0, u);
+    float sun = cityShadow(vLocal);
+    float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
+    float upward = 0.5 + 0.5 * dot(n, uAxesUp);
+    vec3 ambient = (mix(vec3(grey), uSky, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward)) * open;
+    float facing = dot(n, uSunDir);
+    vec3 direct = uSunColor * sun * max(facing * 0.85 + 0.15, 0.0) * mix(open, 1.0, 0.5);
+    vec3 col = albedo * (direct + ambient + 0.02);
+    // Light through the blades towards the sun.
+    col += albedo * vec3(0.9, 1.0, 0.6) * uSunColor * sun * 0.35 * u * pow(max(dot(-view, uSunDir), 0.0), 3.0);
+    oCol = vec4(haze(col, d), 1.0);
 })";
 
 // Whether a ball of `radiusM` round a point of the view (metres) can be seen.
@@ -361,13 +445,20 @@ WildLifeRenderer::WildLifeRenderer() {
             animals_[k][lod].radius = std::max(radius, 0.1f);
         }
     upload(animalVao_, animalVbo_, animalInstances_, all, 3);
+    all.clear();
+    for (int lod = 0; lod < kSwardLods; ++lod) append(all, swardMesh(lod), sward_[lod]);
+    upload(swardVao_, swardVbo_, swardInstances_, all, 3);
+    const std::string svs = std::string("#version 450 core\n") + kSitePlacementGlsl + "uniform float uTime;\n" + kSwardVs;
+    const std::string sfs = std::string("#version 450 core\n") + kSiteLightingGlsl + kSunShadowGlsl + kCityShadowGlsl + kSwardFs;
+    swardProgram_ = makeProgram("sward", svs.c_str(), sfs.c_str());
 }
 
 WildLifeRenderer::~WildLifeRenderer() {
-    GLuint buffers[] = {plantVbo_, plantInstances_, animalVbo_, animalInstances_};
-    glDeleteBuffers(4, buffers);
-    GLuint arrays[] = {plantVao_, animalVao_};
-    glDeleteVertexArrays(2, arrays);
+    GLuint buffers[] = {plantVbo_, plantInstances_, animalVbo_, animalInstances_, swardVbo_, swardInstances_};
+    glDeleteBuffers(6, buffers);
+    GLuint arrays[] = {plantVao_, animalVao_, swardVao_};
+    glDeleteVertexArrays(3, arrays);
+    glDeleteProgram(swardProgram_);
     glDeleteTextures(1, &noise_);
     glDeleteProgram(plantProgram_);
     glDeleteProgram(animalProgram_);
@@ -421,7 +512,7 @@ void WildLifeRenderer::drawPlants(const SiteView& view, const std::vector<WildPl
             size *= smoothstep(reach, reach * 0.72, d);   // shrinks away towards the edge
             if (size < 0.05) continue;
         }
-        const int lod = d / std::max(radiusM, 0.5) < (cover ? 12.0 : 8.0) ? 0 : 1;
+        const int lod = d / std::max(radiusM, 0.5) < (cover ? 12.0 : 4.5) ? 0 : 1;
         if (d > 2500.0) continue;
         lists[s][lod].insert(lists[s][lod].end(), {float(p.atM.x), float(p.atM.y), float(p.atM.z), p.heading, float(size), p.seed, 0.0f, 0.0f});
         ++plantsDrawn_;
@@ -438,6 +529,7 @@ void WildLifeRenderer::drawPlants(const SiteView& view, const std::vector<WildPl
     setColour(plantProgram_, "uGlow", look_.glow);
     glUniform3fv(glGetUniformLocation(plantProgram_, "uBloom"), 3, &look_.bloom[0][0]);
     setFloat(plantProgram_, "uGlows", look_.glows ? 1.0 : 0.0);
+    setFloat(plantProgram_, "uCasting", sunShadowState().drawing ? 1.0 : 0.0);
     glDisable(GL_CULL_FACE);
     glBindVertexArray(plantVao_);
     glBindBuffer(GL_ARRAY_BUFFER, plantInstances_);
@@ -456,22 +548,41 @@ void WildLifeRenderer::drawAnimals(const SiteView& view, const std::vector<WildA
     if (animals.empty()) return;
     const Frustum frustum(view.viewProj);
     std::vector<float> lists[kCreatureCount][kLods];
+    // The angle a pixel spans, from the projection and the height of the viewport.
+    GLint viewport[4] = {0, 0, 1, 1};
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    const float* m = view.viewProj.m;
+    const double row1 = std::sqrt(double(m[1]) * m[1] + double(m[5]) * m[5] + double(m[9]) * m[9]);
+    const double row3 = std::sqrt(double(m[3]) * m[3] + double(m[7]) * m[7] + double(m[11]) * m[11]);
+    const double pixel = 2.0 * row3 / std::max(row1 * double(std::max(viewport[3], 1)), 1e-9);
     for (const WildAnimal& a : animals) {
         const int k = int(a.kind);
         if (k < 0 || k >= kCreatureCount) continue;
-        const double radiusM = animals_[k][0].radius * a.sizeM;
+        double radiusM = animals_[k][0].radius * a.sizeM;
         const dvec3 rel = relativeKm(view, a.atM);
         const double d = length(rel) * 1000.0;
+        // What flies is drawn no smaller than a few pixels across, so that a flock far off still reads as
+        // birds rather than as specks; the nearer ones keep their size.
+        float size = a.sizeM;
+        if (a.kind == Creature::Bird || a.kind == Creature::Floater) {
+            const double grow = std::clamp(kMinWingPixels * pixel * d / (2.0 * radiusM), 1.0, 3.0);
+            size *= float(grow);
+            radiusM *= grow;
+        }
         // Past some hundreds of times its size an animal is less than a pixel.
         if (d > radiusM * 450.0 || !frustum.sees(rel, radiusM / 1000.0)) continue;
+        // A fish where the water is too shallow to hold it is not drawn.
+        if (a.kind == Creature::Fish && a.shown < 0.02f) continue;
         const int lod = d < radiusM * 40.0 ? 0 : 1;
-        lists[k][lod].insert(lists[k][lod].end(), {float(a.atM.x), float(a.atM.y), float(a.atM.z), a.heading, a.sizeM, a.seed, a.gait, a.pace, a.graze,
+        const float graze = a.kind == Creature::Fish ? a.shown : a.graze;   // a fish does not graze: how much of it shows
+        lists[k][lod].insert(lists[k][lod].end(), {float(a.atM.x), float(a.atM.y), float(a.atM.z), a.heading, size, a.seed, a.gait, a.pace, graze,
                                                    a.alarm, a.pitch, a.belowM});
         ++animalsDrawn_;
     }
     setSiteCommon(animalProgram_, view, noise_);
     setColour(animalProgram_, "uGlow", look_.glow);
     setFloat(animalProgram_, "uGlows", look_.glows ? 1.0 : 0.0);
+    setFloat(animalProgram_, "uCasting", sunShadowState().drawing ? 1.0 : 0.0);
     glDisable(GL_CULL_FACE);
     glBindVertexArray(animalVao_);
     glBindBuffer(GL_ARRAY_BUFFER, animalInstances_);
@@ -492,6 +603,37 @@ void WildLifeRenderer::drawAnimals(const SiteView& view, const std::vector<WildA
             glDrawArraysInstanced(GL_TRIANGLES, animals_[k][lod].first, animals_[k][lod].count, GLsizei(list.size() / 12));
         }
         if (fish) glDisable(GL_BLEND);
+    }
+    glBindVertexArray(0);
+}
+
+void WildLifeRenderer::drawSward(const SiteView& view, const std::vector<WildTuft>& tufts) {
+    tuftsDrawn_ = 0;
+    if (tufts.empty() || sunShadowState().drawing) return;   // too low to cast a shadow worth its cost
+    const Frustum frustum(view.viewProj);
+    std::vector<float> lists[kSwardLods];
+    for (const WildTuft& t : tufts) {
+        const dvec3 rel = relativeKm(view, t.atM + dvec3(0, 0.15, 0));
+        const double d = length(rel) * 1000.0;
+        if (d > Sward::kRangeM || !frustum.sees(rel, 0.0009)) continue;
+        // It shrinks into the ground towards the edge of its reach rather than end at once.
+        const double h = t.heightM * smoothstep(Sward::kRangeM, Sward::kRangeM * 0.55, d);
+        if (h < 0.02) continue;
+        const int lod = d < 8.0 ? 0 : d < 19.0 ? 1 : 2;
+        lists[lod].insert(lists[lod].end(), {float(t.atM.x), float(t.atM.y), float(t.atM.z), t.heading, float(h), t.seed, t.normal[0], t.normal[2],
+                                             t.rgb[0], t.rgb[1], t.rgb[2], t.dry});
+        ++tuftsDrawn_;
+    }
+    setSiteCommon(swardProgram_, view, noise_);
+    glUniform2f(glGetUniformLocation(swardProgram_, "uWind"), float(std::sin(kWindHeading)), float(std::cos(kWindHeading)));
+    glDisable(GL_CULL_FACE);
+    glBindVertexArray(swardVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, swardInstances_);
+    for (int lod = 0; lod < kSwardLods; ++lod) {
+        const std::vector<float>& list = lists[lod];
+        if (list.empty()) continue;
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(list.size() * sizeof(float)), list.data(), GL_STREAM_DRAW);
+        glDrawArraysInstanced(GL_TRIANGLES, sward_[lod].first, sward_[lod].count, GLsizei(list.size() / 12));
     }
     glBindVertexArray(0);
 }

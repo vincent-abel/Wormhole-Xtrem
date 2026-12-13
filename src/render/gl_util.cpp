@@ -9,6 +9,7 @@
 
 #include "core/disk_cache.h"
 #include "core/hash.h"
+#include "core/noise_table.h"
 
 namespace wx {
 
@@ -131,40 +132,10 @@ GLuint makeProgram(const std::string& name, const char* vertexSrc, const char* f
 }
 
 GLuint makeNoiseTexture3D() {
-    // Three octaves of lattice noise whose periods divide the texture size, so the texture tiles.
-    const int n = 64;
-    auto lattice = [](int period, int x, int y, int z) {
-        uint64_t h = hashCombine(uint64_t(period), uint64_t((x % period + period) % period), uint64_t((y % period + period) % period),
-                                 uint64_t((z % period + period) % period));
-        return double(h >> 11) * (1.0 / 9007199254740992.0);
-    };
-    auto octave = [&](int period, double x, double y, double z) {
-        double fx = std::floor(x), fy = std::floor(y), fz = std::floor(z);
-        double tx = x - fx, ty = y - fy, tz = z - fz;
-        tx = tx * tx * (3 - 2 * tx); ty = ty * ty * (3 - 2 * ty); tz = tz * tz * (3 - 2 * tz);
-        int ix = int(fx), iy = int(fy), iz = int(fz);
-        double x00 = lerp(lattice(period, ix, iy, iz), lattice(period, ix + 1, iy, iz), tx);
-        double x10 = lerp(lattice(period, ix, iy + 1, iz), lattice(period, ix + 1, iy + 1, iz), tx);
-        double x01 = lerp(lattice(period, ix, iy, iz + 1), lattice(period, ix + 1, iy, iz + 1), tx);
-        double x11 = lerp(lattice(period, ix, iy + 1, iz + 1), lattice(period, ix + 1, iy + 1, iz + 1), tx);
-        return lerp(lerp(x00, x10, ty), lerp(x01, x11, ty), tz);
-    };
-    // The same values for every texture made: computed once (each renderer makes its own texture).
-    static const std::vector<uint8_t> data = [&] {
-        std::vector<uint8_t> values(size_t(n) * n * n);
-        for (int z = 0; z < n; ++z)
-            for (int y = 0; y < n; ++y)
-                for (int x = 0; x < n; ++x) {
-                    double v = 0, amp = 0.5;
-                    for (int period = 4; period <= 32; period *= 2) {
-                        double s = double(period) / n;
-                        v += amp * octave(period, x * s, y * s, z * s);
-                        amp *= 0.5;
-                    }
-                    values[size_t((z * n + y) * n + x)] = uint8_t(clampd(v / 0.9375, 0.0, 1.0) * 255.0);
-                }
-        return values;
-    }();
+    // The same values for every texture made (each renderer makes its own texture); the CPU reads them
+    // too (noise_table.h).
+    const int n = kNoiseTableSize;
+    const std::vector<uint8_t>& data = noiseTable();
     GLuint tex;
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_3D, tex);

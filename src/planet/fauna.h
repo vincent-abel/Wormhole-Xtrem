@@ -39,6 +39,8 @@ struct Animal {
     float seed = 0;         // 0..1, its own
     float alarm = 0;        // 0 at peace .. 1 fleeing
     float belowM = 0;       // a fish: how deep under the surface it swims
+    float pitch = 0;        // a walker: how its body leans with the slope, radians, nose up
+    float shown = 1;        // a fish: 1 seen under the water .. 0 hidden where the water is too shallow
 };
 
 // What the animals run from: the walker, a ship.
@@ -80,7 +82,12 @@ private:
         double measuredGroundKm = 0, slope = 0;   // where it was last measured, and how it rose (km per metre)
         dvec3 measuredAt;
         double wait = 0;      // seconds until it moves again (a grazer)
-        double gait = 0, pace = 0, graze = 0, alarm = 0;
+        double gait = 0, pace = 0, graze = 0, alarm = 0, pitch = 0;
+        bool leveled = false;   // its height and lean were measured where it stands now
+        dvec3 leveledFacing;    // facing this way
+        double bedKm = -1e9;    // a fish: the height of the bed under it, measured at bedAt
+        dvec3 bedAt;
+        double shown = 1;
         float sizeM = 1, seed = 0;
     };
     struct Group {
@@ -88,6 +95,7 @@ private:
         dvec3 homeKm;         // the middle of the herd, the centre the flock wheels about, the school's pool
         double homeGroundKm = 0;
         double radiusM = 20, heightM = 0;
+        bool soaring = false;      // great birds circling high on the rising air
         double fleeSince = -1e9;   // when it last took fright
         dvec3 fleeDir;             // which way, along the ground
         dvec3 driftM;              // how far the flock or the school has moved off its course
@@ -95,7 +103,7 @@ private:
         bool stillThere = true;
     };
     bool makeGroup(int layer, int64_t i, int64_t j, int64_t k, Group& out) const;
-    void moveHerd(Group& g, double time, double dt, const std::vector<FaunaThreat>& threats);
+    void moveHerd(Group& g, double time, double dt, const std::vector<FaunaThreat>& threats, const dvec3& cameraKm);
     void moveFlock(Group& g, double time, double dt, const std::vector<FaunaThreat>& threats);
     void moveSchool(Group& g, double time, double dt, const std::vector<FaunaThreat>& threats);
     double groundAt(const dvec3& dir, double& waterKm) const;

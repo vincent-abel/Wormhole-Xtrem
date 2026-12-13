@@ -28,5 +28,9 @@ enum AnimalPart { kAnimalBody = 0, kAnimalLeg = 1, kAnimalHead = 2, kAnimalWing 
 // round its foot.
 std::vector<WildVertex> plantMesh(Species species, int lod, float& radius);
 std::vector<WildVertex> animalMesh(Creature kind, int lod, float& radius);
+// A tuft of the sward (sward.h): blades over a disc a little wider than its cell, in metres across and
+// 1 high (the renderer scales the height). Fewer, wider blades at each coarser level (0 to kSwardLods - 1).
+constexpr int kSwardLods = 3;
+std::vector<WildVertex> swardMesh(int lod);
 
 }  // namespace wx

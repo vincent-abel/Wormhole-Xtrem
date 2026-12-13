@@ -43,6 +43,15 @@ void main() {
     // The surface's normal, from whichever neighbours lie on the same surface.
     vec3 r = viewAt(px + ivec2(2, 0)) - p, l = p - viewAt(px - ivec2(2, 0));
     vec3 u = viewAt(px + ivec2(0, 2)) - p, d = p - viewAt(px - ivec2(0, 2));
+    // A pixel nearer than its neighbours on both sides is a blade of grass, a twig or a wire: it has no
+    // surface round it to find a normal from, nor corners to be darkened in.
+    float here = texelFetch(uDepth, px, 0).r;
+    float gap = 0.015 * here;
+    bool thinX = here - texelFetch(uDepth, clamp(px + ivec2(2, 0), ivec2(0), fullSize - 1), 0).r > gap &&
+                 here - texelFetch(uDepth, clamp(px - ivec2(2, 0), ivec2(0), fullSize - 1), 0).r > gap;
+    bool thinY = here - texelFetch(uDepth, clamp(px + ivec2(0, 2), ivec2(0), fullSize - 1), 0).r > gap &&
+                 here - texelFetch(uDepth, clamp(px - ivec2(0, 2), ivec2(0), fullSize - 1), 0).r > gap;
+    if (thinX || thinY) { oAo = vec2(1.0, p.z); return; }
     vec3 dx = abs(r.z) < abs(l.z) ? r : l, dy = abs(u.z) < abs(d.z) ? u : d;
     vec3 n = normalize(cross(dx, dy));
     if (dot(n, p) > 0.0) n = -n;

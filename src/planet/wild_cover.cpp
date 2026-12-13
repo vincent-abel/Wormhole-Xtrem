@@ -10,25 +10,13 @@ namespace wx {
 
 namespace {
 
-constexpr WildTier kTiers[kWildTiers] = {{6.0, 160.0}, {28.0, 900.0}, {3.0, 72.0}};
+constexpr WildTier kTiers[kWildTiers] = {{6.0, 160.0}, {28.0, 900.0}, {3.0, 72.0}, {11.0, 420.0}};
 
-// Which face of the cube a direction falls on, and its angles there (each from -pi/4 to pi/4): a grid
-// even in angle keeps its cells about the same size over the whole face.
-void faceAngles(const dvec3& d, int& face, double& a, double& b) {
-    const double ax = std::fabs(d.x), ay = std::fabs(d.y), az = std::fabs(d.z);
-    double u, v;
-    if (ax >= ay && ax >= az) {
-        if (d.x > 0) { face = 0; u = -d.z / ax; v = d.y / ax; }
-        else { face = 1; u = d.z / ax; v = d.y / ax; }
-    } else if (ay >= az) {
-        if (d.y > 0) { face = 2; u = d.x / ay; v = -d.z / ay; }
-        else { face = 3; u = d.x / ay; v = d.z / ay; }
-    } else {
-        if (d.z > 0) { face = 4; u = d.x / az; v = d.y / az; }
-        else { face = 5; u = d.x / d.z; v = -d.y / d.z; }
-    }
-    a = std::atan(u);
-    b = std::atan(v);
+// The tree line at a place: no tree grows above it (km).
+double treeLine(const Terrain::SurfaceLayers& layers, double latitude) {
+    double line = 2.6;
+    if (layers.snowWidthKm > 0) line = std::min(line, double(layers.snowLineKm) - latitude * latitude * layers.snowLineLatitude - 0.3);
+    return line;
 }
 
 uint64_t placeKey(int face, int64_t i, int64_t j) {
@@ -66,6 +54,25 @@ double WildThing::solidRadiusM() const {
     }
 }
 
+// Which face of the cube a direction falls on, and its angles there (each from -pi/4 to pi/4): a grid
+// even in angle keeps its cells about the same size over the whole face.
+void wildFaceAngles(const dvec3& d, int& face, double& a, double& b) {
+    const double ax = std::fabs(d.x), ay = std::fabs(d.y), az = std::fabs(d.z);
+    double u, v;
+    if (ax >= ay && ax >= az) {
+        if (d.x > 0) { face = 0; u = -d.z / ax; v = d.y / ax; }
+        else { face = 1; u = d.z / ax; v = d.y / ax; }
+    } else if (ay >= az) {
+        if (d.y > 0) { face = 2; u = d.x / ay; v = -d.z / ay; }
+        else { face = 3; u = d.x / ay; v = d.z / ay; }
+    } else {
+        if (d.z > 0) { face = 4; u = d.x / az; v = d.y / az; }
+        else { face = 5; u = d.x / d.z; v = -d.y / d.z; }
+    }
+    a = std::atan(u);
+    b = std::atan(v);
+}
+
 const WildTier& wildTier(int tier) { return kTiers[std::clamp(tier, 0, kWildTiers - 1)]; }
 
 bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face, int64_t i, int64_t j, WildThing& out) {
@@ -79,18 +86,21 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
     // The most a place can hold on this kind of world: most places hold nothing, and are let go
     // before the height of their ground is worked out.
     const double roll = unitOf(k);
-    const bool small = tier == 0, ground = tier == 2;
+    const bool small = tier == 0, ground = tier == 2, grove = tier == 3;
     // Only worlds where something grows have a ground cover; a frozen or molten one only if strange
     // species grow there.
     const bool strange = (terrain.type() == PlanetType::Ice || terrain.type() == PlanetType::Lava) && floraLook(planetSeed, terrain.type()).alien > 0;
     double most = 0;
+    // The groves: patches some hundreds of metres across (the stands of a desert smaller), from the seed alone.
+    const double groveScaleKm = terrain.type() == PlanetType::Desert ? 0.16 : 0.42;
+    const double groveShare = grove ? smoothstep(0.34, 0.62, patches(planetSeed ^ 0x47524F56ull, dir * terrain.radiusKm(), groveScaleKm)) : 0.0;
     switch (terrain.type()) {
         case PlanetType::Terran:
-        case PlanetType::Ocean: most = ground ? 0.8 : small ? 0.45 : 0.72; break;
-        case PlanetType::Desert: most = ground ? 0.16 : small ? 0.13 : 0.12; break;
-        case PlanetType::Barren: most = ground ? 0.0 : small ? 0.3 : 0.12; break;
-        case PlanetType::Lava: most = ground ? (strange ? 0.05 : 0.0) : small ? 0.18 : 0.08; break;
-        case PlanetType::Ice: most = ground ? (strange ? 0.06 : 0.0) : small ? 0.11 : 0.1; break;
+        case PlanetType::Ocean: most = grove ? 0.7 * groveShare : ground ? 0.8 : small ? 0.45 : 0.72; break;
+        case PlanetType::Desert: most = grove ? 0.13 * groveShare : ground ? 0.2 : small ? 0.25 : 0.12; break;
+        case PlanetType::Barren: most = grove ? 0.0 : ground ? 0.0 : small ? 0.3 : 0.12; break;
+        case PlanetType::Lava: most = grove ? 0.0 : ground ? (strange ? 0.05 : 0.0) : small ? 0.18 : 0.08; break;
+        case PlanetType::Ice: most = grove ? 0.0 : ground ? (strange ? 0.06 : 0.0) : small ? 0.11 : 0.1; break;
         default: return false;
     }
     if (roll >= most) return false;
@@ -118,16 +128,37 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
         case PlanetType::Terran:
         case PlanetType::Ocean: {
             const double forest = cover.forest, open = living * (1.0 - 0.7 * cover.dry);
-            if (ground) grass = (0.25 + 0.55 * living * (1.0 - 0.5 * cover.dry)) * smoothstep(0.85, 0.4, cover.bare);
+            // The conifers of the mountains: the higher, the more of them, until the tree line, below
+            // which they thin out.
+            FloraPlace place;
+            place.type = terrain.type();
+            place.heightKm = h;
+            place.latitude = std::fabs(dir.y);
+            const double line = treeLine(terrain.layers(), place.latitude);
+            const double alpine = smoothstep(0.66, 0.32, floraWarmth(place)) * (1.0 - smoothstep(line - 0.5, line, h)) * (1.0 - cover.bare);
+            // A grove: of conifers on the slopes of the mountains; a few more trees in the woods.
+            if (grove) tree = (0.12 * forest + 0.8 * alpine) * open * groveShare;
+            else if (ground) grass = (0.25 + 0.55 * living * (1.0 - 0.5 * cover.dry)) * smoothstep(0.85, 0.4, cover.bare);
             else if (small) { shrub = (0.06 + 0.12 * wood + 0.1 * forest) * open; rock = 0.035 + 0.08 * (cover.bare + 0.5 * cover.dry); }
-            else { tree = (0.01 + 0.1 * wood + 0.5 * forest * (0.4 + 0.6 * wood)) * open; rock = 0.025 + 0.08 * cover.bare; }
+            else { tree = (0.01 + 0.1 * wood + 0.5 * forest * (0.4 + 0.6 * wood) + 0.25 * alpine) * open; rock = 0.025 + 0.08 * cover.bare; }
             arid = cover.dry > 0.5;
             break;
         }
         case PlanetType::Desert:
             arid = true;
-            if (ground) grass = (0.04 + 0.12 * (1.0 - cover.dry)) * living + (fresh && h < water + 0.004 ? 0.12 : 0.0);
-            else if (small) { shrub = (0.03 * (1.0 - cover.dry) + 0.015) * living; rock = 0.05 + 0.05 * cover.dry; }
+            // A stand of cacti and trees of dry ground, on the stony and the sandy ground alike, none in
+            // the bare rock nor in the deepest sands.
+            if (grove) tree = 0.13 * (1.0 - cover.bare) * (1.0 - smoothstep(0.85, 1.0, cover.dry)) * groveShare;
+            else if (ground || small) {
+                // The small plants of dry ground grow in patches tens of metres across.
+                const double clump = 0.4 + 1.6 * smoothstep(0.35, 0.75, patches(planetSeed ^ 0x434C554Dull, dir * terrain.radiusKm(), 0.07));
+                if (ground) {
+                    grass = (0.04 + 0.12 * (1.0 - cover.dry)) * living * (0.6 + 0.4 * clump) + (fresh && h < water + 0.004 ? 0.12 : 0.0);
+                    break;
+                }
+                shrub = (0.06 * (1.0 - cover.dry) + 0.045) * living * clump;
+                rock = 0.05 + 0.05 * cover.dry;
+            }
             else { tree = (0.012 * (1.0 - cover.dry) + 0.02 * smoothstep(0.2, 0.8, cover.dry) * (1.0 - cover.bare)) * living +
                           (fresh && h < water + 0.012 ? 0.08 : 0.0); rock = 0.04 + 0.05 * cover.bare; }
             break;
@@ -157,7 +188,8 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
     const bool snow = (layers.snowWidthKm > 0 && h > layers.snowLineKm - latitude * latitude * layers.snowLineLatitude - 0.3) ||
                       latitude > layers.polarSnowLatitude;
     const bool frozen = terrain.type() == PlanetType::Ice || terrain.type() == PlanetType::Lava;
-    if (out.kind != WildKind::Rock && !frozen && ((!arid && h > 2.6) || snow)) {
+    if (out.kind != WildKind::Rock && !frozen && ((!arid && h > treeLine(layers, latitude) + (out.kind == WildKind::Tree ? 0.0 : 0.3)) || snow)) {
+        if (grove) return false;
         if (out.kind == WildKind::Cover) return false;
         out.kind = WildKind::Rock;
     }
@@ -180,6 +212,8 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
         place.patch = patches(planetSeed ^ 0x464C57ull, dir * terrain.radiusKm(), 0.06);
         const FloraSize size = out.kind == WildKind::Tree ? FloraSize::Tree : out.kind == WildKind::Shrub ? FloraSize::Small : FloraSize::Cover;
         out.species = pickSpecies(floraLook(planetSeed, terrain.type()), size, place, unitOf(k));
+        // The stands of a desert are mostly of cacti.
+        if (grove && terrain.type() == PlanetType::Desert && out.species == Species::AridTree && unitOf(k) < 0.75) out.species = Species::Cactus;
         // In the shallows only the reeds.
         if (h < water + 0.0015 && out.species != Species::Reeds) return false;
     }
@@ -187,14 +221,24 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
     switch (out.kind) {
         case WildKind::Rock: out.sizeM = float(small ? 0.25 + 0.85 * size * size : 1.4 + 3.1 * size * size); break;
         case WildKind::Shrub: out.sizeM = float(0.7 + 1.1 * size); break;
-        case WildKind::Tree: out.sizeM = float(6.0 + 9.0 * size); break;
+        // The trees of a grove are of all ages: many young ones among the old.
+        case WildKind::Tree: out.sizeM = float(grove ? 3.0 + 13.0 * std::pow(size, 0.8) : 6.0 + 9.0 * size); break;
         case WildKind::Cover: out.sizeM = float(0.8 + 0.4 * size); break;
     }
     // Each species at its own height.
     switch (out.species) {
-        case Species::Conifer: out.sizeM *= out.kind == WildKind::Tree ? 1.45f : 1.3f; break;
+        case Species::Conifer: {
+            out.sizeM *= out.kind == WildKind::Tree ? 1.45f : 1.3f;
+            // Stunted towards the tree line, as the wind and the cold keep them.
+            const double line = treeLine(layers, latitude);
+            out.sizeM *= float(1.0 - 0.6 * smoothstep(line - 0.6, line, h));
+            break;
+        }
         case Species::Palm: out.sizeM *= 1.05f; break;
-        case Species::Cactus: out.sizeM = out.kind == WildKind::Tree ? 3.5f + 0.4f * out.sizeM : 0.5f + 0.6f * out.sizeM; break;
+        case Species::Cactus:
+            // From a knee-high young one to the old columns of a stand, many times a man's height.
+            out.sizeM = out.kind == WildKind::Tree ? float(grove ? 1.3 + 6.5 * size * size : 3.5 + 0.4 * out.sizeM) : 0.5f + 0.6f * out.sizeM;
+            break;
         case Species::Spire: out.sizeM *= 0.8f; break;
         case Species::Reeds: out.sizeM *= 1.9f; break;
         case Species::Fern: out.sizeM *= out.kind == WildKind::Cover ? 0.9f : 0.7f; break;
@@ -215,7 +259,7 @@ bool WildCover::update(const dvec3& dir, int budget) {
     const double radiusM = terrain_.radiusKm() * 1000.0;
     int face;
     double a, b;
-    faceAngles(dir, face, a, b);
+    wildFaceAngles(dir, face, a, b);
     for (int tier = 0; tier < kWildTiers; ++tier) {
         const WildTier& t = wildTier(tier);
         auto& places = places_[tier];

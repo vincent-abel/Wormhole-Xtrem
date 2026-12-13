@@ -6,6 +6,7 @@
 #include "game/game.h"
 #include "planet/settlements.h"
 #include "render/prop_models.h"
+#include "render/shadow_map.h"
 
 namespace wx {
 
@@ -14,12 +15,16 @@ constexpr double kWildAltitudeKm = 3.0;   // higher, they are too small to see
 constexpr int kWildBudget = 1500;         // places worked out in one frame
 constexpr double kWalkerReachM = 32.0;    // the animals run from a walker this close
 constexpr double kShipReachM = 90.0;      // and from a ship
+constexpr double kSwardAltitudeKm = 0.06; // higher, the sward is out of reach
+constexpr int kSwardBudget = 3;           // patches of it worked out in one frame
+constexpr double kWildShadowM = 140.0;    // the trees and animals cast their shadows this far round the eye
 }  // namespace
 
 void Game::updateWild() {
     const Terrain* terrain = inSystem_ && nearPlanet_ >= 0 && planets_ ? planets_->terrain(nearPlanet_) : nullptr;
     if (!terrain || !terrain->solid() || altitudeKm_ > kWildAltitudeKm) {
         wild_.reset();
+        sward_.reset();
         fauna_.reset();
         wildTerrain_ = nullptr;
         wildClock_ = -1;
@@ -28,6 +33,7 @@ void Game::updateWild() {
     const Planet& p = system_.planets[size_t(nearPlanet_)];
     if (terrain != wildTerrain_) {
         wild_ = std::make_unique<WildCover>(*terrain, p.seed);
+        sward_ = std::make_unique<Sward>(*terrain, p.seed);
         fauna_ = std::make_unique<Fauna>(*terrain, p.seed, p.atmosphere);
         wildTerrain_ = terrain;
         wildClock_ = -1;
@@ -35,6 +41,7 @@ void Game::updateWild() {
     const Quat back = spin(nearPlanet_).conjugate();
     const dvec3 camera = back.rotate(sysKm_ + cameraOffsetKm_ - p.posKm);
     wild_->update(normalize(camera), kWildBudget);
+    if (altitudeKm_ < kSwardAltitudeKm) sward_->update(normalize(camera), kSwardBudget);
 
     // What frightens the animals: the walker, the parked ship, the ship in flight (the more, the lower
     // it goes).
@@ -47,7 +54,13 @@ void Game::updateWild() {
     fauna_->update(camera, time_, dt, threats);
 }
 
-void Game::drawWild(const dvec3& camKm, const Mat4& viewProj) {
+void Game::prepareWild(const dvec3& camKm, const Mat4& viewProj) {
+    WildFrame& f = wildFrame_;
+    f.ready = false;
+    f.things.clear();
+    f.plants.clear();
+    f.tufts.clear();
+    f.animals.clear();
     if (!wild_ || !wildTerrain_ || nearPlanet_ < 0) return;
     const Planet& p = system_.planets[size_t(nearPlanet_)];
     const Quat turned = spin(nearPlanet_);
@@ -72,8 +85,8 @@ void Game::drawWild(const dvec3& camKm, const Mat4& viewProj) {
         const dvec3 rel = turned.rotate(posKm - groundKm) * 1000.0;
         return dvec3(dot(rel, v.east), dot(rel, v.up), dot(rel, v.north));
     };
-    std::vector<WildProp> things;
-    std::vector<WildPlant> plants;
+    std::vector<WildProp>& things = f.things;
+    std::vector<WildPlant>& plants = f.plants;
     wild_->visit([&](const WildThing& t) {
         if (t.kind == WildKind::Rock || speciesFromFiles(t.species)) {
             WildProp w;
@@ -85,6 +98,8 @@ void Game::drawWild(const dvec3& camKm, const Mat4& viewProj) {
             w.seed = t.seed;
             things.push_back(w);
         } else {
+            // Where the sward grows, it is the grass: the clumps of the cover would only stand out of it.
+            if (t.species == Species::Grass && sward_ && sward_->grows()) return;
             WildPlant w;
             w.species = t.species;
             w.atM = inView(t.posKm);
@@ -94,10 +109,28 @@ void Game::drawWild(const dvec3& camKm, const Mat4& viewProj) {
             plants.push_back(w);
         }
     });
-    siteRenderer_->drawWild(v, things);
-    wildLife_->drawPlants(v, plants);
+    if (sward_ && altitudeKm_ < kSwardAltitudeKm) {
+        std::vector<WildTuft>& tufts = f.tufts;
+        tufts.reserve(sward_->tufts());
+        sward_->visit([&](const SwardTuft& t) {
+            WildTuft w;
+            w.atM = inView(t.posKm);
+            const dvec3 n = turned.rotate(t.normal);
+            w.normal[0] = float(dot(n, v.east));
+            w.normal[1] = float(dot(n, v.up));
+            w.normal[2] = float(dot(n, v.north));
+            for (int i = 0; i < 3; ++i) w.rgb[i] = t.rgb[i];
+            w.heightM = t.heightM;
+            w.dry = t.dry;
+            w.heading = t.heading;
+            w.seed = t.seed;
+            tufts.push_back(w);
+        });
+    }
+    f.view = v;
+    f.ready = true;
     if (!fauna_) return;
-    std::vector<WildAnimal> animals;
+    std::vector<WildAnimal>& animals = f.animals;
     animals.reserve(fauna_->animals().size());
     for (const Animal& a : fauna_->animals()) {
         WildAnimal w;
@@ -112,9 +145,48 @@ void Game::drawWild(const dvec3& camKm, const Mat4& viewProj) {
         w.graze = a.graze;
         w.alarm = a.alarm;
         w.belowM = a.belowM;
+        w.pitch = a.pitch;
+        w.shown = a.shown;
         animals.push_back(w);
     }
+}
+
+bool Game::wildCastsShadows() const {
+    // On foot or low over the ground, by day.
+    return wildFrame_.ready && altitudeKm_ < 0.4 && dot(wildFrame_.view.up, wildFrame_.view.sunDir) > 0.02;
+}
+
+void Game::drawWildShadows(const Mat4& caster) {
+    if (!wildCastsShadows() || !wildLife_) return;
+    const WildFrame& f = wildFrame_;
+    // What stands within the reach of the maps, and is large enough for its shadow to show: the trees and
+    // the larger shrubs and rocks, the coded plants that stand up (no ground cover), the animals near by.
+    const double reachM = std::min(sunShadowState().reachKm[kSunCascades - 1] * 1000.0, kWildShadowM);
+    const dvec3 eye = f.view.cameraM;
+    auto within = [&](const dvec3& atM, double extraM) { return length(atM - eye) < reachM + extraM; };
+    std::vector<WildProp> things;
+    for (const WildProp& t : f.things)
+        if (t.sizeM > 0.9 && within(t.atM, t.sizeM)) things.push_back(t);
+    std::vector<WildPlant> plants;
+    for (const WildPlant& t : f.plants)
+        if (t.sizeM > 1.2f && within(t.atM, t.sizeM)) plants.push_back(t);
+    std::vector<WildAnimal> animals;
+    for (const WildAnimal& a : f.animals)
+        if (a.kind != Creature::Fish && length(a.atM - eye) < std::min(reachM, 160.0)) animals.push_back(a);
+    SiteView v = f.view;
+    v.viewProj = caster;
+    siteRenderer_->drawWild(v, things);
+    wildLife_->drawPlants(v, plants);
     wildLife_->drawAnimals(v, animals);
+}
+
+void Game::drawWild() {
+    const WildFrame& f = wildFrame_;
+    if (!f.ready || !wildLife_) return;
+    siteRenderer_->drawWild(f.view, f.things);
+    wildLife_->drawSward(f.view, f.tufts);
+    wildLife_->drawPlants(f.view, f.plants);
+    wildLife_->drawAnimals(f.view, f.animals);
 }
 
 // The `wild-KIND` scenes: on foot in the open country of a world of the kind asked with --planet
@@ -220,6 +292,7 @@ void Game::placeWildScene(const std::string& kind) {
                               : kind == "coast" ? count({Species::Palm}) * 2
                               : count({Species::Lantern, Species::Spire, Species::Parasol, Species::Tendril, Species::Glowcap}) / 2;
             if (shown < 8) continue;
+            if (kind == "desert" && count({Species::DryGrass, Species::Succulent, Species::AridShrub}) < 40) continue;   // open scrub, not bare ground
         }
         double pitch = -0.04;
         if (kind == "coast") {
@@ -254,7 +327,7 @@ void Game::placeWildScene(const std::string& kind) {
             bool placed = false;
             for (int k = 0; k < 16 && !placed; ++k) {
                 const dvec3 way = e * std::cos(k * kPi / 8) + n * std::sin(k * kPi / 8);
-                const double away = kind == "herd" ? 55.0 : kind == "birds" ? 25.0 : 16.0;
+                const double away = kind == "herd" ? 55.0 : kind == "birds" ? 170.0 : 16.0;
                 const dvec3 spot = beside(there, way, away);
                 double sh, sw;
                 sh = land.rawHeight(spot, kMaxOctaves, sw);
@@ -265,6 +338,12 @@ void Game::placeWildScene(const std::string& kind) {
             }
             if (!placed) continue;
             pitch = kind == "birds" ? 0.0 : kind == "fish" ? -0.5 : -0.06;
+            if (kind == "birds") {
+                // Looking up at the flock, over the ground between.
+                const double aloftM = (length(middle / double(members)) - p.radiusKm - land.surfaceHeight(stand)) * 1000.0 - kEyeM;
+                const double acrossM = length(there - stand) * p.radiusKm * 1000.0;
+                pitch = std::clamp(std::atan2(aloftM, std::max(acrossM, 1.0)) * 0.85, 0.0, 0.7);
+            }
         }
         const dvec3 vertical = turned.rotate(stand);
         sysKm_ = at(stand, kEyeM / 1000.0);

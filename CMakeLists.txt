@@ -45,6 +45,8 @@ add_library(wx_core STATIC
   src/planet/wild_cover.cpp
   src/planet/flora.cpp
   src/planet/fauna.cpp
+  src/planet/sward.cpp
+  src/core/noise_table.cpp
   src/render/wild_life_meshes.cpp
   src/planet/site.cpp
   src/planet/settlements.cpp

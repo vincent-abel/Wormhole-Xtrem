@@ -32,12 +32,17 @@ struct WildThing {
 };
 
 // The sizes of things: the large ones far, on a coarse grid; the small ones nearer, on a finer one; the
-// ground cover nearest, on the finest.
-constexpr int kWildTiers = 3;
+// ground cover nearest, on the finest; and the trees of the groves (the stands of conifers below the
+// tree line, the clumps of the woods, the stands of cacti) on a grid of their own, fine enough for the
+// trees of a grove to stand close together, only where the noise of the groves says one grows.
+constexpr int kWildTiers = 4;
 struct WildTier {
     double cellM, rangeM;
 };
 const WildTier& wildTier(int tier);
+// Which face of the cube a direction falls on, and its angles there (each from -pi/4 to pi/4): the grids
+// of the wild cover and of the sward are even in these angles.
+void wildFaceAngles(const dvec3& d, int& face, double& a, double& b);
 
 // What one place of the grid holds, if anything. Pure: the same for the same arguments.
 bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face, int64_t i, int64_t j, WildThing& out);

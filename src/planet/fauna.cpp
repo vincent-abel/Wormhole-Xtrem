@@ -16,6 +16,7 @@ constexpr double kCellM[kLayers] = {450.0, 900.0, 140.0};
 constexpr double kRangeM[kLayers] = {Fauna::kHerdRangeM, Fauna::kFlockRangeM, Fauna::kSchoolRangeM};
 constexpr double kChance[kLayers] = {0.42, 0.5, 0.55};
 constexpr double kFrightS = 7.0;          // how long a group keeps running once frightened
+constexpr double kSnapRangeM = 220.0;     // nearer than this, a walker is set on the ground at every step
 
 uint64_t cellKey(int layer, int64_t i, int64_t j, int64_t k) {
     const uint64_t m = (uint64_t(1) << 20) - 1;
@@ -147,8 +148,10 @@ bool Fauna::makeGroup(int layer, int64_t i, int64_t j, int64_t k, Group& g) cons
         g.kind = flockKind(place, roll);
         if (g.kind == Creature::Count) return false;
         const bool bird = g.kind == Creature::Bird;
-        const int count = bird ? rng.rangeInt(7, 22) : rng.rangeInt(3, 6);
-        g.radiusM = bird ? rng.range(45.0, 120.0) : rng.range(25.0, 60.0);
+        // Some of the birds are great soaring ones, alone or a few together, circling high.
+        g.soaring = bird && rng.uniform() < 0.35;
+        const int count = g.soaring ? rng.rangeInt(1, 3) : bird ? rng.rangeInt(7, 22) : rng.rangeInt(3, 6);
+        g.radiusM = g.soaring ? rng.range(60.0, 140.0) : bird ? rng.range(45.0, 120.0) : rng.range(25.0, 60.0);
         // Over the highest ground (or water) under their circle.
         double top = std::max(height, water);
         for (int q = 0; q < 12; ++q)
@@ -157,9 +160,9 @@ bool Fauna::makeGroup(int layer, int64_t i, int64_t j, int64_t k, Group& g) cons
                 const double hq = groundAt(normalize(along(g.homeKm, g.radiusM * f * std::cos(q * kPi / 6), g.radiusM * f * std::sin(q * kPi / 6))), w);
                 top = std::max({top, hq, w});
             }
-        g.heightM = (top - height) * 1000.0 + (bird ? rng.range(25.0, 75.0) : rng.range(14.0, 35.0));
+        g.heightM = (top - height) * 1000.0 + (g.soaring ? rng.range(60.0, 140.0) : bird ? rng.range(25.0, 75.0) : rng.range(14.0, 35.0));
         for (int n = 0; n < count; ++n) {
-            Member m = member(bird ? 0.7 : 3.2);
+            Member m = member(g.soaring ? 1.05 : bird ? 0.55 : 3.2);
             const double spread = bird ? rng.range(2.0, 14.0) : rng.range(4.0, 16.0);
             m.offsetM = dvec3(rng.range(-1, 1) * spread, rng.range(-0.4, 0.4) * spread, rng.range(-1, 1) * spread);
             g.members.push_back(m);
@@ -197,7 +200,7 @@ bool Fauna::makeGroup(int layer, int64_t i, int64_t j, int64_t k, Group& g) cons
     return true;
 }
 
-void Fauna::moveHerd(Group& g, double time, double dt, const std::vector<FaunaThreat>& threats) {
+void Fauna::moveHerd(Group& g, double time, double dt, const std::vector<FaunaThreat>& threats, const dvec3& cameraKm) {
     const double radiusKm = terrain_.radiusKm();
     const dvec3 homeUp = normalize(g.homeKm);
     // Frightened by whatever comes too close to any of them.
@@ -270,30 +273,67 @@ void Fauna::moveHerd(Group& g, double time, double dt, const std::vector<FaunaTh
         m.pace = lerp(m.pace, speed / run, std::min(dt * 3.0, 1.0));
         const double stepM = m.pace * run * dt;
         m.gait += stepM / std::max(double(m.sizeM) * 0.9, 0.3) * kPi;
+        const bool close = length(m.posKm - cameraKm) * 1000.0 < kSnapRangeM;
+        bool measured = false;   // the ground under its middle, this frame
         if (stepM > 0) {
             const dvec3 next = normalize(m.posKm + m.forward * (stepM / 1000.0));
-            // Between two measures of the ground it follows the slope of the last two; the ground is
-            // measured again every eighty centimetres.
-            m.groundKm += m.slope * stepM;
-            m.posKm = next * (radiusKm + m.groundKm);
-            const double movedM = length(m.posKm - m.measuredAt) * 1000.0;
-            if (movedM > 0.8) {
+            if (close) {
+                // Near the eye its feet are set on the ground itself at every step; it is measured under
+                // the forefeet and the hind feet too, and the body leans with the slope between them.
                 double w;
                 const double h = groundAt(next, w);
                 if (h > w + 0.001) {
-                    m.slope = std::clamp((h - m.measuredGroundKm) / movedM, -0.002, 0.002);
                     m.groundKm = h;
+                    m.posKm = next * (radiusKm + h);
+                    m.measuredGroundKm = h;
+                    m.measuredAt = m.posKm;
+                    m.slope = 0;
+                    measured = true;
                 } else {
                     m.forward = -m.forward;   // the water's edge: back
-                    m.slope = 0;
-                    m.groundKm = m.measuredGroundKm;
                 }
-                m.measuredGroundKm = m.groundKm;
-                m.measuredAt = m.posKm;
+                m.leveled = false;
+            } else {
+                // Further off, between two measures of the ground it follows the slope of the last two; the
+                // ground is measured again every eighty centimetres.
+                m.groundKm += m.slope * stepM;
+                m.posKm = next * (radiusKm + m.groundKm);
+                const double movedM = length(m.posKm - m.measuredAt) * 1000.0;
+                if (movedM > 0.8) {
+                    double w;
+                    const double h = groundAt(next, w);
+                    if (h > w + 0.001) {
+                        m.slope = std::clamp((h - m.measuredGroundKm) / movedM, -0.002, 0.002);
+                        m.groundKm = h;
+                    } else {
+                        m.forward = -m.forward;   // the water's edge: back
+                        m.slope = 0;
+                        m.groundKm = m.measuredGroundKm;
+                    }
+                    m.measuredGroundKm = m.groundKm;
+                    m.measuredAt = m.posKm;
+                }
+                m.posKm = next * (radiusKm + m.groundKm);
             }
-            m.posKm = next * (radiusKm + m.groundKm);
         }
         m.forward = flatten(m.forward, normalize(m.posKm));
+        if (close && (stepM > 0 || !m.leveled || length(m.forward - m.leveledFacing) > 0.05)) {
+            // The lean of the body: the ground under its forefeet and under its hind feet.
+            const dvec3 up = normalize(m.posKm);
+            const double half = 0.42 * m.sizeM;
+            double w;
+            const double front = groundAt(normalize(m.posKm + m.forward * (half / 1000.0)), w);
+            const double back = groundAt(normalize(m.posKm - m.forward * (half / 1000.0)), w);
+            const double centre = measured ? m.measuredGroundKm : groundAt(up, w);
+            m.groundKm = std::max(centre, 0.5 * (front + back));   // on a crest it stands on the crest
+            m.posKm = up * (radiusKm + m.groundKm);
+            m.pitch = std::atan2((front - back) * 1000.0, 2.0 * half);
+            m.leveled = true;
+            m.leveledFacing = m.forward;
+        } else if (!close) {
+            m.pitch = std::atan(std::clamp(m.slope * 1000.0, -1.0, 1.0));
+            m.leveled = false;
+        }
     }
 }
 
@@ -326,27 +366,39 @@ void Fauna::moveFlock(Group& g, double time, double dt, const std::vector<FaunaT
     } else {
         g.driftM.y = std::max(g.driftM.y - dt * 1.5, 0.0);
     }
-    const double speed = bird ? 11.0 : 3.0;
+    // A flock wheels round its circle as a loose stream, each bird a little behind the one before; the
+    // great soaring birds circle slowly on the rising air, each on its own turn, their wings held still.
+    const double speed = g.soaring ? 8.5 : bird ? 11.0 : 3.0;
     const double w = speed / g.radiusM;
     for (size_t n = 0; n < g.members.size(); ++n) {
         Member& m = g.members[n];
         auto placeAt = [&](double t) {
-            const double a = t * w + double(g.members.size()) * 0.1;
+            double a = t * w + double(g.members.size()) * 0.1;
+            if (g.soaring) a = t * w * (0.8 + 0.4 * m.seed) + m.seed * 2.0 * kPi;
+            else if (bird) a -= (0.12 + 0.35 * m.seed) * (0.6 + 0.4 * std::sin(0.07 * t));
             const double wob = 0.35 * t + m.seed * 20.0;
             const dvec3 own = dvec3(m.offsetM.x * std::cos(wob), m.offsetM.y * std::sin(wob * 1.3), m.offsetM.z * std::sin(wob * 0.9));
-            const double r = g.radiusM * (0.8 + 0.2 * std::sin(0.05 * t + m.seed));
+            const double r = g.radiusM * (g.soaring ? 0.45 + 0.5 * m.seed : 0.8 + 0.2 * std::sin(0.05 * t + m.seed));
             const double x = r * std::cos(a) + own.x + g.driftM.x, z = r * std::sin(a) + own.z + g.driftM.z;
-            const double y = g.heightM + g.driftM.y + own.y + (bird ? 3.0 : 5.0) * std::sin(0.3 * t + m.seed * 6.0);
+            const double y = g.heightM + g.driftM.y + own.y + (g.soaring ? 12.0 * std::sin(0.04 * t + m.seed * 6.0) : bird ? 3.0 * std::sin(0.3 * t + m.seed * 6.0) : 5.0 * std::sin(0.3 * t + m.seed * 6.0));
             return g.homeKm + (east * x + north * z + up * y) / 1000.0;
         };
         const dvec3 p = placeAt(time), q = placeAt(time + 0.2);
         m.posKm = p;
         m.forward = flatten(q - p, normalize(p));
         if (length(m.forward) < 0.5) m.forward = east;
-        // A bird beats its wings for a few seconds, then glides; a floater ripples slowly.
-        const double cycle = std::fmod(time * 0.21 + m.seed * 7.0, 1.0);
-        m.pace = bird ? std::max(smoothstep(0.0, 0.08, cycle) * (1.0 - smoothstep(0.62, 0.72, cycle)), fright) : 0.4 + 0.6 * fright;
-        m.gait += dt * (bird ? 15.0 + 4.0 * m.seed : 2.2 + 1.5 * fright);
+        // A bird beats its wings for a few seconds, then glides; a soaring one beats them only now and then;
+        // a floater ripples slowly.
+        const double cycle = std::fmod(time * (g.soaring ? 0.05 : 0.21) + m.seed * 7.0, 1.0);
+        const double beating = g.soaring ? smoothstep(0.0, 0.02, cycle) * (1.0 - smoothstep(0.08, 0.1, cycle)) : smoothstep(0.0, 0.08, cycle) * (1.0 - smoothstep(0.62, 0.72, cycle));
+        m.pace = bird ? std::max(beating, fright) : 0.4 + 0.6 * fright;
+        if (g.soaring) {
+            // Gliding, the wings rest raised a little; they beat slower than a small bird's.
+            if (m.pace > 0.05) m.gait += dt * (7.0 + 2.0 * m.seed) * (0.4 + 0.6 * m.pace);
+            else m.gait += (std::round(m.gait / (2.0 * kPi)) * 2.0 * kPi + 0.35 - m.gait) * std::min(dt * 2.0, 1.0);
+        } else {
+            m.gait += dt * (bird ? 15.0 + 4.0 * m.seed : 2.2 + 1.5 * fright);
+        }
         m.alarm = float(fright);
     }
 }
@@ -364,15 +416,35 @@ void Fauna::moveSchool(Group& g, double time, double dt, const std::vector<Fauna
     g.driftM.x += dt * (1.0 + 2.5 * fright);                                  // and dart faster round their pool
     const double w = 1.0 / g.radiusM;
     for (Member& m : g.members) {
+        // Each keeps to its pool: its own wandering never takes it past the edge of the deep water
+        // measured round the school.
+        const double spread = 1.0 + 1.5 * fright;
+        const double own = std::min(1.0, g.radiusM * 0.22 / (1.8 * spread));
         auto placeAt = [&](double t) {
             const double a = (g.driftM.x + (t - time) * (1.0 + 2.5 * fright)) * w;
-            const double wob = 0.6 * t + m.seed * 30.0, spread = 1.0 + 1.5 * fright;
-            const double r = g.radiusM * (0.75 + 0.15 * std::sin(0.11 * t + m.seed * 4.0));
-            const double x = r * std::cos(a) + m.offsetM.x * spread * std::cos(wob), z = r * std::sin(a) + m.offsetM.z * spread * std::sin(wob * 0.8);
+            const double wob = 0.6 * t + m.seed * 30.0;
+            const double r = g.radiusM * (0.62 + 0.12 * std::sin(0.11 * t + m.seed * 4.0));
+            const double x = r * std::cos(a) + m.offsetM.x * spread * own * std::cos(wob), z = r * std::sin(a) + m.offsetM.z * spread * own * std::sin(wob * 0.8);
             const double y = -(g.heightM + g.driftM.y) + m.offsetM.y * std::sin(wob * 1.1);
             return surface + (east * x + north * z + up * y) / 1000.0;
         };
-        const dvec3 p = placeAt(time), q = placeAt(time + 0.3);
+        dvec3 p = placeAt(time);
+        const dvec3 q = placeAt(time + 0.3);
+        // The bed under it, measured again every half metre: it swims no deeper than the water lets it,
+        // and where the water is too shallow for it to be seen as a fish under the surface (by the
+        // banks), it fades away rather than show through the ground.
+        if (m.bedKm < -1e8 || length(p - m.bedAt) * 1000.0 > 0.5) {
+            double water;
+            m.bedKm = groundAt(normalize(p), water);
+            m.bedAt = p;
+        }
+        const double deepM = (g.homeGroundKm - m.bedKm) * 1000.0;
+        const double belowKm = radiusKm + g.homeGroundKm - length(p);
+        const double room = std::max(deepM - 0.35, 0.05);
+        if (belowKm * 1000.0 > room) p = normalize(p) * (radiusKm + g.homeGroundKm - room / 1000.0);
+        const double wanted = smoothstep(0.8, 1.6, deepM);
+        m.shown += (wanted - m.shown) * std::min(dt * 3.0, 1.0);
+        if (dt <= 0) m.shown = wanted;
         m.posKm = p;
         m.forward = flatten(q - p, normalize(p));
         if (length(m.forward) < 0.5) m.forward = east;
@@ -432,7 +504,7 @@ void Fauna::update(const dvec3& cameraKm, double time, double dt, const std::vec
         if (g.members.empty()) continue;
         if (g.kind == Creature::Bird || g.kind == Creature::Floater) moveFlock(g, time, dt, threats);
         else if (g.kind == Creature::Fish) moveSchool(g, time, dt, threats);
-        else moveHerd(g, time, dt, threats);
+        else moveHerd(g, time, dt, threats, cameraKm);
         for (const Member& m : g.members) {
             Animal a;
             a.kind = g.kind;
@@ -445,7 +517,11 @@ void Fauna::update(const dvec3& cameraKm, double time, double dt, const std::vec
             a.graze = float(m.graze);
             a.seed = m.seed;
             a.alarm = float(m.alarm);
-            if (g.kind == Creature::Fish) a.belowM = float(radiusKm + g.homeGroundKm - length(m.posKm)) * 1000.0f;
+            a.pitch = float(m.pitch);
+            if (g.kind == Creature::Fish) {
+                a.belowM = float(radiusKm + g.homeGroundKm - length(m.posKm)) * 1000.0f;
+                a.shown = float(m.shown);
+            }
             animals_.push_back(a);
         }
     }

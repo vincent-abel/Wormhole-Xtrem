@@ -581,6 +581,17 @@ std::vector<WildVertex> plantMesh(Species species, int lod, float& radius) {
     return m;
 }
 
+std::vector<WildVertex> swardMesh(int lod) {
+    Mesh m;
+    Rng rng(0x5A4D);
+    static const int kCount[kSwardLods] = {44, 18, 7};
+    static const double kWidth[kSwardLods] = {0.010, 0.019, 0.034};
+    static const int kSegments[kSwardLods] = {3, 2, 1};
+    const int l = std::clamp(lod, 0, kSwardLods - 1);
+    blades(m, rng, kCount[l], 0.6, 0.45, 1.0, kWidth[l], 0.45, kPlantBlade, kSegments[l]);
+    return m;
+}
+
 std::vector<WildVertex> animalMesh(Creature kind, int lod, float& radius) {
     Mesh m;
     switch (kind) {

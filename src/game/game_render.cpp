@@ -702,13 +702,22 @@ void Game::render() {
         sunShadows_->off();
         const std::optional<SettlementView> places = settlementView(view);
         const Bridge::Frame* bridge = places ? bridgeRenderer_->casting(*places) : nullptr;
-        if (shadowsWanted() && (siteView || townView || !parcelViews.empty() || bridge)) {
+        // The trees, plants and animals of the open country cast theirs too, and alone call for the maps
+        // when nothing else does.
+        prepareWild(view.camKm, viewProj);
+        const bool wildCasts = shadowsWanted() && wildCastsShadows();
+        if (shadowsWanted() && (siteView || townView || !parcelViews.empty() || bridge || wildCasts)) {
             SunShadowMaps::Fit fit;
             if (siteView || townView) {
                 const SiteView& sv = siteView ? *siteView : *townView;
                 fit.originKm = sv.originKm;
                 fit.east = sv.east; fit.up = sv.up; fit.north = sv.north;
                 fit.sunDir = sv.sunDir;
+            } else if (parcelViews.empty() && !bridge) {
+                const SiteView& wv = wildFrame_.view;
+                fit.originKm = wv.originKm;
+                fit.east = wv.east; fit.up = wv.up; fit.north = wv.north;
+                fit.sunDir = wv.sunDir;
             } else if (parcelViews.empty()) {
                 fit.originKm = places->centreKm + places->spin.rotate(bridge->origin);
                 fit.east = places->spin.rotate(bridge->x); fit.up = places->spin.rotate(bridge->y); fit.north = places->spin.rotate(bridge->z);
@@ -755,6 +764,7 @@ void Game::render() {
                         ship->viewProj = sunShadows_->caster(i);
                         ship_->draw(*ship);
                     }
+                    if (wildCasts) drawWildShadows(sunShadows_->caster(i));
                 }
                 sunShadows_->end();
                 // The parked ship is in the maps: no need for the patch of shade painted under it.
@@ -802,7 +812,7 @@ void Game::render() {
             if (onSite) resourceView->cityHeightTex = siteRenderer_->cityHeightTex();
             resourceRenderer_->draw(*resourceView, resources, !onSite || !sunShadowState().on);
         }
-        drawWild(view.camKm, viewProj);
+        drawWild();
         drawPilotsInTheWild(view.camKm, viewProj, siteView);
         drawRipples(view.camKm, basis, viewProj);
         // A black hole near enough to bend the light of the stars behind it by a part of a pixel is drawn

@@ -1,12 +1,14 @@
 // The species of the plants by climate, the colours of the worlds, the meshes of the plants and the
 // animals, and the animals themselves: the same for the same seed, kept off the water, and running from
 // what comes close.
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <vector>
 
 #include "planet/fauna.h"
 #include "planet/flora.h"
+#include "planet/sward.h"
 #include "planet/terrain.h"
 #include "render/wild_life_meshes.h"
 
@@ -171,9 +173,18 @@ int main() {
             CHECK(ground > water);
             CHECK(std::fabs(above) < 1.0);
             if (std::fabs(above) >= 1.0) std::printf("  walker %.2f m off the ground\n", above);
+            // Near the eye a walker stands on the ground itself, wherever it has walked to.
+            if (length(x.posKm - camera) * 1000.0 < 200.0) {
+                CHECK(above > -0.02 && above < 0.4);
+                if (above <= -0.02 || above >= 0.4) std::printf("  near walker %.2f m off the ground\n", above);
+            }
         }
         if (x.kind == Creature::Bird) CHECK(above > 5.0);
-        if (x.kind == Creature::Fish) CHECK(length(x.posKm) < t.radiusKm() + water && x.belowM > 0.2f);
+        if (x.kind == Creature::Fish) {
+            CHECK(length(x.posKm) < t.radiusKm() + water && x.belowM > 0.04f);
+            // A fish that shows swims over water deep enough to hold it, and above the bed.
+            if (x.shown > 0.5f) CHECK((water - ground) * 1000.0 > 0.8 && length(x.posKm) > t.radiusKm() + ground);
+        }
     }
     CHECK(same);
     CHECK(herd);
@@ -192,6 +203,40 @@ int main() {
                 CHECK(an.alarm > 0.5f);
             }
     }
+    // The sward: dense round the walker on a green world, never on steep ground nor where the ground is
+    // drawn as rock, sand or snow, nor in the water; none on a desert.
+    {
+        const auto start = std::chrono::steady_clock::now();
+        Sward sward(t, p.seed);
+        int rounds = 0;
+        while (!sward.update(here, 16)) ++rounds;
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        std::printf("  sward: %zu tufts in %d rounds, %.0f ms\n", sward.tufts(), rounds + 1, ms);
+        int steep = 0, wrong = 0, wet = 0;
+        sward.visit([&](const SwardTuft& tuft) {
+            const dvec3 dir = normalize(tuft.posKm);
+            if (1.0 - dot(tuft.normal, dir) > 0.6) ++steep;
+            double water;
+            const double h = t.rawHeight(dir, kMaxOctaves, water);
+            if (h < water) ++wet;
+            const Terrain::Cover c = t.cover(dir, h);
+            if (Sward::mainGround(t, p.seed, dir, h, water, 0.0, c.dry, c.bare) < 0.2) ++wrong;
+            CHECK(tuft.heightM > 0.0f && tuft.heightM < 0.6f);
+        });
+        CHECK(steep == 0 && wrong == 0 && wet == 0);
+        CHECK(sward.tufts() > 300);
+        Planet dune = p;
+        dune.type = PlanetType::Desert;
+        const Terrain td(dune);
+        Sward sand(td, dune.seed);
+        sand.update(here, 1000);
+        CHECK(!sand.grows() && sand.tufts() == 0);
+        // Rock and sand are not grass.
+        CHECK(Sward::mainGround(t, p.seed, here, 0.3, 0.0, 0.9, 0.0, 0.0) < 0.05);
+        CHECK(Sward::mainGround(t, p.seed, here, 0.3, 0.0, 0.0, 0.0, 1.0) < 0.05);
+        CHECK(Sward::mainGround(t, p.seed, here, 0.3, 0.0, 0.0, 1.0, 0.0) < 0.05);
+    }
+
     // Nothing lives on a world without air.
     Planet bare = p;
     bare.type = PlanetType::Barren;

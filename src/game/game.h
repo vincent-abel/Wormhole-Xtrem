@@ -60,6 +60,7 @@
 #include "game/input_focus.h"
 #include "game/gate_ring.h"
 #include "game/gathering.h"
+#include "planet/sward.h"
 #include "planet/wild_cover.h"
 #include "planet/fauna.h"
 #include "render/wild_life_renderer.h"
@@ -554,6 +555,7 @@ private:
     std::unique_ptr<PlanetRenderer> planets_;
     // The rocks and plants of the open ground round the camera, on the planet it is near.
     std::unique_ptr<WildCover> wild_;
+    std::unique_ptr<Sward> sward_;
     const Terrain* wildTerrain_ = nullptr;
     // Its animals, and what draws them and the plants built from code.
     std::unique_ptr<Fauna> fauna_;
@@ -564,7 +566,20 @@ private:
     // or by a herd, under a flock, over a school of fish.
     void placeWildScene(const std::string& kind);
     void updateWild();
-    void drawWild(const dvec3& camKm, const Mat4& viewProj);
+    // What of the wild is drawn this frame, gathered once for the shadow maps and the picture.
+    struct WildFrame {
+        bool ready = false;
+        SiteView view;
+        std::vector<WildProp> things;
+        std::vector<WildPlant> plants;
+        std::vector<WildTuft> tufts;
+        std::vector<WildAnimal> animals;
+    };
+    WildFrame wildFrame_;
+    void prepareWild(const dvec3& camKm, const Mat4& viewProj);
+    bool wildCastsShadows() const;
+    void drawWildShadows(const Mat4& caster);
+    void drawWild();
     std::unique_ptr<FarGalaxies> far_;
     std::unique_ptr<NebulaRenderer> nebulaRenderer_;
     std::unique_ptr<BlackHoleRenderer> blackHole_;

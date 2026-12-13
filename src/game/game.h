@@ -572,8 +572,13 @@ private:
         SiteView view;
         std::vector<WildProp> things;
         std::vector<WildPlant> plants;
-        std::vector<WildTuft> tufts;
         std::vector<WildAnimal> animals;
+        // The sward, kept on the GPU in the frame of a point of the ground near the walker (planet
+        // frame), handed over again when it changes or he has gone some way from that point.
+        bool sward = false;
+        SiteView swardView;
+        dvec3 swardAnchorKm;
+        uint64_t swardRevision = ~0ull;
     };
     WildFrame wildFrame_;
     void prepareWild(const dvec3& camKm, const Mat4& viewProj);

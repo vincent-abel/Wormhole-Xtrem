@@ -14,6 +14,7 @@
 #include "render/crowd_common.h"
 #include "render/figure_assets.h"
 #include "render/prop_models.h"
+#include "render/view_frustum.h"
 
 namespace wx {
 
@@ -671,11 +672,15 @@ void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows, bool wild)
     if (wild) glUniform3f(glGetUniformLocation(propProgram_, "uFoliage"), view.foliage[0], view.foliage[1], view.foliage[2]);
     else glUniform3f(glGetUniformLocation(propProgram_, "uFoliage"), 1.0f, 1.0f, 1.0f);
     glActiveTexture(GL_TEXTURE1);
+    const ViewFrustum frustum(view.viewProj);
     std::vector<float> sorted;
     for (Prop& prop : props_) {
         const std::vector<float>& instances = wild ? prop.wild : prop.instances;
         if (instances.empty() || (!wild && prop.kind != int(PropKind::Rock) && !green)) continue;
-        // Each instance at the level of detail its distance asks for, measured in its own size.
+        // Each instance at the level of detail its distance asks for, measured in its own size. The
+        // models of the open ground are dense (hundreds of thousands of triangles for a tree): their
+        // finest levels are kept for the nearest, out of view they are not drawn at all, and their
+        // shadows take the coarsest level.
         int first[9] = {}, count[8] = {};
         std::vector<int> lodOf(instances.size() / 8);
         for (size_t i = 0; i < lodOf.size(); ++i) {
@@ -684,7 +689,13 @@ void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows, bool wild)
             const double d = std::hypot(q[0] - view.cameraM.x, q[2] - view.cameraM.z, q[1] - view.cameraM.y) / size;
             int lod = d < 5.0 ? 0 : (d < 14.0 ? 1 : 2);
             if (coarse) ++lod;
-            lodOf[i] = d * size > 3000.0 ? -1 : std::min(lod, prop.lods - 1);
+            if (wild) {
+                lod = coarse ? (d < 1.0 ? 1 : 2) : (d < 2.5 ? 0 : d < 14.0 ? 1 : 2);
+                const double h = prop.height * q[4];
+                const dvec3 middle(q[0], q[1] + 0.5 * h, q[2]);
+                if (!frustum.sees(siteRelativeKm(view, middle), std::max(0.5 * h, prop.radius * double(q[4])) * 1.15 / 1000.0)) lod = -1;
+            }
+            lodOf[i] = lod < 0 || d * size > 3000.0 ? -1 : std::min(lod, prop.lods - 1);
             if (lodOf[i] >= 0) ++count[lodOf[i]];
         }
         for (int l = 0; l < 8; ++l) first[l + 1] = first[l] + count[l];

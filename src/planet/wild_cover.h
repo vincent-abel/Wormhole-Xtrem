@@ -50,6 +50,8 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
 class WildCover {
 public:
     WildCover(const Terrain& terrain, uint64_t planetSeed) : terrain_(terrain), seed_(planetSeed) {}
+    WildCover(const WildCover&) = delete;   // full_ points into its own places
+    WildCover& operator=(const WildCover&) = delete;
     // Fills in the places within reach of `dir` (unit, planet frame), at most `budget` new ones, and
     // forgets those far behind. False while some within reach are still to be worked out.
     bool update(const dvec3& dir, int budget);
@@ -68,6 +70,15 @@ private:
     const Terrain& terrain_;
     uint64_t seed_;
     std::unordered_map<uint64_t, Place> places_[kWildTiers];
+    // The cell of each tier the last update was centred on, once all within reach of it was worked
+    // out: while the walker stays in it, there is nothing to do.
+    struct Settled {
+        bool done = false;
+        int face = -1;
+        int64_t i = 0, j = 0;
+    };
+    Settled settled_[kWildTiers];
+    std::vector<const WildThing*> full_;   // the places that hold something, in all the tiers
 };
 
 }  // namespace wx

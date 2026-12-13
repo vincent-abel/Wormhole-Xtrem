@@ -255,7 +255,7 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
 }
 
 bool WildCover::update(const dvec3& dir, int budget) {
-    bool done = true;
+    bool done = true, changed = false;
     const double radiusM = terrain_.radiusKm() * 1000.0;
     int face;
     double a, b;
@@ -263,24 +263,28 @@ bool WildCover::update(const dvec3& dir, int budget) {
     for (int tier = 0; tier < kWildTiers; ++tier) {
         const WildTier& t = wildTier(tier);
         auto& places = places_[tier];
-        // Forget what is far behind.
-        for (auto it = places.begin(); it != places.end();) {
-            if (length(it->second.thing.up - dir) * radiusM > t.rangeM * 1.6) it = places.erase(it);
-            else ++it;
-        }
         const double cell = t.cellM / radiusM;
         const int64_t ci = int64_t(std::floor(a / cell)), cj = int64_t(std::floor(b / cell)), n = int64_t(std::ceil(t.rangeM / t.cellM)) + 1;
+        Settled& settled = settled_[tier];
+        if (settled.done && settled.face == face && settled.i == ci && settled.j == cj) continue;
+        // Forget what is far behind.
+        for (auto it = places.begin(); it != places.end();) {
+            if (length(it->second.thing.up - dir) * radiusM > t.rangeM * 1.6) {
+                it = places.erase(it);
+                changed = true;
+            } else ++it;
+        }
+        bool tierDone = true;
         // The nearest first, ring after ring.
         for (int64_t r = 0; r <= n; ++r)
             for (int64_t di = -r; di <= r; ++di)
-                for (int64_t dj = -r; dj <= r; ++dj) {
-                    if (std::max(std::llabs(di), std::llabs(dj)) != r) continue;
+                for (int64_t dj = -r; dj <= r; dj += (std::llabs(di) == r ? 1 : 2 * r)) {
                     const int64_t i = ci + di, j = cj + dj;
                     const uint64_t key = placeKey(face, i, j);
                     if (places.count(key)) continue;
                     if (double(di * di + dj * dj) * t.cellM * t.cellM > t.rangeM * t.rangeM * 1.2) continue;
                     if (budget <= 0) {
-                        done = false;
+                        done = tierDone = false;
                         continue;
                     }
                     --budget;
@@ -288,22 +292,27 @@ bool WildCover::update(const dvec3& dir, int budget) {
                     p.full = wildThingAt(terrain_, seed_, tier, face, i, j, p.thing);
                     if (!p.full) p.thing.up = cubeDirection(face, std::tan((double(i) + 0.5) * cell), std::tan((double(j) + 0.5) * cell));
                     places.emplace(key, p);
+                    changed = true;
                 }
+        settled = {tierDone, face, ci, cj};
+    }
+    if (changed) {
+        full_.clear();
+        for (const auto& tier : places_)
+            for (const auto& [key, p] : tier)
+                if (p.full) full_.push_back(&p.thing);
     }
     return done;
 }
 
 void WildCover::near(const dvec3& posKm, double rangeM, std::vector<const WildThing*>& out) const {
     out.clear();
-    for (const auto& places : places_)
-        for (const auto& [key, p] : places)
-            if (p.full && length(p.thing.posKm - posKm) * 1000.0 < rangeM) out.push_back(&p.thing);
+    for (const WildThing* t : full_)
+        if (length(t->posKm - posKm) * 1000.0 < rangeM) out.push_back(t);
 }
 
 void WildCover::visit(const std::function<void(const WildThing&)>& each) const {
-    for (const auto& places : places_)
-        for (const auto& [key, p] : places)
-            if (p.full) each(p.thing);
+    for (const WildThing* t : full_) each(*t);
 }
 
 dvec3 WildCover::pushWalkerOut(const dvec3& feetKm, double radiusM) const {

@@ -31,12 +31,21 @@ struct WildAnimal {
     float shown = 1;        // a fish: how much of it shows (0 where the water is too shallow)
 };
 
-// A tuft of the sward, in the view's metres.
+// The sward as it is kept on the GPU: its tufts in the metres of a view fixed on the ground near the
+// walker (moved only once he has gone some way from it), a patch at a time.
 struct WildTuft {
-    dvec3 atM;
-    float normal[3] = {0, 1, 0};   // of the ground, in the view's axes
-    float rgb[3] = {0, 0, 0};      // the colour of the ground there
-    float heightM = 0.3f, dry = 0, heading = 0, seed = 0;
+    float atM[3] = {0, 0, 0};
+    float heading = 0;
+    float heightM = 0.3f, seed = 0;
+    float normalX = 0, normalZ = 0;   // of the ground, in the view's axes (its y follows)
+    float dry = 0;                    // 0 green .. 1 turned to straw
+    float pad[3] = {0, 0, 0};
+};
+static_assert(sizeof(WildTuft) == 12 * sizeof(float));
+struct WildSwardPatch {
+    dvec3 middleM;
+    double radiusM = 0;
+    int first = 0, count = 0;       // its tufts in the list given to setSward
 };
 
 class WildLifeRenderer {
@@ -49,7 +58,11 @@ public:
     void setLook(const FloraLook& look, uint64_t planetSeed, PlanetType type);
     void drawPlants(const SiteView& view, const std::vector<WildPlant>& plants);
     void drawAnimals(const SiteView& view, const std::vector<WildAnimal>& animals);
-    void drawSward(const SiteView& view, const std::vector<WildTuft>& tufts);
+    // The tufts and their patches, in the metres of the view drawSward is then given.
+    void setSward(const std::vector<WildTuft>& tufts, std::vector<WildSwardPatch> patches);
+    // Drawn over the ground, whose colour each tuft takes from the picture as it stands at its foot:
+    // the framebuffer bound must hold the ground already drawn.
+    void drawSward(const SiteView& view);
     // What the last calls drew, for the frame statistics.
     int plantsDrawn() const { return plantsDrawn_; }
     int animalsDrawn() const { return animalsDrawn_; }
@@ -71,8 +84,12 @@ private:
     GLuint plantProgram_ = 0, animalProgram_ = 0, noise_ = 0;
     GLuint plantVao_ = 0, plantVbo_ = 0, plantInstances_ = 0;
     GLuint animalVao_ = 0, animalVbo_ = 0, animalInstances_ = 0;
-    GLuint swardProgram_ = 0, swardVao_ = 0, swardVbo_ = 0, swardInstances_ = 0;
+    GLuint swardProgram_ = 0, swardVao_ = 0, swardVbo_ = 0, swardInstances_ = 0, swardCommands_ = 0;
     Mesh sward_[3];
+    std::vector<WildSwardPatch> swardPatches_;
+    // A copy of the picture as it stands before the sward is drawn, with its mipmaps.
+    GLuint groundFbo_ = 0, groundCopy_ = 0;
+    int groundW_ = 0, groundH_ = 0;
     Mesh plants_[kSpeciesCount][kLods];
     Mesh animals_[kCreatureCount][kLods];
     FloraLook look_;

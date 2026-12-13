@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <stdexcept>
 
+#include "core/frame_trace.h"
 #include "game/game.h"
 #include "planet/settlements.h"
 #include "render/prop_models.h"
@@ -18,9 +19,11 @@ constexpr double kShipReachM = 90.0;      // and from a ship
 constexpr double kSwardAltitudeKm = 0.06; // higher, the sward is out of reach
 constexpr int kSwardBudget = 3;           // patches of it worked out in one frame
 constexpr double kWildShadowM = 140.0;    // the trees and animals cast their shadows this far round the eye
+constexpr double kSwardAnchorM = 60.0;    // the sward is handed over again once the walker is this far from where it was
 }  // namespace
 
 void Game::updateWild() {
+    WX_TRACE("wild-update");
     const Terrain* terrain = inSystem_ && nearPlanet_ >= 0 && planets_ ? planets_->terrain(nearPlanet_) : nullptr;
     if (!terrain || !terrain->solid() || altitudeKm_ > kWildAltitudeKm) {
         wild_.reset();
@@ -34,6 +37,7 @@ void Game::updateWild() {
     if (terrain != wildTerrain_) {
         wild_ = std::make_unique<WildCover>(*terrain, p.seed);
         sward_ = std::make_unique<Sward>(*terrain, p.seed);
+        wildFrame_.swardRevision = ~0ull;   // the tufts on the GPU are those of another world
         fauna_ = std::make_unique<Fauna>(*terrain, p.seed, p.atmosphere);
         wildTerrain_ = terrain;
         wildClock_ = -1;
@@ -55,12 +59,13 @@ void Game::updateWild() {
 }
 
 void Game::prepareWild(const dvec3& camKm, const Mat4& viewProj) {
+    WX_TRACE("wild-prepare");
     WildFrame& f = wildFrame_;
     f.ready = false;
     f.things.clear();
     f.plants.clear();
-    f.tufts.clear();
     f.animals.clear();
+    f.sward = false;
     if (!wild_ || !wildTerrain_ || nearPlanet_ < 0) return;
     const Planet& p = system_.planets[size_t(nearPlanet_)];
     const Quat turned = spin(nearPlanet_);
@@ -109,23 +114,47 @@ void Game::prepareWild(const dvec3& camKm, const Mat4& viewProj) {
             plants.push_back(w);
         }
     });
-    if (sward_ && altitudeKm_ < kSwardAltitudeKm) {
-        std::vector<WildTuft>& tufts = f.tufts;
-        tufts.reserve(sward_->tufts());
-        sward_->visit([&](const SwardTuft& t) {
-            WildTuft w;
-            w.atM = inView(t.posKm);
-            const dvec3 n = turned.rotate(t.normal);
-            w.normal[0] = float(dot(n, v.east));
-            w.normal[1] = float(dot(n, v.up));
-            w.normal[2] = float(dot(n, v.north));
-            for (int i = 0; i < 3; ++i) w.rgb[i] = t.rgb[i];
-            w.heightM = t.heightM;
-            w.dry = t.dry;
-            w.heading = t.heading;
-            w.seed = t.seed;
-            tufts.push_back(w);
-        });
+    if (sward_ && sward_->grows() && altitudeKm_ < kSwardAltitudeKm) {
+        // The tufts in the metres of a point of the ground near the walker, handed to the GPU again only
+        // when the patches change or he has gone some way from it.
+        if (sward_->revision() != f.swardRevision || length(groundKm - f.swardAnchorKm) * 1000.0 > kSwardAnchorM) {
+            f.swardAnchorKm = groundKm;
+            f.swardRevision = sward_->revision();
+            const dvec3 up = normalize(groundKm), east = normalize(cross(std::fabs(up.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0), up)), north = cross(up, east);
+            std::vector<WildTuft> tufts;
+            std::vector<WildSwardPatch> patches;
+            tufts.reserve(sward_->tufts());
+            sward_->visitPatches([&](const dvec3&, const std::vector<SwardTuft>& list) {
+                if (list.empty()) return;
+                WildSwardPatch patch;
+                patch.first = int(tufts.size());
+                patch.count = int(list.size());
+                dvec3 lo(1e30, 1e30, 1e30), hi(-1e30, -1e30, -1e30);
+                for (const SwardTuft& t : list) {
+                    const dvec3 rel = (t.posKm - groundKm) * 1000.0;
+                    const dvec3 m(dot(rel, east), dot(rel, up), dot(rel, north));
+                    lo = dvec3(std::min(lo.x, m.x), std::min(lo.y, m.y), std::min(lo.z, m.z));
+                    hi = dvec3(std::max(hi.x, m.x), std::max(hi.y, m.y), std::max(hi.z, m.z));
+                    WildTuft w;
+                    w.atM[0] = float(m.x);
+                    w.atM[1] = float(m.y);
+                    w.atM[2] = float(m.z);
+                    w.heading = t.heading;
+                    w.heightM = t.heightM;
+                    w.seed = t.seed;
+                    w.normalX = float(dot(t.normal, east));
+                    w.normalZ = float(dot(t.normal, north));
+                    w.dry = t.dry;
+                    tufts.push_back(w);
+                }
+                patch.middleM = (lo + hi) * 0.5;
+                patch.radiusM = length(hi - lo) * 0.5 + 0.6;   // and the height of the blades
+                patches.push_back(patch);
+            });
+            wildLife_->setSward(tufts, std::move(patches));
+        }
+        f.swardView = wildView(nearPlanet_, f.swardAnchorKm, camKm, viewProj);
+        f.sward = true;
     }
     f.view = v;
     f.ready = true;
@@ -157,6 +186,7 @@ bool Game::wildCastsShadows() const {
 }
 
 void Game::drawWildShadows(const Mat4& caster) {
+    WX_TRACE("wild-shadows");
     if (!wildCastsShadows() || !wildLife_) return;
     const WildFrame& f = wildFrame_;
     // What stands within the reach of the maps, and is large enough for its shadow to show: the trees and
@@ -181,10 +211,12 @@ void Game::drawWildShadows(const Mat4& caster) {
 }
 
 void Game::drawWild() {
+    WX_TRACE("wild-draw");
     const WildFrame& f = wildFrame_;
     if (!f.ready || !wildLife_) return;
+    // The sward first, over the ground alone, whose colour it takes from the picture.
+    if (f.sward) wildLife_->drawSward(f.swardView);
     siteRenderer_->drawWild(f.view, f.things);
-    wildLife_->drawSward(f.view, f.tufts);
     wildLife_->drawPlants(f.view, f.plants);
     wildLife_->drawAnimals(f.view, f.animals);
 }

@@ -1,7 +1,7 @@
-// What both designs of the player's ship are built with (render/ship_design.h): the vertex they are
+// What the designs of the player's ship are built with (render/ship_design.h): the vertex they are
 // made of, the builder that lofts, turns and smooths their bodies, the parts and lamps the shader
-// knows, and the landing legs and the thrusters, which are the same on both. A design's own file
-// (render/ship_modern.cpp, render/ship_classic.cpp) builds its hull with these and hands back a
+// knows, and the landing legs and the thrusters, which two of them share. A design's own file
+// (render/ship_modern.cpp, render/ship_classic.cpp, render/ship_runic.cpp) builds its hull with these and hands back a
 // ShipModel, which render/ship_renderer.cpp draws. No graphics here.
 #pragma once
 #include <array>
@@ -354,6 +354,7 @@ struct ShipModel {
     std::vector<std::pair<std::string, double>> livery;
     std::vector<std::pair<std::string, std::string>> vectors;     // more definitions, written in GLSL (vec3(...), vec4(...))
     const char* plating = "";
+    const char* functions = "";           // GLSL functions that the livery calls, if it has any of its own
 };
 
 // The frame of a bubble canopy (ShipMeasures::bubble), round which the cockpit builds its members and
@@ -372,6 +373,7 @@ dvec3 canopyGlassPoint(const ShipMeasures& m, double z, double u);
 
 ShipModel buildModernShip();
 ShipModel buildClassicShip();
-inline ShipModel buildShipModel(ShipDesign d) { return d == ShipDesign::Classic ? buildClassicShip() : buildModernShip(); }
+ShipModel buildRunicShip();
+inline ShipModel buildShipModel(ShipDesign d) { return d == ShipDesign::Classic ? buildClassicShip() : d == ShipDesign::Runic ? buildRunicShip() : buildModernShip(); }
 
 }  // namespace wx::shipmesh

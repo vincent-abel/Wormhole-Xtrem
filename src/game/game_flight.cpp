@@ -1,6 +1,8 @@
 // Flying the ship: collisions, the ship controls and what the pointer hovers (the jumps: game_drive.cpp).
 #include "game/game.h"
 
+#include <span>
+
 namespace wx {
 
 // Distance from a planet's centre to the surface one can stand on under a point at eye height: the
@@ -53,10 +55,11 @@ double Game::groundRadiusKm(int planet, const dvec3& posKm) const {
 void Game::collideShip(const dvec3& beforeKm) {
     // The hull as a few balls, in the ship's own metres (x right, y up, bow towards -z); their
     // undersides are level with the landing feet.
-    static const double kHull[][4] = {{0.0, 0.75, -20.0, 2.5}, {0.0, 1.75, -13.0, 3.5}, {0.0, 2.05, -6.0, 3.8}, {0.0, 2.05, 1.0, 3.8},
-                                      {0.0, 2.05, 8.0, 3.8},   {0.0, 1.75, 15.5, 3.5},  {0.0, 5.0, 12.5, 2.6},  {-6.6, 0.85, 5.0, 2.6},
-                                      {6.6, 0.85, 5.0, 2.6},   {-6.6, 0.85, 9.5, 2.6},  {6.6, 0.85, 9.5, 2.6},  {-6.6, 0.85, 13.5, 2.6},
-                                      {6.6, 0.85, 13.5, 2.6}};
+    static const double kWinged[][4] = {{0.0, 0.75, -20.0, 2.5}, {0.0, 1.75, -13.0, 3.5}, {0.0, 2.05, -6.0, 3.8}, {0.0, 2.05, 1.0, 3.8},
+                                        {0.0, 2.05, 8.0, 3.8},   {0.0, 1.75, 15.5, 3.5},  {0.0, 5.0, 12.5, 2.6},  {-6.6, 0.85, 5.0, 2.6},
+                                        {6.6, 0.85, 5.0, 2.6},   {-6.6, 0.85, 9.5, 2.6},  {6.6, 0.85, 9.5, 2.6},  {-6.6, 0.85, 13.5, 2.6},
+                                        {6.6, 0.85, 13.5, 2.6}};
+    const std::span<const double[4]> hullBalls = shipDesign_ == ShipDesign::Runic ? std::span<const double[4]>(kRunicHullBalls) : std::span<const double[4]>(kWinged);
     const Basis b = basisFromQuat(rot_);
     bool anyHit = false;
     if (nearPlanet_ == sitePlanet_) {
@@ -66,8 +69,8 @@ void Game::collideShip(const dvec3& beforeKm) {
             if (length(to - from) > 5000.0) from = to;      // it has just arrived from far away
             const SiteFrame f = siteFrame();
             std::vector<BodyBall> balls;
-            balls.reserve(13);
-            for (const auto& ball : kHull) {
+            balls.reserve(hullBalls.size());
+            for (const auto& ball : hullBalls) {
                 const dvec3 w = b.right * ball[0] + b.up * ball[1] - b.fwd * ball[2];
                 balls.push_back({{dot(w, f.east), dot(w, f.up), dot(w, f.north)}, ball[3]});
             }
@@ -91,8 +94,8 @@ void Game::collideShip(const dvec3& beforeKm) {
             if (length(to - from) > 5000.0) from = to;
             const SiteFrame f = settlementFrame();
             std::vector<BodyBall> balls;
-            balls.reserve(13);
-            for (const auto& ball : kHull) {
+            balls.reserve(hullBalls.size());
+            for (const auto& ball : hullBalls) {
                 const dvec3 w = b.right * ball[0] + b.up * ball[1] - b.fwd * ball[2];
                 balls.push_back({{dot(w, f.east), dot(w, f.up), dot(w, f.north)}, ball[3]});
             }
@@ -116,8 +119,8 @@ void Game::collideShip(const dvec3& beforeKm) {
             dvec3 from = build::worldKmToParcel(ap.frame, beforeKm - pCentre);
             if (length(to - from) > 5000.0) from = to;
             std::vector<BodyBall> balls;
-            balls.reserve(13);
-            for (const auto& ball : kHull) {
+            balls.reserve(hullBalls.size());
+            for (const auto& ball : hullBalls) {
                 const dvec3 w = b.right * ball[0] + b.up * ball[1] - b.fwd * ball[2];
                 balls.push_back({{dot(w, ap.frame.east), dot(w, ap.frame.up), dot(w, ap.frame.north)}, ball[3]});
             }
@@ -134,7 +137,7 @@ void Game::collideShip(const dvec3& beforeKm) {
     }
     if (!bridges_.empty()) {
         std::vector<std::pair<dvec3, double>> hull;
-        for (const auto& ball : kHull) hull.emplace_back(b.right * ball[0] + b.up * ball[1] - b.fwd * ball[2], ball[3]);
+        for (const auto& ball : hullBalls) hull.emplace_back(b.right * ball[0] + b.up * ball[1] - b.fwd * ball[2], ball[3]);
         anyHit = collideBridges(beforeKm, hull) || anyHit;
     }
     if (anyHit && !shipTouching_) synth_->trigger(Sound::Land);

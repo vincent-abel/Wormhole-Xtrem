@@ -12,6 +12,7 @@
 #include "render/gl_util.h"
 #include "render/cockpit_mesh.h"
 #include "render/pbr_glsl.h"
+#include "render/runic_glsl.h"
 #include "render/site_common.h"
 #include "render/text.h"
 
@@ -322,6 +323,45 @@ void main() {
         float g = grain(st * 1800.0);
         albedo = vCol * (0.85 + 0.3 * g);
         rough = 0.80 + 0.1 * g;
+    } else if (vPart > 12.5 && vPart < 13.5) {
+        // Brushed alloy: fine streaks along the console, its plates parted by hair lines swept back from
+        // their middle.
+        bool skin = vUv.x > 5.0;
+        vec2 b = skin ? vUv : st;
+        float streak = grain(vec2(b.x * 12.0, b.y * 1500.0)) * 0.6 + grain(vec2(b.x * 3.0, b.y * 260.0)) * 0.4;
+        albedo = vCol * (0.90 + 0.18 * streak);
+        metal = 0.62;
+        rough = 0.33 + 0.12 * streak;
+        if (skin) {
+            float x = (abs(b.x - 20.0) - 0.58 + 0.22 * abs(b.y)) / 0.44, d = abs(fract(x) - 0.5) * 0.44, w = fwidth(x) * 0.44;
+            float seam = (1.0 - smoothstep(0.0007, 0.0007 + w, d)) * clamp(0.003 / w, 0.0, 1.0);
+            albedo *= 1.0 - 0.60 * seam * step(0.6, abs(b.x - 20.0));
+            albedo *= 0.97 + 0.06 * hash21(vec2(floor(x + 0.5), 3.0));
+        }
+    } else if (vPart > 13.5 && vPart < 14.5) {
+        // The braid, its strands proud of a dark ground.
+        float strand = runicBraid(vUv), e = 0.06;
+        bump = (t1 * (runicBraid(vUv + vec2(e, 0.0)) - strand) + t2 * (runicBraid(vUv + vec2(0.0, e)) - strand)) * -0.5;
+        float rim = smoothstep(0.90, 0.96, abs(vUv.y));
+        albedo = mix(vCol * 0.07, vCol, max(strand, rim));
+        metal = 0.62;
+        rough = 0.36;
+        glow = vec3(0.05, 0.16, 0.34) * (1.0 - max(strand, rim)) * uAccent * 0.35;
+    } else if (vPart > 14.5) {
+        // Signs: lit deep in a stone of dark crystal, or cut in the alloy with a breath of light in them.
+        bool cut = vUv.x > 300.0;
+        float d = runicSigns(vec2(mod(vUv.x, 300.0), vUv.y * (cut ? 1.15 : 1.0))), w = fwidth(d);
+        float sign_ = 1.0 - smoothstep(0.10 - 0.5 * w, 0.15 + w, d);
+        if (cut) {
+            if (sign_ < 0.02) discard;
+            albedo = vec3(0.03);
+            glow = vCol * uAccent * 0.55 * sign_;
+        } else {
+            albedo = vec3(0.012, 0.016, 0.024);
+            rough = 0.12;
+            glassy = 1.0;
+            glow = vCol * uAccent * (1.25 * sign_ + 0.20 * exp(-4.0 * d) + 0.05);
+        }
     } else {
         // A placard: white letters printed on a dark plate.
         float ink = dot(texture(uInstruments, vUv).rgb, vec3(0.333));
@@ -387,7 +427,7 @@ void main() {
 }  // namespace
 
 CockpitRenderer::CockpitRenderer() {
-    program_ = makeProgram("cockpit", kVs, (std::string(kFsHead) + kPbrGlsl + kFsSolid).c_str());
+    program_ = makeProgram("cockpit", kVs, (std::string(kFsHead) + kPbrGlsl + kRunicGlsl + kFsSolid).c_str());
     glassProgram_ = makeProgram("cockpit glass", kVs, (std::string(kFsHead) + kFsGlass).c_str());
     towersProgram_ = makeProgram("cockpit towers", kTowersVs, (std::string(kTowersFsHead) + kSunShadowGlsl + kCityShadowGlsl + kTowersFs).c_str());
     glGenTextures(1, &towersTex_);
@@ -876,7 +916,8 @@ void CockpitRenderer::draw(const CockpitView& view) {
     }
     // The lamps under the roof are turned down by day; the screens and the keys keep their brightness.
     const double bright = saturate(2.2 * skyLuma + 0.25 * sunLuma * sunIn);
-    const float lampTint[3] = {1.0f, 0.88f, 0.70f};
+    const bool runic = view.ship.design == ShipDesign::Runic;      // lit by cool lamps
+    const float lampTint[3] = {runic ? 0.62f : 1.0f, runic ? 0.84f : 0.88f, runic ? 1.0f : 0.70f};
     for (int i = 0; i < 3; ++i) {
         cabin[i] = float((0.030 - 0.016 * bright) * lampTint[i]);
         roomGlow[i] = float(0.25 * cabin[i] + 0.35 * bounce[i] + (i == 0 ? 0.010 : i == 1 ? 0.022 : 0.028));

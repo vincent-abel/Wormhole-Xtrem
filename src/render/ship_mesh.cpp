@@ -1,4 +1,4 @@
-// The parts both designs of the ship share: the landing legs and the thrusters.
+// The parts the designs of the ship share: the landing legs and the thrusters.
 #include "render/ship_mesh.h"
 
 #include <algorithm>
@@ -57,6 +57,28 @@ std::vector<CanopyMember> canopyMembers(const ShipMeasures& m) {
     std::vector<CanopyMember> out;
     if (!m.bubble) return out;
     const double front = m.bubble[0].z + 0.10, back = m.bubble[m.bubbleCount - 1].z - 0.04;
+    if (m.bubble == kRunicCanopy) {
+        // The runic design's: two slender ribs that spring from one foot on either sill and part as they
+        // climb, the outer one far back; the hoop where the glass ends, and the sills.
+        constexpr int n = 24;
+        for (const auto& [top, foot, width] : {std::array<double, 3>{-0.98, -2.42, 0.034}, std::array<double, 3>{-0.46, -2.30, 0.044}}) {
+            CanopyMember rib{{}, width, 1.3 * width, true};
+            for (int i = 0; i <= n; ++i) {
+                const double u = -1.0 + 2.0 * i / n;
+                rib.points.push_back(canopyGlassPoint(m, lerp(top, foot, std::pow(std::fabs(u), 3.5)), u));
+            }
+            out.push_back(rib);
+        }
+        CanopyMember hoop{{}, 0.085, 0.095, true};
+        for (int i = 0; i <= n; ++i) hoop.points.push_back(canopyGlassPoint(m, back, -1.0 + 2.0 * i / n));
+        out.push_back(hoop);
+        for (double side : {-1.0, 1.0}) {
+            CanopyMember sill{{}, 0.050, 0.050, false};
+            for (int i = 0; i <= 14; ++i) sill.points.push_back(canopyGlassPoint(m, lerp(front, back, i / 14.0), side));
+            out.push_back(sill);
+        }
+        return out;
+    }
     // The bow round the windscreen: its feet far forward on the sills, sweeping up and back to the
     // crown, so that it frames the view instead of crossing it.
     {

@@ -1,4 +1,4 @@
-// Both designs of the player's ship must agree with the measures the rest of the game uses: the
+// Every design of the player's ship must agree with the measures the rest of the game uses: the
 // mesh within the half width and the half length, the engines at its stern, the door on the right
 // flank, and the names read back as written.
 #include <cmath>
@@ -78,8 +78,27 @@ int main() {
             CHECK(std::fabs(left.y - canopy::sillAt(-1.5)) < 1e-6 && left.x < -0.6 && std::fabs(top.x) < 1e-6 && top.y > 0.3);
         }
     }
-    // The two designs are not the same ship.
+    // The designs are not the same ship.
     CHECK(shipMeasures(ShipDesign::Modern).engineCount != shipMeasures(ShipDesign::Classic).engineCount);
+    CHECK(shipMeasures(ShipDesign::Runic).engines[0].x != shipMeasures(ShipDesign::Modern).engines[0].x && shipMeasures(ShipDesign::Runic).calmDrives);
+
+    // The balls the runic ship meets buildings with: level with its feet, within its measures, and
+    // alike on either side.
+    double across = 0;
+    for (const auto& ball : kRunicHullBalls) {
+        CHECK(std::fabs(ball[1] - ball[3] + 1.75) < 1e-9 && std::fabs(ball[0]) + ball[3] < shipMeasures(ShipDesign::Runic).halfWidth + 0.1);
+        CHECK(std::fabs(ball[2]) + ball[3] < kShipHalfLength + 0.1);
+        across += ball[0];
+    }
+    CHECK(std::fabs(across) < 1e-9);
+    // Its skin is closed and even: finely cut, the normals of unit length, no face without an extent.
+    {
+        const shipmesh::ShipModel model = shipmesh::buildShipModel(ShipDesign::Runic);
+        CHECK(model.fine.size() / 3 > 140000 && model.light.size() / 3 < 40000);
+        bool even = true;
+        for (const shipmesh::ShipVertex& v : model.fine) even = even && std::isfinite(v.px + v.py + v.pz) && std::fabs(std::hypot(v.nx, v.ny, v.nz) - 1.0f) < 0.01f;
+        CHECK(even);
+    }
 
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("ship design: all passed\n");

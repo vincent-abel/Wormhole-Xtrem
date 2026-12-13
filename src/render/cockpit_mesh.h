@@ -2,7 +2,7 @@
 // glare shield with three displays in their housings, the banks of keys and switches, the side consoles
 // with the throttle and the stick, the seat, the floor and the door behind. It is built round the
 // design's canopy (render/ship_design.h): the framed one of the classic ship, or the modern ship's
-// bubble with its slim bow and hoops. Drawn by render/cockpit_renderer.cpp. The keys' legends and the
+// bubble with its slim bow and hoops; the runic ship has a room of its own (render/cockpit_runic.cpp). Drawn by render/cockpit_renderer.cpp. The keys' legends and the
 // screens' pictures come from one texture, the atlas, laid out here. No graphics here.
 #pragma once
 #include <array>
@@ -18,7 +18,10 @@ namespace wx::cockpit {
 // throttle) or kStickMotion (the stick) to its material.
 constexpr float kPaintPart = 0.0f, kPaddedPart = 1.0f, kBrushedPart = 2.0f, kScreenPart = 3.0f, kKeyPart = 4.0f, kSeatPart = 5.0f,
                 kGlassPart = 6.0f, kLampPart = 7.0f, kFloorPart = 8.0f, kCompositePart = 9.0f, kStripePart = 10.0f, kRubberPart = 11.0f,
-                kPrintPart = 12.0f;
+                kPrintPart = 12.0f, kAlloyPart = 13.0f, kBraidPart = 14.0f, kRunePart = 15.0f;
+// The places on the runic console's skin start at this u; signs cut in the alloy rather than lit in a
+// stone count theirs from kEngravedU.
+constexpr float kSkinU = 20.0f, kEngravedU = 600.0f;
 constexpr float kLeverMotion = 16.0f, kStickMotion = 32.0f;
 // What a lamp is (the u of its vertices): a lamp of the cabin under the roof, a strip of accent
 // light, or a lamp that shows its own colour.
@@ -29,7 +32,8 @@ struct Vertex {
     float nx, ny, nz;
     float r, g, b;        // tint of the material; for glass, r and g are its own metres across the pane
     float part;
-    float u, v;           // screens and keys: place in the atlas; padded parts: metres along and from the nearest seam
+    float u, v;           // screens and keys: place in the atlas; padded parts: metres along and from the nearest seam;
+                          // alloy: metres along and round the console, from kSkinU on; braids and signs: along their band, and across it from -1 to 1
     float open;           // 1 in the open room .. 0 in a recess no light reaches
 };
 

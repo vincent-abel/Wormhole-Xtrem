@@ -1,6 +1,7 @@
 // The inside of the player's ship, seen from the pilot's seat (kCockpitEye in render/ship_design.h):
 // the canopy on the hull's back, in the ship's livery (white satin frame, graphite panels, orange
-// accents), each design with its own: the classic's framed one, the modern's bubble. Its mesh is built
+// accents), each design with its own: the classic's framed one, the modern's bubble, the
+// runic's room of carved alloy (render/cockpit_runic.cpp). Its mesh is built
 // by render/cockpit_mesh.cpp: the canopy's members and glass, a padded dashboard that wraps round the
 // pilot with three displays that show the flight (drawn every frame into a texture, with the lit
 // legends of the keys), banks of keys, switches and knobs, side consoles with the throttle and the

@@ -1,10 +1,10 @@
-// The player's ship comes in two designs, which the player chooses between in the menu: the modern
-// courier, one smooth hull with its engine nacelles blended into it, and the classic one, a lifting body with an engine nacelle through
-// each wing. This is what the rest of the game needs to know of them: their names, the measures that
-// differ from one to the other (among them the modern one's bubble canopy), and those they share (the
+// The player's ship comes in three designs, which the player chooses between in the menu: the modern
+// courier, one smooth hull with its engine nacelles blended into it, the classic one, a lifting body with an engine nacelle through
+// each wing, and the runic one, a broad hammer of a head carried on a slender neck before a long sculpted body. This is what the rest of the game needs to know of them: their names, the measures that
+// differ from one to the other (among them the bubble canopies of the modern and the runic one), and those they share (the
 // length, the pilot's seat, the sill of the canopy and the classic one's framed canopy, round which the
-// cockpit is built). The meshes are in render/ship_modern.cpp and
-// render/ship_classic.cpp. No graphics here, so that the settings and the tests can use it.
+// cockpit is built). The meshes are in render/ship_modern.cpp,
+// render/ship_classic.cpp and render/ship_runic.cpp. No graphics here, so that the settings and the tests can use it.
 #pragma once
 #include <iterator>
 #include <string>
@@ -13,12 +13,12 @@
 
 namespace wx {
 
-enum class ShipDesign { Modern, Classic };
-constexpr int kShipDesignCount = 2;
+enum class ShipDesign { Modern, Classic, Runic };
+constexpr int kShipDesignCount = 3;
 
 // The name of a design in the settings file and on the command line, and in the menu.
-inline const char* shipDesignId(ShipDesign d) { return d == ShipDesign::Classic ? "classic" : "modern"; }
-inline const char* shipDesignLabel(ShipDesign d) { return d == ShipDesign::Classic ? "Classic" : "Modern"; }
+inline const char* shipDesignId(ShipDesign d) { return d == ShipDesign::Classic ? "classic" : d == ShipDesign::Runic ? "runic" : "modern"; }
+inline const char* shipDesignLabel(ShipDesign d) { return d == ShipDesign::Classic ? "Classic" : d == ShipDesign::Runic ? "Runic" : "Modern"; }
 // Reads a design's id; false (and `design` untouched) when it names none.
 inline bool parseShipDesign(const std::string& id, ShipDesign& design) {
     for (int i = 0; i < kShipDesignCount; ++i)
@@ -47,6 +47,10 @@ struct CanopySection {
 inline constexpr CanopySection kModernCanopy[] = {{-2.85, 1.00, -0.86, 0.94, 0.0}, {-2.55, 1.07, -0.58, 0.84, 0.18}, {-2.10, 1.17, -0.12, 0.74, 0.30},
                                                   {-1.60, 1.26, 0.40, 0.68, 0.36}, {-1.10, 1.33, 0.74, 0.68, 0.40}, {-0.40, 1.36, 0.80, 0.72, 0.42},
                                                   {0.62, 1.36, 0.78, 0.72, 0.42}};
+// The runic design's: a drop of glass, rounder in section, that rises out of the crest of the head.
+inline constexpr CanopySection kRunicCanopy[] = {{-2.85, 1.00, -0.86, 0.92, 0.0}, {-2.55, 1.08, -0.60, 0.80, 0.20}, {-2.10, 1.19, -0.17, 0.66, 0.36},
+                                                 {-1.60, 1.28, 0.31, 0.56, 0.46}, {-1.10, 1.34, 0.64, 0.52, 0.54}, {-0.40, 1.37, 0.78, 0.52, 0.58},
+                                                 {0.62, 1.37, 0.74, 0.50, 0.58}};
 
 // What differs from one design to the other, for the code that places the walker, the exhaust and
 // the flames, and for the cockpit.
@@ -59,15 +63,25 @@ struct ShipMeasures {
     // three pillars on either side.
     const CanopySection* bubble;
     int bubbleCount;
+    // Engines that push with a calm stream of blue light rather than a burning jet with its shocks.
+    bool calmDrives = false;
 };
 
 // Two main engines in nacelles either side of the middle, and a smaller one in the tail between them.
 constexpr ShipMeasures kModernShip{9.7, {{-2.60, 1.35, 19.0, 1.02}, {2.60, 1.35, 19.0, 1.02}, {0.0, 1.35, 19.0, 0.62}}, 3, -11.0, kModernCanopy, int(std::size(kModernCanopy))};
 // Two large engine bells aft, and one in each wing's nacelle.
 constexpr ShipMeasures kClassicShip{9.5, {{-2.20, 1.35, 19.0, 1.18}, {2.20, 1.35, 19.0, 1.18}, {-5.55, 1.30, 15.3, 0.82}, {5.55, 1.30, 15.3, 0.82}}, 4, -0.7, nullptr, 0};
-constexpr const ShipMeasures& shipMeasures(ShipDesign d) { return d == ShipDesign::Classic ? kClassicShip : kModernShip; }
+// Two ring drives low in the haunches, and a smaller one above and between them.
+constexpr ShipMeasures kRunicShip{9.5, {{-2.35, 1.45, 20.7, 1.12}, {2.35, 1.45, 20.7, 1.12}, {0.0, 3.55, 20.2, 0.62}}, 3, 1.6, kRunicCanopy, int(std::size(kRunicCanopy)), true};
+constexpr const ShipMeasures& shipMeasures(ShipDesign d) { return d == ShipDesign::Classic ? kClassicShip : d == ShipDesign::Runic ? kRunicShip : kModernShip; }
 
-// ---- What both designs share ----
+// The runic hull as a few balls, for its meetings with buildings (Game::collideShip): {x, y, z,
+// radius} in metres, their undersides level with the landing feet. The head is as broad as the ship.
+constexpr double kRunicHullBalls[][4] = {{0.0, 0.55, -20.0, 2.3},  {-3.6, 0.55, -18.6, 2.3}, {3.6, 0.55, -18.6, 2.3},  {-7.0, 0.55, -17.6, 2.3}, {7.0, 0.55, -17.6, 2.3},
+                                         {-7.0, 0.55, -13.6, 2.3}, {7.0, 0.55, -13.6, 2.3},  {0.0, 1.55, -14.6, 3.3},  {0.0, 1.05, -8.0, 2.8},   {0.0, 1.75, -1.5, 3.5},
+                                         {0.0, 2.25, 4.0, 4.0},    {0.0, 2.45, 9.5, 4.2},    {0.0, 2.25, 15.0, 4.0},   {0.0, 2.45, 19.0, 4.2}};
+
+// ---- What the designs share ----
 
 // Half the ship's length, for the code that places the camera and the pilot: metres from the origin.
 constexpr double kShipHalfLength = 23.4;
@@ -78,7 +92,7 @@ constexpr double kCockpitEyeX = 0.0, kCockpitEyeY = 3.30, kCockpitEyeZ = -15.2;
 
 // The frame of the classic design's canopy, in metres from the eyes (x right, y up, bow towards -z): the
 // feet (on the sill) and the heads (under the roof) of its three pillars on either side (s = -1 left,
-// 1 right); its sill is both designs'. The cockpit's room builds its struts and panes on them, and the hull's glass paints its frames where
+// 1 right); its sill is every design's. The cockpit's room builds its struts and panes on them, and the hull's glass paints its frames where
 // they are seen from the eyes. The windscreen leans back 45 degrees from a sill low enough for the nose
 // to show over it; headA is placed so that the quarter pane between the first two pillars is flat.
 namespace canopy {

@@ -65,6 +65,9 @@ int main() {
     CHECK(!r.shadows && r.ambientOcclusion && !r.bloom);
     CHECK(r.server == "example.com:7778" && r.playerName == "Nova");
     CHECK(r.ship == ShipDesign::Classic);
+    r.ship = ShipDesign::Runic;
+    Settings runic;
+    CHECK(parseShipDesign(shipDesignId(r.ship), runic.ship) && runic.ship == ShipDesign::Runic);
 
     // A file that says little, and some nonsense: the rest keeps its defaults, levels stay in range.
     std::ofstream(fsPath(path), std::ios::trunc) << "wormhole-xtrem settings 1\nvolume_music 7\nkey_jump 75\nkey_bookmarks_list 77\nkey_nothing 80\nkey_back 5\ngarbage\nkey_left x\nship_design spaceliner\n";

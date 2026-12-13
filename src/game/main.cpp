@@ -27,7 +27,7 @@ void usage() {
         "  --no-ssao           no darkening of corners (screen-space ambient occlusion)\n"
         "  --no-bloom          no glow round bright lights\n"
         "  --aa N              antialiasing samples per pixel: 1 (off), 2, 4 or 8 (default: the settings, 4)\n"
-        "  --ship DESIGN       the ship's design for this run, modern or classic (default: the settings, modern)\n"
+        "  --ship DESIGN       the ship's design for this run, modern, classic or runic (default: the settings, modern)\n"
         "  --cockpit           start in the cockpit view instead of the chase view\n"
         "  --look YAW,PITCH    for scripted checks: turn the view YAW degrees to the left and PITCH degrees up\n"
         "  --scene NAME        start at: far, disk, system, star, orbit, surface, tour, city, gate, gatetour,\n"
@@ -161,7 +161,7 @@ int main(int argc, char** argv) {
             opt.ship = value();
             wx::ShipDesign design;
             if (!wx::parseShipDesign(opt.ship, design)) {
-                std::fprintf(stderr, "unknown ship design '%s' (expected modern or classic)\n", opt.ship.c_str());
+                std::fprintf(stderr, "unknown ship design '%s' (expected modern, classic or runic)\n", opt.ship.c_str());
                 return 2;
             }
         }

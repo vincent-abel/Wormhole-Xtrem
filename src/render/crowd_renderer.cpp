@@ -28,7 +28,7 @@ constexpr double kLodM[kFigureLods] = {4.5, 24.0, 90.0, CrowdRenderer::kFiguresW
 constexpr int kMaxPeople = 1024;
 // The ground a ship on the plaza takes, with room to walk round it: half its width and half its length,
 // for the wider of its designs (render/ship_design.h).
-constexpr double kShipHalfWidthM = std::max(kModernShip.halfWidth, kClassicShip.halfWidth) + 2.8, kShipHalfLengthM = kShipHalfLength + 3.6;
+constexpr double kShipHalfWidthM = std::max({kModernShip.halfWidth, kClassicShip.halfWidth, kRunicShip.halfWidth}) + 2.8, kShipHalfLengthM = kShipHalfLength + 3.6;
 // One row of the bone texture per person: three texels per bone, then six texels of looks.
 constexpr int kLookTexel = kFigureBones * 3, kRowTexels = kLookTexel + 6;
 

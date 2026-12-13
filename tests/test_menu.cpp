@@ -89,6 +89,8 @@ void testPausedPages() {
     MenuResult ship = choose(menu, at, "Ship");
     CHECK(ship.command == MenuCommand::ShipChanged && ship.click && settings.ship == ShipDesign::Classic);
     CHECK(menu.page() == MenuPage::Main && menu.rows(at)[size_t(menu.item())].value == "Classic");
+    CHECK(choose(menu, at, "Ship").command == MenuCommand::ShipChanged && settings.ship == ShipDesign::Runic);
+    CHECK(menu.rows(at)[size_t(menu.item())].value == "Runic");
     CHECK(choose(menu, at, "Ship").command == MenuCommand::ShipChanged && settings.ship == ShipDesign::Modern);
 }
 

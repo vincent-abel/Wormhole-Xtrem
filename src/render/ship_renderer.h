@@ -1,6 +1,6 @@
-// The player's ship: a long-range courier built from code, in either of its two designs
-// (render/ship_design.h), the modern one (render/ship_modern.cpp) or the classic one
-// (render/ship_classic.cpp). It is shaded physically (painted plating with a livery, thermal tiles
+// The player's ship: a long-range courier built from code, in any of its three designs
+// (render/ship_design.h), the modern one (render/ship_modern.cpp), the classic one
+// (render/ship_classic.cpp) or the runic one (render/ship_runic.cpp). It is shaded physically (painted plating with a livery, thermal tiles
 // underneath, bare metal), its engines throw flames that are drawn as glowing gas, and it is drawn in
 // front of the chase camera, round the cockpit or parked.
 #pragma once
@@ -71,7 +71,7 @@ private:
     void drawLamps(const Look& look, const ShipView& view, const float* shipAxes, double burn);
 
     Look looks_[kShipDesignCount];
-    GLuint depthProgram_ = 0, flameProgram_ = 0, lampProgram_ = 0, emptyVao_ = 0;
+    GLuint depthProgram_ = 0, flameProgram_ = 0, streamProgram_ = 0, lampProgram_ = 0, emptyVao_ = 0;
     GLuint noise_ = 0, marks_ = 0;
 };
 

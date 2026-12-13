@@ -93,6 +93,7 @@ add_library(wx_core STATIC
   src/render/ship_mesh.cpp
   src/render/ship_modern.cpp
   src/render/ship_classic.cpp
+  src/render/ship_runic.cpp
   src/audio/synth.cpp
   src/net/protocol.cpp
   src/net/interpolator.cpp)
@@ -152,6 +153,7 @@ if(WX_BUILD_GAME)
     src/render/ship_renderer.cpp
     src/render/cockpit_renderer.cpp
     src/render/cockpit_mesh.cpp
+    src/render/cockpit_runic.cpp
     src/render/ground_textures.cpp
     src/render/texture_synth.cpp
     src/render/site_renderer.cpp

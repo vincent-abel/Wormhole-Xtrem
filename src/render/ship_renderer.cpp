@@ -285,6 +285,18 @@ const char* kFsTail = R"(
         rough = clamp(mix(sheen + 0.22 * grime * grime + 0.3 * soot, 0.30, worn), 0.16, 0.95);
         coat = (1.0 - worn) * (1.0 - soot) * (1.0 - 0.6 * cut) * smoothstep(0.8, 0.45, sheen);
         ao = 1.0 - 0.45 * smoothstep(0.3, 3.0, -bend);
+#ifdef HULL_ALLOY
+        // Bare alloy instead of paint, brushed along the ship: long fine streaks in its gloss and in
+        // the way it faces. The livery says where (alloy, brushed) and what lies in a recess (hollow).
+        float around = abs(nModel.y) > 0.7 ? P.x : P.y, fineness = clamp(1.6 - 60.0 * fwidth(around), 0.0, 1.0);
+        float brush = (vnoise(vec2(P.z * 1.7, around * 160.0)) - 0.5) * fineness + (vnoise(vec2(P.z * 0.6, around * 22.0)) - 0.5) * 0.35;
+        metal = mix(HULL_ALLOY * alloy, 1.0, worn);
+        rough = clamp(sheen + 0.10 * brush * brushed + 0.10 * (vnoise(P.zx * 0.55 + P.y) - 0.5), 0.12, 0.95);
+        albedo *= 1.0 + 0.07 * brush * brushed;
+        bump = vec3(0.012, 0.012, 0.0) * brush * brushed * near;
+        ao *= hollow;
+        coat = 0.0;
+#endif
     } else if (tiles) {
         // Thermal tiles underneath: small dark squares, a few of them newer, under long streaks.
         vec2 q = abs(nModel.y) > 0.5 ? P.xz : (abs(nModel.x) > 0.5 ? P.yz : P.xy);
@@ -474,7 +486,7 @@ void main() {
     vRel = (uCamRight * t.x + uCamUp * t.y + uCamFwd) * d;
     gl_Position = uViewProj * vec4(vRel * 0.001, 1.0);
 })";
-const char* kFlameFs = R"(#version 450 core
+const char* kFlameFsHead = R"(#version 450 core
 in vec3 vRel;              // metres from the camera
 flat in float vSheet;
 uniform mat3 uShip;
@@ -487,7 +499,8 @@ uniform float uOverPicture;    // 1: laid over the finished picture; 0: added to
 uniform float uHalo;           // how much of the gas's own glow is drawn: less where the picture's bloom spreads it
 uniform sampler3D uNoise;
 out vec4 oCol;
-// The light sent by the gas at q (radii: z downstream of the mouth).
+)";
+const char* kGas = R"(// The light sent by the gas at q (radii: z downstream of the mouth).
 vec3 gas(vec3 q) {
     float z = q.z, rho = length(q.xy), u = z / uBox.y;
     float fade = 1.0 - smoothstep(0.55, 1.0, u);
@@ -527,7 +540,24 @@ vec3 gas(vec3 q) {
     return (coreCol * core * 3.4 + vec3(1.0, 0.92, 0.78) * disc * mix(4.0, 6.0, uAir) + mix(blue, white, 0.25) * ring * 1.1 + white * mouth * 2.0 + sheathCol * sheath * 0.55 +
             sheathCol * halo * 0.04 * uHalo) * kept;
 }
-void main() {
+)";
+const char* kStream = R"(// What calm drives send instead, which burn nothing: at q (radii: z downstream of the mouth) a tube of light as wide as the drive's ring,
+// which draws together into a slender beam, slow waves running down it, in a soft blue veil.
+vec3 gas(vec3 q) {
+    float z = q.z, rho = length(q.xy), u = z / uBox.y, reach = uBox.y * mix(0.34, 0.26, uAir);
+    float wave = texture(uNoise, vec3(q.xy * 0.10, z * 0.05 - uTime * 0.7) + uSeed).r - 0.5;
+    float pulse = 0.85 + 0.15 * sin(z * 1.5 - uTime * 7.0) + 0.5 * wave;
+    float waist = 0.70 * exp(-z / (2.0 + 2.6 * uThrust)), off = rho - waist, thin = 0.011 + 0.010 * z;
+    float tube = exp(-off * off / thin) * exp(-z / (0.40 * reach)) * pulse;
+    float beam = exp(-rho * rho / (0.030 + 0.012 * z)) * smoothstep(0.4, 3.5, z) * exp(-z / reach) * pulse;
+    float veil = exp(-1.6 * rho * rho / (0.75 + 0.05 * z)) * exp(-z / (0.60 * reach));
+    float mouth = exp(-z * z / 0.10) * exp(-rho * rho / 0.70);
+    vec3 deep = mix(vec3(0.08, 0.32, 1.0), vec3(0.30, 0.75, 1.0), uHyper), pale = vec3(0.62, 0.86, 1.0);
+    float kept = (1.0 - smoothstep(0.55 * uBox.x, 0.97 * uBox.x, rho)) * (1.0 - smoothstep(0.55, 1.0, u));
+    return (mix(deep, pale, 0.55) * tube * 1.9 + pale * beam * 2.6 + deep * veil * (0.40 + 0.25 * wave) + pale * mouth * 0.7 + deep * 0.03 * uHalo * exp(-0.5 * rho * rho - z / reach)) * kept;
+}
+)";
+const char* kFlameFsMain = R"(void main() {
     float thick = (uDepth.y - uDepth.x) / uDepth.z, depth = dot(vRel, uCamFwd);
     // Each pixel reads the gas a little before or behind its sheet, so that the sheets do not show.
     float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -706,19 +736,20 @@ const EngineTest& engineTest() {
 
 ShipRenderer::ShipRenderer() {
     depthProgram_ = makeProgram("ship shadow", kVs, kDepthFs);
-    flameProgram_ = makeProgram("ship flames", kFlameVs, kFlameFs);
+    flameProgram_ = makeProgram("ship flames", kFlameVs, (std::string(kFlameFsHead) + kGas + kFlameFsMain).c_str());
+    streamProgram_ = makeProgram("ship streams", kFlameVs, (std::string(kFlameFsHead) + kStream + kFlameFsMain).c_str());
     lampProgram_ = makeProgram("ship lamps", kLampVs, kLampFs);
     noise_ = makeNoiseTexture3D();
     marks_ = makeMarks();
     glGenVertexArrays(1, &emptyVao_);
-    // Both designs are built now, so that the player can change from one to the other at once.
+    // Every design is built now, so that the player can change from one to another at once.
     for (int d = 0; d < kShipDesignCount; ++d) {
         const ShipDesign design = ShipDesign(d);
         const shipmesh::ShipModel model = shipmesh::buildShipModel(design);
         Look& look = looks_[d];
-        const std::string fs = std::string("#version 450 core\n") + liveryDefinitions(model, design) + kFsHead + kSunShadowGlsl + kCityShadowGlsl + kPbrGlsl +
+        const std::string fs = std::string("#version 450 core\n") + liveryDefinitions(model, design) + kFsHead + kSunShadowGlsl + kCityShadowGlsl + kPbrGlsl + model.functions +
                                kFsBody + model.plating + kFsTail;
-        look.program = makeProgram(d == int(ShipDesign::Classic) ? "ship (classic)" : "ship", kVs, fs.c_str());
+        look.program = makeProgram(design == ShipDesign::Classic ? "ship (classic)" : design == ShipDesign::Runic ? "ship (runic)" : "ship", kVs, fs.c_str());
         look.stairs[0] = float(model.stairHingeX);
         look.stairs[1] = float(model.stairHingeY);
         look.stairs[2] = float(model.stairAngle);
@@ -790,6 +821,7 @@ ShipRenderer::~ShipRenderer() {
     glDeleteTextures(1, &marks_);
     glDeleteProgram(depthProgram_);
     glDeleteProgram(flameProgram_);
+    glDeleteProgram(streamProgram_);
     glDeleteProgram(lampProgram_);
 }
 
@@ -887,7 +919,8 @@ void ShipRenderer::draw(const ShipView& shown) {
 }
 
 void ShipRenderer::drawFlames(const ShipView& view, const float* shipAxes, double burn) {
-    const GLuint p = flameProgram_;
+    const ShipMeasures& measures = shipMeasures(view.design);
+    const GLuint p = measures.calmDrives ? streamProgram_ : flameProgram_;
     glUseProgram(p);
     setMat4(p, "uViewProj", view.viewProj);
     glUniformMatrix3fv(glGetUniformLocation(p, "uShip"), 1, GL_FALSE, shipAxes);
@@ -911,12 +944,11 @@ void ShipRenderer::drawFlames(const ShipView& view, const float* shipAxes, doubl
     glBindTexture(GL_TEXTURE_3D, noise_);
     setInt(p, "uNoise", 0);
     glBindVertexArray(emptyVao_);
-    // Long enough for the gas to fade, wide enough for its sheath (see kFlameFs: it widens by 0.30
+    // Long enough for the gas to fade, wide enough for its sheath (see kGas: it widens by 0.30
     // radii per radius downstream in vacuum, 0.07 in air).
     const double length = (2.4 + 11.5 * std::pow(thrust, 0.8)) * (view.hyperspace ? 1.6 : 1.0);
     const double wide = 0.6 + 1.6 * (0.72 + lerp(0.30, 0.07, view.air) * 0.6 * length);
     const int sheets = 40;
-    const ShipMeasures& measures = shipMeasures(view.design);
     for (int e = 0; e < measures.engineCount; ++e) {
         const ShipEngine& n = measures.engines[e];
         const double en[4] = {n.x, n.y, n.z, n.r};

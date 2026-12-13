@@ -130,6 +130,8 @@ struct RemotePlayerState {
     bool shipHere = false;
     dvec3 shipKm;
     Quat shipRot;
+    // The design of the ship he chose (render/ship_design.h's ShipDesign), in which the others draw it.
+    uint8_t shipDesign = 0;
     uint64_t serverTimeMs = 0;
 };
 

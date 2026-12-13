@@ -100,6 +100,37 @@ bool Game::collideBridges(const dvec3& beforeKm, const std::vector<std::pair<dve
     return any;
 }
 
+std::vector<FlightObstacle> Game::bridgeObstacles(int planet, const dvec3& nearKm, double withinKm) const {
+    std::vector<FlightObstacle> out;
+    const Terrain* land = planets_->terrain(planet);
+    if (!land || !land->hasSite()) return out;
+    const Planet& p = system_.planets[size_t(planet)];
+    const Quat turned = spin(planet);
+    const dvec3 body = turned.conjugate().rotate(nearKm - p.posKm);
+    const CivilizationEra era = planetCivilization(planet).era;
+    for (const Bridge& b : land->settlements().bridges()) {
+        const Bridge::Frame f = b.frame(p.radiusKm);
+        if (length(body - f.origin) * 1000.0 > withinKm * 1000.0 + b.length) continue;
+        // As high as the highest of what it is built of, its lamps on the deck as well.
+        double top = 0;
+        for (const SolidBox& box : bridgeSolids(b, era)) top = std::max(top, box.top);
+        double deck = 0;
+        for (double along = 0; along <= b.length; along += 4.0) deck = std::max(deck, b.deckAt(along));
+        top = std::max(top, deck + bridgeLamps(b, era).highM + 0.5);
+        out.push_back({p.posKm + turned.rotate(f.origin), turned.rotate(f.x), turned.rotate(f.y), turned.rotate(f.z), 0.5 * b.length, b.halfWidth + 1.0, top});
+    }
+    return out;
+}
+
+double Game::nearestBridgeM(int planet, const dvec3& posKm) const {
+    double nearest = 1e30;
+    for (const FlightObstacle& o : bridgeObstacles(planet, posKm, 1.0)) {
+        const dvec3 d = (posKm - o.originKm) * 1000.0;
+        nearest = std::min(nearest, std::hypot(std::max(std::fabs(dot(d, o.x)) - o.halfLengthM, 0.0), std::max(std::fabs(dot(d, o.z)) - o.halfWidthM, 0.0)));
+    }
+    return nearest;
+}
+
 // The `settlement` scene at a bridge: the ship hovers beside the one nearest to the gate city, or the pilot
 // stands on the road at its near end.
 void Game::placeBridgeScene(bool onFoot) {

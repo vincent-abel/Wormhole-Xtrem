@@ -470,7 +470,7 @@ void Game::render() {
         }
         ship.positionKm = parkedInSight ? parked_.posKm - sysKm_ - cameraOffsetKm : -cameraOffsetKm;
         if (afloat_ > 0 && nearPlanet_ >= 0) ship.positionKm += shipBobKm(normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm));
-        ship.ship = parkedInSight ? basisFromQuat(parked_.rot) : shipBasis;
+        ship.ship = parkedInSight ? basisFromQuat(restLean(parked_.rot)) : shipBasis;
         ship.viewProj = viewProj;
         // Lit by the star of the system; between the stars, by the glow of the galaxy's centre.
         float rgb[3] = {1.0f, 0.93f, 0.85f};
@@ -510,7 +510,8 @@ void Game::render() {
         ship.cockpitOpen = !chaseView_ && !parkedInSight;
         if (!parkedInSight && chaseView_) {
             // The hull leans into its turns and noses up or down a little ahead of the camera.
-            const Quat lean = Quat::axisAngle(shipBasis.fwd, leanRoll_) * Quat::axisAngle(shipBasis.right, leanPitch_);
+            // On a slope it also leans along the ground its feet stand on.
+            const Quat lean = Quat::axisAngle(shipBasis.fwd, leanRoll_ + restRoll_) * Quat::axisAngle(shipBasis.right, leanPitch_ + restPitch_);
             ship.ship = {lean.rotate(shipBasis.right), lean.rotate(shipBasis.up), lean.rotate(shipBasis.fwd)};
         }
         else if (parkedInSight && afloat_ > 0) {
@@ -885,7 +886,8 @@ void Game::render() {
             const dvec3 relKm = rpSysKm - (sysKm_ + cameraOffsetKm);
             if (!other.hasShip || length(relKm) >= 50000.0) continue;
             ShipView rship;
-            rship.design = shipDesign_;      // the network does not say which design the others fly: they are seen in ours
+            // In the design he chose; one this build does not know is seen as the first.
+            rship.design = rp.shipDesign < kShipDesignCount ? ShipDesign(rp.shipDesign) : ShipDesign::Modern;
             rship.positionKm = relKm;
             rship.ship = basisFromQuat(other.shipRot);
             rship.viewProj = viewProj;

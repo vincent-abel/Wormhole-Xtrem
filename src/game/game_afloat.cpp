@@ -28,7 +28,13 @@ ShipRest Game::shipRestAt(int planet, const dvec3& posKm, const Basis& ship) con
     return shipRest([&](double rightM, double aftM) {
         const dvec3 dir = normalize(rel + (right * rightM - ahead * aftM) / 1000.0);
         return GroundAt{ground->surfaceHeight(dir) * 1000.0, ground->waterDepth(dir) * 1000.0};
-    });
+    }, shipDesign_);
+}
+
+Quat Game::restLean(const Quat& rot) const {
+    if (restPitch_ == 0 && restRoll_ == 0) return rot;
+    const Basis b = basisFromQuat(rot);
+    return (Quat::axisAngle(b.fwd, restRoll_) * Quat::axisAngle(b.right, restPitch_) * rot).normalized();
 }
 
 double Game::shipAltitudeKm(int planet, const dvec3& posKm) const {
@@ -147,6 +153,21 @@ void Game::updateShipAfloat(double dt) {
         }
     }
     wasAfloat_ = down;
+    // Standing on its feet on a gentle slope it leans along it: parked, or landed by the pilot, not on
+    // a roof or a deck, nor in the air.
+    double pitch = 0, roll = 0;
+    if (here && rest_.centreM > 0 && std::fabs(surfaceKm * 1000.0 - rest_.centreM) < 0.6 && (parked ? shipArriving_ <= 0 : landed_ && !onStructure_)) {
+        pitch = rest_.pitch;
+        roll = rest_.roll;
+    }
+    if (dt > 0) {
+        const double ease = std::min(1.0, 3.0 * dt);
+        restPitch_ += (pitch - restPitch_) * ease;
+        restRoll_ += (roll - restRoll_) * ease;
+    } else {
+        restPitch_ = pitch;
+        restRoll_ = roll;
+    }
 }
 
 }  // namespace wx

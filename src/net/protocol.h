@@ -16,7 +16,8 @@ constexpr uint16_t kFrameMagic = 0x5758;  // "WX"
 // planet's own turning frame. Version 3: the gates lit, the resources taken, the names of the worlds
 // in the directory and the table of the discoverers.
 // Version 4: a player on foot tells where the ship he left stands.
-constexpr uint16_t kProtoVersion = 4;
+// Version 5: a player tells the design of his ship, so that the others see it as he does.
+constexpr uint16_t kProtoVersion = 5;
 constexpr uint32_t kMaxFrameBytes = 1024u * 1024u;
 constexpr size_t kFrameHeaderBytes = 8;
 

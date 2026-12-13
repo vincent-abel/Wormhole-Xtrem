@@ -110,11 +110,23 @@ void testProtocolRoundTrip() {
         in.shipHere = true;
         in.shipKm = {1234.4, -67.5, 89.0};
         in.shipRot = Quat::axisAngle(normalize(dvec3(0.1, 0.3, 0.9)), 0.4);
+        in.shipDesign = 2;
         in.serverTimeMs = 123456;
 
         RemotePlayerState out;
         auto bytes = encodePlayerState(in);
         CHECK(decodePlayerState(bytes.data(), bytes.size(), out));
+        // The design of his ship comes through, every one of them, and is one byte of the message.
+        CHECK(out.shipDesign == 2 && out.serverTimeMs == in.serverTimeMs);
+        for (uint8_t design = 0; design < 3; ++design) {
+            RemotePlayerState d = in, back;
+            d.shipDesign = design;
+            const auto b = encodePlayerState(d);
+            CHECK(b.size() == bytes.size() && decodePlayerState(b.data(), b.size(), back) && back.shipDesign == design);
+        }
+        // A message of the protocol before the design (one byte short) is refused rather than misread.
+        CHECK(!decodePlayerState(bytes.data(), bytes.size() - 1, out));
+        CHECK(kProtoVersion >= 5);
         CHECK(out.id == in.id && std::string(out.name) == "Nomad" && out.zone == in.zone && out.onFoot == in.onFoot);
         CHECK(length(out.posKm - in.posKm) == 0.0 && out.rot.w == in.rot.w && out.walked == in.walked);
         CHECK(out.shipHere && length(out.shipKm - in.shipKm) == 0.0 && out.shipRot.w == in.shipRot.w);
@@ -625,6 +637,7 @@ void testLoopbackServerAndClients() {
     stAlice.zone = sysA;
     stAlice.posKm = {100.0, 20.0, -5.0};
     stAlice.rot = Quat{};
+    stAlice.shipDesign = 2;
     RemotePlayerState stBob{};
     stBob.zone = sysA;
     stBob.posKm = {101.0, 20.0, -5.0};
@@ -644,6 +657,7 @@ void testLoopbackServerAndClients() {
             return bSeen.size() == 1 && bSeen[0].id == alice.localPlayerId();
         },
         200, &charlie));
+    CHECK(bob.remotePlayers().size() == 1 && bob.remotePlayers()[0].shipDesign == 2);      // relayed by the server
     CHECK(charlie.remotePlayers().empty());  // Charlie is in sysB
 
     // Local chat stays in sysA; global chat reaches Charlie in sysB too.

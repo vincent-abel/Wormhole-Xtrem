@@ -392,6 +392,7 @@ std::vector<uint8_t> encodePlayerState(const RemotePlayerState& m) {
     w.bool8(m.shipHere);
     w.vec3(m.shipKm);
     w.quat(m.shipRot);
+    w.u8(m.shipDesign);
     w.u64(m.serverTimeMs);
     return w.take();
 }
@@ -416,6 +417,7 @@ bool decodePlayerState(const uint8_t* data, size_t len, RemotePlayerState& out) 
     out.shipHere = r.bool8();
     out.shipKm = r.vec3();
     out.shipRot = r.quat();
+    out.shipDesign = r.u8();
     out.serverTimeMs = r.u64();
     return r.done();
 }

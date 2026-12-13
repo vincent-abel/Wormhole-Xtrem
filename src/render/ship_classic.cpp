@@ -490,9 +490,9 @@ std::vector<ShipVertex> buildShip(bool fine, std::vector<Lamp>* lamps, size_t* c
     }
 
     // Landing gear: one leg under the bow, one under each nacelle.
-    const dvec3 noseLeg(0, hullBottom(0, -14.2) + 0.10, -14.2);
+    const dvec3 noseLeg(0, hullBottom(0, kClassicFeet[0].z) + 0.10, kClassicFeet[0].z);
     buildLeg(m, noseLeg, -1.0, fine);
-    for (double side : {-1.0, 1.0}) buildLeg(m, {side * kNacelleX, kNacelleY - kNacelleR + 0.14, 9.0}, 1.0, fine);
+    for (double side : {-1.0, 1.0}) buildLeg(m, {side * kNacelleX, kNacelleY - kNacelleR + 0.14, kClassicFeet[2].z}, 1.0, fine);
     {
         // A landing light on the bow leg.
         m.extra = {float(noseLeg.y), float(noseLeg.z), -1.0f, 1.0f};

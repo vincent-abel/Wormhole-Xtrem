@@ -70,14 +70,16 @@ NetSituation Game::netSituation() const {
     at.playerName = opt_.playerName;
     RemotePlayerState& ps = at.self;
     ps.zone = at.zone;
-    ps.rot = rot_;
+    // A ship standing on a slope is seen leaning along it.
+    const Quat seenRot = onFoot_ ? rot_ : restLean(rot_);
+    ps.rot = seenRot;
     ps.velKmS = onFoot_ ? footVelKmS_ : shipVelDir_ * speedKmS_;
     if (inSystem_ && nearPlanet_ >= 0) {
         // Near a planet: in that planet's own frame, which turns with it, so that the others see
         // this player on the same ground whatever their clock reads.
         const Quat toBody = spin(nearPlanet_).conjugate();
         ps.posKm = toBody.rotate(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm);
-        ps.rot = (toBody * rot_).normalized();
+        ps.rot = (toBody * seenRot).normalized();
         ps.velKmS = toBody.rotate(ps.velKmS);
     } else if (inSystem_) {
         ps.posKm = sysKm_;
@@ -85,6 +87,7 @@ NetSituation Game::netSituation() const {
         ps.posKm = dvec3();
     }
     ps.onFoot = onFoot_;
+    ps.shipDesign = uint8_t(shipDesign_);
     ps.thrust = float(thrust_);
     ps.gear = float(shipGear());
     ps.walked = float(std::fmod(walkedM_, 100000.0));
@@ -92,7 +95,7 @@ NetSituation Game::netSituation() const {
         const Quat toBody = spin(nearPlanet_).conjugate();
         ps.shipHere = true;
         ps.shipKm = toBody.rotate(parked_.posKm - system_.planets[size_t(nearPlanet_)].posKm);
-        ps.shipRot = (toBody * parked_.rot).normalized();
+        ps.shipRot = (toBody * restLean(parked_.rot)).normalized();
     }
     return at;
 }

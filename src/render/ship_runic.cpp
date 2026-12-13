@@ -232,6 +232,11 @@ Field fieldAt(double x, double y, double z, bool carved = true) {
 // The channels: how far (metres) a point of the skin is from the edge of the nearest one, negative in
 // it. They are laid by their lines along the head and the body, and their floors glow.
 constexpr double kWaistY = 1.30, kCrownX = 1.22;
+constexpr double kPlateZ0 = -1.9, kPlateStep = 3.7, kPlateSweep = 0.62, kPlateThick = 0.085, kStrake = 0.50, kStrakeThick = 0.045;
+// Under the hull: the ladder of light along the keel, from the neck to the stern, its two lines
+// closer together along the slender neck; and the ring round the foot of each pylon.
+constexpr double kKeelZ0 = -12.6, kKeelZ1 = 16.0, kCollarR = 0.85;
+double keelX(double z);
 double lineBox(double across, double halfWidth, double along0, double along1, double at) {      // a stretch of line with round ends
     const double beyond = std::max({along0 - at, at - along1, 0.0});
     return std::hypot(across, beyond) - halfWidth;
@@ -256,6 +261,8 @@ double channelAt(const dvec3& p, bool head) {
         }
         // Slit windows along the brow, in the upper part of the leading edge.
         if (fromFront < 2.0 && dy > 0) d = std::min(d, lineBox(dy - 0.40, 0.075, 0.9, 5.7, ax));
+        // Underneath, a ring round the foot of each pylon.
+        if (dy < -0.3) d = std::min(d, std::fabs(std::hypot(ax - kRunicFeet[1].x, p.z - kRunicFeet[1].z) - kCollarR) - 0.065);
         return d;
     }
     const Section s = bodyAt(p.z);
@@ -264,12 +271,19 @@ double channelAt(const dvec3& p, bool head) {
     if (ax > 0.45 * s.half) d = std::min(d, lineBox(p.y - kWaistY, 0.10, -2.4, 17.6, p.z));
     // Either side of the crest, from the neck to the stern, and two along the keel.
     if (h > 0.5) d = std::min(d, lineBox(ax - kCrownX, 0.085, -0.2, 17.2, p.z));
-    if (h < -0.8) d = std::min(d, lineBox(ax - 0.80, 0.085, -1.0, 5.2, p.z));
+    if (h < -0.8) {
+        // The keel's ladder: its two lines, and a rung across at each plate's aft edge.
+        const double keel = keelX(p.z);
+        d = std::min(d, lineBox(ax - keel, 0.085, kKeelZ0, kKeelZ1, p.z));
+        const double rung = kPlateZ0 + std::round((p.z - kPlateZ0) / kPlateStep) * kPlateStep;
+        if (rung > kKeelZ0 + 0.2 && rung < kKeelZ1 - 0.2) d = std::min(d, lineBox(p.z - rung, 0.07, -keel, keel, p.x));
+        d = std::min(d, std::fabs(std::hypot(ax - kRunicFeet[3].x, p.z - kRunicFeet[3].z) - kCollarR) - 0.065);
+    }
     return d;
 }
+double keelX(double z) { return std::min(0.80, 0.42 * bodyAt(z).half); }
 // The plates of the upper shell: they overlap towards the stern, their edges swept back from the
 // crest in chevrons; and the strakes below the waist. How far the skin stands out (metres).
-constexpr double kPlateZ0 = -1.9, kPlateStep = 3.7, kPlateSweep = 0.62, kPlateThick = 0.085, kStrake = 0.50, kStrakeThick = 0.045;
 double plateAlong(const dvec3& p) { return (p.z - kPlateSweep * std::sqrt(p.x * p.x + 0.05) - kPlateZ0) / kPlateStep; }
 double stepUp(double t, double drop) {      // rises over 0..1, then falls back within `drop` on a soft bevel
     const double f = t - std::floor(t);
@@ -293,7 +307,16 @@ double raisedAt(const dvec3& p, bool head) {
     }
     const double down = -h - 0.14;
     if (down <= 0) return 0.0;
-    const double in = smoothstep(-2.6, -0.4, p.z) * (1.0 - smoothstep(15.5, 17.5, p.z)) * smoothstep(0.30, 0.46, std::fabs(p.x) / s.half) * smoothstep(0.0, 0.14, down);
+    // Between the keel's lines, plates that overlap towards the stern as those of the back do.
+    const double keel = keelX(p.z);
+    if (ax < keel && p.y < s.middle - 0.8) {
+        const double in = smoothstep(kKeelZ0 + 0.3, kKeelZ0 + 0.9, p.z) * (1.0 - smoothstep(kKeelZ1 - 0.9, kKeelZ1 - 0.3, p.z)) * (1.0 - smoothstep(keel - 0.28, keel - 0.12, ax));
+        return 0.06 * stepUp((p.z - kPlateZ0) / kPlateStep, 0.042) * in;
+    }
+    // The strakes, which leave the collar round the body's pylons bare.
+    const double collar = std::hypot(ax - kRunicFeet[3].x, p.z - kRunicFeet[3].z);
+    const double in = smoothstep(-2.6, -0.4, p.z) * (1.0 - smoothstep(15.5, 17.5, p.z)) * smoothstep(0.30, 0.46, std::fabs(p.x) / s.half) * smoothstep(0.0, 0.14, down) *
+                      smoothstep(kCollarR + 0.35, kCollarR + 0.7, collar);
     return kStrakeThick * (1.0 - stepUp(1.0 - down / kStrake, 0.45)) * in;
 }
 
@@ -308,9 +331,10 @@ double carvedAt(const dvec3& p, const Field& f) {
     if (head && d < 0.05 && p.z - headFront(std::min(std::fabs(p.x), 9.9)) < 2.0) depth *= 0.75;
     return (depth - raisedAt(p, head)) * calm;
 }
-// The whole skin, carved; or the bare shape, for the light mesh.
+// The whole skin, carved; or, for the light mesh seen from far, the shape with its galleries and the
+// drives' openings but without what is engraved, so that nothing large comes or goes between the two.
 double skinField(const dvec3& p, bool fine) {
-    const Field f = fieldAt(p.x, p.y, p.z, fine);
+    const Field f = fieldAt(p.x, p.y, p.z, true);
     return !fine || std::fabs(f.hull) > 0.6 ? f.hull : f.hull + carvedAt(p, f);
 }
 dvec3 fieldNormal(const dvec3& p, bool fine, double e) {
@@ -343,12 +367,16 @@ void settle(dvec3& p, dvec3& n, bool fine) {
     n = fieldNormal(p, fine, fine ? 0.008 : 0.05);
     if (middle) n = normalize(dvec3(0.0, n.y, n.z));
 }
-Net buildNet(double cell, bool fine) {
+// `middle`: the width across of the cells next to the middle plane, finer than the others so that the
+// crest's thin ridge is caught whole; they widen to `cell` from there.
+Net buildNet(double cell, double middle, bool fine) {
     // The grid's corners: the first column of cells straddles the middle plane.
     constexpr double kY0 = -1.5, kY1 = 7.0, kZ0 = -23.6, kZ1 = 23.2;
     constexpr int kBlock = 6;
-    const int nx = int(9.9 / cell) + 3, ny = int((kY1 - kY0) / cell) + 2, nz = int((kZ1 - kZ0) / cell) + 2;
-    auto corner = [&](int i, int j, int k) { return dvec3((i - 0.5) * cell, kY0 + j * cell, kZ0 + k * cell); };
+    std::vector<double> xs{-0.5 * middle, 0.5 * middle};
+    for (double step = middle; xs.back() < 9.9 + cell; step = std::min(cell, step * 1.5)) xs.push_back(xs.back() + step);
+    const int nx = int(xs.size()), ny = int((kY1 - kY0) / cell) + 2, nz = int((kZ1 - kZ0) / cell) + 2;
+    auto corner = [&](int i, int j, int k) { return dvec3(xs[size_t(i)], kY0 + j * cell, kZ0 + k * cell); };
     auto index = [&](int i, int j, int k) { return (size_t(k) * size_t(ny) + size_t(j)) * size_t(nx) + size_t(i); };
     std::vector<float> value(size_t(nx) * size_t(ny) * size_t(nz));
     for (int k0 = 0; k0 < nz; k0 += kBlock)
@@ -383,7 +411,7 @@ Net buildNet(double cell, bool fine) {
                 dvec3 p = sum / double(count), n;
                 if (i == 0) p.x = 0.0;
                 settle(p, n, fine);
-                if (i > 0) p.x = std::max(p.x, 0.25 * cell);
+                if (i > 0) p.x = std::max(p.x, 0.25 * middle);
                 vertex[index(i, j, k)] = int32_t(net.at.size());
                 net.at.push_back(p);
                 net.normal.push_back(n);
@@ -485,7 +513,7 @@ void refine(Net& net, double stray, double turn, double shortest) {
 }
 
 void buildHull(MeshBuilder& m, bool fine) {
-    Net net = buildNet(fine ? 0.17 : 0.42, fine);
+    Net net = fine ? buildNet(0.17, 0.17, true) : buildNet(0.40, 0.10, false);
     if (fine) {
         refine(net, 0.008, 0.26, 0.09);
         refine(net, 0.008, 0.34, 0.055);
@@ -547,7 +575,7 @@ Point rampHinge() {
     return {hullSide(y, kShip.doorZ) - 0.04, y};
 }
 // The pylons' feet: two under the arms of the head, two under the body.
-constexpr double kPylonHeadX = 5.1, kPylonHeadZ = -17.2, kPylonBodyX = 2.1, kPylonBodyZ = 9.6;
+constexpr double kPylonHeadX = kRunicFeet[1].x, kPylonHeadZ = kRunicFeet[1].z, kPylonBodyX = kRunicFeet[3].x, kPylonBodyZ = kRunicFeet[3].z;
 
 // A pylon: a blade of alloy that narrows to an ankle and spreads into a round foot, light in a ring
 // round the foot and in a slit down its sides. It swings up about its top, forwards or aft.
@@ -727,7 +755,8 @@ std::vector<ShipVertex> buildShip(bool fine, std::vector<Lamp>* lamps, size_t* c
         plain();
     }
     light(onSkin({0, hullTop(0, 9.0), 9.0}), 0.06, 0.20, kRed, kBeaconLamp, 2.2, 0.0);
-    light(onSkin({0, hullBottom(0, 2.0), 2.0}), 0.06, 0.20, kRed, kBeaconLamp, 2.2, 0.5);
+    const double belly = kPlateZ0 + 1.5 * kPlateStep;      // in the middle of a plate of the keel's ladder
+    light(onSkin({0, hullBottom(0, belly), belly}), 0.06, 0.20, kRed, kBeaconLamp, 2.2, 0.5);
     light(onSkin({0, hullTop(0, 20.9), 20.9}), 0.04, 0.16, kWhite, kSteadyLamp, 0.8);
 
     // The ramp, as it lies let down: one slab of alloy with rounded sides, shallow treads across it and
@@ -834,7 +863,18 @@ const char* kPlating = R"(
                     relief += 0.016 * inField * knot * near;
                     lines = max(lines, stroke(field, 0.010));
                 }
-                // Underneath, the collars' places.
+                // Underneath: round the foot of each pylon, inside its ring of light, a collar of braid
+                // between two fine lines, on a darker ground.
+                if (h < -0.25) {
+                    vec2 c = vec2(ax - PYLON_HEAD_X, P.z - PYLON_HEAD_Z);
+                    float rc = length(c), inRing = between(COLLAR_R + 0.10, COLLAR_R + 0.46, rc);
+                    float knot = runicBraid(vec2(atan(c.y, c.x) * (COLLAR_R + 0.28) / 0.20, (rc - COLLAR_R - 0.28) / 0.17));
+                    paint = mix(paint, kRunicDark * 1.3, inRing * (1.0 - knot) * 0.75);
+                    relief += 0.014 * inRing * knot * near;
+                    lines = max(lines, stroke(rc - COLLAR_R - 0.10, 0.007) + stroke(rc - COLLAR_R - 0.46, 0.007));
+                    // Signs along the leading edge's plate, as above.
+                    engraved = max(engraved, (1.0 - smoothstep(0.11, 0.17, signs)) * step(abs(row), 1.0) * step(h, -0.35) * between(1.2, 3.4, ax));
+                }
             } else {
                 // The neck and the body. h: metres over the middle.
                 float h = vExtra.y, g = abs(vExtra.x);
@@ -863,6 +903,23 @@ const char* kPlating = R"(
                 float pulse = 0.75 + 0.25 * sin(P.z * 2.4 - uTime * 1.6);
                 glow += ice * inside_ * (0.10 + onFloor * (0.25 + 1.1 * exp(-pow((P.y - GALLERY_Y) / 0.16, 2.0))) * pulse);
                 lines = max(lines, stroke(gallery - 0.10, 0.008));
+                // Under the keel, between the lines of its ladder: a braid down the middle of each plate,
+                // a fine line either side of it, and the collars round the body's pylons.
+                if (h < -0.6) {
+                    float keel = step(KEEL_Z0 + 0.5, P.z) * step(P.z, KEEL_Z1 - 0.5), lane = P.x / 0.24;
+                    float tk = (P.z - PLATE_Z0) / PLATE_STEP, toRung = abs(fract(tk + 0.5) - 0.5) * PLATE_STEP;
+                    float strip = keel * step(abs(lane), 1.0) * smoothstep(0.22, 0.34, toRung);
+                    float kb = runicBraid(vec2(P.z / 0.24, lane));
+                    paint = mix(paint, kRunicDark * 1.5, strip * (1.0 - kb) * 0.6);
+                    relief += 0.010 * strip * kb * near;
+                    lines = max(lines, keel * smoothstep(0.22, 0.34, toRung) * stroke(abs(P.x) - 0.30, 0.006));
+                    vec2 c = vec2(ax - PYLON_BODY_X, P.z - PYLON_BODY_Z);
+                    float rc = length(c), inRing = between(COLLAR_R + 0.10, COLLAR_R + 0.46, rc);
+                    float knot = runicBraid(vec2(atan(c.y, c.x) * (COLLAR_R + 0.28) / 0.20, (rc - COLLAR_R - 0.28) / 0.17));
+                    paint = mix(paint, kRunicDark * 1.3, inRing * (1.0 - knot) * 0.75);
+                    relief += 0.014 * inRing * knot * near;
+                    lines = max(lines, stroke(rc - COLLAR_R - 0.10, 0.007) + stroke(rc - COLLAR_R - 0.46, 0.007));
+                }
                 // The strakes under the waist: a dark line under each plank's edge, rows of clench nails.
                 float down = WAIST_Y - 0.14 - P.y;
                 float planked = step(0.0, down) * smoothstep(-2.2, -0.6, P.z) * (1.0 - smoothstep(15.2, 16.8, P.z)) * step(nModel.y, 0.5);
@@ -946,6 +1003,8 @@ ShipModel buildRunicShip() {
                 {"FACE_X", kHeadTip - 0.55}, {"FACE_Z", lerp(headFront(9.4), headBack(9.4), 0.56)}, {"PLATE_Z0", kPlateZ0}, {"PLATE_STEP", kPlateStep}, {"PLATE_SWEEP", kPlateSweep},
                 {"WAIST_Y", kWaistY}, {"CROWN_X", kCrownX}, {"STRAKE", kStrake}, {"GALLERY_Z", kGalleryZ}, {"GALLERY_HALF", kGalleryHalf}, {"GALLERY_Y", kGalleryY},
                 {"GALLERY_HIGH", kGalleryHigh}, {"GALLERY_FLOOR", kGalleryFloor}, {"DRIVE_X", kHaunchX}, {"DRIVE_Y", kHaunchY},
+                {"PYLON_HEAD_X", kPylonHeadX}, {"PYLON_HEAD_Z", kPylonHeadZ}, {"PYLON_BODY_X", kPylonBodyX}, {"PYLON_BODY_Z", kPylonBodyZ}, {"COLLAR_R", kCollarR},
+                {"KEEL_Z0", kKeelZ0}, {"KEEL_Z1", kKeelZ1},
                 // The skin is bare metal, kept clean: next to no wear.
                 {"HULL_ALLOY", 0.72}, {"GLASS_FRAME_DARK", 1.0}, {"GROOVE_DEPTH", 0.0}, {"ODD_PANELS", 0.0}, {"BELL_INSIDE_SHADE", 0.32}, {"WEAR", 0.12}, {"BELL_SUN", 0.35}};
     s.vectors = {{"kRunicAlloy", "vec3(0.60, 0.635, 0.69)"}, {"kRunicDark", "vec3(0.11, 0.125, 0.15)"}};

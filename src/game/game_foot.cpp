@@ -83,11 +83,16 @@ void Game::callShip() {
     // In the open it looks for level ground or open water near the walker, neither a dune nor a bank.
     const bool built = (nearPlanet_ == sitePlanet_ && std::hypot(toSiteM(spot).x, toSiteM(spot).z) < double(site_.cityRadius) + 100.0) ||
                        (settlementHere() && std::hypot(toSettlementM(spot).x, toSettlementM(spot).z) < double(settlementSite().cityRadius) + 100.0);
-    if (!built) spot = findBerth(nearPlanet_, spot, footHeading_, 240.0, false);
+    // Nor on a bridge or against one, in a town or not.
+    if (!built || nearestBridgeM(nearPlanet_, spot) < kShipHalfLength + 4.0) spot = findBerth(nearPlanet_, spot, footHeading_, 240.0, false);
     arriveFromGround_ = shipIsHere() && parked_.planet == nearPlanet_ && length(parked_.posKm - spot) < 30.0;
     arriveFromKm_ = arriveFromGround_ ? parked_.posKm : spot + up * 0.42 - footHeading_ * 1.1 + normalize(cross(footHeading_, up)) * 0.35;
     arriveToKm_ = spot;
     arriveRot_ = quatLookAt(footHeading_, up);
+    // Its way passes over the bridges near by, with its hull and its feet well clear of them.
+    CalledFlight flight{arriveFromKm_, arriveToKm_, up, arriveFromGround_, {}};
+    clearObstacles(flight, bridgeObstacles(nearPlanet_, spot, 1.5), kShipHalfLength + 4.0, 9.0);
+    arriveLifts_ = std::move(flight.lifts);
     shipArriving_ = kArriveSeconds;
     onStructure_ = false;
     parked_ = {true, frame_.cell, system_.id, nearPlanet_, arriveFromKm_, arriveFromGround_ ? parked_.rot : arriveRot_};
@@ -104,19 +109,7 @@ void Game::updateShipArrival(double dt) {
     const double u = 1.0 - shipArriving_ / kArriveSeconds;
     const Basis goal = basisFromQuat(arriveRot_);
     const dvec3 up = goal.up;
-    // Along the way: slow to start, slow to end.
-    const double along = smoothstep(0.0, 1.0, std::pow(u, 0.85));
-    dvec3 at;
-    if (arriveFromGround_) {
-        // An arch whose height grows with the distance to cover.
-        const double span = length(arriveToKm_ - arriveFromKm_);
-        at = arriveFromKm_ + (arriveToKm_ - arriveFromKm_) * smoothstep(0.12, 0.92, u) + up * ((0.012 + 0.25 * span) * std::pow(std::sin(kPi * smoothstep(0.0, 1.0, u)), 1.5));
-    } else {
-        // Down a slope that flattens out over the spot, then straight down the last metres.
-        const dvec3 over = arriveToKm_ + up * 0.012;
-        at = u < 0.78 ? arriveFromKm_ + (over - arriveFromKm_) * (1.0 - std::pow(1.0 - smoothstep(0.0, 0.78, u), 1.6)) : over + (arriveToKm_ - over) * smoothstep(0.78, 1.0, u);
-    }
-    (void)along;
+    const dvec3 at = calledFlightAt({arriveFromKm_, arriveToKm_, up, arriveFromGround_, arriveLifts_}, u);
     // Heading: along the flight at first, then the heading it will stand on.
     const dvec3 travel = arriveToKm_ - arriveFromKm_;
     dvec3 flat = travel - up * dot(travel, up);

@@ -35,6 +35,7 @@ add_library(wx_core STATIC
   src/game/planet_carry.cpp
   src/game/wading.cpp
   src/game/ship_rest.cpp
+  src/game/called_flight.cpp
   src/galaxy/real_stars.cpp
   src/galaxy/rings.cpp
   src/galaxy/path_stars.cpp
@@ -239,6 +240,9 @@ add_test(NAME wading COMMAND test_wading)
 add_executable(test_ship_rest tests/test_ship_rest.cpp)
 target_link_libraries(test_ship_rest PRIVATE wx_core)
 add_test(NAME ship_rest COMMAND test_ship_rest)
+add_executable(test_called_flight tests/test_called_flight.cpp)
+target_link_libraries(test_called_flight PRIVATE wx_core)
+add_test(NAME called_flight COMMAND test_called_flight)
 
 add_executable(test_audio tests/test_audio.cpp)
 target_link_libraries(test_audio PRIVATE wx_core)

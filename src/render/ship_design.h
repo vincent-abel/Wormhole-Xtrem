@@ -75,11 +75,41 @@ constexpr ShipMeasures kClassicShip{9.5, {{-2.20, 1.35, 19.0, 1.18}, {2.20, 1.35
 constexpr ShipMeasures kRunicShip{9.5, {{-2.35, 1.45, 20.7, 1.12}, {2.35, 1.45, 20.7, 1.12}, {0.0, 3.55, 20.2, 0.62}}, 3, 1.6, kRunicCanopy, int(std::size(kRunicCanopy)), true};
 constexpr const ShipMeasures& shipMeasures(ShipDesign d) { return d == ShipDesign::Classic ? kClassicShip : d == ShipDesign::Runic ? kRunicShip : kModernShip; }
 
-// The runic hull as a few balls, for its meetings with buildings (Game::collideShip): {x, y, z,
-// radius} in metres, their undersides level with the landing feet. The head is as broad as the ship.
-constexpr double kRunicHullBalls[][4] = {{0.0, 0.55, -20.0, 2.3},  {-3.6, 0.55, -18.6, 2.3}, {3.6, 0.55, -18.6, 2.3},  {-7.0, 0.55, -17.6, 2.3}, {7.0, 0.55, -17.6, 2.3},
-                                         {-7.0, 0.55, -13.6, 2.3}, {7.0, 0.55, -13.6, 2.3},  {0.0, 1.55, -14.6, 3.3},  {0.0, 1.05, -8.0, 2.8},   {0.0, 1.75, -1.5, 3.5},
-                                         {0.0, 2.25, 4.0, 4.0},    {0.0, 2.45, 9.5, 4.2},    {0.0, 2.25, 15.0, 4.0},   {0.0, 2.45, 19.0, 4.2}};
+// The runic hull as balls, for its meetings with buildings and bridges (Game::collideShip): {x, y, z,
+// radius} in metres. They wrap the whole skin, the head's arms and leading edge, the neck, the body and
+// the crest up to its stern post, within a few tenths of a metre; none reaches below the landing feet,
+// and those under the head and the body come down to them.
+constexpr double kRunicHullBalls[][4] = {
+    {-0.6, 0.95, -22.2, 1.2}, {0.6, 0.95, -22.2, 1.2}, {-4.2, 0.85, -21.3, 1.6}, {4.2, 0.85, -21.3, 1.6}, {-1.8, 0.75, -20.9, 2.0},
+    {1.8, 0.75, -20.9, 2.0}, {-4.2, 0.55, -19.4, 2.3}, {4.2, 0.55, -19.4, 2.3}, {-6.6, 0.75, -19.1, 2.0}, {6.6, 0.75, -19.1, 2.0},
+    {-0.6, 0.55, -18.8, 2.3}, {0.6, 0.55, -18.8, 2.3}, {-7.2, 0.55, -17.6, 2.3}, {7.2, 0.55, -17.6, 2.3}, {-2.4, 1.15, -15.2, 2.9},
+    {2.4, 1.15, -15.2, 2.9}, {-7.2, 0.55, -15.2, 2.3}, {7.2, 0.55, -15.2, 2.3}, {0.0, 2.85, -13.5, 1.6}, {-7.2, 0.55, -13.4, 2.3},
+    {7.2, 0.55, -13.4, 2.3}, {-1.2, 1.15, -10.4, 2.9}, {1.2, 1.15, -10.4, 2.9}, {0.0, 1.85, -6.3, 1.6}, {0.0, 1.45, -2.3, 3.2},
+    {-0.6, 1.85, 0.1, 2.6}, {0.6, 1.85, 0.1, 2.6}, {-0.6, 1.85, 3.5, 3.6}, {0.6, 1.85, 3.5, 3.6}, {-1.2, 2.45, 6.7, 3.2},
+    {1.2, 2.45, 6.7, 3.2}, {-0.6, 1.85, 9.5, 3.6}, {0.6, 1.85, 9.5, 3.6}, {0.0, 3.35, 12.7, 2.6}, {-1.8, 1.65, 13.0, 2.9},
+    {1.8, 1.65, 13.0, 2.9}, {-0.6, 2.25, 17.1, 4.0}, {0.6, 2.25, 17.1, 4.0}, {-0.6, 2.25, 18.3, 4.0}, {0.6, 2.25, 18.3, 4.0},
+    {0.0, 5.45, 20.9, 1.2}
+};
+
+// Where the landing feet of each design stand, metres in the ship's frame: x right, z aft (the bow
+// towards -z); their soles are at shipmesh::kGroundY. Those of the meshes: a nose leg and one under
+// each nacelle for the modern and the classic ship, two pylons under the head's arms and two under
+// the body for the runic one.
+struct ShipFoot {
+    double x, z;
+};
+inline constexpr ShipFoot kModernFeet[] = {{0.0, -14.2}, {-2.60, 9.5}, {2.60, 9.5}};
+inline constexpr ShipFoot kClassicFeet[] = {{0.0, -14.2}, {-5.55, 9.0}, {5.55, 9.0}};
+inline constexpr ShipFoot kRunicFeet[] = {{-5.1, -17.2}, {5.1, -17.2}, {-2.1, 9.6}, {2.1, 9.6}};
+struct ShipFeet {
+    const ShipFoot* foot;
+    int count;
+};
+constexpr ShipFeet shipFeet(ShipDesign d) {
+    return d == ShipDesign::Classic ? ShipFeet{kClassicFeet, int(std::size(kClassicFeet))}
+           : d == ShipDesign::Runic ? ShipFeet{kRunicFeet, int(std::size(kRunicFeet))}
+                                    : ShipFeet{kModernFeet, int(std::size(kModernFeet))};
+}
 
 // ---- What the designs share ----
 

@@ -74,6 +74,7 @@
 #include "game/training.h"
 #include "game/training_view.h"
 #include "game/ship_rest.h"
+#include "game/called_flight.h"
 #include "game/wading.h"
 #include "game/settings.h"
 #include "game/world_clock.h"
@@ -480,6 +481,8 @@ private:
     void updateShipAfloat(double dt);
     void markWater(const dvec3& posKm, double strength, bool splash);
     dvec3 shipBobKm(const dvec3& up) const { return up * (afloat_ * bobHeaveM_ / 1000.0); }
+    // An attitude of the ship leant along the slope it stands on (restPitch_, restRoll_).
+    Quat restLean(const Quat& rot) const;
     void updateHover();
     void render();
     void drawHud();
@@ -768,6 +771,7 @@ private:
     double afloat_ = 0;                 // 0..1, how much of the ship the water carries, eased
     double wetGear_ = 0;                // 0..1, how far the legs are folded for the water under them
     double bobHeaveM_ = 0, bobRoll_ = 0, bobPitch_ = 0;     // how it rides the waves
+    double restPitch_ = 0, restRoll_ = 0;   // how it leans along the slope it stands on, eased (ShipRest)
     double nextHullRing_ = 0;           // when the waves next break against it
     bool wasAfloat_ = false;
     double shipGear() const;            // 0 folded .. 1 down
@@ -814,6 +818,10 @@ private:
     double bridgeRadiusKm(const dvec3& posKm) const;
     dvec3 bridgeWalkerOut(const dvec3& posKm) const;
     bool collideBridges(const dvec3& beforeKm, const std::vector<std::pair<dvec3, double>>& hull);
+    // The bridges of a planet within `withinKm` of a place, as what a called ship flies over, in the
+    // frame of the system as the planet stands now; and how near the nearest edge of one is (metres).
+    std::vector<FlightObstacle> bridgeObstacles(int planet, const dvec3& nearKm, double withinKm) const;
+    double nearestBridgeM(int planet, const dvec3& posKm) const;
     void placeBridgeScene(bool onFoot);
     int settlementPlanet_ = -1, settlementIndex_ = -1;   // the town nearest the ship: index into Terrain::settlements()
     std::future<SettlementLoad> settlementLoading_;
@@ -924,6 +932,7 @@ private:
     dvec3 arriveFromKm_, arriveToKm_;
     Quat arriveRot_;
     bool arriveFromGround_ = false;
+    std::vector<std::array<double, 3>> arriveLifts_;   // where its flight rises over a bridge (CalledFlight::lifts)
     double lastX_ = 0, lastY_ = 0, cursorX_ = 0, cursorY_ = 0;
     bool clickPending_ = false;
     std::optional<StarHit> hoverStar_;

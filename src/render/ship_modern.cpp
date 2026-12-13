@@ -291,7 +291,7 @@ Point stairHinge() {
 constexpr double kHatches[][4] = {{1.20, -9.2, 0.30, 0.42}, {1.55, 1.6, 0.34, 0.55}};
 constexpr double kBigHatchZ = 11.4;            // a larger hatch in the middle of the deck aft
 // The nose leg's bay and the main legs' bays, under the nacelles.
-constexpr double kNoseLegZ = -14.2, kMainLegZ = 9.5;
+constexpr double kNoseLegZ = kModernFeet[0].z, kMainLegZ = kModernFeet[2].z;
 
 // The hull: rings of points round the fuselage's axis, station by station, each point found along
 // its ray and given the field's normal there; closed at the stern by a flat wall.

@@ -244,6 +244,7 @@ void main() {
 const char* kPropFs = R"(
 in vec3 vLocal; in vec3 vRel; in vec3 vNormal; in vec2 vUv; in float vUp; in float vSeed;
 uniform float uCast, uShadowLight, uLeaf, uKind;
+uniform vec3 uFoliage = vec3(1.0);   // the world's shade of the leaves
 uniform sampler2D uPicture;
 out vec4 oCol;
 void main() {
@@ -263,6 +264,7 @@ void main() {
     if (uLeaf > 0.5 && dot(n, view) < 0.0) n = -n;     // a leaf is lit on the side that is seen
     float sun = cityShadow(vLocal);
     vec3 albedo = tex.rgb;
+    if (uLeaf > 0.5) albedo *= uFoliage;
     float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
     float upward = 0.5 + 0.5 * dot(n, uAxesUp);
     // The inside of a crown and the foot of a trunk see less of the sky.
@@ -666,6 +668,8 @@ void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows, bool wild)
     setFloat(propProgram_, "uShadowLight", shadowLight(view));
     glUniform2f(glGetUniformLocation(propProgram_, "uWind"), float(std::sin(kWindHeading)), float(std::cos(kWindHeading)));
     setInt(propProgram_, "uPicture", 1);
+    if (wild) glUniform3f(glGetUniformLocation(propProgram_, "uFoliage"), view.foliage[0], view.foliage[1], view.foliage[2]);
+    else glUniform3f(glGetUniformLocation(propProgram_, "uFoliage"), 1.0f, 1.0f, 1.0f);
     glActiveTexture(GL_TEXTURE1);
     std::vector<float> sorted;
     for (Prop& prop : props_) {

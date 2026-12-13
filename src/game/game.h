@@ -61,6 +61,8 @@
 #include "game/gate_ring.h"
 #include "game/gathering.h"
 #include "planet/wild_cover.h"
+#include "planet/fauna.h"
+#include "render/wild_life_renderer.h"
 #include "game/gate_tunnel.h"
 #include "game/menu.h"
 #include "game/menu_view.h"
@@ -553,6 +555,14 @@ private:
     // The rocks and plants of the open ground round the camera, on the planet it is near.
     std::unique_ptr<WildCover> wild_;
     const Terrain* wildTerrain_ = nullptr;
+    // Its animals, and what draws them and the plants built from code.
+    std::unique_ptr<Fauna> fauna_;
+    std::unique_ptr<WildLifeRenderer> wildLife_;
+    const Terrain* wildLook_ = nullptr;     // the world whose colours wildLife_ has
+    double wildClock_ = -1;
+    // The `wild-KIND` scenes, on foot in the open country: forest, mountain, meadow, desert, coast, alien,
+    // or by a herd, under a flock, over a school of fish.
+    void placeWildScene(const std::string& kind);
     void updateWild();
     void drawWild(const dvec3& camKm, const Mat4& viewProj);
     std::unique_ptr<FarGalaxies> far_;

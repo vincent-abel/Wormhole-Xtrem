@@ -369,7 +369,7 @@ void Game::setSceneHour() {
     const Planet& p = system_.planets[size_t(planet)];
     const Terrain* there = planets_->terrain(planet);
     const bool atGate = there->hasSite() && opt_.scene.rfind("resource", 0) != 0 && opt_.scene != "lake" && opt_.scene != "river" &&
-                        opt_.scene != "sea";     // those scenes are out in the wild
+                        opt_.scene != "sea" && opt_.scene.rfind("wild-", 0) != 0;     // those scenes are out in the wild
     const dvec3 place = atGate ? there->siteDir() : spin(planet).conjugate().rotate(normalize(sysKm_ - p.posKm));
     carrier_.forget();
     setClock(clock_.atHour(p, place, hour->hour));

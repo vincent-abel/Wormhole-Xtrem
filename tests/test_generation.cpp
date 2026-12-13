@@ -281,7 +281,7 @@ static void testInlandWater() {
         std::printf("inland water, seed %d: %.2f %% of the land, %d of %d samples over 200 m\n", int(p.seed), 100.0 * wet / std::max(land, 1), high, wet);
         CHECK(wet > land / 500 && wet < land / 10 && high > 0);
         CHECK(level == tried);
-        // Nothing wild stands in the water.
+        // Nothing wild stands in the water, but for the reeds in its shallows.
         for (const dvec3& d : lakes) {
             WildCover cover(t, p.seed);
             for (int step = 0; step < 50 && !cover.update(d, 4000); ++step) {}
@@ -289,7 +289,8 @@ static void testInlandWater() {
             cover.visit([&](const WildThing& w) {
                 double water;
                 const dvec3 at = normalize(w.posKm);
-                dry = dry && t.rawHeight(at, kMaxOctaves, water) > water;
+                const double ground = t.rawHeight(at, kMaxOctaves, water);
+                dry = dry && (ground > water || (w.species == Species::Reeds && ground > water - 0.0007));
             });
             CHECK(dry);
         }

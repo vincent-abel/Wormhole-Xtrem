@@ -1,5 +1,6 @@
-// What stands on the open ground of a planet, away from its gate: rocks, shrubs and trees, chosen by
-// the kind of world, scattered over a grid laid on the faces of the cube-sphere. Every place is drawn
+// What stands on the open ground of a planet, away from its gate: rocks, shrubs, trees and the grass,
+// flowers and reeds of the ground cover, their species chosen by the kind of world and the climate of
+// the place (flora.h), scattered over a grid laid on the faces of the cube-sphere. Every place is drawn
 // from the planet's seed alone, so that all players see the same ones. The places round a point are
 // worked out a few at a time and kept, for they cost a height of the ground each.
 #pragma once
@@ -9,16 +10,19 @@
 #include <vector>
 
 #include "core/math.h"
+#include "planet/flora.h"
 
 namespace wx {
 
 class Terrain;
 
-enum class WildKind : uint8_t { Rock, Shrub, Tree };
+// Cover: a clump of the ground cover (grass, flowers, reeds...), small and close by.
+enum class WildKind : uint8_t { Rock, Shrub, Tree, Cover };
 
 struct WildThing {
     WildKind kind = WildKind::Rock;
     bool arid = false;        // a plant of dry ground (else of a green one)
+    Species species = Species::Stone;
     dvec3 posKm;              // its foot, in the planet's own frame
     dvec3 up;                 // unit, from the planet's centre
     float sizeM = 1;          // height of a plant, size of a rock
@@ -27,8 +31,9 @@ struct WildThing {
     double solidRadiusM() const;
 };
 
-// The two sizes of things: the small ones near, on a fine grid; the large ones further, on a coarse one.
-constexpr int kWildTiers = 2;
+// The sizes of things: the large ones far, on a coarse grid; the small ones nearer, on a finer one; the
+// ground cover nearest, on the finest.
+constexpr int kWildTiers = 3;
 struct WildTier {
     double cellM, rangeM;
 };

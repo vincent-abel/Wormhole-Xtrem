@@ -1,5 +1,10 @@
-// The rocks and plants of the open ground: kept round the camera, drawn, and solid for the walker.
+// The rocks, plants and animals of the open ground: kept round the camera, drawn, and the rocks and
+// trunks solid for the walker.
+#include <cstdio>
+#include <stdexcept>
+
 #include "game/game.h"
+#include "planet/settlements.h"
 #include "render/prop_models.h"
 
 namespace wx {
@@ -7,22 +12,39 @@ namespace wx {
 namespace {
 constexpr double kWildAltitudeKm = 3.0;   // higher, they are too small to see
 constexpr int kWildBudget = 1500;         // places worked out in one frame
+constexpr double kWalkerReachM = 32.0;    // the animals run from a walker this close
+constexpr double kShipReachM = 90.0;      // and from a ship
 }  // namespace
 
 void Game::updateWild() {
     const Terrain* terrain = inSystem_ && nearPlanet_ >= 0 && planets_ ? planets_->terrain(nearPlanet_) : nullptr;
     if (!terrain || !terrain->solid() || altitudeKm_ > kWildAltitudeKm) {
         wild_.reset();
+        fauna_.reset();
         wildTerrain_ = nullptr;
+        wildClock_ = -1;
         return;
     }
-    if (terrain != wildTerrain_) {
-        wild_ = std::make_unique<WildCover>(*terrain, system_.planets[size_t(nearPlanet_)].seed);
-        wildTerrain_ = terrain;
-    }
     const Planet& p = system_.planets[size_t(nearPlanet_)];
-    const dvec3 dir = normalize(spin(nearPlanet_).conjugate().rotate(sysKm_ + cameraOffsetKm_ - p.posKm));
-    wild_->update(dir, kWildBudget);
+    if (terrain != wildTerrain_) {
+        wild_ = std::make_unique<WildCover>(*terrain, p.seed);
+        fauna_ = std::make_unique<Fauna>(*terrain, p.seed, p.atmosphere);
+        wildTerrain_ = terrain;
+        wildClock_ = -1;
+    }
+    const Quat back = spin(nearPlanet_).conjugate();
+    const dvec3 camera = back.rotate(sysKm_ + cameraOffsetKm_ - p.posKm);
+    wild_->update(normalize(camera), kWildBudget);
+
+    // What frightens the animals: the walker, the parked ship, the ship in flight (the more, the lower
+    // it goes).
+    std::vector<FaunaThreat> threats;
+    if (onFoot_) threats.push_back({back.rotate(sysKm_ - p.posKm), kWalkerReachM});
+    else threats.push_back({back.rotate(sysKm_ - p.posKm), kShipReachM * (1.0 + 0.5 * smoothstep(0.3, 0.02, altitudeKm_))});
+    if (onFoot_ && parked_.valid && parked_.planet == nearPlanet_) threats.push_back({back.rotate(parked_.posKm - p.posKm), kShipReachM * 0.4});
+    const double dt = wildClock_ < 0 ? 0.0 : std::clamp(time_ - wildClock_, 0.0, 0.25);
+    wildClock_ = time_;
+    fauna_->update(camera, time_, dt, threats);
 }
 
 void Game::drawWild(const dvec3& camKm, const Mat4& viewProj) {
@@ -32,19 +54,240 @@ void Game::drawWild(const dvec3& camKm, const Mat4& viewProj) {
     const dvec3 dir = normalize(turned.conjugate().rotate(camKm - p.posKm));
     const dvec3 groundKm = dir * (wildTerrain_->radiusKm() + wildTerrain_->surfaceHeight(dir));
     SiteView v = wildView(nearPlanet_, groundKm, camKm, viewProj);
+    if (!wildLife_) wildLife_ = std::make_unique<WildLifeRenderer>();
+    const FloraLook look = floraLook(p.seed, p.type);
+    if (wildLook_ != wildTerrain_) {
+        wildLife_->setLook(look, p.seed, p.type);
+        wildLook_ = wildTerrain_;
+    }
+    // The leaves of the trees read from files take the world's own shade of green, or its strange colour.
+    static const float kGreen[3] = {0.20f, 0.36f, 0.10f};
+    float ratio[3], mean = 0;
+    for (int i = 0; i < 3; ++i) mean += (ratio[i] = look.leaf[i] / kGreen[i]) / 3.0f;
+    for (int i = 0; i < 3; ++i) {
+        const float tint = std::clamp(ratio[i] / std::max(mean, 0.05f), 0.45f, 1.8f);
+        v.foliage[i] = look.alien > 0 ? tint : 0.5f + 0.5f * tint;   // a usual world only shades its greens
+    }
+    auto inView = [&](const dvec3& posKm) {
+        const dvec3 rel = turned.rotate(posKm - groundKm) * 1000.0;
+        return dvec3(dot(rel, v.east), dot(rel, v.up), dot(rel, v.north));
+    };
     std::vector<WildProp> things;
+    std::vector<WildPlant> plants;
     wild_->visit([&](const WildThing& t) {
-        const dvec3 rel = turned.rotate(t.posKm - groundKm) * 1000.0;
-        WildProp w;
-        w.kind = t.kind == WildKind::Rock ? int(PropKind::Rock) : t.kind == WildKind::Shrub ? int(PropKind::Shrub) : int(PropKind::Tree);
-        w.arid = t.arid;
-        w.atM = {dot(rel, v.east), dot(rel, v.up), dot(rel, v.north)};
-        w.heading = t.heading;
-        w.sizeM = t.sizeM;
-        w.seed = t.seed;
-        things.push_back(w);
+        if (t.kind == WildKind::Rock || speciesFromFiles(t.species)) {
+            WildProp w;
+            w.kind = t.kind == WildKind::Rock ? int(PropKind::Rock) : t.kind == WildKind::Tree ? int(PropKind::Tree) : int(PropKind::Shrub);
+            w.arid = t.species == Species::AridTree || t.species == Species::AridShrub || (t.arid && t.kind == WildKind::Shrub);
+            w.atM = inView(t.posKm);
+            w.heading = t.heading;
+            w.sizeM = t.sizeM;
+            w.seed = t.seed;
+            things.push_back(w);
+        } else {
+            WildPlant w;
+            w.species = t.species;
+            w.atM = inView(t.posKm);
+            w.heading = t.heading;
+            w.sizeM = t.sizeM;
+            w.seed = t.seed;
+            plants.push_back(w);
+        }
     });
     siteRenderer_->drawWild(v, things);
+    wildLife_->drawPlants(v, plants);
+    if (!fauna_) return;
+    std::vector<WildAnimal> animals;
+    animals.reserve(fauna_->animals().size());
+    for (const Animal& a : fauna_->animals()) {
+        WildAnimal w;
+        w.kind = a.kind;
+        w.atM = inView(a.posKm);
+        const dvec3 forward = turned.rotate(a.forward);
+        w.heading = float(std::atan2(dot(forward, v.east), dot(forward, v.north)));
+        w.sizeM = a.sizeM;
+        w.seed = a.seed;
+        w.gait = a.gait;
+        w.pace = a.pace;
+        w.graze = a.graze;
+        w.alarm = a.alarm;
+        w.belowM = a.belowM;
+        animals.push_back(w);
+    }
+    wildLife_->drawAnimals(v, animals);
+}
+
+// The `wild-KIND` scenes: on foot in the open country of a world of the kind asked with --planet
+// (terran unless said), at the nearest place to its landing place that has what the scene shows. The
+// `alien` and `night` scenes look for a world that grows strange species (that glow, for `night`).
+void Game::placeWildScene(const std::string& kind) {
+    static const char* const kKinds[] = {"forest", "mountain", "meadow", "desert", "coast", "alien", "night", "herd", "birds", "fish"};
+    if (std::find(std::begin(kKinds), std::end(kKinds), kind) == std::end(kKinds))
+        throw std::runtime_error("unknown wild scene '" + kind + "' (expected wild-forest, -mountain, -meadow, -desert, -coast, -alien, -night, -herd, -birds or -fish)");
+    if (opt_.planetType.empty()) opt_.planetType = kind == "desert" ? "desert" : "terran";
+    static const char* const names[] = {"lava", "barren", "desert", "terran", "ocean", "ice"};
+    const bool strange = kind == "alien" || kind == "night";
+    // The world: the first of that kind near the starting point (with strange plants, if asked).
+    StarHit hit{};
+    int planetIndex = -1;
+    const CellKey centre = Galaxy::cellAt(1, startPosition());
+    for (int ring = 0; ring <= 8 && planetIndex < 0; ++ring)
+        for (int dx = -ring; dx <= ring && planetIndex < 0; ++dx)
+            for (int dz = -ring; dz <= ring && planetIndex < 0; ++dz) {
+                if (std::max(std::abs(dx), std::abs(dz)) != ring) continue;
+                const CellKey key{1, centre.x + dx, centre.y, centre.z + dz};
+                const std::vector<Star> cell = galaxy_->generateCell(key);
+                for (uint32_t i = 0; i < cell.size() && planetIndex < 0; ++i) {
+                    const StarSystem sys = generateSystem(*galaxy_, {key, i}, cell[i]);
+                    for (const Planet& p : sys.planets) {
+                        if (int(p.type) >= 6 || opt_.planetType != names[int(p.type)] || !p.atmosphere) continue;
+                        const FloraLook look = floraLook(p.seed, p.type);
+                        if (strange && (look.alien <= 0 || (kind == "night" && !look.glows))) continue;
+                        hit = {{key, i}, cell[i], sys.starPos, 0.0, 0.0};
+                        planetIndex = p.index;
+                        break;
+                    }
+                }
+            }
+    if (planetIndex < 0) throw std::runtime_error("no world of that kind near the starting point for this seed");
+    enterSystem(hit);
+    nearPlanet_ = planetIndex;
+    const Planet& p = system_.planets[size_t(planetIndex)];
+    const Terrain& land = *planets_->terrain(planetIndex);
+    const Quat turned = spin(planetIndex);
+    const dvec3 from = turned.conjugate().rotate(landingDirection(planetIndex));
+    dvec3 east, north;
+    settlementAxes(from, east, north);
+    auto beside = [&](const dvec3& dir, const dvec3& way, double metres) { return normalize(dir + way * (metres / (p.radiusKm * 1000.0))); };
+    auto at = [&](const dvec3& d, double aboveKm) { return p.posKm + turned.rotate(d * (p.radiusKm + land.surfaceHeight(d) + aboveKm)); };
+    const bool group = kind == "herd" || kind == "birds" || kind == "fish";
+    int checks = 0;
+    for (int i = 0; i < 300000; ++i) {
+        // A spiral outwards from the landing place, a point for about every 2.5 square kilometres.
+        const double r = (group ? 2.0 : 0.9) * std::sqrt(double(i)), a = double(i) * 2.399963229728653;
+        if (r > 0.9 * p.radiusKm && kind != "coast") break;
+        dvec3 dir = normalize(from + (east * std::cos(a) + north * std::sin(a)) * (r / p.radiusKm));
+        if (kind == "coast") {
+            // Warm shores are rare near any one place: the whole world is searched, from its equator.
+            const double y = (double(i % 2 ? i : -i) / 300000.0) * 0.45, ring = std::sqrt(1.0 - y * y);
+            dir = dvec3(ring * std::cos(a), y, ring * std::sin(a));
+        }
+        if (land.settlements().under(dir) || land.settlements().groundAt(dir) != SettlementGround::Wild) continue;
+        if (land.hasSite() && length(dir - land.siteDir()) * p.radiusKm < 3.0) continue;
+        if (length(dir - land.vista().dir) * p.radiusKm < 0.3) continue;   // the landing place is kept clear
+        double h, water;
+        const Terrain::Cover c = land.cover(dir, kMaxOctaves, h, water);
+        if (h < water + 0.004) continue;
+        const double lat = std::fabs(dir.y);
+        bool good = false;
+        if (kind == "forest") good = c.forest > 0.45 && c.dry < 0.5 && c.bare < 0.3 && h < 1.5;
+        else if (kind == "mountain") good = h > 0.9 && h < 2.4 && c.forest > 0.15 && c.bare < 0.5 && c.dry < 0.6;
+        else if (kind == "meadow" || kind == "herd") good = c.forest < 0.25 && c.dry < 0.4 && c.bare < 0.1;
+        else if (kind == "desert") good = c.bare < 0.4 && c.dry > 0.3 && c.dry < 0.9;
+        else if (kind == "coast") good = water <= 0.001 && h < water + 0.02 && lat < 0.45 && land.hasSea();
+        else if (kind == "birds" || kind == "fish") good = true;
+        else good = c.bare < 0.3 && c.forest > 0.3;   // alien, night: among its woods
+        if (!good) continue;
+        // Level ground, looking the way it falls away, where the view is open.
+        dvec3 face = north, stand = dir;
+        if (!group) {
+            double low = 1e9, high = -1e9;
+            for (int k = 0; k < 8; ++k) {
+                const dvec3 way = east * std::cos(k * kPi / 4) + north * std::sin(k * kPi / 4);
+                const double hk = land.surfaceHeight(beside(dir, way, 25.0));
+                if (hk < low) low = hk, face = way;
+                high = std::max(high, hk);
+            }
+            if ((high - low) * 1000.0 > (kind == "coast" ? 14.0 : 9.0)) continue;
+        }
+        // Enough of the plants the scene shows round the place.
+        int census[kSpeciesCount] = {};
+        if (!group && kind != "meadow") {
+            if (++checks > 400) break;
+            WildCover cover(land, p.seed);
+            while (!cover.update(dir, 1 << 20)) {}
+            std::vector<const WildThing*> close;
+            cover.near(dir * (p.radiusKm + h), 140.0, close);
+            for (const WildThing* t : close) ++census[int(t->species)];
+            auto count = [&](std::initializer_list<Species> list) {
+                int n = 0;
+                for (Species sp : list) n += census[int(sp)];
+                return n;
+            };
+            const int shown = kind == "forest" ? count({Species::Broadleaf, Species::Conifer}) / 4
+                              : kind == "mountain" ? count({Species::Conifer})
+                              : kind == "desert" ? count({Species::Cactus, Species::Succulent, Species::AridTree, Species::Palm})
+                              : kind == "coast" ? count({Species::Palm}) * 2
+                              : count({Species::Lantern, Species::Spire, Species::Parasol, Species::Tendril, Species::Glowcap}) / 2;
+            if (shown < 8) continue;
+        }
+        double pitch = -0.04;
+        if (kind == "coast") {
+            // Facing the sea, a few steps from it.
+            bool found = false;
+            for (int k = 0; k < 16 && !found; ++k) {
+                const dvec3 way = east * std::cos(k * kPi / 8) + north * std::sin(k * kPi / 8);
+                for (double m = 10; m <= 60 && !found; m += 10)
+                    if (land.waterDepth(beside(dir, way, m)) > 0) found = true, face = way;
+            }
+            if (!found) continue;
+        }
+        if (group) {
+            // A group of the kind asked within reach: stand some way from it, facing it.
+            Fauna fauna(land, p.seed, p.atmosphere);
+            fauna.update(dir * (p.radiusKm + h), 0.0, 0.0, {}, 100000);
+            const Animal* best = nullptr;
+            for (const Animal& an : fauna.animals()) {
+                const bool fits = kind == "herd" ? an.kind == Creature::Grazer || an.kind == Creature::Strider || an.kind == Creature::Crawler
+                                                 : kind == "birds" ? an.kind == Creature::Bird || an.kind == Creature::Floater : an.kind == Creature::Fish;
+                if (fits && (!best || length(an.posKm - dir * p.radiusKm) < length(best->posKm - dir * p.radiusKm))) best = &an;
+            }
+            if (!best) continue;
+            // The middle of its group.
+            dvec3 middle;
+            int members = 0;
+            for (const Animal& an : fauna.animals())
+                if (an.kind == best->kind && length(an.posKm - best->posKm) * 1000.0 < 250.0) middle += an.posKm, ++members;
+            const dvec3 there = normalize(middle / double(members));
+            dvec3 e, n;
+            settlementAxes(there, e, n);
+            bool placed = false;
+            for (int k = 0; k < 16 && !placed; ++k) {
+                const dvec3 way = e * std::cos(k * kPi / 8) + n * std::sin(k * kPi / 8);
+                const double away = kind == "herd" ? 55.0 : kind == "birds" ? 25.0 : 16.0;
+                const dvec3 spot = beside(there, way, away);
+                double sh, sw;
+                sh = land.rawHeight(spot, kMaxOctaves, sw);
+                if (sh < sw + 0.002 || land.settlements().under(spot)) continue;
+                stand = spot;
+                face = -way;
+                placed = true;
+            }
+            if (!placed) continue;
+            pitch = kind == "birds" ? 0.0 : kind == "fish" ? -0.5 : -0.06;
+        }
+        const dvec3 vertical = turned.rotate(stand);
+        sysKm_ = at(stand, kEyeM / 1000.0);
+        const dvec3 ahead = turned.rotate(face);
+        footHeading_ = normalize(ahead - vertical * dot(ahead, vertical));
+        footHeading_ = normalize(Quat::axisAngle(vertical, opt_.lookYaw * kPi / 180.0).rotate(footHeading_));
+        footPitch_ = pitch + opt_.lookPitch * kPi / 180.0;
+        // The ship waits far behind, where it frightens nothing.
+        const dvec3 behind = beside(stand, -face, 400.0);
+        parked_ = {true, frame_.cell, system_.id, planetIndex, at(behind, kEyeHeightKm), quatLookAt(footHeading_, vertical)};
+        rampDown_ = 1.0;
+        onFoot_ = true;
+        altitudeKm_ = kEyeM / 1000.0;
+        gal_ = system_.starPos + sysKm_ / kLyKm;
+        syncCurrentPlanetState();
+        std::printf("wild-%s: on %s (%s plants), %.0f km from the landing place, %.0f m up;", kind.c_str(), p.name.c_str(),
+                    floraLook(p.seed, p.type).alien > 0 ? "strange" : "usual", r, land.surfaceHeight(stand) * 1000.0);
+        for (int sp = 1; sp < kSpeciesCount; ++sp)
+            if (census[sp]) std::printf(" %s %d", speciesName(Species(sp)), census[sp]);
+        std::printf("\n");
+        return;
+    }
+    throw std::runtime_error("no place for the wild scene '" + kind + "' near the landing place of this world");
 }
 
 }  // namespace wx

@@ -71,6 +71,7 @@ struct SiteView {
     double power = 1;         // 0: a dormant gate, without a light
     int dialled[kGateLength] = {-1, -1, -1, -1, -1, -1, -1};   // signs to light on the ring
     float lawn[3] = {0.16f, 0.30f, 0.10f};   // colour of the planted lots
+    float foliage[3] = {1, 1, 1};            // the world's shade of the leaves of the wild trees and shrubs (flora.h)
     dvec3 shipM;              // where the ship is, in the site's metres, and the way it points
     dvec3 shipDir{0, 0, 1};
     double shipShadow = 0;    // 0 = no shadow of the ship on the ground .. 1 = the ship stands on it

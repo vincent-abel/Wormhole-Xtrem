@@ -1,0 +1,499 @@
+#include "render/wild_life_renderer.h"
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+#include "core/hash.h"
+#include "render/crowd_common.h"
+#include "render/wild_life_meshes.h"
+
+namespace wx {
+
+namespace {
+
+constexpr double kWindHeading = 1.1;   // as PlazaLifeRenderer's
+
+// The plants: they bend with the wind, more towards their top, and the grass and the leaves flutter.
+const char* kPlantVs = R"(
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal;
+layout(location=2) in vec4 aData;    // part, along, across, how far it sways (metres per metre of size)
+layout(location=3) in vec4 aWhere;   // x, height, z, heading
+layout(location=4) in vec4 aLook;    // size, seed, 0, 0
+uniform vec2 uWind;
+out vec3 vLocal; out vec3 vRel; out vec3 vNormal; out vec3 vModel; out vec4 vData; out float vSeed;
+void main() {
+    float s = aLook.x, seed = aLook.y, t = uTime;
+    int part = int(aData.x + 0.5);
+    vec3 p = aPos * s;
+    float c = cos(aWhere.w), sn = sin(aWhere.w);
+    vec3 local = vec3(aWhere.x + p.x * c + p.z * sn, aWhere.y + p.y, aWhere.z - p.x * sn + p.z * c);
+    float gust = 0.6 + 0.4 * sin(t * 0.31 + aWhere.x * 0.02 + seed * 3.0) * sin(t * 0.17 + aWhere.z * 0.03);
+    float sway = mod(aData.w, 10.0) * s;
+    float wave = 0.75 + 0.25 * sin(t * 1.3 + seed * 9.0 + aWhere.x * 0.3);
+    if (part == 4 || part == 11 || part == 12 || part == 5 || part == 10)
+        wave = 0.55 + 0.45 * sin(t * 2.1 + aWhere.x * 0.35 + aWhere.z * 0.29 + aPos.x * 3.0);   // the grass ripples in waves
+    local.xz += uWind * sway * gust * wave + vec2(-uWind.y, uWind.x) * sway * 0.3 * sin(t * 0.9 + seed * 5.0 + aPos.z * 2.0);
+    local.y -= sway * 0.25 * gust * wave * gust;
+    vData = aData;
+    vSeed = seed;
+    vModel = aPos;
+    vLocal = local;
+    vRel = placed(local);
+    vNormal = uAxes * vec3(aNormal.x * c + aNormal.z * sn, aNormal.y, -aNormal.x * sn + aNormal.z * c);
+    gl_Position = uViewProj * vec4(vRel, 1.0);
+})";
+const char* kPlantFs = R"(
+in vec3 vLocal; in vec3 vRel; in vec3 vNormal; in vec3 vModel; in vec4 vData; in float vSeed;
+uniform vec3 uLeaf, uNeedle, uDryLeaf, uGrass, uBark, uAlienBody, uAlienTip, uGlow;
+uniform vec3 uBloom[3];
+uniform float uGlows;
+out vec4 oCol;
+float hash1(float x) { return fract(sin(x * 91.3458) * 47453.5453); }
+// Sharpens a cut-out mask to a pixel and dithers its edge, so that it neither blurs nor crawls.
+bool cut(float inside) {
+    float a = (inside - 0.5) / max(fwidth(inside), 1e-4) + 0.5;
+    float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    return a < 0.25 + 0.5 * dither;
+}
+void main() {
+    int part = int(vData.x + 0.5);
+    float u = vData.y, v = vData.z;
+    float d = length(vRel);
+    // The cut-outs: needles along a branch, the leaflets of a frond, the petals of a flower.
+    if (part == 2) {
+        float off = abs(v - 0.5) * 2.0;
+        float width = (1.0 - pow(u, 1.6)) * 0.95 + 0.05;
+        float twigs = abs(fract(u * 7.0 - off * 1.2) - 0.5) * 2.0;
+        float inside = (1.0 - smoothstep(width * 0.8, width, off)) * mix(1.0, smoothstep(0.15, 0.55, twigs) * 0.4 + 0.6 * (1.0 - off), clamp(d / 60.0, 0.0, 1.0) < 0.5 ? 1.0 : 0.6);
+        inside = max(inside, 1.0 - smoothstep(0.06, 0.12, off));
+        if (cut(inside)) discard;
+    } else if (part == 3 || part == 13) {
+        float off = abs(v - 0.5) * 2.0;
+        float width = sin(3.1416 * min(u * 1.1 + 0.05, 1.0));
+        float leaflets = abs(fract(u * 18.0 + off * 1.5) - 0.5) * 2.0;
+        float inside = (1.0 - smoothstep(width * 0.85, width, off)) * smoothstep(0.08, 0.25, leaflets + 0.15 * (1.0 - off) + clamp(d / 40.0, 0.0, 0.6));
+        inside = max(inside, 1.0 - smoothstep(0.04, 0.09, off));
+        if (cut(inside)) discard;
+    } else if (part == 5) {
+        vec2 q = vec2(u, v) * 2.0 - 1.0;
+        float r = length(q), a = atan(q.y, q.x);
+        float petals = 4.0 + floor(hash1(vSeed * 7.0 + floor(vData.w / 10.0)) * 4.0);
+        float edge = 0.55 + 0.45 * abs(cos(a * petals * 0.5));
+        if (cut(1.0 - smoothstep(edge * 0.9, edge, r))) discard;
+    }
+    vec3 n = normalize(vNormal);
+    if (!gl_FrontFacing) n = -n;
+    vec3 view = normalize(-vRel);
+    bool sheet = part == 1 || part == 2 || part == 3 || part == 4 || part == 5 || part == 11 || part == 12 || part == 13;
+    bool blade = part == 4 || part == 11 || part == 12;
+    if (blade) n = normalize(vNormal);   // a blade keeps its soft upward normal from both sides
+    else if (sheet && dot(n, view) < 0.0) n = -n;
+    float grain = rich(vModel * 3.1 + vSeed * 7.0);
+    float shade = 0.85 + 0.3 * fract(vSeed * 13.7);
+    vec3 albedo, glow = vec3(0.0);
+    float translucent = 0.0, gloss = 0.03, open = 1.0;
+    if (part == 0) {
+        // Bark; ringed on a palm, dark on its nuts.
+        float rings = vData.z > 0.5 && vData.z < 1.5 ? 0.75 + 0.25 * smoothstep(0.2, 0.6, abs(fract(vModel.y * 38.0) - 0.5) * 2.0) : 1.0;
+        float ridge = rich(vec3(atan(vModel.x, vModel.z) * 2.2, vModel.y * 6.0, vSeed * 5.0));
+        albedo = uBark * (0.55 + 0.8 * ridge) * rings * (vData.z > 1.5 ? 0.45 : 1.0);
+        open = mix(0.6, 1.0, clamp(vModel.y, 0.0, 1.0));
+    } else if (part == 2) {
+        albedo = uNeedle * (0.75 + 0.5 * grain) * shade * (0.75 + 0.35 * u);
+        translucent = 0.35;
+        open = mix(0.45, 1.0, clamp(vModel.y * 0.6 + u * 0.5, 0.0, 1.0));
+    } else if (part == 3) {
+        albedo = uLeaf * (0.8 + 0.4 * grain) * shade * mix(vec3(0.85, 0.9, 0.7), vec3(1.15, 1.05, 0.85), u);
+        translucent = 0.6;
+        gloss = 0.08;
+    } else if (part == 4 || part == 12 || part == 11) {
+        // A blade: dark at its foot, in the shade of the others, lighter and yellower to its tip.
+        vec3 tip = part == 12 ? uDryLeaf * 1.5 : part == 11 ? mix(uGrass, uAlienTip, 0.55) : uGrass * vec3(1.15, 1.1, 0.75);
+        vec3 foot = (part == 12 ? uDryLeaf * 0.9 : uGrass * 0.8);
+        albedo = mix(foot, tip, smoothstep(0.0, 1.0, u)) * (0.8 + 0.4 * v) * (0.85 + 0.3 * grain);
+        open = mix(0.6, 1.0, u);
+        translucent = 0.5;
+        if (part == 11) glow = uGlow * uGlows * smoothstep(0.7, 1.0, u) * (0.2 + 2.5 * uNight);
+    } else if (part == 5) {
+        int which = int(floor(vData.w / 10.0 + 0.01));
+        vec2 q = vec2(u, v) * 2.0 - 1.0;
+        albedo = which == 0 ? uBloom[0] : which == 1 ? uBloom[1] : uBloom[2];
+        albedo = mix(vec3(0.85, 0.65, 0.12), albedo, smoothstep(0.18, 0.3, length(q))) * (0.85 + 0.3 * grain);
+        translucent = 0.4;
+    } else if (part == 6) {
+        // Cactus and succulent: waxy, ribbed, with pale spines in rows.
+        vec3 flesh = vData.w > 0.5 ? mix(uLeaf, vec3(0.32, 0.45, 0.42), 0.6) : mix(uLeaf, vec3(0.20, 0.36, 0.16), 0.5);
+        float spines = vData.w > 0.5 ? 0.0 : step(0.92, fract(v * 12.0 + 0.5)) * step(0.6, fract(u * 30.0));
+        albedo = mix(flesh * (0.75 + 0.4 * grain), vec3(0.75, 0.7, 0.55), spines * 0.6);
+        if (vData.w > 0.5) albedo = mix(albedo, albedo * 1.4 + vec3(0.05, 0.03, 0.0), smoothstep(0.85, 1.0, u));   // dry tips
+        gloss = 0.12;
+    } else if (part == 7) {
+        // The body of a strange plant: its own colour, banded; the top of a parasol's disc in that of its tips.
+        float bands = 0.8 + 0.2 * sin(vModel.y * 40.0 + grain * 4.0);
+        albedo = uAlienBody * (0.75 + 0.5 * grain) * bands * shade;
+        if (vData.z > 1.5 && vData.z < 2.5) albedo = mix(uAlienBody, uAlienTip, 0.45) * (0.7 + 0.6 * rich(vModel * 9.0 + vSeed));
+        if (vData.z > 2.5 && vData.z < 3.5) albedo = uAlienBody * 0.4;
+        if (vData.z > 3.5 && vData.z < 4.5) albedo = mix(uAlienBody, vec3(0.8, 0.78, 0.7), 0.6);
+        if (vData.z > 4.5) { albedo = uAlienBody * 0.5; glow = uGlow * uGlows * 0.15; }
+        gloss = 0.08;
+    } else if (part == 8) {
+        // What glows: bulbs, caps, the tips of the tendrils. By day it is only bright; at night it shines,
+        // each pulsing slowly in its own time.
+        albedo = uAlienTip * (0.8 + 0.3 * grain);
+        float pulse = 0.75 + 0.25 * sin(uTime * 0.9 + vSeed * 30.0 + vData.y * 1.7);
+        glow = uGlow * uGlows * pulse * (0.3 + 6.0 * uNight);
+        translucent = 0.5;
+        gloss = 0.2;
+    } else if (part == 9) {
+        // Crystal: dark glassy faces with a bright edge, veins that glow at night.
+        float vein = smoothstep(0.92, 1.0, rich(vModel * 6.0 + vData.w)) + smoothstep(0.9, 1.0, u);
+        albedo = mix(uAlienBody * 0.5, uAlienTip, 0.15 + 0.3 * u);
+        glow = uGlow * uGlows * vein * (0.15 + 4.0 * uNight);
+        gloss = 0.6;
+    } else if (part == 10) {
+        albedo = vec3(0.22, 0.13, 0.07) * (0.8 + 0.4 * grain);
+    } else {
+        // 13: a strange frond.
+        albedo = mix(uAlienBody, uAlienTip, 0.3 * u) * (0.8 + 0.4 * grain) * shade;
+        translucent = 0.6;
+    }
+    float sun = cityShadow(vLocal);
+    float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
+    float upward = 0.5 + 0.5 * dot(n, uAxesUp);
+    vec3 ambient = (mix(vec3(grey), uSky, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward)) * open;
+    float facing = dot(n, uSunDir);
+    vec3 direct = uSunColor * sun * (sheet ? max(facing * 0.75 + 0.25, 0.0) : max(facing, 0.0));
+    vec3 col = albedo * (direct + ambient + 0.02);
+    col += albedo * vec3(0.9, 1.0, 0.6) * uSunColor * sun * max(-facing, 0.0) * translucent * pow(max(dot(-view, uSunDir), 0.0), 2.0);
+    col += uSunColor * sun * pow(max(dot(n, normalize(uSunDir + view)), 0.0), part == 9 ? 80.0 : 30.0) * gloss;
+    col = haze(col, d) + glow * exp(-d / max(uHazeKm * 2.0, 0.5));
+    oCol = vec4(col, 1.0);
+})";
+
+// The animals: legs that swing about their hips, a neck that bends down to graze, wings that beat, a
+// body that bends from head to tail as a fish swims.
+const char* kAnimalVs = R"(
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal;
+layout(location=2) in vec4 aData;    // part, then what the part needs
+layout(location=3) in vec4 aWhere;   // x, height, z, heading
+layout(location=4) in vec4 aLook;    // size, seed, gait, pace
+layout(location=5) in vec4 aMore;    // graze, alarm, pitch, 0
+uniform int uKind;
+out vec3 vLocal; out vec3 vRel; out vec3 vNormal; out vec3 vModel; out vec4 vData; out float vSeed;
+vec3 turnX(vec3 p, float a) { float c = cos(a), s = sin(a); return vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c); }
+vec3 turnZ(vec3 p, float a) { float c = cos(a), s = sin(a); return vec3(p.x * c - p.y * s, p.x * s + p.y * c, p.z); }
+void main() {
+    int part = int(aData.x + 0.5);
+    float gait = aLook.z, pace = aLook.w, graze = aMore.x;
+    vec3 p = aPos, n = aNormal;
+    bool walker = uKind == 0 || uKind == 1 || uKind == 4;
+    if (part == 1) {
+        // A leg swings about its hip, the further the faster it goes; at a gallop the pairs come together.
+        float swing = sin(gait + aData.y) * (0.12 + 0.5 * pace) * step(0.02, pace);
+        vec3 hip = vec3(p.x, aData.z, aData.w);
+        p = hip + turnX(p - hip, swing);
+        n = turnX(n, swing);
+        // The foot is lifted as it comes forward.
+        p.y += max(cos(gait + aData.y), 0.0) * 0.06 * pace * clamp((aData.z - aPos.y) / max(aData.z, 0.01), 0.0, 1.0);
+    }
+    if (part == 2 && walker) {
+        // Head and neck: down to the grass, up and alert when frightened.
+        float pivotZ = mod(aData.w, 100.0);
+        vec3 pivot = vec3(0.0, aData.z, pivotZ);
+        float bend = graze * (uKind == 1 ? 1.35 : 1.05) - aMore.y * 0.15 + 0.04 * sin(gait * 2.0) * pace;
+        p = pivot + turnX(p - pivot, bend);
+        n = turnX(n, bend);
+    }
+    if (part == 3) {
+        if (uKind == 2) {
+            float span = aData.y, side = aData.z;
+            float beat = sin(gait) * (0.2 + 0.8 * pace);
+            float angle = side * (0.12 + 0.95 * beat * (0.4 + 0.9 * span));
+            p = turnZ(p, angle);
+            n = turnZ(n, angle);
+        } else {
+            // A floater's wings ripple from the body to their tips.
+            float span = aData.y;
+            p.y += sin(gait - span * 3.0) * span * (0.18 + 0.12 * pace);
+        }
+    }
+    if (part == 4) p.x += sin(gait * (uKind == 5 ? 0.6 : 0.5) - aData.y * 3.0) * aData.y * (uKind == 5 ? 0.25 : 0.05);
+    if (part == 5) p.x += sin(gait - aData.y * 5.0) * aData.y * aData.y * (0.10 + 0.08 * pace);
+    if (walker) p.y += abs(sin(gait)) * 0.035 * pace;   // the body rises and falls with the stride
+    p = turnX(p, -aMore.z);   // nose up or down
+    p *= aLook.x;
+    n = turnX(n, -aMore.z);
+    float c = cos(aWhere.w), s = sin(aWhere.w);
+    vec3 local = vec3(aWhere.x + p.x * c + p.z * s, aWhere.y + p.y, aWhere.z - p.x * s + p.z * c);
+    vData = aData;
+    vSeed = aLook.y;
+    vModel = aPos;
+    vLocal = local;
+    vRel = placed(local);
+    vNormal = uAxes * vec3(n.x * c + n.z * s, n.y, -n.x * s + n.z * c);
+    // A fish is seen through the surface of the water, which is drawn as one with the ground: it is
+    // drawn as far nearer the eye as it swims under the surface, and blended there.
+    vec3 seen = vRel;
+    if (uKind == 3) seen -= normalize(vRel) * min((aMore.w + 0.2 * aLook.x + 0.1) * 0.001 / max(abs(dot(normalize(vRel), uAxes[1])), 0.25), length(vRel) * 0.5);
+    gl_Position = uViewProj * vec4(seen, 1.0);
+})";
+const char* kAnimalFs = R"(
+in vec3 vLocal; in vec3 vRel; in vec3 vNormal; in vec3 vModel; in vec4 vData; in float vSeed;
+uniform vec3 uCoatA, uCoatB, uGlow;
+uniform float uGlows, uUnderwater;
+uniform int uKind;
+out vec4 oCol;
+void main() {
+    int part = int(vData.x + 0.5);
+    vec3 n = normalize(vNormal);
+    if (!gl_FrontFacing) n = -n;
+    vec3 view = normalize(-vRel);
+    if ((part == 3 || part == 4) && dot(n, view) < 0.0) n = -n;
+    float grain = rich(vModel * 7.0 + vSeed * 11.0);
+    // Its coat: the main colour on its back, the other under it, with a pattern of its own.
+    float belly = smoothstep(0.1, -0.5, vModel.y < 0.0 ? -1.0 : dot(normalize(vNormal), uAxesUp) - 0.3);
+    float marks = smoothstep(0.55, 0.75, rich(vModel * vec3(3.0, 5.0, 3.0) + vSeed * 3.0));
+    vec3 coat = mix(uCoatA, uCoatB, max(belly * 0.8, marks * 0.35)) * (0.82 + 0.36 * fract(vSeed * 17.3)) * (0.85 + 0.3 * grain);
+    vec3 glow = vec3(0.0);
+    float gloss = 0.04;
+    if (part == 1 && vModel.y < 0.07 && (uKind == 0 || uKind == 1)) coat = vec3(0.06, 0.05, 0.04);   // hooves
+    if (part == 2 && vData.w > 50.0) coat = vec3(0.55, 0.5, 0.42);                                     // horns
+    if (part == 2 && uKind == 2 && vData.w > 0.5) coat = vec3(0.8, 0.6, 0.2);                           // a beak
+    if (part == 5) {
+        // A fish: dark back, silver sides, pale belly, a shimmer.
+        coat = mix(uCoatA, uCoatB, smoothstep(0.3, -0.4, dot(normalize(vNormal), uAxesUp)));
+        gloss = 0.35;
+    }
+    if (part == 6) { coat = uCoatB; glow = uGlow * uGlows * (0.4 + 2.0 * uNight) * (0.75 + 0.25 * sin(uTime * 2.0 + vModel.z * 9.0)); }
+    float sun = cityShadow(vLocal);
+    float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
+    float upward = 0.5 + 0.5 * dot(n, uAxesUp);
+    vec3 ambient = mix(vec3(grey), uSky, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward);
+    vec3 col = coat * (uSunColor * sun * max(dot(n, uSunDir), 0.0) + ambient + 0.02);
+    col += uSunColor * sun * pow(max(dot(n, normalize(uSunDir + view)), 0.0), 40.0) * gloss;
+    float alpha = 1.0;
+    if (uUnderwater > 0.5) {
+        col = mix(col, vec3(0.05, 0.22, 0.28) * (0.3 + 0.7 * (1.0 - uNight)), 0.3);
+        alpha = 0.7;
+    }
+    oCol = vec4(haze(col, length(vRel)) + glow, alpha);
+})";
+
+// Whether a ball of `radiusM` round a point of the view (metres) can be seen.
+struct Frustum {
+    double plane[4][4];
+    explicit Frustum(const Mat4& vp) {
+        const float* m = vp.m;
+        for (int k = 0; k < 4; ++k) {
+            const int r = k / 2;
+            const double s = k % 2 == 0 ? 1.0 : -1.0;
+            double p[4];
+            for (int c = 0; c < 4; ++c) p[c] = double(m[c * 4 + 3]) + s * double(m[c * 4 + r]);
+            const double l = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+            for (int c = 0; c < 4; ++c) plane[k][c] = p[c] / std::max(l, 1e-30);
+        }
+    }
+    bool sees(const dvec3& relKm, double radiusKm) const {
+        for (const auto& p : plane)
+            if (p[0] * relKm.x + p[1] * relKm.y + p[2] * relKm.z + p[3] < -radiusKm) return false;
+        return true;
+    }
+};
+
+dvec3 relativeKm(const SiteView& view, const dvec3& m) { return view.originKm + (view.east * m.x + view.up * m.y + view.north * m.z) / 1000.0; }
+
+void setColour(GLuint prog, const char* name, const float rgb[3]) { glUniform3f(glGetUniformLocation(prog, name), rgb[0], rgb[1], rgb[2]); }
+
+}  // namespace
+
+void WildLifeRenderer::upload(GLuint& vao, GLuint& vbo, GLuint& instances, const std::vector<Vertex>& vertices, int instanceVec4s) {
+    glGenVertexArrays(1, &vao);
+    glGenBuffers(1, &vbo);
+    glGenBuffers(1, &instances);
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(vertices.size() * sizeof(Vertex)), vertices.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(3 * sizeof(float)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(6 * sizeof(float)));
+    glBindBuffer(GL_ARRAY_BUFFER, instances);
+    for (int k = 0; k < instanceVec4s; ++k) {
+        glEnableVertexAttribArray(GLuint(3 + k));
+        glVertexAttribPointer(GLuint(3 + k), 4, GL_FLOAT, GL_FALSE, GLsizei(instanceVec4s * 4 * sizeof(float)), reinterpret_cast<void*>(size_t(k) * 4 * sizeof(float)));
+        glVertexAttribDivisor(GLuint(3 + k), 1);
+    }
+    glBindVertexArray(0);
+}
+
+WildLifeRenderer::WildLifeRenderer() {
+    const std::string pvs = std::string("#version 450 core\n") + kSitePlacementGlsl + "uniform float uTime;\n" + kPlantVs;
+    const std::string pfs = std::string("#version 450 core\n") + kSiteLightingGlsl + kSunShadowGlsl + kCityShadowGlsl + kPlantFs;
+    plantProgram_ = makeProgram("wild plants", pvs.c_str(), pfs.c_str());
+    const std::string avs = std::string("#version 450 core\n") + kSitePlacementGlsl + kAnimalVs;
+    const std::string afs = std::string("#version 450 core\n") + kSiteLightingGlsl + kSunShadowGlsl + kCityShadowGlsl + kAnimalFs;
+    animalProgram_ = makeProgram("wild animals", avs.c_str(), afs.c_str());
+    noise_ = makeNoiseTexture3D();
+
+    auto append = [](std::vector<Vertex>& all, const std::vector<WildVertex>& mesh, Mesh& at) {
+        at.first = GLint(all.size());
+        at.count = GLsizei(mesh.size());
+        for (const WildVertex& v : mesh) all.push_back({v.px, v.py, v.pz, v.nx, v.ny, v.nz, v.part, v.a, v.b, v.c});
+    };
+    std::vector<Vertex> all;
+    for (int s = 0; s < kSpeciesCount; ++s)
+        for (int lod = 0; lod < kLods; ++lod) {
+            float radius = 1;
+            const std::vector<WildVertex> mesh = plantMesh(Species(s), lod, radius);
+            append(all, mesh, plants_[s][lod]);
+            plants_[s][lod].radius = std::max(radius, 0.1f);
+        }
+    upload(plantVao_, plantVbo_, plantInstances_, all, 2);
+    all.clear();
+    for (int k = 0; k < kCreatureCount; ++k)
+        for (int lod = 0; lod < kLods; ++lod) {
+            float radius = 1;
+            const std::vector<WildVertex> mesh = animalMesh(Creature(k), lod, radius);
+            append(all, mesh, animals_[k][lod]);
+            animals_[k][lod].radius = std::max(radius, 0.1f);
+        }
+    upload(animalVao_, animalVbo_, animalInstances_, all, 3);
+}
+
+WildLifeRenderer::~WildLifeRenderer() {
+    GLuint buffers[] = {plantVbo_, plantInstances_, animalVbo_, animalInstances_};
+    glDeleteBuffers(4, buffers);
+    GLuint arrays[] = {plantVao_, animalVao_};
+    glDeleteVertexArrays(2, arrays);
+    glDeleteTextures(1, &noise_);
+    glDeleteProgram(plantProgram_);
+    glDeleteProgram(animalProgram_);
+}
+
+void WildLifeRenderer::setLook(const FloraLook& look, uint64_t planetSeed, PlanetType type) {
+    look_ = look;
+    // The coats of the animals of this world: earthy for the herds, a little different on each world.
+    Rng rng(hashCombine(planetSeed, 0x434F4154ull));
+    auto set = [&](Creature c, float r, float g, float b, float r2, float g2, float b2) {
+        const float k = float(rng.range(0.8, 1.2)), j = float(rng.range(-0.04, 0.04));
+        float* a = coat_[int(c)][0];
+        float* d = coat_[int(c)][1];
+        a[0] = r * k + j; a[1] = g * k; a[2] = b * k - j;
+        d[0] = r2; d[1] = g2; d[2] = b2;
+    };
+    set(Creature::Grazer, 0.34f, 0.22f, 0.12f, 0.70f, 0.62f, 0.50f);
+    if (rng.uniform() < 0.3) set(Creature::Grazer, 0.12f, 0.11f, 0.10f, 0.80f, 0.78f, 0.74f);   // dark and pied
+    set(Creature::Strider, 0.55f, 0.42f, 0.27f, 0.78f, 0.70f, 0.56f);
+    if (type == PlanetType::Desert) set(Creature::Strider, 0.62f, 0.48f, 0.30f, 0.82f, 0.74f, 0.60f);
+    set(Creature::Bird, 0.13f, 0.12f, 0.12f, 0.55f, 0.52f, 0.48f);
+    set(Creature::Fish, 0.30f, 0.38f, 0.40f, 0.85f, 0.86f, 0.84f);
+    for (int i = 0; i < 3; ++i) {
+        coat_[int(Creature::Crawler)][0][i] = look.alienBody[i];
+        coat_[int(Creature::Crawler)][1][i] = look.alienTip[i] * 0.8f;
+        coat_[int(Creature::Floater)][0][i] = look.alienBody[i] * 0.8f + 0.1f;
+        coat_[int(Creature::Floater)][1][i] = look.alienTip[i];
+    }
+}
+
+void WildLifeRenderer::drawPlants(const SiteView& view, const std::vector<WildPlant>& plants) {
+    plantsDrawn_ = 0;
+    if (plants.empty()) return;
+    const Frustum frustum(view.viewProj);
+    // Each plant at the level of detail its distance asks for, measured in its own size; the ground
+    // cover thins out to nothing at the edge of its reach rather than vanishing at once.
+    std::vector<float> lists[kSpeciesCount][kLods];
+    for (const WildPlant& p : plants) {
+        const int s = int(p.species);
+        if (s <= 0 || s >= kSpeciesCount || plants_[s][0].count == 0) continue;
+        const double radiusM = plants_[s][0].radius * p.sizeM;
+        const dvec3 rel = relativeKm(view, p.atM + dvec3(0, radiusM * 0.5, 0));
+        const double d = length(rel) * 1000.0;
+        if (!frustum.sees(rel, radiusM / 1000.0)) continue;
+        const bool cover = p.species == Species::Grass || p.species == Species::DryGrass || p.species == Species::Flowers || p.species == Species::AlienGrass ||
+                           p.species == Species::Reeds || p.species == Species::Fern || (p.sizeM < 1.0f && p.species == Species::Glowcap);
+        double size = p.sizeM;
+        if (cover) {
+            const double reach = p.species == Species::Reeds ? 85.0 : 70.0;
+            if (d > reach) continue;
+            size *= smoothstep(reach, reach * 0.72, d);   // shrinks away towards the edge
+            if (size < 0.05) continue;
+        }
+        const int lod = d / std::max(radiusM, 0.5) < (cover ? 12.0 : 8.0) ? 0 : 1;
+        if (d > 2500.0) continue;
+        lists[s][lod].insert(lists[s][lod].end(), {float(p.atM.x), float(p.atM.y), float(p.atM.z), p.heading, float(size), p.seed, 0.0f, 0.0f});
+        ++plantsDrawn_;
+    }
+    setSiteCommon(plantProgram_, view, noise_);
+    glUniform2f(glGetUniformLocation(plantProgram_, "uWind"), float(std::sin(kWindHeading)), float(std::cos(kWindHeading)));
+    setColour(plantProgram_, "uLeaf", look_.leaf);
+    setColour(plantProgram_, "uNeedle", look_.needle);
+    setColour(plantProgram_, "uDryLeaf", look_.dryLeaf);
+    setColour(plantProgram_, "uGrass", look_.grass);
+    setColour(plantProgram_, "uBark", look_.bark);
+    setColour(plantProgram_, "uAlienBody", look_.alienBody);
+    setColour(plantProgram_, "uAlienTip", look_.alienTip);
+    setColour(plantProgram_, "uGlow", look_.glow);
+    glUniform3fv(glGetUniformLocation(plantProgram_, "uBloom"), 3, &look_.bloom[0][0]);
+    setFloat(plantProgram_, "uGlows", look_.glows ? 1.0 : 0.0);
+    glDisable(GL_CULL_FACE);
+    glBindVertexArray(plantVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, plantInstances_);
+    for (int s = 0; s < kSpeciesCount; ++s)
+        for (int lod = 0; lod < kLods; ++lod) {
+            const std::vector<float>& list = lists[s][lod];
+            if (list.empty()) continue;
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(list.size() * sizeof(float)), list.data(), GL_STREAM_DRAW);
+            glDrawArraysInstanced(GL_TRIANGLES, plants_[s][lod].first, plants_[s][lod].count, GLsizei(list.size() / 8));
+        }
+    glBindVertexArray(0);
+}
+
+void WildLifeRenderer::drawAnimals(const SiteView& view, const std::vector<WildAnimal>& animals) {
+    animalsDrawn_ = 0;
+    if (animals.empty()) return;
+    const Frustum frustum(view.viewProj);
+    std::vector<float> lists[kCreatureCount][kLods];
+    for (const WildAnimal& a : animals) {
+        const int k = int(a.kind);
+        if (k < 0 || k >= kCreatureCount) continue;
+        const double radiusM = animals_[k][0].radius * a.sizeM;
+        const dvec3 rel = relativeKm(view, a.atM);
+        const double d = length(rel) * 1000.0;
+        // Past some hundreds of times its size an animal is less than a pixel.
+        if (d > radiusM * 450.0 || !frustum.sees(rel, radiusM / 1000.0)) continue;
+        const int lod = d < radiusM * 40.0 ? 0 : 1;
+        lists[k][lod].insert(lists[k][lod].end(), {float(a.atM.x), float(a.atM.y), float(a.atM.z), a.heading, a.sizeM, a.seed, a.gait, a.pace, a.graze,
+                                                   a.alarm, a.pitch, a.belowM});
+        ++animalsDrawn_;
+    }
+    setSiteCommon(animalProgram_, view, noise_);
+    setColour(animalProgram_, "uGlow", look_.glow);
+    setFloat(animalProgram_, "uGlows", look_.glows ? 1.0 : 0.0);
+    glDisable(GL_CULL_FACE);
+    glBindVertexArray(animalVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, animalInstances_);
+    for (int k = 0; k < kCreatureCount; ++k) {
+        setInt(animalProgram_, "uKind", k);
+        setColour(animalProgram_, "uCoatA", coat_[k][0]);
+        setColour(animalProgram_, "uCoatB", coat_[k][1]);
+        const bool fish = k == int(Creature::Fish);
+        setFloat(animalProgram_, "uUnderwater", fish ? 1.0 : 0.0);
+        if (fish) {
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
+        for (int lod = 0; lod < kLods; ++lod) {
+            const std::vector<float>& list = lists[k][lod];
+            if (list.empty()) continue;
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(list.size() * sizeof(float)), list.data(), GL_STREAM_DRAW);
+            glDrawArraysInstanced(GL_TRIANGLES, animals_[k][lod].first, animals_[k][lod].count, GLsizei(list.size() / 12));
+        }
+        if (fish) glDisable(GL_BLEND);
+    }
+    glBindVertexArray(0);
+}
+
+}  // namespace wx

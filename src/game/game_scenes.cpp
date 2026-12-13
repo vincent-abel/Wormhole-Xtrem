@@ -770,6 +770,10 @@ void Game::placeScene(const std::string& scene) {
         placeResourceScene(scene == "resource" ? ResourceKind::Core : scene == "resource-ore" ? ResourceKind::Deposit : ResourceKind::Debris);
         return;
     }
+    if (scene.rfind("wild-", 0) == 0) {
+        placeWildScene(scene.substr(5));
+        return;
+    }
     const bool footScene = scene == "city" || scene == "gate" || scene == "gatetour" || scene == "ship" || scene == "portrait" || scene == "model";
     // The scenes on foot need a world with a gate and a city, and the tour ends on one.
     const bool waterScene = scene == "lake" || scene == "river" || scene == "sea";

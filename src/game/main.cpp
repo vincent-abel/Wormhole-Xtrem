@@ -41,6 +41,8 @@ void usage() {
         "                      by the rules, as with --play-rules; --planet TYPE asks for a kind of world)\n"
         "                      (settlement: the ship hovers by the settlement of a city world nearest to its gate\n"
         "                      of the kind given with --settlement; lake, river, sea: on foot on the bank)\n"
+        "                      (wild-forest, wild-mountain, wild-meadow, wild-desert, wild-coast, wild-alien, wild-night,\n"
+        "                      wild-herd, wild-birds, wild-fish: on foot in the open country among its plants or animals)\n"
         "  --from-height KM    the lake, river and sea scenes start in the ship instead, KM kilometres over the water\n"
         "                      (tour: a demonstration from interstellar space down to a city, then\n"
         "                      on foot through its gate)\n"

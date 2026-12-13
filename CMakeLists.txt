@@ -43,6 +43,9 @@ add_library(wx_core STATIC
   src/planet/drawn_ground.cpp
   src/planet/rivers.cpp
   src/planet/wild_cover.cpp
+  src/planet/flora.cpp
+  src/planet/fauna.cpp
+  src/render/wild_life_meshes.cpp
   src/planet/site.cpp
   src/planet/settlements.cpp
   src/planet/settlement_roads.cpp
@@ -175,6 +178,7 @@ if(WX_BUILD_GAME)
     src/render/traffic_renderer.cpp
     src/render/alien_renderer.cpp
     src/render/plaza_life_renderer.cpp
+    src/render/wild_life_renderer.cpp
     src/render/prop_models.cpp
     src/render/effects_renderer.cpp
     src/render/ripple_renderer.cpp
@@ -311,6 +315,9 @@ add_test(NAME coarser COMMAND test_coarser)
 add_executable(test_wild_cover tests/test_wild_cover.cpp)
 target_link_libraries(test_wild_cover PRIVATE wx_core)
 add_test(NAME wild_cover COMMAND test_wild_cover)
+add_executable(test_flora_fauna tests/test_flora_fauna.cpp)
+target_link_libraries(test_flora_fauna PRIVATE wx_core)
+add_test(NAME flora_fauna COMMAND test_flora_fauna)
 
 add_executable(test_gathering tests/test_gathering.cpp)
 target_link_libraries(test_gathering PRIVATE wx_core)

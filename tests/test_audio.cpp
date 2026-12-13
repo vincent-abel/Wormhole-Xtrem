@@ -123,6 +123,49 @@ int main() {
         CHECK(r > 4.0 * l);
         CHECK(measure(dulled).finite && measure(dulled).rms < 0.5 * measure(clear).rms);
     }
+    // The far ear hears a call a little later than the near one, never by more than a head's width; and
+    // among walls it rings on after it has ended, without them it does not.
+    {
+        const HeardAt right = heardAt(6, 0, 2, 4, 45), left = heardAt(-6, 0, 2, 4, 45), ahead = heardAt(0, 0, 3, 4, 45);
+        CHECK(right.delay > 0.0004f && right.delay <= float(kEarsDelayS) && left.delay < -0.0004f && std::fabs(ahead.delay) < 1e-6f && right.echo == 0.0f);
+        auto call = [](float delay, float echo) {
+            Synth quiet(5);
+            AudioState off;
+            off.music = 0;
+            quiet.setState(off);
+            renderSeconds(quiet, 0.5);
+            HeardAt at;
+            at.pan = 0.3f;
+            at.delay = delay;
+            at.echo = echo;
+            quiet.trigger(Sound::FolkVessik, 1.0f, at);
+            return renderSeconds(quiet, 2.2);
+        };
+        // The lag of the left ear behind the right, in samples, where the two agree best.
+        auto lagOf = [](const std::vector<float>& buf) {
+            int best = 0;
+            double most = -1e30;
+            for (int lag = -48; lag <= 48; ++lag) {
+                double sum = 0;
+                for (size_t i = 100; i < 9600; ++i) sum += double(buf[(i + size_t(lag + 48)) * 2]) * buf[(i + 48) * 2 + 1];
+                if (sum > most) most = sum, best = lag;
+            }
+            return best;
+        };
+        const std::vector<float> late = call(0.0006f, 0.0f), even = call(0.0f, 0.0f), echoed = call(0.0f, 0.5f);
+        const int lag = lagOf(late);
+        std::printf("folk call: left ear %d samples behind the right (%d without delay)\n", lag, lagOf(even));
+        CHECK(std::abs(lag - 29) <= 1 && lagOf(even) == 0);
+        // After the call has died away (1.3 s): the tail of the echo, and nothing without it.
+        auto tail = [](const std::vector<float>& buf) {
+            double e = 0;
+            for (size_t i = size_t(1.32 * 48000) * 2; i < size_t(1.6 * 48000) * 2; ++i) e += double(buf[i]) * buf[i];
+            return e;
+        };
+        std::printf("folk call: tail energy %.2e with walls, %.2e without\n", tail(echoed), tail(even));
+        CHECK(measure(echoed).finite && measure(echoed).peak < 0.5);
+        CHECK(tail(echoed) > 1e-4 && tail(even) < 1e-9);
+    }
     // Water laps round who stands in it; with the ears under it the high notes are gone.
     AudioState wet;
     wet.music = 0;

@@ -285,6 +285,20 @@ int main() {
         CHECK(lampHeads == 0);
         const std::vector<AlienLight> lights = alienLights(site);
         CHECK(lights.size() > 40);
+        {
+            // Even in the gate city, where its lights are thickest, the grid lists those that light a point.
+            const AlienLightGrid grid = alienLightGrid(people, lights);
+            int full = 0, cells = 0;
+            for (const AlienLight& l : lights) {
+                const uint16_t* here = grid.at(l.x, l.z);
+                ++cells;
+                full += here[AlienLightGrid::kPerCell - 1] != AlienLightGrid::kNone;
+                bool own = false;
+                for (int n = 0; n < AlienLightGrid::kPerCell && here[n] != AlienLightGrid::kNone; ++n) own = own || &lights[here[n]] == &l;
+                CHECK(own);
+            }
+            std::printf("peoples: %s gate city, %zu lights, %d of %d cells under a light full\n", peopleName(people), lights.size(), full, cells);
+        }
         const std::vector<AlienShipPlan> ships = planAlienShips(site);
         CHECK(hullsClear(site, ships));
         for (const AlienShipPlan& s : ships)
@@ -413,6 +427,43 @@ int main() {
         CHECK(spread > 0.25 * mean);
         CHECK(several * 5 > int(site.buildings.size()) && domed * 20 > int(site.buildings.size()));
         CHECK(vats > 0 && spices > 0 && used == 6);
+        // Not a grid of rectangles: many houses stand on a round or rounded plan, or askew on their lots.
+        std::vector<int> round(site.buildings.size(), 0), askew(site.buildings.size(), 0);
+        for (const ArchPart& part : parts) {
+            if (part.building < 0 || part.kind != PartKind::Facade || part.loft.kind != LoftKind::Body || part.bottom > -1.0f) continue;
+            const Building& b = site.buildings[size_t(part.building)];
+            round[size_t(part.building)] += part.loft.exponent < 4.0f;
+            askew[size_t(part.building)] += std::fabs(std::remainder(double(part.yaw - b.yaw), kPi * 0.5)) > 0.1;
+        }
+        int rounded = 0, turned = 0;
+        for (size_t i = 0; i < round.size(); ++i) rounded += round[i] > 0, turned += askew[i] > 0;
+        std::printf("peoples: Taluun town, %d houses round or rounded, %d askew\n", rounded, turned);
+        CHECK(rounded * 4 > int(site.buildings.size()) && turned * 12 > int(site.buildings.size()));
+    }
+    // The Vessik raise their crystals on plinths of several plans, the Oomri grow their yard walls in curves.
+    for (People people : {People::Vessik, People::Oomri}) {
+        const Planet p = world(0x7A1Cull);
+        const CivilizationProfile civ = civilizationProfile(p, CivilizationEra::Medieval, SettlementState::Outpost, people);
+        const SiteShape shape{SettlementKind::Town, float(settlementRadiusM(SettlementKind::Town, CivilizationEra::Medieval)), 0x51DFull, true, {}};
+        const Site site = generateSite(p, &civ, &shape);
+        std::vector<int> plain(site.buildings.size(), 0), other(site.buildings.size(), 0);
+        int curved = 0, straight = 0;
+        for (const ArchPart& part : cityParts(site)) {
+            if (part.building < 0 || part.kind != PartKind::Stone || part.shape != ArchShape::BevelBox) continue;
+            const Building& b = site.buildings[size_t(part.building)];
+            const bool turnedPart = std::fabs(std::remainder(double(part.yaw - b.yaw), kPi * 0.5)) > 0.05;
+            if (people == People::Vessik && part.bottom < -1.0f) {
+                const bool whole = !turnedPart && part.halfW > b.halfW * 0.9f && part.halfD > b.halfD * 0.9f;
+                (whole ? plain : other)[size_t(part.building)]++;
+            }
+            if (people == People::Oomri && part.top < 1.4f && part.halfD < 0.35f) (turnedPart ? curved : straight)++;
+        }
+        int shaped = 0;
+        for (size_t i = 0; i < other.size(); ++i) shaped += other[i] > 0;
+        std::printf("peoples: %s town of %zu houses, %d plinths not the whole lot, %d curved and %d straight wall pieces\n", peopleName(people), site.buildings.size(), shaped,
+                    curved, straight);
+        if (people == People::Vessik) CHECK(shaped * 3 > int(site.buildings.size()));
+        else CHECK(curved > 50 && curved > 4 * straight);
     }
 
     // The map of the pools of a site's lights: bright where they stand, in their colours, dark between
@@ -449,6 +500,43 @@ int main() {
         float empty[3];
         map.at(map.halfM * 0.999, map.halfM * 0.999, empty);
         CHECK(alone > 5 && lit == alone && empty[0] + empty[1] + empty[2] < 1e-3f);
+        // The grid the ground finds its nearest pools by: round any point, the lights it lists give
+        // nearly all the light that all of them give there.
+        const AlienLightGrid grid = alienLightGrid(people, lights);
+        CHECK(grid.cells > 0 && grid.index.size() == size_t(grid.cells) * grid.cells * AlienLightGrid::kPerCell);
+        Rng pick(91);
+        double all = 0, listed = 0;
+        int full = 0;
+        for (int k = 0; k < 4000; ++k) {
+            const AlienLight& l = lights[size_t(pick.rangeInt(0, int(lights.size()) - 1))];
+            const double x = l.x + pick.range(-12.0, 12.0), z = l.z + pick.range(-12.0, 12.0);
+            auto light = [&](const AlienLight& o) {
+                const AlienPool pool = alienPool(people, o);
+                const double d2 = (o.x - x) * (o.x - x) + (o.z - z) * (o.z - z);
+                return double(pool.peak) * std::exp(-d2 / pool.spread2) * (o.rgb[0] + o.rgb[1] + o.rgb[2]);
+            };
+            for (const AlienLight& o : lights) all += light(o);
+            const uint16_t* here = grid.at(x, z);
+            full += here[AlienLightGrid::kPerCell - 1] != AlienLightGrid::kNone;
+            for (int n = 0; n < AlienLightGrid::kPerCell && here[n] != AlienLightGrid::kNone; ++n) listed += light(lights[here[n]]);
+        }
+        std::printf("peoples: %s light grid of %d cells a side, %.4f of the light listed, %d of 4000 cells full\n", peopleName(people), grid.cells, listed / all, full);
+        CHECK(listed > 0.995 * all && listed <= all * (1.0 + 1e-9));
+        // Seen from afar, a few points where the lights are, together as bright and as centred as they.
+        for (size_t most : {size_t(28), size_t(110), lights.size()}) {
+            const std::vector<AlienGlow> glows = alienGlows(lights, most);
+            double share = 0, gx = 0, gz = 0, lx = 0, lz = 0, worst = 0;
+            for (const AlienGlow& g : glows) {
+                share += g.share, gx += g.x * g.share, gz += g.z * g.share;
+                double nearest = 1e9;
+                for (const AlienLight& l : lights) nearest = std::min(nearest, std::hypot(double(l.x - g.x), double(l.z - g.z)));
+                worst = std::max(worst, nearest);
+            }
+            for (const AlienLight& l : lights) lx += l.x / double(lights.size()), lz += l.z / double(lights.size());
+            CHECK(!glows.empty() && glows.size() <= most && std::fabs(share - 1.0) < 1e-4);
+            CHECK(std::hypot(gx - lx, gz - lz) < 0.5 && worst < 60.0);
+            if (most == lights.size()) CHECK(glows.size() == lights.size() && worst < 1e-3);
+        }
     }
     // The Oomri pods light a small pool: half its light within about two metres for the tallest.
     {

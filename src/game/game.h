@@ -6,6 +6,7 @@
 #include <epoxy/gl.h>
 #include <GLFW/glfw3.h>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -867,6 +868,16 @@ private:
         std::vector<std::pair<int, RoadRibbon>> roads;
     };
     std::future<PlacesLoad> placesLoading_;
+    // The lights of every settlement of another people's planet (alienLights), worked out on another
+    // thread once the planet is near, so that from afar each is seen by its own lights.
+    struct FarLightsLoad {
+        uint64_t key = 0;
+        std::vector<std::pair<int, std::vector<SettlementPlace::Light>>> lights;
+    };
+    std::future<FarLightsLoad> farLightsLoading_;
+    std::shared_ptr<std::atomic<bool>> farLightsCancel_;
+    uint64_t farLightsKey_ = 0;        // the planet they were last worked out for
+    void updateFarLights(uint64_t key, const CivilizationProfile& civ);
     int placesPlanet_ = -1;
     std::vector<int> placesNear_;       // those nearest the camera, in order when last looked up
     double placesTime_ = -1e9, patchesTime_ = -1e9;
@@ -890,7 +901,7 @@ private:
     SiteFrame settlementFrame() const { return townFrame(settlementPlanet_, settlementIndex_); }
     dvec3 toSettlementM(const dvec3& posKm) const;
     dvec3 fromSettlementM(const dvec3& metres) const;
-    bool settlementsIdle() const { return !settlementLoading_.valid() && !placesLoading_.valid() && !settlementsPending_; }
+    bool settlementsIdle() const { return !settlementLoading_.valid() && !placesLoading_.valid() && !farLightsLoading_.valid() && !settlementsPending_; }
     // The era and state of one settlement of a planet, from the planet's civilization.
     CivilizationProfile settlementCivilization(int planet, const Settlement& s) const;
     SiteShape settlementShape(int planet, const Settlement& s, bool people) const;

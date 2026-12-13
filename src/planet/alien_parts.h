@@ -3,6 +3,7 @@
 // own. Each stays inside the lot of its building and under its height, so the collisions, which know a
 // building of another people as one block, hold whatever a walker could bump into.
 #pragma once
+#include <cstdint>
 #include <vector>
 
 #include "planet/city_parts.h"
@@ -48,6 +49,31 @@ struct AlienLightMap {
     void at(double x, double z, float out[3]) const;
 };
 AlienLightMap alienLightMap(People people, const std::vector<AlienLight>& lights);
+// How far from a light its pool is drawn at all (metres), in every people's shape of it.
+float alienPoolReach(People people, const AlienLight& light);
+// Which lights light each cell of a square grid round the site's centre, for the ground near the
+// camera, which draws each pool in its own shape and needs to find the few that reach a point: for
+// each of cells by cells cells of cellM metres (row by row, from the south-west), up to kPerCell
+// indices into the lights, the strongest there first, kNone after the last. Empty without lights.
+struct AlienLightGrid {
+    static constexpr int kPerCell = 8;
+    static constexpr uint16_t kNone = 0xFFFF;
+    int cells = 0;
+    float halfM = 0, cellM = 8;
+    std::vector<uint16_t> index;
+    // The lights listed for the cell of a point (none outside the grid).
+    const uint16_t* at(double x, double z) const;
+};
+AlienLightGrid alienLightGrid(People people, const std::vector<AlienLight>& lights, float cellM = 8.0f);
+// The lights of a site gathered into at most `most` points, for a settlement seen from afar: each where
+// the lights it stands for are (their mean place), in their mean colour, with their share of all of
+// them, so that the points give out the light of the whole where it is.
+struct AlienGlow {
+    float x, z;
+    float rgb[3];
+    float share;
+};
+std::vector<AlienGlow> alienGlows(const std::vector<AlienLight>& lights, size_t most);
 // Their parts, as street furniture (ArchPart::building -1).
 void alienLightParts(std::vector<ArchPart>& out, const Site& site, const std::vector<AlienLight>& lights);
 

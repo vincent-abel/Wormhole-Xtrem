@@ -279,7 +279,8 @@ void Game::updateAudio() {
     synth_->setState(a);
 
     // The folk of another people call softly as they greet the pilot or take fright, from where they
-    // stand: on that side, fainter and duller further off.
+    // stand: on that side, a little later in the far ear, fainter and duller further off; and the walls
+    // of their town send the call back, the more of it the further it comes from.
     std::vector<FolkCue> cues;
     if (siteRenderer_) siteRenderer_->takeFolkCues(cues);
     if (townCrowd_) townCrowd_->takeFolkCues(cues);
@@ -288,6 +289,7 @@ void Game::updateAudio() {
         const bool startled = c.kind == FolkCueKind::Startle;
         HeardAt at = heardAt(c.right, c.up, c.ahead, 4.0, AlienFolk::kCueWithinM);
         at.level *= startled ? 0.7f : 0.5f;
+        at.echo = 0.22f + 0.4f * std::min(c.distance / float(AlienFolk::kCueWithinM), 1.0f);
         if (c.people != People::Human) synth_->trigger(call, startled ? 1.35f : 1.0f, at);
     }
     if (landed_ && !wasLanded_ && !rest_.afloat) synth_->trigger(Sound::Land);

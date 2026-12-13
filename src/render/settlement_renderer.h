@@ -131,6 +131,9 @@ public:
     // The settlements near the camera and the roads between them, each under an id of the caller's.
     void addPlace(int id, const SettlementPlace& place);
     void addRoad(int id, const RoadRibbon& road);
+    // The scattered points of the settlement `id` of the planet put where its lights are, at most as
+    // many as it had, giving out as much light together: from afar it is seen as it is near.
+    void setFarLights(int id, const std::vector<SettlementPlace::Light>& lights);
     bool hasPlace(int id) const { return places_.count(id) > 0; }
     bool hasRoad(int id) const { return roads_.count(id) > 0; }
     // Drops those the functions answer false for.
@@ -167,9 +170,11 @@ private:
     };
     void release(Place& p);
     void release(Road& r);
+    // Those lights gathered into at most `most` points (alienGlows), as the buffer of lights holds them.
+    std::vector<float> lightPoints(const Anchor& a, const std::vector<SettlementPlace::Light>& lights, size_t most) const;
     void setCommon(GLuint program, const SettlementView& view) const;
 
-    GLuint lightProgram_ = 0, blockProgram_ = 0, patchProgram_ = 0, roadProgram_ = 0, farProgram_ = 0, folkProgram_ = 0;
+    GLuint lightProgram_ = 0, blockProgram_ = 0, patchProgram_ = 0, roadProgram_ = 0, farProgram_ = 0, folkProgram_ = 0, glowProgram_ = 0;
     GLuint noise_ = 0;
     GLuint lightVao_ = 0, lightVbo_ = 0, farVao_ = 0, farVbo_ = 0, folkVao_ = 0, folkVbo_ = 0;
     GLsizei lightCount_ = 0, farCount_ = 0;

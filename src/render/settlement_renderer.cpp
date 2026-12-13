@@ -7,6 +7,7 @@
 #include <string>
 
 #include "core/hash.h"
+#include "planet/alien_parts.h"
 #include "planet/drawn_ground.h"
 #include "render/gl_util.h"
 #include "render/ground_layout_glsl.h"
@@ -678,6 +679,46 @@ void main() {
     if (max(oCol.a, max(oCol.r, oCol.g)) < 0.003) discard;
 })";
 
+// The glow another people's towns give the night sky over them: a dome of light in the colour of the
+// people (PeopleLook::glow), seen from outside the town over its roofs and against the sky, out to
+// where the air hides it. A quad standing over the middle of the town, turned to the camera.
+const char* kGlowVs = R"(
+layout(location=0) in vec4 aPos;      // as kFarVs
+layout(location=1) in vec4 aSize;
+uniform mat4 uViewProj;
+uniform mat3 uSpin;
+uniform vec3 uCentre;
+out vec2 vAt;                         // across the dome -1..1, up it from a little under the ground to 1
+flat out float vStrength;
+void main() {
+    vec3 up = normalize(aPos.xyz), centre = uCentre + uSpin * aPos.xyz, vUp = uSpin * up;
+    float dist = length(centre);
+    int kind = int(aSize.w + 0.5);
+    float night = 1.0 - smoothstep(-0.10, 0.06, dot(vUp, uSunDir));
+    float built = aSize.x * 0.001, wide = built * 2.3 + 0.4, high = wide * 0.6;
+    // Not from within the town, where its own lights are seen; fainter as the air between thickens.
+    float strength = aSize.z * night * uAir * smoothstep(built * 2.0 + 2.0, built * 4.0 + 7.0, dist) * (1.0 - smoothstep(70.0, 180.0, dist)) * (1.0 - cloudCover(up));
+    if (kind < 2) strength = 0.0;
+    vec3 side = normalize(cross(vUp, centre));
+    vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+    vAt = vec2(corner.x * 2.0 - 1.0, mix(-0.3, 1.0, corner.y));
+    vec3 rel = centre + side * vAt.x * wide + vUp * (vAt.y * high);
+    gl_Position = uViewProj * vec4(rel, 1.0);
+    vStrength = strength;
+    if (strength <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+})";
+const char* kGlowFs = R"(
+in vec2 vAt;
+flat in float vStrength;
+uniform vec3 uGlowRgb;
+out vec4 oCol;
+void main() {
+    // Faint at the ground, where the town's own lights are, so that the hills before it cut no edge.
+    float g = exp(-(vAt.x * vAt.x * 3.2 + vAt.y * vAt.y * 4.5)) * (1.0 - smoothstep(0.75, 1.0, abs(vAt.x))) * (1.0 - smoothstep(0.7, 1.0, vAt.y)) *
+              smoothstep(-0.05, 0.3, vAt.y);
+    oCol = vec4(uGlowRgb * g * vStrength * 0.22, 0.0);
+})";
+
 // People too far to be drawn as figures: slim upright shapes in the colours of their clothes.
 const char* kFolkVs = R"(
 layout(location=0) in vec4 aAt;       // km from the camera; w: seed
@@ -844,6 +885,7 @@ SettlementRenderer::SettlementRenderer() {
     roadProgram_ = makeProgram("settlement roads", (air + kRoadVs).c_str(), (air + kGroundLayoutGlsl + kRoadFs).c_str());
     farProgram_ = makeProgram("settlement patches", (air + kOverGroundGlsl + kFarVs).c_str(), (air + "#define GATE_GLOW " + std::to_string(kGateGlow) + "\n" + kGroundLayoutGlsl + kFarFs).c_str());
     folkProgram_ = makeProgram("settlement folk", (air + kFolkVs).c_str(), (air + kFolkFs).c_str());
+    glowProgram_ = makeProgram("settlement sky glow", (air + kGlowVs).c_str(), (head + kGlowFs).c_str());
     noise_ = makeNoiseTexture3D();
 
     for (GLuint* vao : {&lightVao_, &farVao_, &folkVao_}) glGenVertexArrays(1, vao);
@@ -880,7 +922,7 @@ SettlementRenderer::~SettlementRenderer() {
     for (auto& [id, r] : roads_) release(r);
     for (GLuint b : {lightVbo_, farVbo_, folkVbo_, boxVbo_, roofVbo_}) glDeleteBuffers(1, &b);
     for (GLuint a : {lightVao_, farVao_, folkVao_}) glDeleteVertexArrays(1, &a);
-    for (GLuint p : {lightProgram_, blockProgram_, patchProgram_, roadProgram_, farProgram_, folkProgram_}) glDeleteProgram(p);
+    for (GLuint p : {lightProgram_, blockProgram_, patchProgram_, roadProgram_, farProgram_, folkProgram_, glowProgram_}) glDeleteProgram(p);
     glDeleteTextures(1, &noise_);
 }
 
@@ -1008,24 +1050,12 @@ void SettlementRenderer::addPlace(int id, const SettlementPlace& s) {
     p.trackEnd = float(trackEndM(s.kind));
     p.reachKm = std::max(p.sizes[0], p.sizes[1]) * 0.001f + 0.1f;
 
-    // Its own lights in place of its scattered points: as many as twice those, at most, giving out as
-    // much light together; each where it stands, in the planet's frame as those are.
+    // Its own lights in place of its scattered points: as many as twice those, at most, gathered where
+    // they stand (alienGlows) and giving out as much light together, in the planet's frame as those are.
     if (!s.lights.empty() && id >= 0 && size_t(id) < anchors_.size() && anchors_[size_t(id)].count > 0) {
         const Anchor& a = anchors_[size_t(id)];
-        dvec3 east, north;
-        settlementAxes(a.dir, east, north);
-        const size_t most = size_t(std::max(2 * a.count, 24));
-        const double step = std::max(1.0, double(s.lights.size()) / double(most));
-        std::vector<float> points;
-        for (double k = 0; size_t(k) < s.lights.size(); k += step) {
-            const SettlementPlace::Light& l = s.lights[size_t(k)];
-            const dvec3 dir = normalize(a.dir + (east * double(l.x) + north * double(l.z)) / (radiusKm_ * 1000.0));
-            const dvec3 at = dir * (radiusKm_ + a.heightKm + 0.004);
-            points.insert(points.end(), {float(at.x), float(at.y), float(at.z), 0.0f, l.rgb[0], l.rgb[1], l.rgb[2]});
-        }
+        const std::vector<float> points = lightPoints(a, s.lights, size_t(std::max(2 * a.count, 24)));
         const GLsizei count = GLsizei(points.size() / 7);
-        const float each = a.brightness * float(a.count) / float(count);
-        for (GLsizei k = 0; k < count; ++k) points[size_t(k) * 7 + 3] = each;
         glGenVertexArrays(1, &p.lightVao);
         glGenBuffers(1, &p.lightVbo);
         glBindVertexArray(p.lightVao);
@@ -1037,6 +1067,37 @@ void SettlementRenderer::addPlace(int id, const SettlementPlace& s) {
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         p.lights = count;
     }
+}
+
+std::vector<float> SettlementRenderer::lightPoints(const Anchor& a, const std::vector<SettlementPlace::Light>& lights, size_t most) const {
+    std::vector<AlienLight> raw(lights.size());
+    for (size_t k = 0; k < lights.size(); ++k) {
+        raw[k] = AlienLight{};
+        raw[k].x = lights[k].x, raw[k].z = lights[k].z;
+        std::copy(lights[k].rgb, lights[k].rgb + 3, raw[k].rgb);
+    }
+    dvec3 east, north;
+    settlementAxes(a.dir, east, north);
+    const float total = a.brightness * float(a.count);
+    std::vector<float> points;
+    for (const AlienGlow& g : alienGlows(raw, most)) {
+        const dvec3 dir = normalize(a.dir + (east * double(g.x) + north * double(g.z)) / (radiusKm_ * 1000.0));
+        const dvec3 at = dir * (radiusKm_ + a.heightKm + 0.004);
+        points.insert(points.end(), {float(at.x), float(at.y), float(at.z), total * g.share, g.rgb[0], g.rgb[1], g.rgb[2]});
+    }
+    return points;
+}
+
+void SettlementRenderer::setFarLights(int id, const std::vector<SettlementPlace::Light>& lights) {
+    if (id < 0 || size_t(id) >= anchors_.size() || lights.empty()) return;
+    const Anchor& a = anchors_[size_t(id)];
+    if (a.count <= 0) return;
+    // Those it does not need give no light (the shader leaves out a point of no brightness).
+    std::vector<float> points = lightPoints(a, lights, size_t(a.count));
+    points.resize(size_t(a.count) * 7, 0.0f);
+    glBindBuffer(GL_ARRAY_BUFFER, lightVbo_);
+    glBufferSubData(GL_ARRAY_BUFFER, GLintptr(size_t(a.first) * 7 * sizeof(float)), GLsizeiptr(points.size() * sizeof(float)), points.data());
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
 void SettlementRenderer::addRoad(int id, const RoadRibbon& ribbon) {
@@ -1263,6 +1324,19 @@ void SettlementRenderer::draw(const SettlementView& view) {
                 glDrawArrays(GL_POINTS, 0, p.lights);
             }
         glDisable(GL_PROGRAM_POINT_SIZE);
+        glDisable(GL_BLEND);
+        glDepthMask(GL_TRUE);
+    }
+    if (farCount_ > 0 && alienPeople(people_) && state_ != int(SettlementState::Ruins) && state_ != int(SettlementState::Wild) && era_ != int(CivilizationEra::None)) {
+        // The glow of their towns in the night sky.
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        setCommon(glowProgram_, view);
+        const PeopleLook& look = peopleLook(people_);
+        glUniform3f(glGetUniformLocation(glowProgram_, "uGlowRgb"), look.glow[0], look.glow[1], look.glow[2]);
+        glBindVertexArray(farVao_);
+        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, farCount_);
         glDisable(GL_BLEND);
         glDepthMask(GL_TRUE);
     }

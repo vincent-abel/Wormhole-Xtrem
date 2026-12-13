@@ -79,21 +79,37 @@ uniform float uLaneHalf, uOrganic;
 // its own colour.
 uniform int uPeople;
 uniform vec3 uPeopleLight;
-uniform int uLights;
-uniform vec4 uLightAt[40];   // x, z, height of its glow, seed
-uniform vec3 uLightRgb[40];
+// The lights that reach each cell of uLightCellM metres over a square of 2 uLightCellHalf round the
+// centre (alienLightGrid): two texels of four indices a cell, 65535 after the last; and the lights,
+// one a column: x, z, height of its glow, seed over its colour. uLightCells 0: none.
+uniform usampler2D uLightCells;
+uniform sampler2D uLightData;
+uniform float uLightCellM, uLightCellHalf;
+uniform int uLightCellCount;
 float gFar = 1.0;            // 0 near the camera .. 1 where the near pools have given way to the map of them
 // From afar the pools of another people's lights are read from the map of all of them (uLightMap), so
 // that they stay where the lights are; the human patterns of lamps are left out. Without a map, the
 // lines of light of the streets in its own colour.
 vec3 lampTint(vec3 human) { return uPeople == 0 ? human : uLightMapHalf > 0.0 ? vec3(0.0) : uPeopleLight * gFar; }
+// What a pixel covers of the ground round its centre, as the covariance of a Gaussian (xx, xy, yy) in
+// square metres: a pool no larger than that is drawn as its own Gaussian pool (alienPool) blurred by
+// it, which keeps its light and neither shimmers nor blurs more than the pixel.
+vec3 gPixel = vec3(0.0);
 vec3 peopleLights(vec2 p) {
     vec3 sum = vec3(0.0);
-    for (int i = 0; i < uLights; ++i) {
-        vec4 at = uLightAt[i];
+    if (uLightCellCount <= 0) return sum;
+    float pixelSd = sqrt(max(gPixel.x, gPixel.z));
+    ivec2 cell = ivec2(floor((p + uLightCellHalf) / uLightCellM));
+    if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, ivec2(uLightCellCount)))) return sum;
+    uvec4 first = texelFetch(uLightCells, ivec2(cell.x * 2, cell.y), 0), second = texelFetch(uLightCells, ivec2(cell.x * 2 + 1, cell.y), 0);
+    for (int i = 0; i < 8; ++i) {
+        uint index = i < 4 ? first[i] : second[i - 4];
+        if (index == 65535u) break;
+        vec4 at = texelFetch(uLightData, ivec2(int(index), 0), 0);
+        vec3 rgb = texelFetch(uLightData, ivec2(int(index), 1), 0).rgb;
         vec2 d = p - at.xy;
         float seed = at.w, r2 = dot(d, d);
-        if (r2 > 400.0) continue;
+        if (r2 > 400.0 + 16.0 * (gPixel.x + gPixel.z)) continue;
         float pool;
         if (uPeople == 1) {
             // Oomri pods: a soft round pool, mottled as light through a membrane, breathing slowly.
@@ -115,7 +131,16 @@ vec3 peopleLights(vec2 p) {
             float slats = 0.72 + 0.28 * smoothstep(0.35, 0.65, abs(fract(atan(e.y, e.x) * 1.2732 + seed) - 0.5) * 2.0);
             pool = exp(-dot(e, e) / (1.1 * at.z * at.z + 1.0)) * slats * (0.92 + 0.08 * sin(uTime * 7.0 + seed * 40.0)) * 0.95;
         }
-        sum += uLightRgb[i] * pool;
+        // alienPool: the spread and the peak of the same pool as a Gaussian, blurred by the pixel.
+        float s2 = uPeople == 1 ? 0.24 * at.z * at.z + 0.5 : uPeople == 2 ? 0.55 * at.z * at.z : 1.1 * at.z * at.z + 1.0;
+        float peak = uPeople == 1 ? 0.6 : uPeople == 2 ? 0.9 : 0.82;
+        float blur = smoothstep(0.15, 0.6, pixelSd / sqrt(0.5 * s2));
+        if (blur > 0.0) {
+            float v = 0.5 * s2, a = v + gPixel.x, b = gPixel.y, c = v + gPixel.z, det = max(a * c - b * b, 1e-6);
+            float q = (c * d.x * d.x - 2.0 * b * d.x * d.y + a * d.y * d.y) / det;
+            pool = mix(pool, peak * v / sqrt(det) * exp(-0.5 * q), blur);
+        }
+        sum += rgb * pool;
     }
     return sum;
 }
@@ -157,6 +182,14 @@ void main() {
     float dist = length(vRel) * 1000.0;
     gFar = smoothstep(90.0, 170.0, dist);
     footprintM = max(length(dFdx(vSite)), length(dFdy(vSite)));
+    // Another people's pools are drawn one by one, blurred by the pixel, as long as a pixel is narrower
+    // than a texel of the map of all of them, which takes over where it is as sharp as the pixels: no
+    // seam between the two.
+    if (uPeople > 0 && uLightCellCount > 0 && uLightMapHalf > 0.0) {
+        vec2 fx = dFdx(vSite), fy = dFdy(vSite);
+        gPixel = vec3(fx.x * fx.x + fy.x * fy.x, fx.x * fx.y + fy.x * fy.y, fx.y * fx.y + fy.y * fy.y) / 6.0;
+        gFar = smoothstep(0.8, 1.4, min(length(fx), length(fy)) / uLightMapTexel);
+    }
     float coarse = texture(uNoise, vec3(vSite * 0.013, 0.31)).r;
     float stain = rich(vec3(vSite * 0.047, 0.55)) * 0.6 + rich(vec3(vSite * 0.21, 0.71)) * 0.4;
     bool ruins = (uState == 1);
@@ -1131,6 +1164,8 @@ SiteRenderer::~SiteRenderer() {
     if (cityHeight_) glDeleteTextures(1, &cityHeight_);
     if (laneMap_) glDeleteTextures(1, &laneMap_);
     if (lightMap_) glDeleteTextures(1, &lightMap_);
+    for (GLuint t : {lightCells_, lightData_})
+        if (t) glDeleteTextures(1, &t);
 }
 
 std::shared_ptr<SiteMesh> SiteRenderer::prepare(const Site& site, const model::SiteDressing& dressing) {
@@ -1157,6 +1192,7 @@ std::shared_ptr<SiteMesh> SiteRenderer::prepare(const Site& site, const model::S
     const std::vector<ArchPart> parts = cityParts(site, &dressing);
     m.lights = alienLights(site);
     m.lightMap = alienLightMap(site.people, m.lights);
+    m.lightGrid = alienLightGrid(site.people, m.lights);
     // The meshes of the sculpted parts, each at both levels of detail, are made on all cores, then
     // joined in the order of the parts.
     struct LoftMesh {
@@ -1321,6 +1357,39 @@ void SiteRenderer::setSite(const SiteMesh& m) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glBindTexture(GL_TEXTURE_2D, 0);
     }
+    for (GLuint t : {lightCells_, lightData_})
+        if (t) glDeleteTextures(1, &t);
+    lightCells_ = lightData_ = 0;
+    lightCellCount_ = m.lightGrid.cells;
+    lightCellM_ = m.lightGrid.cellM;
+    lightCellHalfM_ = m.lightGrid.halfM;
+    if (lightCellCount_ > 0) {
+        auto nearest = [] {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        };
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glGenTextures(1, &lightCells_);
+        glBindTexture(GL_TEXTURE_2D, lightCells_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16UI, lightCellCount_ * 2, lightCellCount_, 0, GL_RGBA_INTEGER, GL_UNSIGNED_SHORT, m.lightGrid.index.data());
+        nearest();
+        std::vector<float> data(m.lights.size() * 8);
+        const size_t n = m.lights.size();
+        for (size_t i = 0; i < n; ++i) {
+            const AlienLight& l = m.lights[i];
+            const float at[4] = {l.x, l.z, l.height, l.seed}, rgb[4] = {l.rgb[0], l.rgb[1], l.rgb[2], 0.0f};
+            std::copy(at, at + 4, &data[i * 4]);
+            std::copy(rgb, rgb + 4, &data[(n + i) * 4]);
+        }
+        glGenTextures(1, &lightData_);
+        glBindTexture(GL_TEXTURE_2D, lightData_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, GLsizei(n), 2, 0, GL_RGBA, GL_FLOAT, data.data());
+        nearest();
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    }
     cityTopM_ = 1.0f;
     for (float h : m.heights) cityTopM_ = std::max(cityTopM_, h);
     laneHalfM_ = m.laneHalfM;
@@ -1397,26 +1466,18 @@ void SiteRenderer::draw(const SiteView& given, CrowdRenderer* people) {
     setFloat(groundProgram_, "uLaneHalf", laneMap_ && !site_.lanes.empty() ? double(laneHalfM_) : 0.0);
     setFloat(groundProgram_, "uOrganic", site_.lanes.empty() ? 0.0 : double(site_.organicRadius));
     {
-        // The pools of the nearest lights of another people.
-        constexpr int kLights = 40;
-        std::vector<std::pair<double, size_t>> near;
-        for (size_t i = 0; i < lights_.size(); ++i) {
-            const double d = std::hypot(double(lights_[i].x) - view.cameraM.x, double(lights_[i].z) - view.cameraM.z);
-            if (d < 200.0 + std::max(view.cameraM.y, 0.0)) near.push_back({d, i});
-        }
-        const size_t count = std::min(near.size(), size_t(kLights));
-        std::partial_sort(near.begin(), near.begin() + std::ptrdiff_t(count), near.end());
-        float at[kLights * 4], rgb[kLights * 3];
-        for (size_t k = 0; k < count; ++k) {
-            const AlienLight& l = lights_[near[k].second];
-            at[k * 4] = l.x, at[k * 4 + 1] = l.z, at[k * 4 + 2] = l.height, at[k * 4 + 3] = l.seed;
-            rgb[k * 3] = l.rgb[0], rgb[k * 3 + 1] = l.rgb[1], rgb[k * 3 + 2] = l.rgb[2];
-        }
-        setInt(groundProgram_, "uLights", int(count));
-        if (count) {
-            glUniform4fv(glGetUniformLocation(groundProgram_, "uLightAt"), GLsizei(count), at);
-            glUniform3fv(glGetUniformLocation(groundProgram_, "uLightRgb"), GLsizei(count), rgb);
-        }
+        // The grid of another people's lights, by which the ground finds the pools near each point.
+        const bool lit = lightCells_ && site_.state != SettlementState::Ruins;
+        glActiveTexture(GL_TEXTURE14);
+        glBindTexture(GL_TEXTURE_2D, lit ? lightCells_ : 0);
+        setInt(groundProgram_, "uLightCells", 14);
+        glActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D, lit ? lightData_ : 0);
+        setInt(groundProgram_, "uLightData", 3);
+        glActiveTexture(GL_TEXTURE0);
+        setInt(groundProgram_, "uLightCellCount", lit ? lightCellCount_ : 0);
+        setFloat(groundProgram_, "uLightCellM", lightCellM_);
+        setFloat(groundProgram_, "uLightCellHalf", lightCellHalfM_);
     }
     glBindVertexArray(groundVao_);
     glDrawArrays(GL_TRIANGLES, 0, sunShadowState().drawing ? 0 : groundCount_);   // the ground casts no shadow

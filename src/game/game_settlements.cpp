@@ -328,6 +328,7 @@ void Game::updatePlaces(const Terrain& terrain, const CivilizationProfile& civ) 
         patchesKm_ = 0;
         placesTime_ = -1e9;
     }
+    updateFarLights(key, civ);
     // Those worked out on the other thread, if they are still of this planet.
     if (placesLoading_.valid() && placesLoading_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         const PlacesLoad load = placesLoading_.get();
@@ -417,6 +418,49 @@ void Game::updatePlaces(const Terrain& terrain, const CivilizationProfile& civ) 
             load.places.emplace_back(i, std::move(place));
         }
         for (int link : roads) load.roads.emplace_back(link, roadRibbon(plan.road(size_t(link)), land));
+        return load;
+    });
+}
+
+// The lights of the settlements of another people from afar: each where its streets are lit, from the
+// layout of its own lights rather than from points at random. Worked out on another thread for the
+// whole planet (some seconds of work for a couple of thousand places), the gate city from its site.
+void Game::updateFarLights(uint64_t key, const CivilizationProfile& civ) {
+    if (farLightsLoading_.valid() && farLightsLoading_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const FarLightsLoad load = farLightsLoading_.get();
+        if (load.key == key) {
+            WX_TRACE("far-lights-upload");
+            for (const auto& [id, lights] : load.lights) farSettlements_->setFarLights(id, lights);
+        }
+    }
+    if (farLightsKey_ == key) return;
+    // Another planet: what is being worked out for the last one is of no use.
+    if (farLightsCancel_) farLightsCancel_->store(true);
+    if (farLightsLoading_.valid()) return;
+    farLightsKey_ = key;
+    if (!alienPeople(civ.people) || civ.state == SettlementState::Ruins || civ.state == SettlementState::Wild || civ.era == CivilizationEra::None) return;
+    const std::vector<Settlement>& list = planets_->terrain(nearPlanet_)->settlements().list();
+    std::vector<std::pair<int, std::pair<CivilizationProfile, SiteShape>>> jobs;
+    std::optional<std::pair<int, Site>> gate;
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (!list[i].gate) jobs.push_back({int(i), {settlementCivilization(nearPlanet_, list[i]), settlementShape(nearPlanet_, list[i], false)}});
+        else if (nearPlanet_ == sitePlanet_) gate.emplace(int(i), site_);
+    }
+    farLightsCancel_ = std::make_shared<std::atomic<bool>>(false);
+    farLightsLoading_ = std::async(std::launch::async, [key, planet = system_.planets[size_t(nearPlanet_)], jobs = std::move(jobs), gate = std::move(gate),
+                                                        cancel = farLightsCancel_] {
+        FarLightsLoad load;
+        load.key = key;
+        auto keep = [&](int id, const Site& site) {
+            std::vector<SettlementPlace::Light> lights;
+            for (const AlienLight& l : alienLights(site)) lights.push_back({l.x, l.z, {l.rgb[0], l.rgb[1], l.rgb[2]}});
+            if (!lights.empty()) load.lights.emplace_back(id, std::move(lights));
+        };
+        if (gate) keep(gate->first, gate->second);
+        for (const auto& [i, made] : jobs) {
+            if (cancel->load()) break;
+            keep(i, generateSite(planet, &made.first, &made.second));
+        }
         return load;
     });
 }

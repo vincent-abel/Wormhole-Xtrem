@@ -29,6 +29,41 @@ float lowpass(float& memory, float in, double cutoffHz, double dt) {
 Synth::Synth(uint64_t seed, int sampleRate) : rate_(sampleRate), dt_(1.0 / sampleRate), rng_(hashCombine(seed, 0x534F554Eull)) {
     delayL_.assign(size_t(sampleRate * 0.47), 0.0f);
     delayR_.assign(size_t(sampleRate * 0.61), 0.0f);
+    // Mutually prime lengths, so that the combs do not ring on one note.
+    early_.data.assign(size_t(sampleRate * 0.0213), 0.0f);
+    const double combs[4] = {0.0297, 0.0371, 0.0411, 0.0437}, passes[2] = {0.0050, 0.0017};
+    for (int i = 0; i < 4; ++i) combs_[i].data.assign(size_t(sampleRate * combs[i]), 0.0f);
+    for (int i = 0; i < 2; ++i) passes_[i].data.assign(size_t(sampleRate * passes[i]), 0.0f);
+}
+
+// One sample of the echo of what was sent to it; adds it to both sides, a little differently to each.
+float Synth::echoes(float in, float& left, float& right) {
+    auto tap = [](Line& l) -> float& { return l.data[l.at % l.data.size()]; };
+    float& first = tap(early_);
+    const float reflected = first;
+    first = in;
+    ++early_.at;
+    float c[4];
+    for (int i = 0; i < 4; ++i) {
+        float& slot = tap(combs_[i]);
+        c[i] = slot;
+        // Each pass round loses some of its high notes, as sound does on plaster and stone.
+        combs_[i].memory = lowpass(combs_[i].memory, c[i], 3200.0, dt_);
+        slot = in + combs_[i].memory * 0.72f;
+        ++combs_[i].at;
+    }
+    float wet = (c[0] + c[1] + c[2] + c[3]) * 0.25f;
+    for (Line& p : passes_) {
+        float& slot = tap(p);
+        const float held = slot, out = held - 0.6f * wet;
+        slot = wet + 0.6f * out;
+        ++p.at;
+        wet = out;
+    }
+    const float spread = (c[0] - c[3]) * 0.15f;
+    left += reflected * 0.35f + wet + spread;
+    right += reflected * 0.30f + wet - spread;
+    return wet;
 }
 
 void Synth::setState(const AudioState& state) {
@@ -36,12 +71,23 @@ void Synth::setState(const AudioState& state) {
     target_ = state;
 }
 
+Synth::Voice Synth::voice(Sound sound, float pan, float pitch, float level, float dull) {
+    Voice v{};
+    v.sound = sound;
+    v.pan = pan;
+    v.pitch = pitch;
+    v.level = level;
+    v.dull = dull;
+    return v;
+}
+
 void Synth::trigger(Sound sound, float level) { trigger(sound, level, 1.0f); }
 
 void Synth::trigger(Sound sound, float level, float pitch) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (voices_.size() >= 32) return;
-    Voice v{sound, 0.0, float(rng_.range(-0.3, 0.3)), float(rng_.range(0.92, 1.08)) * pitch, level, 0.0f, {}, {}, {}, {}};
+    const float pan = float(rng_.range(-0.3, 0.3));
+    Voice v = voice(sound, pan, float(rng_.range(0.92, 1.08)) * pitch, level, 0.0f);
     v.bubbles.random = uint32_t(rng_.range(1.0, 4.0e9));
     for (float& x : v.vary) x = v.bubbles.chance() * 2.0f - 1.0f;
     voices_.push_back(v);
@@ -51,7 +97,9 @@ void Synth::trigger(Sound sound, float pitch, const HeardAt& at) {
     if (at.level <= 1e-4f) return;
     std::lock_guard<std::mutex> lock(mutex_);
     if (voices_.size() >= 32) return;
-    Voice v{sound, 0.0, std::clamp(at.pan, -1.0f, 1.0f), float(rng_.range(0.92, 1.08)) * pitch, at.level, std::clamp(at.dull, 0.0f, 1.0f), {}, {}, {}, {}};
+    Voice v = voice(sound, std::clamp(at.pan, -1.0f, 1.0f), float(rng_.range(0.92, 1.08)) * pitch, at.level, std::clamp(at.dull, 0.0f, 1.0f));
+    v.lag = float(std::clamp(double(at.delay), -kEarsDelayS, kEarsDelayS) * rate_);
+    v.echo = std::clamp(at.echo, 0.0f, 1.0f);
     v.bubbles.random = uint32_t(rng_.range(1.0, 4.0e9));
     for (float& x : v.vary) x = v.bubbles.chance() * 2.0f - 1.0f;
     voices_.push_back(v);
@@ -65,8 +113,9 @@ HeardAt heardAt(double right, double up, double ahead, double refM, double range
         h.dull = 1.0f;
         return h;
     }
-    // Both ears hear it, the nearer more: never wholly on one side.
+    // Both ears hear it, the nearer more: never wholly on one side; and the far one a little later.
     h.pan = d > 1e-6 ? float(0.8 * right / std::max(d, 0.5)) : 0.0f;
+    h.delay = d > 1e-6 ? float(kEarsDelayS * std::clamp(right / std::max(d, 0.5), -1.0, 1.0)) : 0.0f;
     const double fade = 1.0 - std::clamp((d - 0.7 * rangeM) / (0.3 * rangeM), 0.0, 1.0);
     h.level = float(refM / std::max(d, refM) * fade * fade * (3.0 - 2.0 * fade));
     const double far = std::clamp((d - refM) / std::max(rangeM - refM, 1e-6), 0.0, 1.0);
@@ -397,19 +446,37 @@ void Synth::render(float* out, int frames) {
         left += centre;
         right += centre;
 
+        float sent = 0;
         for (size_t v = 0; v < voices.size();) {
+            Voice& voice = voices[v];
             bool alive = false;
-            float s = oneShot(voices[v], alive) * voices[v].level;
-            if (voices[v].dull > 0.0f) {
+            float s = oneShot(voice, alive) * voice.level;
+            if (voice.dull > 0.0f) {
                 // The far and the behind lose their high notes: from about 12 kHz to a few hundred hertz.
-                const double cut = 12000.0 * std::pow(0.04, double(voices[v].dull));
-                s = lowpass(voices[v].air[1], lowpass(voices[v].air[0], s, cut, dt_), cut, dt_);
+                const double cut = 12000.0 * std::pow(0.04, double(voice.dull));
+                s = lowpass(voice.air[1], lowpass(voice.air[0], s, cut, dt_), cut, dt_);
             }
-            left += s * (0.5f - 0.5f * voices[v].pan) * 2.0f * state_.effects;
-            right += s * (0.5f + 0.5f * voices[v].pan) * 2.0f * state_.effects;
+            float sL = s, sR = s;
+            if (voice.lag != 0.0f) {
+                // The far ear hears what the near one heard `lag` samples ago (between two samples).
+                constexpr uint32_t kPast = Voice::kPast;
+                voice.past[voice.at % kPast] = s;
+                const float back = std::fabs(voice.lag);
+                const uint32_t whole = uint32_t(back);
+                const float part = back - float(whole);
+                auto ago = [&](uint32_t n) { return n <= voice.at && n < kPast ? voice.past[(voice.at - n) % kPast] : 0.0f; };
+                const float late = ago(whole) * (1.0f - part) + ago(whole + 1) * part;
+                ++voice.at;
+                (voice.lag > 0.0f ? sL : sR) = late;
+            }
+            left += sL * (0.5f - 0.5f * voice.pan) * 2.0f * state_.effects;
+            right += sR * (0.5f + 0.5f * voice.pan) * 2.0f * state_.effects;
+            sent += s * voice.echo;
             if (alive) ++v;
             else voices.erase(voices.begin() + long(v));
         }
+        // The walls send back what was called among them.
+        echoes(sent * state_.effects, left, right);
         // Only the low notes of it all come through the water over the ears.
         const float dullL = lowpass(muffle_[1], lowpass(muffle_[0], left, 420.0, dt_), 420.0, dt_), dullR = lowpass(muffle_[3], lowpass(muffle_[2], right, 420.0, dt_), 420.0, dt_);
         if (state_.under > 1e-4f) {

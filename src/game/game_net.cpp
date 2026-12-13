@@ -37,6 +37,8 @@ Game::~Game() {
     siteRenderer_.reset();
     if (settlementLoading_.valid()) settlementLoading_.wait();
     if (placesLoading_.valid()) placesLoading_.wait();
+    if (farLightsCancel_) farLightsCancel_->store(true);
+    if (farLightsLoading_.valid()) farLightsLoading_.wait();
     towns_.clear();
     townPool_.clear();
     townCrowd_.reset();

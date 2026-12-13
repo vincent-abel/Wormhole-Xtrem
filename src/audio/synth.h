@@ -35,9 +35,14 @@ enum class Sound { Click, Target, JumpStart, JumpEnd, Land, Step, Board, GateLoc
 // falling as one over the distance, and to nothing at rangeM), and how dull (0 .. 1: the air takes the
 // high notes of a far sound, the head those of one behind). `right`, `up`, `ahead`: where it is from the
 // ears, in metres along the listener's right, up and forward.
+// `delay`: seconds by which the far ear hears it after the near one (positive: the left ear is the far
+// one), at most the width of a head. `echo`: 0 .. 1, how much of it the walls round the listener
+// send back, as a short ringing tail (heardAt leaves it at 0: only the caller knows where it is).
 struct HeardAt {
     float pan = 0, level = 1, dull = 0;
+    float delay = 0, echo = 0;
 };
+constexpr double kEarsDelayS = 0.00066;   // a sound straight from one side reaches the other ear this much later
 HeardAt heardAt(double right, double up, double ahead, double refM, double rangeM);
 
 class Synth {
@@ -79,11 +84,17 @@ private:
         float air[2] = {};         // the memories of that filter
         float low[4] = {};         // filter memories of its own
         float vary[4] = {};        // -1..1, what makes it differ from the others of its kind
+        float lag = 0;             // samples by which the far ear hears it later (positive: the left)
+        float echo = 0;            // how much of it goes to the walls' echo
+        static constexpr uint32_t kPast = 48;
+        float past[kPast] = {};    // its last samples, for the far ear
+        uint32_t at = 0;
         Bubbles bubbles;
     };
     struct Bell {
         double freq, time, pan;
     };
+    static Voice voice(Sound sound, float pan, float pitch, float level, float dull);
     float noise();
     float oneShot(Voice& v, bool& alive);
     void music(float& left, float& right);
@@ -103,6 +114,15 @@ private:
     float muffle_[4] = {};           // those of the water over the ears, two for each side
     std::vector<float> delayL_, delayR_;
     size_t delayPos_ = 0;
+    // The echo of the walls round the listener (Schroeder's reverberator): a first reflection, four
+    // combs that ring for under a second, two all-passes that diffuse them.
+    struct Line {
+        std::vector<float> data;
+        size_t at = 0;
+        float memory = 0;          // of the damping in a comb
+    };
+    Line early_, combs_[4], passes_[2];
+    float echoes(float in, float& left, float& right);
 };
 
 }  // namespace wx

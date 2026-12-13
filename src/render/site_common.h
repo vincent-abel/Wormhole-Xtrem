@@ -29,7 +29,10 @@ struct WildProp {
     bool arid = false;        // a plant of dry ground
     dvec3 atM;                // its foot, in the view's metres (exact: the ground's curve is in it)
     float heading = 0, sizeM = 1, seed = 0;
+    float shown = 1;          // how much of it is drawn, 0 to 1 (a far tree handing over to the far forest)
 };
+// The trees and animals of the open ground cast their shadows on the sun's maps this far round the eye.
+constexpr double kWildShadowM = 140.0;
 
 // Another player on foot, drawn as a person of the crowd.
 struct PilotFigure {

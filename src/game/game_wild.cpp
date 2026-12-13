@@ -8,17 +8,22 @@
 #include "planet/settlements.h"
 #include "render/prop_models.h"
 #include "render/shadow_map.h"
+#include "render/view_frustum.h"
 
 namespace wx {
 
 namespace {
 constexpr double kWildAltitudeKm = 3.0;   // higher, they are too small to see
 constexpr int kWildBudget = 1500;         // places worked out in one frame
+constexpr int kFarTreeBudget = 250;       // places of the far forest worked out in one frame
+// The trees of the groves and the large trees give way to the far forest, which stands for them, over
+// these distances (metres): within the reach of their tiers (wild_cover.cpp).
+constexpr double kGroveHandOver[2] = {340.0, 410.0};
+constexpr double kLargeHandOver[2] = {760.0, 880.0};
 constexpr double kWalkerReachM = 32.0;    // the animals run from a walker this close
 constexpr double kShipReachM = 90.0;      // and from a ship
 constexpr double kSwardAltitudeKm = 0.06; // higher, the sward is out of reach
 constexpr int kSwardBudget = 3;           // patches of it worked out in one frame
-constexpr double kWildShadowM = 140.0;    // the trees and animals cast their shadows this far round the eye
 constexpr double kSwardAnchorM = 60.0;    // the sward is handed over again once the walker is this far from where it was
 
 // What the GPU spends on each part of the wild, for the frame trace (only while it is written): each
@@ -82,6 +87,7 @@ void Game::updateWild() {
     const Terrain* terrain = inSystem_ && nearPlanet_ >= 0 && planets_ ? planets_->terrain(nearPlanet_) : nullptr;
     if (!terrain || !terrain->solid() || altitudeKm_ > kWildAltitudeKm) {
         wild_.reset();
+        wildFar_.reset();
         sward_.reset();
         fauna_.reset();
         wildTerrain_ = nullptr;
@@ -91,6 +97,7 @@ void Game::updateWild() {
     const Planet& p = system_.planets[size_t(nearPlanet_)];
     if (terrain != wildTerrain_) {
         wild_ = std::make_unique<WildCover>(*terrain, p.seed);
+        wildFar_ = std::make_unique<WildCover>(*terrain, p.seed, WildCover::Reach::Far);
         sward_ = std::make_unique<Sward>(*terrain, p.seed);
         wildFrame_.swardRevision = ~0ull;   // the tufts on the GPU are those of another world
         fauna_ = std::make_unique<Fauna>(*terrain, p.seed, p.atmosphere);
@@ -100,6 +107,7 @@ void Game::updateWild() {
     const Quat back = spin(nearPlanet_).conjugate();
     const dvec3 camera = back.rotate(sysKm_ + cameraOffsetKm_ - p.posKm);
     wild_->update(normalize(camera), kWildBudget);
+    wildFar_->update(normalize(camera), kFarTreeBudget);
     if (altitudeKm_ < kSwardAltitudeKm) sward_->update(normalize(camera), kSwardBudget);
 
     // What frightens the animals: the walker, the parked ship, the ship in flight (the more, the lower
@@ -127,6 +135,10 @@ void Game::prepareWild(const dvec3& camKm, const Mat4& viewProj) {
     const dvec3 dir = normalize(turned.conjugate().rotate(camKm - p.posKm));
     const dvec3 groundKm = dir * (wildTerrain_->radiusKm() + wildTerrain_->surfaceHeight(dir));
     SiteView v = wildView(nearPlanet_, groundKm, camKm, viewProj);
+    // The open country is veiled as the terrain round it is (as a settlement's is), so that the far
+    // forest and the flocks keep the colours of the hills and the sky they stand against.
+    const float countryHazeKm = float(p.radiusKm * 0.014 / 0.22);
+    v.hazeKm = countryHazeKm;
     if (!wildLife_) wildLife_ = std::make_unique<WildLifeRenderer>();
     const FloraLook look = floraLook(p.seed, p.type);
     if (wildLook_ != wildTerrain_) {
@@ -147,28 +159,69 @@ void Game::prepareWild(const dvec3& camKm, const Mat4& viewProj) {
     };
     std::vector<WildProp>& things = f.things;
     std::vector<WildPlant>& plants = f.plants;
+    // How much of a tree is shown as it hands over to the far forest: the trees of the groves and the
+    // large ones fade out by a dither, the far forest's fade in, each by the share of the trees it
+    // stands for.
+    auto handOver = [&](const dvec3& atM, const double range[2]) { return smoothstep(range[0], range[1], length(atM - v.cameraM)); };
+    auto prop = [&](const WildThing& t) {
+        WildProp w;
+        w.kind = t.kind == WildKind::Rock ? int(PropKind::Rock) : t.kind == WildKind::Tree ? int(PropKind::Tree) : int(PropKind::Shrub);
+        w.arid = t.species == Species::AridTree || t.species == Species::AridShrub || (t.arid && t.kind == WildKind::Shrub);
+        w.atM = inView(t.posKm);
+        w.heading = t.heading;
+        w.sizeM = t.sizeM;
+        w.seed = t.seed;
+        return w;
+    };
+    auto plant = [&](const WildThing& t) {
+        WildPlant w;
+        w.species = t.species;
+        w.atM = inView(t.posKm);
+        w.heading = t.heading;
+        w.sizeM = t.sizeM;
+        w.seed = t.seed;
+        return w;
+    };
     wild_->visit([&](const WildThing& t) {
         if (t.kind == WildKind::Rock || speciesFromFiles(t.species)) {
-            WildProp w;
-            w.kind = t.kind == WildKind::Rock ? int(PropKind::Rock) : t.kind == WildKind::Tree ? int(PropKind::Tree) : int(PropKind::Shrub);
-            w.arid = t.species == Species::AridTree || t.species == Species::AridShrub || (t.arid && t.kind == WildKind::Shrub);
-            w.atM = inView(t.posKm);
-            w.heading = t.heading;
-            w.sizeM = t.sizeM;
-            w.seed = t.seed;
+            WildProp w = prop(t);
+            if (t.kind == WildKind::Tree && (t.tier == 1 || t.tier == 3)) {
+                w.shown = float(1.0 - handOver(w.atM, t.tier == 3 ? kGroveHandOver : kLargeHandOver));
+                if (w.shown <= 0.0f) return;
+            }
             things.push_back(w);
         } else {
             // Where the sward grows, it is the grass: the clumps of the cover would only stand out of it.
             if (t.species == Species::Grass && sward_ && sward_->grows()) return;
-            WildPlant w;
-            w.species = t.species;
-            w.atM = inView(t.posKm);
-            w.heading = t.heading;
-            w.sizeM = t.sizeM;
-            w.seed = t.seed;
+            WildPlant w = plant(t);
+            if (t.kind == WildKind::Tree && (t.tier == 1 || t.tier == 3)) {
+                w.shown = float(1.0 - handOver(w.atM, t.tier == 3 ? kGroveHandOver : kLargeHandOver));
+                if (w.shown <= 0.0f) return;
+            }
             plants.push_back(w);
         }
     });
+    // Of the far forest only what is in sight (thousands of trees round the eye) is handed on.
+    const ViewFrustum frustum(viewProj);
+    if (wildFar_)
+        wildFar_->visit([&](const WildThing& t) {
+            const dvec3 relKm = p.posKm + turned.rotate(t.posKm + t.up * (0.0005 * t.sizeM)) - camKm;
+            if (!frustum.sees(relKm, 0.001 * t.sizeM)) return;
+            const dvec3 atM = inView(t.posKm);
+            // (and towards the edge of its reach it fades away into the forest's colour on the ground)
+            const double reach = wildTier(kFarTreeTier).rangeM, edge[2] = {0.75 * reach, 0.97 * reach};
+            const float shown = float(lerp(handOver(atM, kLargeHandOver), handOver(atM, kGroveHandOver), double(t.groveShare)) * (1.0 - handOver(atM, edge)));
+            if (shown <= 0.0f) return;
+            if (speciesFromFiles(t.species)) {
+                WildProp w = prop(t);
+                w.shown = shown;
+                things.push_back(w);
+            } else {
+                WildPlant w = plant(t);
+                w.shown = shown;
+                plants.push_back(w);
+            }
+        });
     if (sward_ && sward_->grows() && altitudeKm_ < kSwardAltitudeKm) {
         // The tufts in the metres of a point of the ground near the walker, handed to the GPU again only
         // when the patches change or he has gone some way from it.
@@ -200,7 +253,6 @@ void Game::prepareWild(const dvec3& camKm, const Mat4& viewProj) {
                     w.normalX = float(dot(t.normal, east));
                     w.normalZ = float(dot(t.normal, north));
                     w.dry = t.dry;
-                    for (int i = 0; i < 3; ++i) w.rgb[i] = t.rgb[i];
                     tufts.push_back(w);
                 }
                 patch.middleM = (lo + hi) * 0.5;
@@ -210,6 +262,7 @@ void Game::prepareWild(const dvec3& camKm, const Mat4& viewProj) {
             wildLife_->setSward(tufts, std::move(patches));
         }
         f.swardView = wildView(nearPlanet_, f.swardAnchorKm, camKm, viewProj);
+        f.swardView.hazeKm = countryHazeKm;
         f.sward = true;
     }
     f.view = v;

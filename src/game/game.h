@@ -576,6 +576,7 @@ private:
     std::unique_ptr<PlanetRenderer> planets_;
     // The rocks and plants of the open ground round the camera, on the planet it is near.
     std::unique_ptr<WildCover> wild_;
+    std::unique_ptr<WildCover> wildFar_;   // the far forest
     std::unique_ptr<Sward> sward_;
     const Terrain* wildTerrain_ = nullptr;
     // Its animals, and what draws them and the plants built from code.

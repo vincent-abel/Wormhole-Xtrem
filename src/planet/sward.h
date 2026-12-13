@@ -1,7 +1,6 @@
 // The sward: the dense, low grass that covers the main ground of a living world round the walker, a
 // tuft in every cell of a fine grid laid on the faces of the cube-sphere. Each tuft stands on the slope
-// of the ground it grows on and takes its colour as it is drawn (an estimate of that colour is kept for
-// where its foot is hidden from the eye), and grows only where the ground is
+// of the ground it grows on and takes its colour as it is drawn, and grows only where the ground is
 // drawn as grass: not on the rock of steep or bare ground, nor on sand, dirt, snow or the beach, nor in
 // the water, nor on the ground of a gate or a settlement. Like the wild cover, every tuft is drawn from the planet's seed
 // alone, and the cells are worked out a patch at a time and kept while the walker is near.
@@ -20,7 +19,6 @@ class Terrain;
 struct SwardTuft {
     dvec3 posKm;              // its foot, in the planet's own frame
     dvec3 normal;             // of the ground there, unit, planet frame
-    float rgb[3] = {0, 0, 0}; // about the colour the ground shader gives the ground there (linear, unlit)
     float heightM = 0.3f;     // how high its blades stand (0 where nothing grows)
     float dry = 0;            // 0 green .. 1 turned to straw (towards dry or sandy ground)
     float heading = 0, seed = 0;

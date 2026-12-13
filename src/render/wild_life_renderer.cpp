@@ -16,17 +16,20 @@ namespace wx {
 namespace {
 
 constexpr double kWindHeading = 1.1;   // as PlazaLifeRenderer's
-constexpr double kMinWingPixels = 11.0; // the least span of a bird on the screen
+constexpr double kMinWingPixels = 14.0; // the least span of a bird on the screen
+constexpr double kFarthestPlantM = 3000.0;   // the far forest's reach
 
 // The plants: they bend with the wind, more towards their top, and the grass and the leaves flutter.
 const char* kPlantVs = R"(
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal;
 layout(location=2) in vec4 aData;    // part, along, across, how far it sways (metres per metre of size)
 layout(location=3) in vec4 aWhere;   // x, height, z, heading
-layout(location=4) in vec4 aLook;    // size, seed, 0, 0
+layout(location=4) in vec4 aLook;    // size, seed, how much of it is shown, 0
 uniform vec2 uWind;
 out vec3 vLocal; out vec3 vRel; out vec3 vNormal; out vec3 vModel; out vec4 vData; out float vSeed;
+flat out float vShown;
 void main() {
+    vShown = aLook.z;
     float s = aLook.x, seed = aLook.y, t = uTime;
     int part = int(aData.x + 0.5);
     vec3 p = aPos * s;
@@ -49,6 +52,7 @@ void main() {
 })";
 const char* kPlantFs = R"(
 in vec3 vLocal; in vec3 vRel; in vec3 vNormal; in vec3 vModel; in vec4 vData; in float vSeed;
+flat in float vShown;
 uniform vec3 uLeaf, uNeedle, uDryLeaf, uGrass, uBark, uAlienBody, uAlienTip, uGlow;
 uniform vec3 uBloom[3];
 uniform float uGlows, uCasting;
@@ -61,6 +65,8 @@ bool cut(float inside) {
     return a < 0.25 + 0.5 * dither;
 }
 void main() {
+    // A far tree handing over to the far forest shows that much of itself, by a dither.
+    if (vShown < 1.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy + 29.0, vec2(0.06711056, 0.00583715)))) >= vShown) discard;
     int part = int(vData.x + 0.5);
     float u = vData.y, v = vData.z;
     float d = length(vRel);
@@ -304,18 +310,21 @@ void main() {
         // A bird against the sky: further off, less of its colour and more of its dark outline; and as
         // its wings are too small there to be seen beating, they flicker instead, the pale underside
         // flashing as they rise and the dark back as they fall, so that a far flock twinkles as one.
-        float far = smoothstep(0.08, 0.3, d);
-        col *= 1.0 - 0.55 * far;
-        if (part == 3) col *= 1.0 + smoothstep(0.2, 0.45, d) * 0.9 * vBeat;
-        d *= 0.4;
+        // (A bird spans hardly a pixel there, and the frames blend it with the sky round it: it is drawn
+        // darker than its colour so that the flock still reads as dark against the sky.)
+        float far = smoothstep(0.06, 0.3, d);
+        col *= 1.0 - 0.78 * far;
+        if (part == 3) col *= 1.0 + smoothstep(0.2, 0.45, d) * 0.5 * vBeat;
+        d *= 0.25;
     }
     oCol = vec4(haze(col, d) + glow, alpha);
 })";
 
 
 // The sward: tufts of short blades standing on the slope of the ground under them, in the colour the
-// ground is drawn with at their foot (read from the picture before the sward; where something nearer
-// hides the foot, such as the crest of a hill, an estimate of that colour lit as the ground is). Near
+// ground is drawn with at their foot (read from the picture before the sward; a tuft whose foot is hidden
+// by something nearer, such as the crest of a hill, is not drawn at all, for no colour of its own would
+// match the ground round it). Near
 // the eye they are a living grass round that colour: fresher or yellower in patches and blade by blade,
 // with straw among them, dark at their feet, lighter to their tips, the sun showing through them; they
 // ripple in the wind. Towards the edge of its reach the tufts shrink into the ground and take its colour
@@ -325,15 +334,15 @@ layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal;
 layout(location=2) in vec4 aData;    // part, along, shade, sway
 layout(location=3) in vec4 aWhere;   // x, height, z, heading
 layout(location=4) in vec4 aLook;    // height of the blades, seed, normal of the ground x, z
-layout(location=5) in vec4 aMore;    // dryness, then the estimate of the ground's colour (unlit)
+layout(location=5) in float aDry;    // dryness
 uniform vec2 uWind;
 uniform vec2 uPictureSize;           // pixels
 uniform float uRange;                // metres: the tufts are gone there
+uniform sampler2D uGroundDepth;      // the depth of the picture before the sward (reversed: the nearer, the greater)
 out vec3 vLocal; out vec3 vRel; out vec3 vNormal; out vec4 vData; out float vSeed;
-flat out vec3 vGroundN; flat out vec3 vFoot; flat out vec2 vFootUv; flat out float vDry, vFootPixels, vFootDepth, vFootW, vProbe; flat out vec3 vEstimate;
+flat out vec3 vGroundN; flat out vec3 vFoot; flat out vec2 vFootUv; flat out float vDry, vFootPixels;
 void main() {
     float seed = aLook.y, t = uTime;
-    vProbe = aData.x > 50.0 ? 1.0 : 0.0;   // the first blade of the tuft's mesh: where the tuft is measured
     // It shrinks into the ground towards the edge of its reach rather than end at once.
     vec3 footRel = placed(aWhere.xyz);
     float h = aLook.x * (1.0 - smoothstep(uRange * 0.55, uRange, length(footRel) * 1000.0));
@@ -358,31 +367,28 @@ void main() {
     vGroundN = uAxes * ground;
     vData = aData;
     vSeed = seed;
-    vDry = aMore.x;
-    vEstimate = aMore.yzw;
-    // Where its foot is in the picture, how far (and how deep) it is there, and how many pixels the tuft
-    // spans.
+    vDry = aDry;
+    // Where its foot is in the picture, and how many pixels the tuft spans.
     vFoot = aWhere.xyz + ground * 0.03;
     vec4 clip = uViewProj * vec4(footRel, 1.0);
     vFootUv = clip.w > 1e-6 ? clamp(clip.xy / clip.w * 0.5 + 0.5, 0.0, 1.0) : vec2(0.5, 0.0);
-    vFootDepth = clip.w > 1e-6 ? clip.z / clip.w : 0.0;
-    vFootW = max(clip.w, 1e-6);
     vec4 top = uViewProj * vec4(placed(aWhere.xyz + ground * max(h, 0.05)), 1.0);
     vFootPixels = clip.w > 1e-6 && top.w > 1e-6 ? length(top.xy / top.w - clip.xy / clip.w) * 0.5 * uPictureSize.y : 64.0;
-    gl_Position = h < 0.02 ? vec4(2.0, 2.0, 2.0, 1.0) : uViewProj * vec4(vRel, 1.0);
+    // Where the picture holds something nearer than the foot (the crest of a hill hides it, or a rock),
+    // the whole tuft is left out: depth times distance is the same everywhere.
+    bool hidden = false;
+    if (clip.w > 1e-6) {
+        float scene = texelFetch(uGroundDepth, ivec2(vFootUv * (uPictureSize - 1.0) + 0.5), 0).r;
+        float sceneW = scene > 0.0 ? clip.z / scene : 1e9;
+        hidden = clip.w - sceneW > 0.5 * (0.0006 + 0.03 * clip.w);
+    }
+    gl_Position = h < 0.02 || hidden ? vec4(2.0, 2.0, 2.0, 1.0) : uViewProj * vec4(vRel, 1.0);
 })";
 const char* kSwardFs = R"(
 layout(early_fragment_tests) in;
 in vec3 vLocal; in vec3 vRel; in vec3 vNormal; in vec4 vData; in float vSeed;
-flat in vec3 vGroundN; flat in vec3 vFoot; flat in vec2 vFootUv; flat in float vDry, vFootPixels, vFootDepth, vFootW, vProbe; flat in vec3 vEstimate;
-// How the ground as drawn compares with its estimate, over the tufts whose foot shows: this frame's
-// tally and the last frame's, in 16 slots (to spare the counters), each the sum of red, green, blue
-// (times 256) and how many were measured.
-layout(std430, binding = 3) buffer SwardTally { uint tally[64]; };
-layout(std430, binding = 4) readonly buffer SwardTallied { uint tallied[64]; };
+flat in vec3 vGroundN; flat in vec3 vFoot; flat in vec2 vFootUv; flat in float vDry, vFootPixels;
 uniform sampler2D uGround;           // the picture as it stood before the sward, with its mipmaps
-uniform sampler2D uGroundDepth;      // and its depth (reversed: the nearer, the greater)
-uniform vec2 uPictureSize;
 uniform vec3 uGrassTone;             // the world's own grass
 uniform float uStrange;              // 1 on a strange world, whose grass is of its own colour
 out vec4 oCol;
@@ -405,42 +411,6 @@ void main() {
     // The ground at its foot as drawn there (lit, shaded and veiled), blurred over about the tuft's size.
     float lod = max(log2(vFootPixels * 0.5), 0.0);
     vec3 ground = textureLod(uGround, vFootUv, lod).rgb;
-    // Where the picture holds something nearer than the foot there (the crest of a hill hides it, or a
-    // rock), the ground that shows just over what hides it, if it is about as far as the foot; else the
-    // estimate of the ground's colour, lit and veiled as the ground would be, and made as much like the
-    // ground as drawn as it was, the frame before, where the feet of the tufts showed.
-    float tolerance = 0.0006 + 0.03 * vFootW;
-    ivec2 pixel = ivec2(vFootUv * (uPictureSize - 1.0) + 0.5);
-    float scene = texelFetch(uGroundDepth, pixel, 0).r;
-    float sceneW = scene > 0.0 ? vFootW * vFootDepth / scene : 1e9;   // depth times distance is the same everywhere
-    float hidden = smoothstep(0.5, 1.5, (vFootW - sceneW) / tolerance);
-    vec3 estimate = vEstimate * groundLight;
-    if (vProbe > 0.5 && hidden <= 0.0 && d < 30.0 && all(greaterThan(vFootUv, vec2(0.002))) && all(lessThan(vFootUv, vec2(0.998)))) {
-        uvec3 ratio = uvec3(clamp(ground / max(haze(estimate, vFootW), vec3(1e-4)), 0.2, 5.0) * 256.0);
-        uint slot = uint(gl_FragCoord.x + 7.0 * gl_FragCoord.y) % 16u * 4u;
-        atomicAdd(tally[slot], ratio.r);
-        atomicAdd(tally[slot + 1u], ratio.g);
-        atomicAdd(tally[slot + 2u], ratio.b);
-        atomicAdd(tally[slot + 3u], 1u);
-    }
-    if (hidden > 0.0) {
-        uvec4 sum = uvec4(0u);
-        for (int i = 0; i < 16; ++i) sum += uvec4(tallied[i * 4], tallied[i * 4 + 1], tallied[i * 4 + 2], tallied[i * 4 + 3]);
-        vec3 gain = sum.w > 8u ? vec3(sum.xyz) / (256.0 * float(sum.w)) : vec3(1.0);
-        vec3 behind = haze(estimate * gain, vFootW);
-        for (int i = 1; i <= 8; ++i) {
-            ivec2 at = pixel + ivec2(0, 2 * i * i);
-            if (at.y >= int(uPictureSize.y)) break;
-            float z = texelFetch(uGroundDepth, at, 0).r;
-            if (z <= 0.0) break;   // the sky: nothing like the foot's ground there
-            float w = vFootW * vFootDepth / z;
-            if (w > vFootW - tolerance) {
-                if (w < vFootW * 1.6 + 0.005) behind = textureLod(uGround, (vec2(at) + vec2(0.5, 0.5 + exp2(lod))) / uPictureSize, lod).rgb;
-                break;
-            }
-        }
-        ground = mix(ground, behind, hidden);
-    }
     // Near, the blades are a grass of their own round that colour; further off, all of it fades into the
     // ground's own colour.
     float far = smoothstep(14.0, 40.0, d);
@@ -531,30 +501,23 @@ WildLifeRenderer::WildLifeRenderer() {
         }
     upload(animalVao_, animalVbo_, animalInstances_, all, 3);
     all.clear();
-    for (int lod = 0; lod < kSwardLods; ++lod) {
-        std::vector<WildVertex> mesh = swardMesh(lod);
-        for (size_t i = 0; i < std::min<size_t>(3, mesh.size()); ++i) mesh[i].part += 100.0f;   // the tuft is measured on its first triangle
-        append(all, mesh, sward_[lod]);
-    }
+    for (int lod = 0; lod < kSwardLods; ++lod) append(all, swardMesh(lod), sward_[lod]);
     upload(swardVao_, swardVbo_, swardInstances_, all, 3);
+    // A tuft is two vec4 and its dryness.
+    glBindVertexArray(swardVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, swardInstances_);
+    for (GLuint k = 0; k < 3; ++k)
+        glVertexAttribPointer(3 + k, k < 2 ? 4 : 1, GL_FLOAT, GL_FALSE, sizeof(WildTuft), reinterpret_cast<void*>(size_t(k) * 4 * sizeof(float)));
+    glBindVertexArray(0);
     const std::string svs = std::string("#version 450 core\n") + kSitePlacementGlsl + "uniform float uTime;\n" + kSwardVs;
     const std::string sfs = std::string("#version 450 core\n") + kSiteLightingGlsl + kSunShadowGlsl + kCityShadowGlsl + kSwardFs;
     swardProgram_ = makeProgram("sward", svs.c_str(), sfs.c_str());
     glGenBuffers(1, &swardCommands_);
-    glGenBuffers(2, swardTally_);
-    for (GLuint b : swardTally_) {
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, b);
-        glBufferStorage(GL_SHADER_STORAGE_BUFFER, 64 * sizeof(GLuint), nullptr, GL_DYNAMIC_STORAGE_BIT);
-        const GLuint zero = 0;
-        glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
-    }
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 }
 
 WildLifeRenderer::~WildLifeRenderer() {
     GLuint buffers[] = {plantVbo_, plantInstances_, animalVbo_, animalInstances_, swardVbo_, swardInstances_, swardCommands_};
     glDeleteBuffers(7, buffers);
-    glDeleteBuffers(2, swardTally_);
     glDeleteFramebuffers(1, &groundFbo_);
     glDeleteTextures(1, &groundCopy_);
     glDeleteTextures(1, &groundDepth_);
@@ -615,8 +578,8 @@ void WildLifeRenderer::drawPlants(const SiteView& view, const std::vector<WildPl
             if (size < 0.05) continue;
         }
         const int lod = d / std::max(radiusM, 0.5) < (cover ? 12.0 : 4.5) ? 0 : 1;
-        if (d > 2500.0) continue;
-        lists[s][lod].insert(lists[s][lod].end(), {float(p.atM.x), float(p.atM.y), float(p.atM.z), p.heading, float(size), p.seed, 0.0f, 0.0f});
+        if (d > kFarthestPlantM || p.shown <= 0.0f) continue;
+        lists[s][lod].insert(lists[s][lod].end(), {float(p.atM.x), float(p.atM.y), float(p.atM.z), p.heading, float(size), p.seed, p.shown, 0.0f});
         ++plantsDrawn_;
     }
     setSiteCommon(plantProgram_, view, noise_);
@@ -743,7 +706,6 @@ void WildLifeRenderer::drawSward(const SiteView& view) {
     const int w = std::max(viewport[2], 1), h = std::max(viewport[3], 1);
     if (w != groundW_ || h != groundH_) {
         glDeleteTextures(1, &groundCopy_);
-    glDeleteTextures(1, &groundDepth_);
         glGenTextures(1, &groundCopy_);
         glBindTexture(GL_TEXTURE_2D, groundCopy_);
         const int levels = 1 + int(std::floor(std::log2(double(std::max(w, h)))));
@@ -789,23 +751,12 @@ void WildLifeRenderer::drawSward(const SiteView& view) {
     glActiveTexture(GL_TEXTURE0 + unit);
     glBindTexture(GL_TEXTURE_2D, groundCopy_);
     setInt(swardProgram_, "uGround", unit);
-    // This frame's tally starts afresh; the last frame's is read.
-    const GLuint zero = 0;
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, swardTally_[tallyNext_]);
-    glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, swardTally_[tallyNext_]);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, swardTally_[1 - tallyNext_]);
-    tallyNext_ = 1 - tallyNext_;
     glDisable(GL_CULL_FACE);
     glBindVertexArray(swardVao_);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, swardCommands_);
     glBufferData(GL_DRAW_INDIRECT_BUFFER, GLsizeiptr(commands.size() * sizeof(Command)), commands.data(), GL_STREAM_DRAW);
     glMultiDrawArraysIndirect(GL_TRIANGLES, nullptr, GLsizei(commands.size()), 0);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, 0);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, 0);
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0 + unit + 1);

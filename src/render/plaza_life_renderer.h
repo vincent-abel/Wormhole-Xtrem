@@ -59,7 +59,7 @@ private:
         float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};   // bounds of the model, metres
         int impostor = -1;               // its far views (a tree of the open ground), once drawn
         std::vector<float> instances;    // 8 floats each: x, y, z, heading, scale, seed, sway, and how far it has turned into its far card
-        std::vector<float> wild;         // the same, for the open ground
+        std::vector<float> wild;         // the same, for the open ground (but the last: how much of it is drawn)
     };
     void loadProps(const std::string& assets);
     void placeProps(const Site& site);
@@ -71,6 +71,7 @@ private:
     std::unique_ptr<TreeImpostors> impostors_;
     size_t impostorsBaked_ = 0;          // props_ before this one have their far views, if they are trees
     std::vector<float> far_;             // the far trees of one model, as the props
+    unsigned wildFrames_ = 0;            // frames of the open ground drawn, to move the dither from one to the next
     std::vector<Prop> props_;
     std::vector<GLuint> propPictures_;
     GLuint propProgram_ = 0;

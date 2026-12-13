@@ -26,6 +26,7 @@ constexpr int kSprayPerFountain = 4200;
 constexpr double kWindHeading = 1.1;        // the wind blows towards this heading (radians from north towards east)
 // A tree of the open ground turns into its far card between these distances, in its own sizes.
 constexpr double kCardFrom = 11.0, kCardTo = 13.0;
+constexpr double kWildFarM = 3000.0;         // no tree of the open ground is drawn further off (the far forest's reach)
 
 // What a vertex belongs to.
 enum Part { kStone, kMetal, kCloth, kBark, kLeaf, kBirdBody, kWing, kWater };
@@ -252,11 +253,12 @@ in vec3 vLocal; in vec3 vRel; in vec3 vNormal; in vec2 vUv; in float vUp; in flo
 flat in float vTurned;
 uniform float uCast, uShadowLight, uLeaf, uKind;
 uniform vec3 uFoliage = vec3(1.0);   // the world's shade of the leaves
+uniform vec2 uDitherShift;           // moves the dither below from one frame to the next, when the frames are blended
 uniform sampler2D uPicture;
 out vec4 oCol;
 void main() {
     // A far tree turning into its card (TreeImpostors) leaves the pixels the card takes, by a dither.
-    if (vTurned > 0.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy + 17.0, vec2(0.06711056, 0.00583715)))) < vTurned) discard;
+    if (vTurned > 0.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy + uDitherShift + 17.0, vec2(0.06711056, 0.00583715)))) < vTurned) discard;
     vec4 tex = texture(uPicture, vUv);
     if (uLeaf > 0.5) {
         // Alpha cut: the alpha of the smaller pictures is raised so that the leaves do not thin out with
@@ -729,6 +731,15 @@ void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows, bool wild)
     setInt(propProgram_, "uPicture", 1);
     if (wild) glUniform3f(glGetUniformLocation(propProgram_, "uFoliage"), view.foliage[0], view.foliage[1], view.foliage[2]);
     else glUniform3f(glGetUniformLocation(propProgram_, "uFoliage"), 1.0f, 1.0f, 1.0f);
+    // Blended over the frames, the dither of the trees turning into their cards moves from one frame to
+    // the next, so that the mesh and the card mix rather than show a fixed screen of dots.
+    float shift[2] = {0, 0};
+    if (wild && !coarse && view.steady > 0.5) {
+        const unsigned n = ++wildFrames_;
+        shift[0] = std::floor(float(std::fmod(n * 0.7548776662, 1.0)) * 64.0f);
+        shift[1] = std::floor(float(std::fmod(n * 0.5698402910, 1.0)) * 64.0f);
+    }
+    glUniform2f(glGetUniformLocation(propProgram_, "uDitherShift"), shift[0], shift[1]);
     glActiveTexture(GL_TEXTURE1);
     const ViewFrustum frustum(view.viewProj);
     std::vector<float> sorted;
@@ -758,12 +769,13 @@ void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows, bool wild)
                 const dvec3 middle(q[0], q[1] + 0.5 * h, q[2]);
                 if (!frustum.sees(siteRelativeKm(view, middle), std::max(0.5 * h, prop.radius * double(q[4])) * 1.15 / 1000.0)) lod = -1;
             }
-            if (d * size > 3000.0) lod = -1;
+            if (d * size > kWildFarM) lod = -1;
+            if (wild && q[7] <= 0.0f) lod = -1;
             if (cards && lod >= 0) {
                 const float t = float(smoothstep(kCardFrom, kCardTo, d));
                 if (t > 0.0f) {
                     far_.insert(far_.end(), q, q + 8);
-                    far_.back() = t;
+                    far_.back() = t * q[7];
                 }
                 turned[i] = t;
                 if (t >= 1.0f) lod = -1;
@@ -772,10 +784,20 @@ void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows, bool wild)
             if (lodOf[i] >= 0) ++count[lodOf[i]];
         }
         if (!far_.empty()) {
-            impostors_->draw(prop.impostor, view, far_, view.foliage);
+            TreeImpostors::Look look;
+            std::copy_n(view.foliage, 3, look.foliage);
+            look.heightM = prop.height;
+            look.sizeM = std::max(prop.height, prop.radius);
+            look.shadeFrom = float(kCardTo);
+            look.shadowedM = float(kWildShadowM);
+            look.wind[0] = float(std::sin(kWindHeading));
+            look.wind[1] = float(std::cos(kWindHeading));
+            std::copy_n(shift, 2, look.ditherShift);
+            impostors_->draw(prop.impostor, view, far_, look);
             setSiteCommon(propProgram_, view, noise_);   // the props' program again, with what it was given above
             setCast(propProgram_, view, shadows);
             setFloat(propProgram_, "uShadowLight", shadowLight(view));
+            glUniform2f(glGetUniformLocation(propProgram_, "uDitherShift"), shift[0], shift[1]);
             glUniform2f(glGetUniformLocation(propProgram_, "uWind"), float(std::sin(kWindHeading)), float(std::cos(kWindHeading)));
             setInt(propProgram_, "uPicture", 1);
             glUniform3f(glGetUniformLocation(propProgram_, "uFoliage"), view.foliage[0], view.foliage[1], view.foliage[2]);
@@ -789,7 +811,7 @@ void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows, bool wild)
             if (lodOf[i] < 0) continue;
             float* to = &sorted[size_t(at[lodOf[i]]++) * 8];
             std::copy_n(&instances[i * 8], 8, to);
-            if (cards) to[7] = turned[i];
+            if (wild) to[7] = cards ? turned[i] : 0.0f;
             if (!wild) to[1] += float(-(double(to[0]) * to[0] + double(to[2]) * to[2]) / (2.0 * view.planetRadiusM));
         }
         if (sorted.empty()) continue;
@@ -815,8 +837,10 @@ void PlazaLifeRenderer::bakeNextImpostor() {
         Prop& prop = props_[impostorsBaked_];
         if (prop.kind != int(PropKind::Tree)) continue;
         std::vector<TreeImpostors::Part> parts;
+        // From the level of detail the far trees turn from (their card takes over from it).
+        const int from = std::min(2, prop.lods - 1);
         for (const PropDraw& d : prop.draws)
-            if (d.lod == 0) parts.push_back({d.count, d.firstIndex, d.baseVertex, prop.pictures[size_t(d.part)], bool(prop.leaf[size_t(d.part)])});
+            if (d.lod == from) parts.push_back({d.count, d.firstIndex, d.baseVertex, prop.pictures[size_t(d.part)], bool(prop.leaf[size_t(d.part)])});
         prop.impostor = impostors_->bake(prop.vao, prop.instanceVbo, parts, prop.lo, prop.hi, prop.kind);
         ++impostorsBaked_;
         return;
@@ -838,7 +862,7 @@ void PlazaLifeRenderer::drawWild(const SiteView& view, const std::vector<WildPro
         if (any.empty()) continue;
         Prop& prop = props_[any[std::min(any.size() - 1, size_t(t.seed * float(any.size())))]];
         prop.wild.insert(prop.wild.end(), {float(t.atM.x), float(t.atM.y), float(t.atM.z), t.heading, float(t.sizeM / prop.height), t.seed,
-                                           t.kind == int(PropKind::Rock) ? 0.0f : 1.0f, 0.0f});
+                                           t.kind == int(PropKind::Rock) ? 0.0f : 1.0f, t.shown});
     }
     drawProps(view, false, true);
 }

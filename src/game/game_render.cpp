@@ -719,6 +719,7 @@ void Game::render() {
         // The trees, plants and animals of the open country cast theirs too, and alone call for the maps
         // when nothing else does.
         prepareWild(view.camKm, viewProj);
+        wildFrame_.view.steady = temporal ? 1.0 : 0.0;
         const bool wildCasts = shadowsWanted() && wildCastsShadows();
         if (shadowsWanted() && (siteView || townView || !parcelViews.empty() || bridge || wildCasts)) {
             SunShadowMaps::Fit fit;

@@ -119,6 +119,7 @@ layout(location=2) in vec4 aBox;      // x, z, half width, half depth (metres)
 layout(location=3) in vec4 aInfo;     // height, height of a spire (0: an ordinary roof), seed (1 more: from a model), yaw
 uniform int uPart;                    // 0 walls, 1 roofs, 2 shadows on the ground
 uniform int uEra;
+uniform int uPeople;                  // 0 humans, else another people (planet/peoples.h)
 uniform vec3 uSunSite;                // the sun in the place's axes
 out vec3 vNormal, vRel, vLocalNormal;
 out vec3 vLocal;                      // metres in the building: along x, height, along z
@@ -137,6 +138,9 @@ void main() {
     if (uPart == 1) {
         bool pitched = uEra <= 2 || (uEra == 3 && h < 16.0);
         roofH = aInfo.y > 0.0 ? aInfo.y * mix(1.0, grow, 0.55) : pitched ? min(hw, hd) * (uEra == 1 ? 1.25 : 0.8) : 0.0;
+        // The domes of the Oomri as low points, the terraces of the Taluun flat; the Vessik's are spires.
+        if (uPeople == 1 && aInfo.y <= 0.0) roofH = min(hw, hd) * 0.9;
+        if (uPeople == 3 && aInfo.y <= 0.0) roofH = 0.0;
         // The ridge runs along the longer side; a spire comes to a point.
         if (hd > hw) { p = vec3(p.z, p.y, p.x); n = vec3(n.z, n.y, n.x); }
         p.xz *= aInfo.y > 0.0 && p.y > 0.5 ? 0.0 : 1.1;
@@ -169,6 +173,8 @@ in vec3 vNormal, vRel, vLocal, vLocalNormal;
 flat in float vSeed, vRoof, vHeight, vGrow, vMark, vShare;
 uniform vec3 uUp, uSoil;
 uniform int uPart, uEra, uRuins;
+uniform int uPeople;
+uniform vec3 uPeopleWall, uPeopleRoof, uPeopleLight;
 uniform float uNight, uFull;      // uFull: share of the place drawn in full by its own renderer
 out vec4 oCol;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -210,15 +216,20 @@ void main() {
     } else if (vSeed >= 1.0 && uEra == 1) {
         roof = mix(vec3(0.27, 0.185, 0.095), vec3(0.34, 0.25, 0.135), k2);
     }
+    if (uPeople > 0) {
+        // Another people's own colours.
+        wall = uPeopleWall * (0.8 + 0.4 * k);
+        roof = uPeopleRoof * (0.8 + 0.4 * k2);
+    }
     roof *= 0.8 + 0.45 * fract(vSeed * 29.3);
     // The tower that marks the place from afar: stone up to its point.
-    if (vMark > 0.5 && uEra < 4) { wall = vec3(0.24, 0.215, 0.18); roof = vec3(0.21, 0.195, 0.175); }
+    if (vMark > 0.5 && uEra < 4 && uPeople == 0) { wall = vec3(0.24, 0.215, 0.18); roof = vec3(0.21, 0.195, 0.175); }
     if (uRuins == 1) { wall *= 0.62; roof *= 0.55; }
     bool top = vRoof > 0.5 || n.y > 0.5 || dot(n, uUp) > 0.7;
     // Rows of windows on the walls, a share of them lit at night; from afar, where a pane is less
     // than a pixel, their mean glow.
     float glow = 0.0;
-    if (!top && uRuins == 0 && uEra >= 2) {
+    if (!top && uRuins == 0 && (uEra >= 2 || uPeople > 0)) {
         float along = abs(vLocalNormal.x) > abs(vLocalNormal.z) ? vLocal.z : vLocal.x;
         vec2 cell = vec2(floor(along / 3.6), floor(vLocal.y / 3.4));
         vec2 f = vec2(fract(along / 3.6), fract(vLocal.y / 3.4));
@@ -237,7 +248,7 @@ void main() {
     float grey = dot(uSky, vec3(0.3, 0.5, 0.2)) * uAir, upward = 0.5 + 0.5 * dot(n, uUp);
     vec3 ambient = mix(vec3(grey), uSky * uAir, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward);
     vec3 col = albedo * (max(dot(n, uSunDir), 0.0) * uSunColor + ambient + 0.02);
-    vec3 lamp = uEra == 4 ? vec3(0.75, 0.88, 1.0) : vec3(1.0, 0.62, 0.28);
+    vec3 lamp = uPeople > 0 ? uPeopleLight : uEra == 4 ? vec3(0.75, 0.88, 1.0) : vec3(1.0, 0.62, 0.28);
     col += lamp * glow * 2.4;
     oCol = vec4(farVeil(col, length(vRel), sinDown), 1.0);
 })";
@@ -580,6 +591,8 @@ flat in float vGreat, vGate;
 flat in vec2 vTrue;
 flat in vec3 vOutline;
 uniform int uEra, uFields, uRuins;
+uniform int uPeople;
+uniform vec3 uPeopleWall, uPeopleRoof, uPeopleLight;
 uniform float uPpr;
 out vec4 oCol;                        // premultiplied
 float vhash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -620,6 +633,10 @@ void main() {
     vec3 roofs = uEra == 1 ? vec3(0.46, 0.38, 0.24) : uEra == 2 ? vec3(0.58, 0.41, 0.30) : uEra == 3 ? vec3(0.56, 0.51, 0.45) : vec3(0.62, 0.64, 0.67);
     // Not far from where the houses themselves are seen, the deeper tone that these have together.
     vec3 houses = uEra == 1 ? vec3(0.30, 0.24, 0.14) : uEra == 2 ? vec3(0.27, 0.165, 0.12) : uEra == 3 ? vec3(0.25, 0.225, 0.205) : vec3(0.295, 0.305, 0.325);
+    if (uPeople > 0) {
+        roofs = mix(uPeopleRoof, uPeopleWall, 0.5) * 1.1;
+        houses = mix(uPeopleRoof, uPeopleWall, 0.5) * 0.6;
+    }
     roofs = mix(houses, roofs, smoothstep(35.0, 120.0, dist));
     if (uRuins == 1) roofs *= 0.7;
     float speck = vnoise(vSite / 26.0 + shift);
@@ -635,6 +652,7 @@ void main() {
     float at = r / (vGlow * mix(1.0, arms, 0.45 * (1.0 - smoothstep(0.8, 3.0, r / vGlow))));
     float pool = (exp(-at * at) * mix(0.5 + speck, 1.0, smoothstep(15.0, 60.0, px)) * (0.75 + 0.5 * rough) + 0.10 * exp(-at * 1.3) * (1.0 - smoothstep(3.2, 4.4, at))) * vSize.w;
     vec3 lamp = uEra == 1 ? vec3(1.0, 0.45, 0.15) : uEra == 2 ? vec3(1.0, 0.56, 0.23) : uEra == 3 ? vec3(1.0, 0.66, 0.34) : vec3(0.85, 0.90, 1.0);
+    if (uPeople > 0) lamp = uPeopleLight;
     oCol = vec4((col * alpha + lamp * pool * mix(3.5, GATE_GLOW, vGate)) * vShare, alpha * vShare);
     if (max(oCol.a, max(oCol.r, oCol.g)) < 0.003) discard;
 })";
@@ -858,10 +876,11 @@ void SettlementRenderer::release(Road& r) {
     r = {};
 }
 
-void SettlementRenderer::setPlanet(uint64_t key, const std::vector<Settlement>& list, double radiusKm, CivilizationEra era, SettlementState state) {
+void SettlementRenderer::setPlanet(uint64_t key, const std::vector<Settlement>& list, double radiusKm, CivilizationEra era, SettlementState state, People people) {
     planetKey_ = key;
     era_ = int(era);
     state_ = int(state);
+    people_ = people;
     for (auto& [id, p] : places_) release(p);
     for (auto& [id, r] : roads_) release(r);
     places_.clear();
@@ -873,7 +892,7 @@ void SettlementRenderer::setPlanet(uint64_t key, const std::vector<Settlement>& 
     const float strength[5] = {0, 2.2f, 3.8f, 7.0f, 8.5f};
     const float pools[5] = {0, 0.14f, 0.34f, 0.70f, 0.85f};
     const float kinds[5] = {0.16f, 0.32f, 0.7f, 1.2f, 1.6f};
-    const float* rgb = colours[int(era)];
+    const float* rgb = alienPeople(people) ? peopleLook(people).light : colours[int(era)];
     for (const Settlement& s : list) {
         const dvec3 centre = s.dir * (radiusKm + s.heightKm);
         // The gate city has no fields.
@@ -884,7 +903,7 @@ void SettlementRenderer::setPlanet(uint64_t key, const std::vector<Settlement>& 
         if (s.gate) cityLobes(s.seed, lobeA, lobeB);
         patches.insert(patches.end(), {float(centre.x), float(centre.y), float(centre.z), s.gate ? 0.0f : float(fieldsRadiusM(s.kind)),
                                        s.gate ? s.radiusM : float(builtGroundM(settlementRadiusM(s.kind, era))), float(fieldsStartM(s.kind)),
-                                       dark ? 0.0f : pools[int(era)] * kinds[int(s.kind)], s.gate ? 5.0f : float(int(s.kind)), asFloat, float(lobeA), float(lobeB)});
+                                       dark ? 0.0f : (alienPeople(people) ? std::max(pools[int(era)], 0.45f) : pools[int(era)]) * kinds[int(s.kind)], s.gate ? 5.0f : float(int(s.kind)), asFloat, float(lobeA), float(lobeB)});
         if (dark) continue;
         Rng rng(hashCombine(s.seed, 0x4C494748ull));
         const dvec3 east = normalize(cross(std::fabs(s.dir.y) < 0.99 ? dvec3(0, 1, 0) : dvec3(1, 0, 0), s.dir)), north = cross(s.dir, east);
@@ -894,7 +913,7 @@ void SettlementRenderer::setPlanet(uint64_t key, const std::vector<Settlement>& 
             const double r = double(s.radiusM) * 0.9 * std::pow(rng.uniform(), 0.75), a = rng.range(0, 2 * kPi);
             const dvec3 dir = normalize(s.dir + (east * std::cos(a) + north * std::sin(a)) * (r / (radiusKm * 1000.0)));
             const dvec3 p = dir * (radiusKm + s.heightKm + 0.004);
-            const float b = strength[int(era)] * float(rng.range(0.5, 1.5));
+            const float b = (alienPeople(people) ? std::max(strength[int(era)], 4.5f) : strength[int(era)]) * float(rng.range(0.5, 1.5));
             const float tint = float(rng.range(0.85, 1.1));
             data.insert(data.end(), {float(p.x), float(p.y), float(p.z), b, rgb[0] * tint, rgb[1], rgb[2] / tint});
         }
@@ -1017,6 +1036,11 @@ void SettlementRenderer::setCommon(GLuint program, const SettlementView& view) c
     setFloat(program, "uGateFarKm", view.gateFarKm);
     setInt(program, "uEra", era_);
     setInt(program, "uRuins", state_ == int(SettlementState::Ruins) ? 1 : 0);
+    const PeopleLook& look = peopleLook(people_);
+    setInt(program, "uPeople", int(people_));
+    glUniform3f(glGetUniformLocation(program, "uPeopleWall"), look.wall[0], look.wall[1], look.wall[2]);
+    glUniform3f(glGetUniformLocation(program, "uPeopleRoof"), look.roof[0], look.roof[1], look.roof[2]);
+    glUniform3f(glGetUniformLocation(program, "uPeopleLight"), look.light[0], look.light[1], look.light[2]);
     setInt(program, "uFields", fields_ ? 1 : 0);
     // The clouds the planet's renderer draws.
     Rng rng(view.cloudSeed);

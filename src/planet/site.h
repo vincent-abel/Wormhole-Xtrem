@@ -107,6 +107,7 @@ struct Site {
     float block = 64.0f;          // metres between street centres
     CivilizationEra era = CivilizationEra::SciFi;
     SettlementState state = SettlementState::Metropolis;
+    People people = People::Human;   // who built it (peoples.h): its buildings, its folk and its ships
     float cityRadius = float(kCityRadiusM);
     int population = 0;
     uint64_t seed = 0;

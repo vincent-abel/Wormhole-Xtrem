@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/hash.h"
+#include "planet/alien_parts.h"
 #include "planet/village_layout.h"
 
 namespace wx {
@@ -226,6 +227,7 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ, const Si
     if (civ) {
         site.era = civ->era;
         site.state = civ->state;
+        site.people = civ->people;
         site.city = (civ->state != SettlementState::Wild && civ->era != CivilizationEra::None);
     } else {
         site.city = planet.city;
@@ -370,6 +372,8 @@ Site generateSite(const Planet& planet, const CivilizationProfile* civ, const Si
             }
             site.buildings.push_back(b);
         }
+    // Another people raises its buildings to its own measure, round a landmark of its own.
+    if (alienPeople(site.people)) shapeAlienSite(site);
 
     int popPerBuilding = 420;
     if (ruins) popPerBuilding = 0;

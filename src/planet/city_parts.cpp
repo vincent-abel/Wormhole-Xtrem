@@ -7,6 +7,7 @@
 #include "core/hash.h"
 #include "core/math.h"
 #include "model/site_dressing.h"
+#include "planet/alien_parts.h"
 #include "planet/collision.h"
 
 namespace wx {
@@ -867,7 +868,8 @@ std::vector<ArchPart> cityParts(const Site& site, const model::SiteDressing* dre
         Maker m(parts, int(i), float(b.seed % 4096) / 4096.0f);
         const bool near = std::hypot(b.x, b.z) < kNearM;
         const size_t first = parts.size();
-        switch (site.era) {
+        if (alienPeople(site.people)) alienBuildingParts(parts, site, b, int(i), ruins);
+        else switch (site.era) {
         case CivilizationEra::Prehistoric: prehistoricBuilding(m, b, ruins); break;
         case CivilizationEra::Medieval: medievalBuilding(m, b, ruins); break;
         case CivilizationEra::Industrial: industrialBuilding(m, b, ruins); break;
@@ -886,7 +888,7 @@ std::vector<ArchPart> cityParts(const Site& site, const model::SiteDressing* dre
             }
         }
     }
-    if ((site.era == CivilizationEra::SciFi || site.era == CivilizationEra::None) && !ruins) sciFiSkybridges(parts, site, dressing);
+    if ((site.era == CivilizationEra::SciFi || site.era == CivilizationEra::None) && !ruins && !alienPeople(site.people)) sciFiSkybridges(parts, site, dressing);
     if (hasFormalPlaza(site)) plazaFurniture(parts, site, true);
     return parts;
 }

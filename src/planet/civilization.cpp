@@ -65,11 +65,17 @@ void fillSignalsAndGlow(const Planet& planet, CivilizationProfile& prof) {
             prof.skyGlowRgb[2] = 0.90f;
             break;
     }
+    // Another people lights its nights in its own colours.
+    if (alienPeople(prof.people) && prof.era != CivilizationEra::None) {
+        const PeopleLook& look = peopleLook(prof.people);
+        for (int c = 0; c < 3; ++c) prof.skyGlowRgb[c] = look.glow[c];
+    }
 }
 
 }  // namespace
 
-CivilizationProfile classifyPlanet(const Planet& planet, bool isOfficialHub) {
+namespace {
+CivilizationProfile classifyEra(const Planet& planet, bool isOfficialHub) {
     CivilizationProfile prof;
     if (isOfficialHub) {
         prof.era = CivilizationEra::SciFi;
@@ -136,11 +142,22 @@ CivilizationProfile classifyPlanet(const Planet& planet, bool isOfficialHub) {
     fillSignalsAndGlow(planet, prof);
     return prof;
 }
+}  // namespace
 
-CivilizationProfile civilizationProfile(const Planet& planet, CivilizationEra era, SettlementState state) {
+CivilizationProfile classifyPlanet(const Planet& planet, bool isOfficialHub) {
+    CivilizationProfile prof = classifyEra(planet, isOfficialHub);
+    if (prof.era != CivilizationEra::None) {
+        prof.people = choosePeople(planet, isOfficialHub);
+        if (alienPeople(prof.people)) fillSignalsAndGlow(planet, prof);
+    }
+    return prof;
+}
+
+CivilizationProfile civilizationProfile(const Planet& planet, CivilizationEra era, SettlementState state, People people) {
     CivilizationProfile prof;
     prof.era = era;
     prof.state = state;
+    prof.people = era == CivilizationEra::None ? People::Human : people;
     fillSignalsAndGlow(planet, prof);
     return prof;
 }

@@ -83,6 +83,8 @@ void usage() {
         "  --era ERA             on the world of the gate, show this era instead of its own:\n"
         "                        prehistoric, medieval, industrial or scifi\n"
         "  --state STATE         and this state: wild, ruins, outpost or metropolis\n"
+        "  --people NAME         every world with a civilization built by this people: human, oomri (shell domes,\n"
+        "                        six legs), vessik (crystal, three legs) or taluun (terraces and floating platforms)\n"
         "  --settlement KIND     the settlement scene's kind: hamlet, village, town, city or metropolis (default village),\n"
         "                        cluster: the place with the most others near it, gate: the gate city, or bridge\n"
         "                        or bridge-foot: the bridge nearest to the gate city\n"
@@ -231,6 +233,15 @@ int main(int argc, char** argv) {
                 return 2;
             }
             (a == "--era" ? opt.era : opt.state) = v;
+        }
+        else if (a == "--people") {
+            const std::string v = value();
+            wx::People people;
+            if (!wx::parsePeople(v.c_str(), people)) {
+                std::fprintf(stderr, "unknown people '%s' (expected human, oomri, vessik or taluun)\n", v.c_str());
+                return 2;
+            }
+            opt.people = v;
         }
         else if (a == "--portrait-first") opt.portraitFirst = std::atoi(value().c_str());
         else if (a == "--portrait-view") { if (std::sscanf(value().c_str(), "%d,%lf", &opt.portraitWho, &opt.portraitDistance) != 2) { usage(); return 2; } }

@@ -116,8 +116,9 @@ public:
     SettlementRenderer& operator=(const SettlementRenderer&) = delete;
 
     // Every settlement of a planet (in its own frame) as a patch and as lights, of the era and state
-    // of its people; kept until another `key` is given.
-    void setPlanet(uint64_t key, const std::vector<Settlement>& list, double radiusKm, CivilizationEra era, SettlementState state);
+    // of its civilization and in the colours of its people; kept until another `key` is given.
+    void setPlanet(uint64_t key, const std::vector<Settlement>& list, double radiusKm, CivilizationEra era, SettlementState state,
+                   People people = People::Human);
     uint64_t planetKey() const { return planetKey_; }
     // Whether the settlements are ringed with fields (not on ice, nor in ruins).
     void setFields(bool fields) { fields_ = fields; }
@@ -162,6 +163,7 @@ private:
     std::unordered_map<int, Place> places_;
     std::unordered_map<int, Road> roads_;
     int era_ = 0, state_ = 0;
+    People people_ = People::Human;
     bool fields_ = true;
 };
 

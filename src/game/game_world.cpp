@@ -214,7 +214,10 @@ CivilizationProfile Game::planetCivilization(int planetIndex) const {
     const Planet& p = system_.planets[size_t(planetIndex)];
     const PlanetKey pk{frame_.cell, system_.id, planetIndex};
     CivilizationProfile prof = classifyPlanet(p, pk == hubPlanetKey());
-    if (opt_.era.empty() && opt_.state.empty()) return prof;
+    // --people: every world that has a civilization is built by this people.
+    People people = prof.people;
+    if (!opt_.people.empty()) parsePeople(opt_.people.c_str(), people);
+    if (opt_.era.empty() && opt_.state.empty()) return people == prof.people ? prof : civilizationProfile(p, prof.era, prof.state, people);
     CivilizationEra era = prof.era;
     SettlementState state = prof.state;
     if (!opt_.era.empty()) {
@@ -227,7 +230,7 @@ CivilizationProfile Game::planetCivilization(int planetIndex) const {
         parseSettlementState(opt_.state.c_str(), state);
         if (state != SettlementState::Wild && era == CivilizationEra::None) era = CivilizationEra::SciFi;
     }
-    return civilizationProfile(p, era, state);
+    return civilizationProfile(p, era, state, people);
 }
 
 std::string Game::planetDisplayName(const Planet& p) const {

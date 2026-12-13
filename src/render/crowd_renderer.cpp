@@ -15,6 +15,7 @@
 #include "render/ship_design.h"
 #include "render/figure_assets.h"
 #include "render/figure_pose.h"
+#include "render/alien_renderer.h"
 #include "render/plaza_life_renderer.h"
 #include "render/traffic_renderer.h"
 
@@ -684,6 +685,7 @@ CrowdRenderer::CrowdRenderer(const std::string& assetsDirectory) {
     glBindTexture(GL_TEXTURE_2D, 0);
 
     traffic_ = std::make_unique<TrafficRenderer>();
+    aliens_ = std::make_unique<AlienRenderer>();
     life_ = std::make_unique<PlazaLifeRenderer>(assetsDirectory);
 }
 
@@ -705,7 +707,9 @@ CrowdRenderer::~CrowdRenderer() {
 
 void CrowdRenderer::setSite(const Site& site, const model::SiteDressing& dressing) {
     site_ = site;
-    traffic_->setSite(site, dressing);
+    aliens_->setSite(site);
+    // Another people has its own folk and ships (alien_renderer.h), not human aircars.
+    traffic_->setSite(aliens_->active() ? Site{} : site, dressing);
     life_->setSite(site);
 }
 
@@ -983,12 +987,13 @@ void CrowdRenderer::draw(const SiteView& view) {
         // Into the sun's shadow maps: everyone as they stood at the last frame, in a simple mesh.
         if (peopleDrawn_ > 0) drawPeople(view, false, true);
         traffic_->draw(view, false);
+        aliens_->draw(view, false);
         life_->draw(view, false);
         return;
     }
     if (site_.city || !view.pilots.empty()) {
         WX_TRACE("people");
-        updatePeople(view, site_.city);
+        updatePeople(view, site_.city && !aliens_->active());
         drawPeople(view, false);
     } else {
         peopleDrawn_ = 0;
@@ -996,6 +1001,10 @@ void CrowdRenderer::draw(const SiteView& view) {
     {
         WX_TRACE("traffic");
         traffic_->draw(view, false);
+    }
+    if (aliens_->active()) {
+        WX_TRACE("alien-folk");
+        aliens_->draw(view, false);
     }
     {
         WX_TRACE("plaza-life");
@@ -1005,6 +1014,7 @@ void CrowdRenderer::draw(const SiteView& view) {
     drawFlatShadows(view, [&] {
         drawPeople(view, true);
         traffic_->draw(view, true);
+        aliens_->draw(view, true);
         life_->draw(view, true);
     });
     // What is blended over the rest: the water of the fountains and the like.

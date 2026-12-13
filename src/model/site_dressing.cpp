@@ -94,7 +94,8 @@ LotFit fitOnLot(const Site& site, size_t building, const ModelCatalog& cat, int 
 
 SiteDressing dressSite(const Site& site, const ModelCatalog& cat) {
     SiteDressing out;
-    if (!site.city || site.state == SettlementState::Ruins || site.era == CivilizationEra::None || cat.empty()) return out;
+    // The models are of human buildings: another people builds its own (alien_parts.h).
+    if (!site.city || site.state == SettlementState::Ruins || site.era == CivilizationEra::None || alienPeople(site.people) || cat.empty()) return out;
     const uint8_t eraBit = uint8_t(1u << unsigned(site.era));
     std::vector<int> cityPrefabs;
     for (size_t i = 0; i < cat.prefabs.size(); ++i)

@@ -50,6 +50,8 @@ add_library(wx_core STATIC
   src/planet/village_layout.cpp
   src/planet/collision.cpp
   src/planet/civilization.cpp
+  src/planet/peoples.cpp
+  src/planet/alien_parts.cpp
   src/world/address.cpp
   src/world/gate_state.cpp
   src/world/resources.cpp
@@ -93,6 +95,7 @@ add_library(wx_core STATIC
   ${CMAKE_BINARY_DIR}/generated/build_catalog_data.cpp
   src/game/model_preview.cpp
   src/render/ship_mesh.cpp
+  src/render/alien_meshes.cpp
   src/render/ship_modern.cpp
   src/render/ship_classic.cpp
   src/render/ship_runic.cpp
@@ -170,6 +173,7 @@ if(WX_BUILD_GAME)
     src/render/figure_assets.cpp
     src/render/figure_pose.cpp
     src/render/traffic_renderer.cpp
+    src/render/alien_renderer.cpp
     src/render/plaza_life_renderer.cpp
     src/render/prop_models.cpp
     src/render/effects_renderer.cpp
@@ -385,6 +389,9 @@ add_test(NAME draw_list COMMAND test_draw_list)
 add_executable(test_era_cities tests/test_era_cities.cpp)
 target_link_libraries(test_era_cities PRIVATE wx_core)
 add_test(NAME era_cities COMMAND test_era_cities)
+add_executable(test_peoples tests/test_peoples.cpp)
+target_link_libraries(test_peoples PRIVATE wx_core)
+add_test(NAME peoples COMMAND test_peoples)
 add_executable(test_settlements tests/test_settlements.cpp)
 target_link_libraries(test_settlements PRIVATE wx_core)
 add_test(NAME settlements COMMAND test_settlements)

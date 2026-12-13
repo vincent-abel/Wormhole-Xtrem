@@ -104,7 +104,8 @@ SiteCollision::SiteCollision(const Site& site, bool trees, const model::SiteDres
             }
             continue;
         }
-        for (const SolidBox& box : buildingTiers(b, site.era)) {
+        // The buildings of another people are one block each, whatever their era (alien_parts.h).
+        for (const SolidBox& box : buildingTiers(b, alienPeople(site.people) ? CivilizationEra::Medieval : site.era)) {
             if (site.gate) {
                 lots_[lotKey(lotOf(box.x), lotOf(box.z))].push_back(uint32_t(boxes_.size()));
                 boxes_.push_back(box);

@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "galaxy/system.h"
+#include "planet/peoples.h"
 
 namespace wx {
 
@@ -35,11 +36,12 @@ struct CivilizationProfile {
     SignalProfile signal;
     float lightPollution = 0.0f;
     float skyGlowRgb[3] = {0.0f, 0.0f, 0.0f};
+    People people = People::Human;   // who builds its settlements (peoples.h)
 };
 
 CivilizationProfile classifyPlanet(const Planet& planet, bool isOfficialHub = false);
-// The profile of a planet given its era and state (signals and night glow follow from them).
-CivilizationProfile civilizationProfile(const Planet& planet, CivilizationEra era, SettlementState state);
+// The profile of a planet given its era, its state and its people (signals and night glow follow from them).
+CivilizationProfile civilizationProfile(const Planet& planet, CivilizationEra era, SettlementState state, People people = People::Human);
 const char* civilizationEraName(CivilizationEra era);
 const char* settlementStateName(SettlementState state);
 // Parses the lower-case names used on the command line ("prehistoric", "medieval", "industrial", "scifi";

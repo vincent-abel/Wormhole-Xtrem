@@ -101,7 +101,13 @@ std::vector<SettlementBlock> blocksOf(const Site& site, const model::SiteDressin
         const model::DressedBuilding* model = dressing.of(i);
         SettlementBlock block{b.x, b.z, b.halfW, b.halfD, b.height, 0.0f, b.seed, b.yaw};
         block.model = model != nullptr;
-        const bool church = site.era == CivilizationEra::Medieval && b.style == 3 && site.state != SettlementState::Ruins;
+        const bool church = site.era == CivilizationEra::Medieval && b.style == 3 && site.state != SettlementState::Ruins && !alienPeople(site.people);
+        if (site.people == People::Vessik) {
+            // Crystals: a spire for the upper half.
+            block.halfW = block.halfD = std::min(b.halfW, b.halfD) * 0.55f;
+            block.height = b.height * 0.5f;
+            block.spire = b.height * 0.5f;
+        }
         if (church && model) {
             // The tower over the front, which faces the square, half of it a spire of stone.
             const float narrow = std::min(b.halfW, b.halfD), half = narrow * 0.46f, front = b.halfD - half;
@@ -152,7 +158,7 @@ CivilizationProfile Game::settlementCivilization(int planet, const Settlement& s
     // people are given as wild is an outpost.
     if (state == SettlementState::Metropolis && s.kind < SettlementKind::City) state = SettlementState::Outpost;
     if (state == SettlementState::Wild && civ.era != CivilizationEra::None) state = SettlementState::Outpost;
-    return civilizationProfile(system_.planets[size_t(planet)], civ.era, state);
+    return civilizationProfile(system_.planets[size_t(planet)], civ.era, state, civ.people);
 }
 
 SiteShape Game::settlementShape(int planet, const Settlement& s, bool people) const {
@@ -314,9 +320,9 @@ void Game::updatePlaces(const Terrain& terrain, const CivilizationProfile& civ) 
     const Planet& p = system_.planets[size_t(nearPlanet_)];
     const SettlementMap& map = terrain.settlements();
     const std::vector<Settlement>& list = map.list();
-    const uint64_t key = hashCombine(p.seed, uint64_t(civ.era), uint64_t(civ.state), 0x4C49474Bull);
+    const uint64_t key = hashCombine(p.seed, uint64_t(civ.era), uint64_t(civ.state), uint64_t(civ.people), 0x4C49474Bull);
     if (farSettlements_->planetKey() != key) {
-        farSettlements_->setPlanet(key, list, p.radiusKm, civ.era, civ.state);
+        farSettlements_->setPlanet(key, list, p.radiusKm, civ.era, civ.state, civ.people);
         farSettlements_->setFields(p.type != PlanetType::Ice && civ.state != SettlementState::Ruins);
         patchesKm_ = 0;
         placesTime_ = -1e9;

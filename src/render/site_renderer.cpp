@@ -11,6 +11,7 @@
 #include "core/hash.h"
 #include "planet/city_parts.h"
 #include "planet/collision.h"
+#include "render/alien_glsl.h"
 #include "render/ground_layout_glsl.h"
 #include "render/ground_textures.h"
 #include "render/pbr_glsl.h"
@@ -612,7 +613,9 @@ void main() {
     vec3 facadeMean = vec3(0.0);
     float stain = rich(vec3(vFace.x * 0.9, vFace.y * 0.05, seed * 5.0)) * 0.6 + rich(vec3(vFace * 0.11, seed * 9.0)) * 0.4;
 
-    if (kind == 7) {
+    if (alienSurface(kind, style, seed, N, toEye, nightLit, stain, fade, albedo, n, metal, rough, ao, glow)) {
+        // A building of another people, in its own materials (alien_glsl.h).
+    } else if (kind == 7) {
         // Water in a granite channel: ripples that run along it, the sky mirrored, the sun glinting.
         vec2 w = vLocal.xz;
         float ripple = sin(dot(w, vec2(0.21, 0.93)) * 3.1 - uTime * 2.4) * 0.5 + 0.3 * sin(dot(w, vec2(-0.8, 0.6)) * 4.7 + uTime * 1.7);
@@ -1012,7 +1015,8 @@ SiteRenderer::SiteRenderer(const std::string& assetsDirectory, const std::shared
     if (withGate) gate_ = std::make_unique<GateRenderer>();
     if (models) models_ = std::make_unique<ModelRenderer>(models);
     const std::string groundFs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kSiteMaterialGlsl + kGroundLayoutGlsl + kGroundFs;
-    const std::string buildingFs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kSiteMaterialGlsl + kBuildingFs;
+    std::string buildingFs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kSiteMaterialGlsl + kBuildingFs;
+    buildingFs.insert(buildingFs.rfind("void main()"), kAlienSurfaceGlsl);
     groundProgram_ = siteProgram("site ground", kGroundVs, groundFs.c_str());
     buildingProgram_ = siteProgram("buildings", kBuildingVs, buildingFs.c_str());
     noise_ = makeNoiseTexture3D();
@@ -1265,6 +1269,7 @@ void SiteRenderer::use(GLuint prog, const SiteView& view) const {
     setSiteCommon(prog, view, noise_);
     setInt(prog, "uEra", int(site_.era));
     setInt(prog, "uState", int(site_.state));
+    setInt(prog, "uPeople", int(site_.people));
     const GroundTextures& built = builtTextures();
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D_ARRAY, built.albedo);

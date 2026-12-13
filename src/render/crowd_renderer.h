@@ -14,6 +14,7 @@
 
 namespace wx {
 
+class AlienRenderer;
 class TrafficRenderer;
 class PlazaLifeRenderer;
 
@@ -65,6 +66,7 @@ private:
     std::vector<float> rows_;
     int peopleDrawn_ = 0;
     std::unique_ptr<TrafficRenderer> traffic_;
+    std::unique_ptr<AlienRenderer> aliens_;   // the folk and the ships of another people, in place of humans and aircars
     std::unique_ptr<PlazaLifeRenderer> life_;
 };
 

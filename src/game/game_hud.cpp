@@ -95,6 +95,7 @@ std::vector<std::string> Game::planetLines(const Planet& p, double distKm) const
         if (const DiscoveryRecord* given = worldName(pk)) lines.push_back("Discovered   by " + given->discovererName);
         else if (nameState(pk) == NameState::Free) lines.push_back("Name         none yet, " + keyName(settings_.key[int(Action::NameWorld)]) + " near it gives one");
         lines.push_back(fmt("Civilization %s (%s)", civilizationEraName(civ.era), settlementStateName(civ.state)));
+        if (alienPeople(civ.people)) lines.push_back(fmt("People       the %s", peopleName(civ.people)));
     } else {
         lines.push_back(planetDisplayName(p));
         lines.push_back("Signals      unscanned, probe it to learn more");

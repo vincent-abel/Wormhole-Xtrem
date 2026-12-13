@@ -44,6 +44,7 @@ struct Options {
     double portraitDistance = 1.2;   // and how far from them, in metres
     int portraitFirst = 0;        // and which figure of the cast is the first of the row
     std::string era;              // on the world of the gate, this era instead of its own: prehistoric, medieval, industrial or scifi
+    std::string people;           // every world with a civilization built by this people: human, oomri, vessik or taluun
     std::string state;            // and this state: wild, ruins, outpost or metropolis
     std::string settlement = "village";   // the `settlement` scene: the kind of settlement it starts at
     double settlementViewM = 0, settlementViewHeightM = 0;   // and from how far and how high (0: framed)

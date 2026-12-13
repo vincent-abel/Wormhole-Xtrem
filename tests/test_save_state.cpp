@@ -10,6 +10,7 @@
 #include "galaxy/real_stars.h"
 #include "galaxy/spin.h"
 #include "game/save_state.h"
+#include "test_dirs.h"
 
 using namespace wx;
 
@@ -192,7 +193,7 @@ void testBeforeClock(const std::string& path) {
 }
 
 int main() {
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "wormhole-xtrem-test-save-state";
+    const std::filesystem::path dir = testDirectory("wormhole-xtrem-test-save-state");
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     testCapture();

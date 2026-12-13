@@ -9,6 +9,7 @@
 
 #include "core/paths.h"
 #include "game/settings.h"
+#include "test_dirs.h"
 
 using namespace wx;
 
@@ -22,7 +23,7 @@ static int failures = 0;
     } while (0)
 
 int main() {
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / fsPath("wormhole-xtrem-test-settings-José-ж");
+    const std::filesystem::path dir = testDirectory("wormhole-xtrem-test-settings-José-ж");
     std::filesystem::remove_all(dir);
     const std::string path = utf8Path(dir / "deep" / "settings.txt");
 

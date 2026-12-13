@@ -15,6 +15,7 @@
 #include "world/gameplay.h"
 #include "world/gate_state.h"
 #include "world/resources.h"
+#include "test_dirs.h"
 
 using namespace wx;
 
@@ -119,7 +120,7 @@ int main() {
     CHECK(cleanWorldName(std::string(60, 'a')).size() == size_t(play::kWorldNameMax));
     // The file: everything comes back, universe by universe; lines of a newer game are skipped.
     {
-        const std::string dir = utf8Path(std::filesystem::temp_directory_path()) + "/wx_progress_test";
+        const std::string dir = utf8Path(testDirectory("wx_progress_test"));
         std::filesystem::remove_all(fsPath(dir));
         const std::string path = dir + "/progress.txt";
         std::string error;

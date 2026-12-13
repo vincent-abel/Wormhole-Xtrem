@@ -25,6 +25,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     const std::vector<std::string> extra = opt_.modelFile.empty() ? std::vector<std::string>{} : std::vector<std::string>{opt_.modelFile};
     modelsLoading_ = std::async(std::launch::async, [assets, extra] { return model::loadModelCatalog(assets.empty() ? std::string() : assets + "/models", extra); });
     if (!glfwInit()) throw std::runtime_error("could not initialise GLFW (is a display available?)");
+    windowSystem_.started = true;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 5);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
@@ -37,10 +38,8 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
         opt_.height = mode->height;
     }
     window_ = glfwCreateWindow(opt_.width, opt_.height, "Wormhole Xtrem", monitor, nullptr);
-    if (!window_) {
-        glfwTerminate();
-        throw std::runtime_error("could not create an OpenGL 4.5 window");
-    }
+    if (!window_) throw std::runtime_error("could not create an OpenGL 4.5 window");
+    windowSystem_.window = window_;
     glfwMakeContextCurrent(window_);
     glfwSwapInterval(opt_.screenshot.empty() && opt_.record.empty() ? 1 : 0);
     glfwSetWindowUserPointer(window_, this);

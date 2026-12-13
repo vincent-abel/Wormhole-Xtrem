@@ -64,9 +64,12 @@ private:
     void loadProps(const std::string& assets);
     void placeProps(const Site& site);
     void drawProps(const SiteView& view, bool shadows, bool wild = false);
-    // The far views of the trees, drawn the first time trees of the open ground are.
-    void bakeImpostors();
+    // The far views of the trees (their programs are made with the props), drawn once trees of the
+    // open ground are: one tree a frame, for drawing them all at once held that frame up. Until its
+    // views are drawn a tree stays a mesh.
+    void bakeNextImpostor();
     std::unique_ptr<TreeImpostors> impostors_;
+    size_t impostorsBaked_ = 0;          // props_ before this one have their far views, if they are trees
     std::vector<float> far_;             // the far trees of one model, as the props
     std::vector<Prop> props_;
     std::vector<GLuint> propPictures_;

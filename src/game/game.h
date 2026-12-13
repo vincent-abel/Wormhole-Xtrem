@@ -234,6 +234,23 @@ private:
     // Learns a place (a world brings its system); true when it was new. Kept on disk at once.
     bool markKnown(const GalaxyCell& galaxy, const StarId& star, int planet);
     void noteVisits();                     // the system the ship is in, and the world it flies close to
+
+    // The window system and the window with its OpenGL context. The first member, so the last one
+    // destroyed: every renderer, whether ~Game resets it or it goes with the members, frees what it
+    // holds on the graphics card while the context is still current. A GL function first called with
+    // no context (one only a destructor uses) aborts in the loader that finds it.
+    struct WindowSystem {
+        bool started = false;
+        GLFWwindow* window = nullptr;
+        WindowSystem() = default;
+        WindowSystem(const WindowSystem&) = delete;
+        WindowSystem& operator=(const WindowSystem&) = delete;
+        ~WindowSystem() {
+            if (window) glfwDestroyWindow(window);
+            if (started) glfwTerminate();
+        }
+    };
+    WindowSystem windowSystem_;
     KnownPlaces known_;
     std::string knownPath_;                // where they are kept; empty: nowhere (scripted runs)
     bool sceneKnowsSites_ = false;         // a scripted scene knows the gate world of every system it enters
@@ -886,11 +903,12 @@ private:
     // thread once the planet is near, so that from afar each is seen by its own lights.
     struct FarLightsLoad {
         uint64_t key = 0;
+        bool complete = false;         // false when it was cancelled part of the way
         std::vector<std::pair<int, std::vector<SettlementPlace::Light>>> lights;
     };
     std::future<FarLightsLoad> farLightsLoading_;
     std::shared_ptr<std::atomic<bool>> farLightsCancel_;
-    uint64_t farLightsKey_ = 0;        // the planet they were last worked out for
+    uint64_t farLightsKey_ = 0;        // the planet they were last worked out for, or are being
     void updateFarLights(uint64_t key, const CivilizationProfile& civ);
     int placesPlanet_ = -1;
     std::vector<int> placesNear_;       // those nearest the camera, in order when last looked up

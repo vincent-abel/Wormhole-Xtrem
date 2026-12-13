@@ -16,6 +16,7 @@
 #include "image/image_decode.h"
 #include "model/gltf.h"
 #include "model/tangents.h"
+#include "test_dirs.h"
 
 using namespace wx;
 using namespace wx::model;
@@ -265,7 +266,7 @@ int main() {
     }
     // A .gltf with its .bin and its picture, in a folder whose name is not ASCII, one URI percent-encoded.
     {
-        const std::filesystem::path dir = std::filesystem::temp_directory_path() / fsPath("wx_test_models-José-ж");
+        const std::filesystem::path dir = testDirectory("wx_test_models-José-ж");
         std::filesystem::create_directories(dir);
         auto write = [&](const std::string& name, const std::vector<uint8_t>& bytes) {
             std::ofstream(dir / fsPath(name), std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));

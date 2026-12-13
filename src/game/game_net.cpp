@@ -29,6 +29,7 @@ void Game::disconnectFromServer() { net_.disconnect(); }
 
 Game::~Game() {
     net_.close();          // first: what the server did not answer comes back to the pilot
+    if (farLightsCancel_) farLightsCancel_->store(true);   // it stops while the rest is put away
     saveProgress(true);
     loading_.reset();      // waits for the worker threads of a galaxy still being generated
     abandoned_.clear();
@@ -37,7 +38,6 @@ Game::~Game() {
     siteRenderer_.reset();
     if (settlementLoading_.valid()) settlementLoading_.wait();
     if (placesLoading_.valid()) placesLoading_.wait();
-    if (farLightsCancel_) farLightsCancel_->store(true);
     if (farLightsLoading_.valid()) farLightsLoading_.wait();
     towns_.clear();
     townPool_.clear();
@@ -61,8 +61,7 @@ Game::~Game() {
     stars_.reset();
     text_.reset();
     jobs_.reset();
-    glfwDestroyWindow(window_);
-    glfwTerminate();
+    // The other members go now, the window and its context last (windowSystem_).
 }
 
 

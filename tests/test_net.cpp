@@ -27,6 +27,7 @@
 #include "server/world_store.h"
 #include "world/gameplay.h"
 #include "world/resources.h"
+#include "test_dirs.h"
 
 using namespace wx;
 using namespace wx::net;
@@ -398,7 +399,7 @@ void testInterpolator() {
 // The server's database in a directory named with accents (--db takes a UTF-8 path, which SQLite
 // opens as such on every system).
 void testWorldStoreFile() {
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / fsPath("wormhole-xtrem-test-server-José-ж");
+    const std::filesystem::path dir = testDirectory("wormhole-xtrem-test-server-José-ж");
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     const std::string db = utf8Path(dir / fsPath("monde-é.db"));
@@ -419,7 +420,7 @@ void testWorldStoreFile() {
 // The gates lit, the resources taken and the names: what is refused, what is found again when the
 // database is opened again, and a database from before these tables.
 void testWorldStoreLedger() {
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "wormhole-xtrem-test-server-ledger";
+    const std::filesystem::path dir = testDirectory("wormhole-xtrem-test-server-ledger");
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     const std::string db = utf8Path(dir / "world.db");

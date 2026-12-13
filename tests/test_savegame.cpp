@@ -7,6 +7,7 @@
 
 #include "core/paths.h"
 #include "game/savegame.h"
+#include "test_dirs.h"
 
 using namespace wx;
 
@@ -23,7 +24,7 @@ static bool same(const dvec3& a, const dvec3& b) { return a.x == b.x && a.y == b
 static bool same(const Quat& a, const Quat& b) { return a.w == b.w && a.x == b.x && a.y == b.y && a.z == b.z; }
 
 int main() {
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / fsPath("wormhole-xtrem-test-save-José-ж");
+    const std::filesystem::path dir = testDirectory("wormhole-xtrem-test-save-José-ж");
     std::filesystem::remove_all(dir);
     const std::string path = utf8Path(dir / "deep" / "position.txt");
 

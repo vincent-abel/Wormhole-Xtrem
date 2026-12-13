@@ -10,6 +10,7 @@
 #include "core/paths.h"
 #include "galaxy/real_stars.h"
 #include "game/bookmarks.h"
+#include "test_dirs.h"
 
 using namespace wx;
 
@@ -23,7 +24,7 @@ static int failures = 0;
     } while (0)
 
 void testFile() {
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / fsPath("wormhole-xtrem-test-bookmarks-José-ж");
+    const std::filesystem::path dir = testDirectory("wormhole-xtrem-test-bookmarks-José-ж");
     std::filesystem::remove_all(dir);
     const std::string path = utf8Path(dir / "deep" / "bookmarks.txt");
 
@@ -310,7 +311,7 @@ void testList() {
 
 int main() {
     testFile();
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / fsPath("wormhole-xtrem-test-bookmark-list");
+    const std::filesystem::path dir = testDirectory("wormhole-xtrem-test-bookmark-list");
     std::filesystem::remove_all(dir);
     testAdd(dir);
     testTarget();

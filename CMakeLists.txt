@@ -10,6 +10,7 @@ endif()
 
 option(WX_BUILD_GAME "Build the game executable (needs GLFW and libepoxy)" ON)
 option(WX_BUILD_SERVER "Build the dedicated server executable (needs sqlite3)" ON)
+option(WX_SMOKE_TESTS "Also test the game itself in short hidden, muted runs (needs a display and OpenGL 4.5)" OFF)
 
 add_compile_options(-Wall -Wextra -Wpedantic)
 # Never -ffast-math: the universe, the cities and the models placed in them are computed from seeds and
@@ -425,4 +426,18 @@ if(WX_BUILD_SERVER)
   add_executable(test_net_session tests/test_net_session.cpp)
   target_link_libraries(test_net_session PRIVATE wx_server)
   add_test(NAME net_session COMMAND test_net_session)
+endif()
+
+# The game itself, run hidden and muted for a moment from the title menu and in a few scenes, quitting
+# while the world is still being made in the background: each run must end cleanly, its threads, its
+# background work and what it put on the graphics card all put away.
+if(WX_BUILD_GAME AND WX_SMOKE_TESTS)
+  foreach(scene title city settlement lake)
+    set(smoke_args --hidden --mute --screenshot-at 1 --screenshot ${CMAKE_CURRENT_BINARY_DIR}/smoke_${scene}.ppm)
+    if(NOT scene STREQUAL "title")
+      list(APPEND smoke_args --scene ${scene})
+    endif()
+    add_test(NAME smoke_exit_${scene} COMMAND wormhole ${smoke_args})
+    set_tests_properties(smoke_exit_${scene} PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+  endforeach()
 endif()

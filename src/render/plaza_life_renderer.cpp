@@ -620,6 +620,9 @@ void PlazaLifeRenderer::loadProps(const std::string& assets) {
         props_.push_back(std::move(prop));
     }
     glBindVertexArray(0);
+    // The programs that draw the trees' far views are made here, as the scene loads; the views
+    // themselves once trees of the open ground are drawn (bakeNextImpostor).
+    impostors_ = std::make_unique<TreeImpostors>();
     std::fprintf(stderr, "props: %zu models from %s (%.1f MB of meshes)\n", props_.size(), directory.c_str(), double(bytes) / 1e6);
 }
 
@@ -807,20 +810,22 @@ void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows, bool wild)
     glBindVertexArray(0);
 }
 
-void PlazaLifeRenderer::bakeImpostors() {
-    impostors_ = std::make_unique<TreeImpostors>();
-    for (Prop& prop : props_) {
+void PlazaLifeRenderer::bakeNextImpostor() {
+    for (; impostorsBaked_ < props_.size(); ++impostorsBaked_) {
+        Prop& prop = props_[impostorsBaked_];
         if (prop.kind != int(PropKind::Tree)) continue;
         std::vector<TreeImpostors::Part> parts;
         for (const PropDraw& d : prop.draws)
             if (d.lod == 0) parts.push_back({d.count, d.firstIndex, d.baseVertex, prop.pictures[size_t(d.part)], bool(prop.leaf[size_t(d.part)])});
         prop.impostor = impostors_->bake(prop.vao, prop.instanceVbo, parts, prop.lo, prop.hi, prop.kind);
+        ++impostorsBaked_;
+        return;
     }
 }
 
 void PlazaLifeRenderer::drawWild(const SiteView& view, const std::vector<WildProp>& things) {
     if (props_.empty()) return;
-    if (!impostors_ && !sunShadowState().drawing) bakeImpostors();
+    if (impostors_ && impostorsBaked_ < props_.size() && !sunShadowState().drawing) bakeNextImpostor();
     // Each thing takes one of the models of its kind (and of its ground, for a plant), by its seed.
     std::vector<size_t> fits[3][2];
     for (size_t i = 0; i < props_.size(); ++i) {

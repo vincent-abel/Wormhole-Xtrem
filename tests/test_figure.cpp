@@ -12,6 +12,7 @@
 #include "render/figure_assets.h"
 #include "render/figure_mesh.h"
 #include "render/figure_pose.h"
+#include "test_dirs.h"
 
 using namespace wx;
 
@@ -150,7 +151,7 @@ int main() {
     // A cast written by hand reads back; a level that repeats the one before is a copy of it; a file cut
     // short is refused.
     {
-        const std::filesystem::path dir = std::filesystem::temp_directory_path() / fsPath("wx_test_figures-José-ж");
+        const std::filesystem::path dir = testDirectory("wx_test_figures-José-ж");
         std::filesystem::create_directories(dir);
         std::vector<uint8_t> file = {'W', 'X', 'F', 'G', 1, 0, 0, 0, 1, 0, 0, 0,          // one picture
                                      0, 2, 51, 102, 255, 5, 0, 'a', '.', 'q', 'o', 'i',  // small, hair, its colour, its name

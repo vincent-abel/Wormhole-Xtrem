@@ -428,15 +428,19 @@ void Game::updatePlaces(const Terrain& terrain, const CivilizationProfile& civ) 
 void Game::updateFarLights(uint64_t key, const CivilizationProfile& civ) {
     if (farLightsLoading_.valid() && farLightsLoading_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         const FarLightsLoad load = farLightsLoading_.get();
-        if (load.key == key) {
+        if (load.key == key && load.complete) {
             WX_TRACE("far-lights-upload");
             for (const auto& [id, lights] : load.lights) farSettlements_->setFarLights(id, lights);
         }
     }
     if (farLightsKey_ == key) return;
-    // Another planet: what is being worked out for the last one is of no use.
+    // Another planet: what is being worked out for the last one is of no use. It is stopped (the
+    // destructor stops it the same way), and worked out again from the start should the ship come back
+    // before it has ended: what it leaves is only part of the lights.
     if (farLightsCancel_) farLightsCancel_->store(true);
+    farLightsKey_ = 0;
     if (farLightsLoading_.valid()) return;
+    WX_TRACE("far-lights-start");
     farLightsKey_ = key;
     if (!alienPeople(civ.people) || civ.state == SettlementState::Ruins || civ.state == SettlementState::Wild || civ.era == CivilizationEra::None) return;
     const std::vector<Settlement>& list = planets_->terrain(nearPlanet_)->settlements().list();
@@ -458,9 +462,10 @@ void Game::updateFarLights(uint64_t key, const CivilizationProfile& civ) {
         };
         if (gate) keep(gate->first, gate->second);
         for (const auto& [i, made] : jobs) {
-            if (cancel->load()) break;
+            if (cancel->load()) return load;
             keep(i, generateSite(planet, &made.first, &made.second));
         }
+        load.complete = true;
         return load;
     });
 }

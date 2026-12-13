@@ -15,6 +15,7 @@
 #include "model/draw_list.h"
 #include "model/model_catalog.h"
 #include "model_fakes.h"
+#include "test_dirs.h"
 
 using namespace wx;
 using namespace wx::model;
@@ -449,7 +450,7 @@ void testCatalogueRules() {
 
 void testFolderScan() {
     namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() / fsPath("wx_test_models-José-ж");
+    const fs::path dir = testDirectory("wx_test_models-José-ж");
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir / "b" / "deep");

@@ -11,6 +11,7 @@
 #include "core/paths.h"
 #include "render/figure_assets.h"
 #include "render/prop_models.h"
+#include "test_dirs.h"
 
 using namespace wx;
 
@@ -45,7 +46,7 @@ int main() {
         for (int i = 0; i < 3; ++i) put(bytes, PropVertex{float(i), float(i), 0.0f, {0, 127, 0, 0}, 0, 0});
         for (uint32_t i : {0u, 1u, 2u}) put(bytes, i);
     }
-    const auto dir = std::filesystem::temp_directory_path() / fsPath("wx_test_props-José-ж");
+    const auto dir = testDirectory("wx_test_props-José-ж");
     std::filesystem::create_directories(dir);
     const std::string path = utf8Path(dir / "tree_0.wxm");
     std::ofstream(fsPath(path), std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));

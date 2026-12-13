@@ -7,6 +7,7 @@
 #include "core/paths.h"
 #include "game/menu.h"
 #include "game/training.h"
+#include "test_dirs.h"
 
 using namespace wx;
 
@@ -256,7 +257,7 @@ void testGuide() {
 }  // namespace
 
 int main() {
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / fsPath("wormhole-xtrem-test-menu");
+    const std::filesystem::path dir = testDirectory("wormhole-xtrem-test-menu");
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     testTitle();

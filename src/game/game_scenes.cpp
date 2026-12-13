@@ -413,44 +413,52 @@ void Game::placeWaterScene(const std::string& scene) {
         return m;
     };
     const bool sea = scene == "sea";
-    // Landing at sea, the ship faces the finest horizon in sight: the coast or the island that rises highest
-    // over it, across a stretch of open water. Out of the first places with one high enough, the first; else
-    // the best of them.
+    // Landing at sea, the ship faces the finest horizon in sight: a coast or an island that rises well over
+    // it across a stretch of open water, with no beach or rock near the edges of the view. Out of the first
+    // places with one fine enough, the first; else the best of them.
     struct Skyline {
         double angle = -1.0, bearing = 0.0;
     };
     auto skyline = [&](const dvec3& dir, double eyeKm) {
-        constexpr int kBearings = 36;
-        double angles[kBearings];
+        constexpr int kBearings = 36;              // ten degrees apart
+        constexpr int kHalfView = 5;               // the view spans some ninety degrees across
+        double angles[kBearings], nearest[kBearings];
+        const double here = land.surfaceHeight(dir);
         for (int k = 0; k < kBearings; ++k) {
             const double bearing = k * 2.0 * kPi / kBearings;
-            double highest = -1.0, d = 0.6;
-            bool open = true;      // still over the water
-            for (; d < 90.0; d *= 1.3) {
-                const double rise = land.surfaceHeight(beside(dir, bearing, d * 1000.0)) - land.surfaceHeight(dir);
-                // Land closer than a kilometre and a half fills the view: no horizon there.
-                if (rise > 0.0005 && open && d < 1.5) {
-                    highest = -1.0;
-                    break;
-                }
-                if (rise > 0.0005) open = false;
+            double highest = -1.0, first = 1e9;
+            for (double d = 0.3; d < 90.0; d *= 1.3) {
+                const double rise = land.surfaceHeight(beside(dir, bearing, d * 1000.0)) - here;
+                if (rise > 0.0005 && first > 1e8) first = d;
                 highest = std::max(highest, (rise - eyeKm) / d - d / (2.0 * p.radiusKm));
             }
             angles[k] = highest;
+            nearest[k] = first;
         }
         Skyline best;
         for (int k = 0; k < kBearings; ++k) {
-            // Broad land rather than one peak: the mean with the bearings on each side.
+            // Open water all across the view: no land nearer than a kilometre and a half ahead, nor than
+            // one at its edges, where a beach would stand cut in half.
+            bool open = true;
+            for (int j = -kHalfView; j <= kHalfView && open; ++j)
+                open = nearest[(k + j + kBearings) % kBearings] >= (std::abs(j) < kHalfView ? 1.5 : 1.0);
+            if (!open) continue;
+            // Broad land rather than one peak: the mean with the bearings on each side. Past ten degrees or
+            // so a coast fills the view more than it makes a horizon.
             const double broad = (angles[(k + kBearings - 1) % kBearings] + 2.0 * angles[k] + angles[(k + 1) % kBearings]) / 4.0;
-            if (angles[k] > -1.0 && broad > best.angle) best = {broad, k * 2.0 * kPi / kBearings};
+            double steepest = -1.0;
+            for (int j = -kHalfView + 1; j < kHalfView; ++j) steepest = std::max(steepest, angles[(k + j + kBearings) % kBearings]);
+            const double fine = std::min(broad, 0.17) - 2.0 * std::max(steepest - 0.2, 0.0);
+            if (fine > best.angle) best = {fine, k * 2.0 * kPi / kBearings};
         }
         return best;
     };
-    constexpr double kFineSkyline = 0.007;      // radians over the horizon: a range or a cliff well in view
+    constexpr double kFineSkyline = 0.06;       // radians over the horizon: a range or a cliff well in view
     Skyline bestSea;
     dvec3 bestDir;
     double bestLeast = 0;
     int seaTried = 0;
+    std::vector<dvec3> seaTriedAt;
     const Quat turned = spin(nearPlanet_);
     auto bearingFrom = [&](const dvec3& dir, double bearing) {
         dvec3 e, n;
@@ -485,7 +493,7 @@ void Game::placeWaterScene(const std::string& scene) {
             if (m < least) least = m, bank = k * kPi / 8;
             if (k < 8) narrow = std::min(narrow, m + shoreM(dir, k * kPi / 8 + kPi, 500.0));
         }
-        if (sea ? least > 1500.0 : scene == "lake" ? narrow < 500.0 || least > 480.0 : narrow > 320.0) continue;
+        if (sea ? least > 1500.0 || (opt_.fromHeightKm > 0 && least < 150.0) : scene == "lake" ? narrow < 500.0 || least > 480.0 : narrow > 320.0) continue;
         // On the bank, a few steps from the water, where it is not steep.
         const dvec3 stand = beside(dir, bank, least + 12.0), ship = beside(dir, bank, least + 48.0);
         const double level = std::max(water, 0.0), up = land.surfaceHeight(stand) - level;
@@ -497,9 +505,20 @@ void Game::placeWaterScene(const std::string& scene) {
         if (opt_.fromHeightKm > 0) {
             // In the ship instead, over the water, for the flight down to it.
             if (!sea) return placeAfloat(dir, footHeading_, least, -1.0);
-            const Skyline seen = skyline(dir, opt_.fromHeightKm);
-            if (seen.angle > bestSea.angle) bestSea = seen, bestDir = dir, bestLeast = least;
-            if (seen.angle < kFineSkyline && ++seaTried < 24) continue;
+            // Each place tried a few kilometres from the others, to look at other coasts; from there, and
+            // further out to sea, away from the nearest bank, which rises higher in the view the nearer it is
+            // as long as it leaves open water in front.
+            bool apart = true;
+            for (const dvec3& t : seaTriedAt) apart = apart && length(t - dir) * p.radiusKm > 4.0;
+            if (!apart) continue;
+            seaTriedAt.push_back(dir);
+            for (double out : {0.0, 1200.0, 2400.0}) {
+                const dvec3 afloat = out > 0.0 ? beside(dir, bank + kPi, out) : dir;
+                if (out > 0.0 && land.waterDepth(afloat) < 0.003) break;
+                const Skyline seen = skyline(afloat, opt_.fromHeightKm);
+                if (seen.angle > bestSea.angle) bestSea = seen, bestDir = afloat, bestLeast = least + out;
+            }
+            if (bestSea.angle < kFineSkyline && ++seaTried < 60) continue;
             return placeAfloat(bestDir, bearingFrom(bestDir, bestSea.bearing), bestLeast, bestSea.angle);
         }
         // Behind him the ship, on ground that is level under the whole of it.

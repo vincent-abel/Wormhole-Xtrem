@@ -825,6 +825,7 @@ private:
     std::vector<NearBridge> bridges_;
     std::unique_ptr<BridgeRenderer> bridgeRenderer_;
     ShoreLights shoreLights_;      // the lamps of the places by the water, mirrored in it at night
+    WaterLightTerrainShade waterLightShade_;   // and how much of each the ground hides from the water
     void updateBridges(const SettlementMap& map, const CivilizationProfile& civ, uint64_t key, const dvec3& camKm, const dvec3& shipKm);
     double bridgeRadiusKm(const dvec3& posKm) const;
     dvec3 bridgeWalkerOut(const dvec3& posKm) const;

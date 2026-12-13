@@ -14,17 +14,34 @@ class Terrain;
 struct SettlementView;
 
 constexpr int kMaxWaterLights = 32;
+constexpr int kMaxWaterDecks = 8;
 
 struct WaterLight {
     dvec3 relKm;               // the lamp, relative to the camera, in the frame of the system
+    dvec3 toKm;                // the other end of a line of light (a strip along a deck); relKm for a lamp
     float rgb[3] = {0, 0, 0};  // the light of its reflection where the water mirrors it whole
+    int deck = -1;             // the deck under it (WaterLights::decks) that hides it from the water below
 };
 
+// A deck over the water, which hides the lamps on it from the water under it: a flat rectangle, its
+// middle relative to the camera and half of each side as a vector, all in the frame of the system (km).
+struct WaterDeck {
+    dvec3 centreKm, halfAlong, halfAcross;
+};
+
+struct WaterLights {
+    std::vector<WaterLight> lights;
+    std::vector<WaterDeck> decks;
+};
+
+// How far the nearest of its light is from the camera.
+double waterLightDistanceKm(const WaterLight& light);
 // Keeps the nearest kMaxWaterLights of `lights`, nearest first.
 void keepNearestWaterLights(std::vector<WaterLight>& lights);
 
-// The lamps of the settlements whose houses come down to the water: a few at the edge of each such place,
-// found once for each (a few hundred readings of the terrain) and kept until another planet is given.
+// The lamps of the settlements that look down on water within a kilometre and a half: a few at the edge
+// of each such place, on its side towards the water, found once for each (a few hundred readings of the
+// terrain) and kept until another planet is given.
 class ShoreLights {
 public:
     void collect(const SettlementView& view, const Terrain& terrain, CivilizationEra era, SettlementState state, std::vector<WaterLight>& out);
@@ -32,6 +49,25 @@ public:
 private:
     const Terrain* terrain_ = nullptr;
     std::unordered_map<int, std::vector<dvec3>> spots_;   // directions from the planet's centre, in its own frame
+};
+
+// Dims each lamp by how much of it the ground hides from the water that mirrors it to the eye: a hill
+// or a high bank between the stretch of water where its streak lies and the lamp. Each lamp is read
+// again only once the camera has moved enough for it to change, a few each frame.
+class WaterLightTerrainShade {
+public:
+    void apply(const SettlementView& view, const Terrain& terrain, std::vector<WaterLight>& lights);
+
+private:
+    struct Seen {
+        dvec3 eye;            // where the camera was, in the planet's own frame (km)
+        double shown = 1.0;
+        uint64_t frame = 0;
+    };
+    double reckon(const dvec3& eye, const dvec3& lamp, const Terrain& terrain, double radiusKm) const;
+    const Terrain* terrain_ = nullptr;
+    std::unordered_map<uint64_t, Seen> seen_;   // by the lamp's place, to the metre
+    uint64_t frame_ = 0;
 };
 
 }  // namespace wx

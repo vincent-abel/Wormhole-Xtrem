@@ -31,7 +31,7 @@ public:
     // Expects the scene's depth buffer bound. While the sun's shadow maps are drawn, only what casts.
     void draw(const SettlementView& view);
     // The lamps of the bridges near enough for their reflections in the river to be seen, at night.
-    void waterLights(const SettlementView& view, std::vector<WaterLight>& out) const;
+    void waterLights(const SettlementView& view, WaterLights& out) const;
 
 private:
     struct Mesh {

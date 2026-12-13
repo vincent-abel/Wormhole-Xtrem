@@ -276,26 +276,56 @@ vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, flo
     }
     return lit;
 }
-// The lamps by the water at night (WaterLight): where they are, relative to the camera, and the light of
-// their reflections.
+// The lamps by the water at night (WaterLight): where they are, relative to the camera, a line of light
+// running on to uLampTo, the light of their reflections, and the deck (three vectors in uDeck: middle,
+// half along, half across) that hides each from the water under it, -1 for none.
 uniform int uLamps;
-uniform vec3 uLampAt[32], uLampRgb[32];
+uniform vec3 uLampAt[32], uLampTo[32], uLampRgb[32];
+uniform int uLampDeck[32];
+uniform vec3 uDeck[24];
+// Whether the way from the water at p up to the lamp at l passes under the deck: 0 where it does.
+float pastDeck(int k, vec3 p, vec3 l) {
+    vec3 c = uDeck[k * 3], u = uDeck[k * 3 + 1], v = uDeck[k * 3 + 2];
+    vec3 n = normalize(cross(u, v));
+    float along = dot(l - p, n);
+    if (abs(along) < 1e-9) return 1.0;
+    float t = dot(c - p, n) / along;
+    if (t <= 0.0 || t >= 1.0) return 1.0;
+    vec3 q = p + (l - p) * t - c;
+    float x = abs(dot(q, u)) / dot(u, u), y = abs(dot(q, v)) / dot(v, v);
+    return smoothstep(0.92, 1.0, max(x, y));
+}
 // Each mirrored in the water as a streak drawn out towards the eye, broken up by the ripples that lean
-// the right way to send its light there; ripples smaller than a pixel only widen and dim it.
+// the right way to send its light there; ripples smaller than a pixel only widen and dim it. A line of
+// light is mirrored by its point nearest to the ray the still water would send back, so its streaks
+// run together into one band.
 vec3 lampsOnWater(vec3 n, vec3 view, vec3 up, float unseen) {
     vec3 fwd = view - up * dot(view, up);
     fwd /= max(length(fwd), 1e-5);
     vec3 side = cross(up, fwd);
+    vec3 back = reflect(view, up);
     float fres = 0.05 + 0.95 * pow(1.0 - clamp(dot(n, -view), 0.0, 1.0), 5.0);
     float sharp = mix(0.03, 0.06, unseen), spread = 0.09;
     vec3 sum = vec3(0.0);
     for (int i = 0; i < uLamps; ++i) {
-        vec3 h = normalize(normalize(uLampAt[i] - vRel) - view);
+        vec3 lamp = uLampAt[i], run = uLampTo[i] - lamp;
+        float len2 = dot(run, run);
+        if (len2 > 1e-12) {
+            // The nearest points of the line and of the ray vRel + back * s.
+            vec3 w = lamp - vRel;
+            float b = dot(run, back), d = dot(run, w), e = dot(back, w);
+            float den = len2 - b * b;
+            float t = den > 1e-12 * len2 ? (b * e - d) / den : 0.0;
+            lamp += run * clamp(t, 0.0, 1.0);
+        }
+        float shown = uLampDeck[i] >= 0 ? pastDeck(uLampDeck[i], vRel, lamp) : 1.0;
+        if (shown <= 0.0) continue;
+        vec3 h = normalize(normalize(lamp - vRel) - view);
         // How far the ripple here, and the water as a whole, would have to lean to mirror the lamp to the eye.
         vec3 tilt = h - n * dot(h, n), lean = h - up * dot(h, up);
         float a = dot(tilt, fwd) / (3.0 * sharp), c = dot(tilt, side) / sharp;
-        float b = dot(lean, fwd) / (2.5 * spread), d = dot(lean, side) / (0.4 * spread);
-        sum += uLampRgb[i] * (exp(-a * a - c * c) * (1.0 - 0.5 * unseen) + 0.18 * exp(-b * b - d * d));
+        float b2 = dot(lean, fwd) / (2.5 * spread), d2 = dot(lean, side) / (0.4 * spread);
+        sum += uLampRgb[i] * shown * (exp(-a * a - c * c) * (1.0 - 0.5 * unseen) + 0.18 * exp(-b2 * b2 - d2 * d2));
     }
     return sum * fres;
 }
@@ -1008,7 +1038,7 @@ void PlanetRenderer::setClock(double clock) {
     for (const Planet& p : system_.planets) spins_.push_back(planetSpin(p, clock_));
 }
 
-void PlanetRenderer::setWaterLights(int planet, std::vector<WaterLight> lights) {
+void PlanetRenderer::setWaterLights(int planet, WaterLights lights) {
     lightsPlanet_ = planet;
     waterLights_ = std::move(lights);
 }
@@ -1324,18 +1354,35 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
     setFloat(terrainProgram_, "uTime", view.time);
     setFloat(terrainProgram_, "uClouds", clouds);
     {
-        // The lamps by the water, turned into the planet's frame with the rest.
-        const int count = index == lightsPlanet_ ? int(std::min(waterLights_.size(), size_t(kMaxWaterLights))) : 0;
-        float at[kMaxWaterLights * 3], rgb[kMaxWaterLights * 3];
+        // The lamps by the water, turned into the planet's frame with the rest, and the decks over it.
+        const std::vector<WaterLight>& lights = waterLights_.lights;
+        const std::vector<WaterDeck>& decks = waterLights_.decks;
+        const int count = index == lightsPlanet_ ? int(std::min(lights.size(), size_t(kMaxWaterLights))) : 0;
+        const int deckCount = count > 0 ? int(std::min(decks.size(), size_t(kMaxWaterDecks))) : 0;
+        float at[kMaxWaterLights * 3], to[kMaxWaterLights * 3], rgb[kMaxWaterLights * 3];
+        int deckOf[kMaxWaterLights];
+        float deck[kMaxWaterDecks * 9];
+        auto put = [](float* out, const dvec3& v) { out[0] = float(v.x), out[1] = float(v.y), out[2] = float(v.z); };
         for (int i = 0; i < count; ++i) {
-            const dvec3 p = unspin.rotate(waterLights_[size_t(i)].relKm);
-            at[i * 3] = float(p.x), at[i * 3 + 1] = float(p.y), at[i * 3 + 2] = float(p.z);
-            for (int c = 0; c < 3; ++c) rgb[i * 3 + c] = waterLights_[size_t(i)].rgb[c];
+            const WaterLight& l = lights[size_t(i)];
+            put(at + i * 3, unspin.rotate(l.relKm));
+            put(to + i * 3, unspin.rotate(l.toKm));
+            for (int c = 0; c < 3; ++c) rgb[i * 3 + c] = l.rgb[c];
+            deckOf[i] = l.deck < deckCount ? l.deck : -1;
+        }
+        for (int i = 0; i < deckCount; ++i) {
+            const WaterDeck& d = decks[size_t(i)];
+            put(deck + i * 9, unspin.rotate(d.centreKm));
+            put(deck + i * 9 + 3, unspin.rotate(d.halfAlong));
+            put(deck + i * 9 + 6, unspin.rotate(d.halfAcross));
         }
         setInt(terrainProgram_, "uLamps", count);
         if (count > 0) {
             glUniform3fv(glGetUniformLocation(terrainProgram_, "uLampAt"), count, at);
+            glUniform3fv(glGetUniformLocation(terrainProgram_, "uLampTo"), count, to);
             glUniform3fv(glGetUniformLocation(terrainProgram_, "uLampRgb"), count, rgb);
+            glUniform1iv(glGetUniformLocation(terrainProgram_, "uLampDeck"), count, deckOf);
+            if (deckCount > 0) glUniform3fv(glGetUniformLocation(terrainProgram_, "uDeck"), deckCount * 3, deck);
         }
     }
     glUniform3f(glGetUniformLocation(terrainProgram_, "uSeed"), seed[0], seed[1], seed[2]);

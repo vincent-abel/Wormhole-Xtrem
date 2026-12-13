@@ -175,10 +175,11 @@ vec3 haze(vec3 col, float distKm) {
     float veil = 1.0 - exp(-max(distKm - 0.12, 0.0) / (uHazeKm > 0.0 ? uHazeKm : 2.6));
     // From where its houses and streets are only a few pixels wide, one pixel would be a roof and the
     // next a street, and all of them would change as the camera moves. There it takes by degrees the
-    // colour that they have together round each place, and its lamps and windows add up to one light.
+    // colour that they have together round each place, and its lamps and windows add up to one light;
+    // already in part where a pixel spans a few metres, or the edges of the houses would seethe.
     vec3 lights = vec3(0.0);
     float stretched = uPixelM > 0.0 ? footprintM : 0.0, px = max(distKm * uPixelM, 0.5 * stretched);
-    float together = mix(max(smoothstep(3.5, 17.0, px), smoothstep(4.0, 14.0, stretched)), uAfar, uNight) * (1.0 - openCountry);
+    float together = mix(max(smoothstep(2.2, 13.0, px), smoothstep(4.0, 14.0, stretched)), uAfar, uNight) * (1.0 - openCountry);
     if (together > 0.0 || uAfar > 0.0) {
         vec3 at = uToPlan * vec3(gl_FragCoord.xy, 1.0);
         vec2 plan = at.xy / at.z;

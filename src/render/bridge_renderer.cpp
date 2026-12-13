@@ -276,7 +276,7 @@ void BridgeRenderer::draw(const SettlementView& view) {
     if (!casting) glDisable(GL_DEPTH_TEST);
 }
 
-void BridgeRenderer::waterLights(const SettlementView& view, std::vector<WaterLight>& out) const {
+void BridgeRenderer::waterLights(const SettlementView& view, WaterLights& out) const {
     if (view.ruins) return;
     const bool scifi = view.era == CivilizationEra::SciFi;
     const float lamp[3] = {scifi ? 0.55f : 1.0f, scifi ? 0.85f : 0.68f, scifi ? 1.0f : 0.36f};
@@ -288,28 +288,39 @@ void BridgeRenderer::waterLights(const SettlementView& view, std::vector<WaterLi
         const double night = 1.0 - smoothstep(-0.10, 0.12, dot(y, view.sunDir));
         if (night <= 0.0) continue;
         const Bridge& b = m.bridge;
+        auto at = [&](double along, double high, double side) { return origin + (x * (along - 0.5 * b.length) + y * high + z * side) / 1000.0; };
+        // Its deck over the water, level there, hides the lamps from the water under it.
+        int deck = -1;
+        if (out.decks.size() < size_t(kMaxWaterDecks)) {
+            deck = int(out.decks.size());
+            const double mid = 0.5 * (b.bankA + b.bankB), half = 0.5 * (b.bankB - b.bankA) + 6.0;
+            out.decks.push_back({at(mid, b.deck, 0.0), x * (half / 1000.0), z * (b.halfWidth / 1000.0)});
+        }
         // As bright as the lamps' glass (the draw above), fading out before the reflections are thinner than a pixel.
         const double bright = 3.0 * night * (1.0 - smoothstep(kMirroredWithinKm * 0.7, kMirroredWithinKm, km));
-        auto add = [&](double along, double high, double side) {
+        auto add = [&](const dvec3& from, const dvec3& to, double scale) {
             WaterLight light;
-            light.relKm = origin + (x * (along - 0.5 * b.length) + y * high + z * side) / 1000.0;
-            for (int i = 0; i < 3; ++i) light.rgb[i] = float(lamp[i] * bright);
-            out.push_back(light);
+            light.relKm = from;
+            light.toKm = to;
+            for (int i = 0; i < 3; ++i) light.rgb[i] = float(lamp[i] * bright * scale);
+            light.deck = deck;
+            out.lights.push_back(light);
         };
         if (m.lamps.count >= 2) {
             // Only those over the water or near it: the others stand over the banks.
             for (int k = 0; k < m.lamps.count; ++k) {
                 const double along = b.length * k / (m.lamps.count - 1);
                 if (along < b.bankA - 15.0 || along > b.bankB + 15.0) continue;
-                for (double side : {-1.0, 1.0}) add(along, b.deckAt(along) + m.lamps.highM, side * m.lamps.sideM);
+                for (double side : {-1.0, 1.0}) {
+                    const dvec3 p = at(along, b.deckAt(along) + m.lamps.highM, side * m.lamps.sideM);
+                    add(p, p, 1.0);
+                }
             }
         } else {
-            // The lines of light along its edges, as lamps some twenty metres apart.
-            const int n = std::max(2, int(std::lround((b.bankB - b.bankA) / 20.0)) + 1);
-            for (int k = 0; k < n; ++k) {
-                const double along = b.bankA + (b.bankB - b.bankA) * k / (n - 1);
-                for (double side : {-1.0, 1.0}) add(along, b.deckAt(along) + 0.35, side * m.lamps.sideM);
-            }
+            // The lines of light along its edges, unbroken, where the deck is level over the water: the
+            // ramps stand over the banks, and their bends would mirror twice where two lines met.
+            for (double side : {-1.0, 1.0})
+                add(at(b.bankA - 6.0, b.deck + 0.35, side * m.lamps.sideM), at(b.bankB + 6.0, b.deck + 0.35, side * m.lamps.sideM), 0.8);
         }
     }
 }

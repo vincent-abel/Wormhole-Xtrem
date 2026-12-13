@@ -20,6 +20,61 @@ constexpr double kSwardAltitudeKm = 0.06; // higher, the sward is out of reach
 constexpr int kSwardBudget = 3;           // patches of it worked out in one frame
 constexpr double kWildShadowM = 140.0;    // the trees and animals cast their shadows this far round the eye
 constexpr double kSwardAnchorM = 60.0;    // the sward is handed over again once the walker is this far from where it was
+
+// What the GPU spends on each part of the wild, for the frame trace (only while it is written): each
+// part has a ring of timer queries, read a few frames late so that nothing waits for them.
+class WildGpuClock {
+public:
+    enum Part { kSward, kTrees, kPlants, kAnimals, kShadows, kParts };
+    static WildGpuClock& get() {
+        static WildGpuClock clock;
+        return clock;
+    }
+    void begin(Part part) {
+        if (!trace::FrameTrace::get().on()) return;
+        Ring& r = rings_[part];
+        if (!r.made) {
+            glGenQueries(kDepth, r.queries);
+            r.made = true;
+        }
+        Slot& slot = r.slots[r.next];
+        if (slot.pending) {
+            GLint ready = 0;
+            glGetQueryObjectiv(r.queries[r.next], GL_QUERY_RESULT_AVAILABLE, &ready);
+            if (ready) {
+                GLuint64 ns = 0;
+                glGetQueryObjectui64v(r.queries[r.next], GL_QUERY_RESULT, &ns);
+                trace::FrameTrace::get().add(kNames[part], double(ns) * 1e-6);
+            }
+            slot.pending = false;
+        }
+        glBeginQuery(GL_TIME_ELAPSED, r.queries[r.next]);
+        active_ = part;
+    }
+    void end() {
+        if (active_ < 0) return;
+        glEndQuery(GL_TIME_ELAPSED);
+        Ring& r = rings_[active_];
+        r.slots[r.next].pending = true;
+        r.next = (r.next + 1) % kDepth;
+        active_ = -1;
+    }
+
+private:
+    static constexpr int kDepth = 4;
+    static constexpr const char* kNames[kParts] = {"gpu-sward", "gpu-trees", "gpu-plants", "gpu-animals", "gpu-wild-shadows"};
+    struct Slot {
+        bool pending = false;
+    };
+    struct Ring {
+        bool made = false;
+        GLuint queries[kDepth] = {};
+        Slot slots[kDepth];
+        int next = 0;
+    };
+    Ring rings_[kParts];
+    int active_ = -1;
+};
 }  // namespace
 
 void Game::updateWild() {
@@ -145,6 +200,7 @@ void Game::prepareWild(const dvec3& camKm, const Mat4& viewProj) {
                     w.normalX = float(dot(t.normal, east));
                     w.normalZ = float(dot(t.normal, north));
                     w.dry = t.dry;
+                    for (int i = 0; i < 3; ++i) w.rgb[i] = t.rgb[i];
                     tufts.push_back(w);
                 }
                 patch.middleM = (lo + hi) * 0.5;
@@ -205,9 +261,12 @@ void Game::drawWildShadows(const Mat4& caster) {
         if (a.kind != Creature::Fish && length(a.atM - eye) < std::min(reachM, 160.0)) animals.push_back(a);
     SiteView v = f.view;
     v.viewProj = caster;
+    WildGpuClock& clock = WildGpuClock::get();
+    clock.begin(WildGpuClock::kShadows);
     siteRenderer_->drawWild(v, things);
     wildLife_->drawPlants(v, plants);
     wildLife_->drawAnimals(v, animals);
+    clock.end();
 }
 
 void Game::drawWild() {
@@ -215,10 +274,19 @@ void Game::drawWild() {
     const WildFrame& f = wildFrame_;
     if (!f.ready || !wildLife_) return;
     // The sward first, over the ground alone, whose colour it takes from the picture.
+    WildGpuClock& clock = WildGpuClock::get();
+    clock.begin(WildGpuClock::kSward);
     if (f.sward) wildLife_->drawSward(f.swardView);
+    clock.end();
+    clock.begin(WildGpuClock::kTrees);
     siteRenderer_->drawWild(f.view, f.things);
+    clock.end();
+    clock.begin(WildGpuClock::kPlants);
     wildLife_->drawPlants(f.view, f.plants);
+    clock.end();
+    clock.begin(WildGpuClock::kAnimals);
     wildLife_->drawAnimals(f.view, f.animals);
+    clock.end();
 }
 
 // The `wild-KIND` scenes: on foot in the open country of a world of the kind asked with --planet

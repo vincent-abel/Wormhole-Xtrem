@@ -96,6 +96,7 @@ private:
         double homeGroundKm = 0;
         double radiusM = 20, heightM = 0;
         bool soaring = false;      // great birds circling high on the rising air
+        bool skein = false;        // birds flying in a V behind a leader, beating their wings together
         double fleeSince = -1e9;   // when it last took fright
         dvec3 fleeDir;             // which way, along the ground
         dvec3 driftM;              // how far the flock or the school has moved off its course
@@ -105,6 +106,7 @@ private:
     bool makeGroup(int layer, int64_t i, int64_t j, int64_t k, Group& out) const;
     void moveHerd(Group& g, double time, double dt, const std::vector<FaunaThreat>& threats, const dvec3& cameraKm);
     void moveFlock(Group& g, double time, double dt, const std::vector<FaunaThreat>& threats);
+    void moveSkein(Group& g, double time, double dt, double w, double fright, const dvec3& east, const dvec3& north, const dvec3& up);
     void moveSchool(Group& g, double time, double dt, const std::vector<FaunaThreat>& threats);
     double groundAt(const dvec3& dir, double& waterKm) const;
 

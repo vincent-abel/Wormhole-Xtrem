@@ -163,10 +163,19 @@ bool Fauna::makeGroup(int layer, int64_t i, int64_t j, int64_t k, Group& g) cons
         g.heightM = (top - height) * 1000.0 + (g.soaring ? rng.range(60.0, 140.0) : bird ? rng.range(25.0, 75.0) : rng.range(14.0, 35.0));
         for (int n = 0; n < count; ++n) {
             Member m = member(g.soaring ? 1.05 : bird ? 0.55 : 3.2);
-            const double spread = bird ? rng.range(2.0, 14.0) : rng.range(4.0, 16.0);
+            // A flock keeps close enough together to be seen as one from far off.
+            const double spread = bird ? rng.range(2.0, 14.0) * 0.6 : rng.range(4.0, 16.0);
             m.offsetM = dvec3(rng.range(-1, 1) * spread, rng.range(-0.4, 0.4) * spread, rng.range(-1, 1) * spread);
             g.members.push_back(m);
         }
+        // Half the larger flocks of birds fly in a V: each its place behind the leader, a wing's width
+        // and more to the side of the one before (wide enough that each still shows from far off).
+        g.skein = bird && !g.soaring && count >= 7 && rng.uniform() < 0.5;
+        if (g.skein)
+            for (size_t n = 0; n < g.members.size(); ++n) {
+                const double rank = double((n + 1) / 2), side = n == 0 ? 0.0 : (n % 2 ? 1.0 : -1.0);
+                g.members[n].offsetM = dvec3(side * rank * 3.4, rank * 0.12, -rank * 4.0);   // across, up, along
+            }
         return true;
     }
     // A school: in water deep enough all round its circle, on a world where things live in the water.
@@ -370,12 +379,16 @@ void Fauna::moveFlock(Group& g, double time, double dt, const std::vector<FaunaT
     // great soaring birds circle slowly on the rising air, each on its own turn, their wings held still.
     const double speed = g.soaring ? 8.5 : bird ? 11.0 : 3.0;
     const double w = speed / g.radiusM;
+    if (g.skein) {
+        moveSkein(g, time, dt, w, fright, east, north, up);
+        return;
+    }
     for (size_t n = 0; n < g.members.size(); ++n) {
         Member& m = g.members[n];
         auto placeAt = [&](double t) {
             double a = t * w + double(g.members.size()) * 0.1;
             if (g.soaring) a = t * w * (0.8 + 0.4 * m.seed) + m.seed * 2.0 * kPi;
-            else if (bird) a -= (0.12 + 0.35 * m.seed) * (0.6 + 0.4 * std::sin(0.07 * t));
+            else if (bird) a -= (0.05 + 0.15 * m.seed) * (0.6 + 0.4 * std::sin(0.07 * t));
             const double wob = 0.35 * t + m.seed * 20.0;
             const dvec3 own = dvec3(m.offsetM.x * std::cos(wob), m.offsetM.y * std::sin(wob * 1.3), m.offsetM.z * std::sin(wob * 0.9));
             const double r = g.radiusM * (g.soaring ? 0.45 + 0.5 * m.seed : 0.8 + 0.2 * std::sin(0.05 * t + m.seed));
@@ -399,6 +412,36 @@ void Fauna::moveFlock(Group& g, double time, double dt, const std::vector<FaunaT
         } else {
             m.gait += dt * (bird ? 15.0 + 4.0 * m.seed : 2.2 + 1.5 * fright);
         }
+        m.alarm = float(fright);
+    }
+}
+
+void Fauna::moveSkein(Group& g, double time, double dt, double w, double fright, const dvec3& east, const dvec3& north, const dvec3& up) {
+    // The leader wheels round the circle; the others keep their places behind it, turned with it,
+    // swaying a little in them. They beat their wings together, the beat passing down the V, and glide
+    // together.
+    auto leaderAt = [&](double t) {
+        const double a = t * w + double(g.members.size()) * 0.1;
+        const double r = g.radiusM * (0.85 + 0.15 * std::sin(0.05 * t));
+        const double x = r * std::cos(a) + g.driftM.x, z = r * std::sin(a) + g.driftM.z;
+        return dvec3(x, g.heightM + g.driftM.y + 2.0 * std::sin(0.2 * t), z);
+    };
+    const dvec3 lead = leaderAt(time), ahead = leaderAt(time + 0.5);
+    dvec3 along = dvec3(ahead.x - lead.x, 0.0, ahead.z - lead.z);
+    along = length(along) > 1e-6 ? normalize(along) : dvec3(1, 0, 0);
+    const dvec3 across(along.z, 0.0, -along.x);
+    const double cycle = std::fmod(time * 0.17 + g.members[0].seed * 7.0, 1.0);
+    const double beating = smoothstep(0.0, 0.06, cycle) * (1.0 - smoothstep(0.7, 0.78, cycle));
+    for (size_t n = 0; n < g.members.size(); ++n) {
+        Member& m = g.members[n];
+        const double rank = double((n + 1) / 2), wob = 0.4 * time + m.seed * 20.0;
+        const dvec3 place = lead + across * m.offsetM.x + along * m.offsetM.z + dvec3(0.3 * std::sin(wob), m.offsetM.y + 0.25 * std::sin(wob * 1.3), 0.3 * std::cos(wob * 0.9));
+        m.posKm = g.homeKm + (east * place.x + north * place.z + up * place.y) / 1000.0;
+        m.forward = flatten(east * along.x + north * along.z, normalize(m.posKm));
+        if (length(m.forward) < 0.5) m.forward = east;
+        m.pace = std::max(beating, fright);
+        if (m.pace > 0.05) m.gait = time * 12.0 - rank * 0.7;
+        else m.gait += (std::round(m.gait / (2.0 * kPi)) * 2.0 * kPi + 0.35 - m.gait) * std::min(dt * 2.0, 1.0);   // wings held still, raised a little
         m.alarm = float(fright);
     }
 }

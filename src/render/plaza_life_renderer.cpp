@@ -14,6 +14,7 @@
 #include "render/crowd_common.h"
 #include "render/figure_assets.h"
 #include "render/prop_models.h"
+#include "render/tree_impostors.h"
 #include "render/view_frustum.h"
 
 namespace wx {
@@ -23,6 +24,8 @@ namespace {
 constexpr int kBirds = 46;
 constexpr int kSprayPerFountain = 4200;
 constexpr double kWindHeading = 1.1;        // the wind blows towards this heading (radians from north towards east)
+// A tree of the open ground turns into its far card between these distances, in its own sizes.
+constexpr double kCardFrom = 11.0, kCardTo = 13.0;
 
 // What a vertex belongs to.
 enum Part { kStone, kMetal, kCloth, kBark, kLeaf, kBirdBody, kWing, kWater };
@@ -222,8 +225,10 @@ layout(location=4) in vec4 aLook;    // scale, seed, how much it sways, 0
 uniform float uTime, uHeight, uLeaf;
 uniform vec2 uWind;                  // where the wind blows, in the site's (x, z)
 out vec3 vLocal; out vec3 vRel; out vec3 vNormal; out vec2 vUv; out float vUp; out float vSeed;
+flat out float vTurned;
 void main() {
     float s = aLook.x, seed = aLook.y, t = uTime;
+    vTurned = aLook.w;
     vec3 p = aPos * s, n = aNormal.xyz;
     float c = cos(aWhere.w), sn = sin(aWhere.w);
     vec3 local = vec3(aWhere.x + p.x * c + p.z * sn, aWhere.y + p.y, aWhere.z - p.x * sn + p.z * c);
@@ -244,11 +249,14 @@ void main() {
 })";
 const char* kPropFs = R"(
 in vec3 vLocal; in vec3 vRel; in vec3 vNormal; in vec2 vUv; in float vUp; in float vSeed;
+flat in float vTurned;
 uniform float uCast, uShadowLight, uLeaf, uKind;
 uniform vec3 uFoliage = vec3(1.0);   // the world's shade of the leaves
 uniform sampler2D uPicture;
 out vec4 oCol;
 void main() {
+    // A far tree turning into its card (TreeImpostors) leaves the pixels the card takes, by a dither.
+    if (vTurned > 0.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy + 17.0, vec2(0.06711056, 0.00583715)))) < vTurned) discard;
     vec4 tex = texture(uPicture, vUv);
     if (uLeaf > 0.5) {
         // Alpha cut: the alpha of the smaller pictures is raised so that the leaves do not thin out with
@@ -458,6 +466,50 @@ void upload(const std::vector<LifeVertex>& mesh, GLuint& vao, GLuint& vbo, GLuin
     }
 }
 
+// The leaf cards of a coarser level of a model, each grown about its middle so that the crown looks
+// as full as at the finest level. The files keep only a share of the cards at the coarser levels and
+// grow each kept one less than would keep the crown as covered (their share to the power -0.42 in
+// size, where -0.5 would keep the area); what is missing is made up here, with some to spare for the
+// cards that overlap less once fewer.
+PropMesh fullerLeaves(const PropMesh& coarse, const PropMesh& finest) {
+    PropMesh out = coarse;
+    if (coarse.indices.empty() || finest.indices.empty()) return out;
+    const double share = double(coarse.indices.size()) / double(finest.indices.size());
+    if (share > 0.9) return out;
+    const float grow = float(std::clamp(std::pow(share, -0.13), 1.0, 1.6));
+    // The cards: the vertices joined by triangles.
+    std::vector<uint32_t> parent(coarse.vertices.size());
+    for (uint32_t i = 0; i < parent.size(); ++i) parent[i] = i;
+    auto root = [&](uint32_t i) {
+        while (parent[i] != i) i = parent[i] = parent[parent[i]];
+        return i;
+    };
+    for (size_t t = 0; t + 2 < coarse.indices.size(); t += 3) {
+        const uint32_t a = root(coarse.indices[t]);
+        for (int k = 1; k < 3; ++k) {
+            const uint32_t b = root(coarse.indices[t + size_t(k)]);
+            if (a != b) parent[b] = a;
+        }
+    }
+    std::vector<double> sum(coarse.vertices.size() * 4, 0.0);
+    for (uint32_t i = 0; i < parent.size(); ++i) {
+        const uint32_t r = root(i);
+        sum[r * 4] += coarse.vertices[i].x;
+        sum[r * 4 + 1] += coarse.vertices[i].y;
+        sum[r * 4 + 2] += coarse.vertices[i].z;
+        sum[r * 4 + 3] += 1.0;
+    }
+    for (uint32_t i = 0; i < parent.size(); ++i) {
+        const uint32_t r = root(i);
+        const double n = sum[r * 4 + 3];
+        PropVertex& v = out.vertices[i];
+        v.x = float(sum[r * 4] / n + (v.x - sum[r * 4] / n) * grow);
+        v.y = float(sum[r * 4 + 1] / n + (v.y - sum[r * 4 + 1] / n) * grow);
+        v.z = float(sum[r * 4 + 2] / n + (v.z - sum[r * 4 + 2] / n) * grow);
+    }
+    return out;
+}
+
 }  // namespace
 
 PlazaLifeRenderer::PlazaLifeRenderer(const std::string& assets) {
@@ -527,6 +579,7 @@ void PlazaLifeRenderer::loadProps(const std::string& assets) {
         prop.height = model.hi[1] - std::min(model.lo[1], 0.0f);
         prop.radius = std::max({model.hi[0], -model.lo[0], model.hi[2], -model.lo[2]});
         prop.lods = int(model.lods.size());
+        for (int i = 0; i < 3; ++i) prop.lo[i] = model.lo[i], prop.hi[i] = model.hi[i];
         for (const PropPart& part : model.parts) {
             prop.pictures.push_back(picture(part.picture));
             prop.leaf.push_back(part.leaf);
@@ -535,7 +588,9 @@ void PlazaLifeRenderer::loadProps(const std::string& assets) {
         std::vector<uint32_t> indices;
         for (size_t lod = 0; lod < model.lods.size(); ++lod)
             for (size_t part = 0; part < model.parts.size(); ++part) {
-                const PropMesh& mesh = model.lods[lod][part];
+                PropMesh grown;
+                if (lod > 0 && model.parts[part].leaf) grown = fullerLeaves(model.lods[lod][part], model.lods[0][part]);
+                const PropMesh& mesh = lod > 0 && model.parts[part].leaf ? grown : model.lods[lod][part];
                 prop.draws.push_back({int(lod), int(part), GLsizei(mesh.indices.size()), indices.size(), GLint(vertices.size())});
                 vertices.insert(vertices.end(), mesh.vertices.begin(), mesh.vertices.end());
                 indices.insert(indices.end(), mesh.indices.begin(), mesh.indices.end());
@@ -681,8 +736,13 @@ void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows, bool wild)
         // models of the open ground are dense (hundreds of thousands of triangles for a tree): their
         // finest levels are kept for the nearest, out of view they are not drawn at all, and their
         // shadows take the coarsest level.
+        // A far tree of the open ground is its card (TreeImpostors) instead, the mesh and the card
+        // dithered into each other over a short way.
+        const bool cards = wild && !coarse && prop.impostor >= 0;
         int first[9] = {}, count[8] = {};
         std::vector<int> lodOf(instances.size() / 8);
+        std::vector<float> turned(cards ? lodOf.size() : 0, 0.0f);
+        far_.clear();
         for (size_t i = 0; i < lodOf.size(); ++i) {
             const float* q = &instances[i * 8];
             const double size = std::max(prop.height, prop.radius) * q[4];
@@ -695,8 +755,28 @@ void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows, bool wild)
                 const dvec3 middle(q[0], q[1] + 0.5 * h, q[2]);
                 if (!frustum.sees(siteRelativeKm(view, middle), std::max(0.5 * h, prop.radius * double(q[4])) * 1.15 / 1000.0)) lod = -1;
             }
-            lodOf[i] = lod < 0 || d * size > 3000.0 ? -1 : std::min(lod, prop.lods - 1);
+            if (d * size > 3000.0) lod = -1;
+            if (cards && lod >= 0) {
+                const float t = float(smoothstep(kCardFrom, kCardTo, d));
+                if (t > 0.0f) {
+                    far_.insert(far_.end(), q, q + 8);
+                    far_.back() = t;
+                }
+                turned[i] = t;
+                if (t >= 1.0f) lod = -1;
+            }
+            lodOf[i] = lod < 0 ? -1 : std::min(lod, prop.lods - 1);
             if (lodOf[i] >= 0) ++count[lodOf[i]];
+        }
+        if (!far_.empty()) {
+            impostors_->draw(prop.impostor, view, far_, view.foliage);
+            setSiteCommon(propProgram_, view, noise_);   // the props' program again, with what it was given above
+            setCast(propProgram_, view, shadows);
+            setFloat(propProgram_, "uShadowLight", shadowLight(view));
+            glUniform2f(glGetUniformLocation(propProgram_, "uWind"), float(std::sin(kWindHeading)), float(std::cos(kWindHeading)));
+            setInt(propProgram_, "uPicture", 1);
+            glUniform3f(glGetUniformLocation(propProgram_, "uFoliage"), view.foliage[0], view.foliage[1], view.foliage[2]);
+            glActiveTexture(GL_TEXTURE1);
         }
         for (int l = 0; l < 8; ++l) first[l + 1] = first[l] + count[l];
         sorted.assign(size_t(first[8]) * 8, 0.0f);
@@ -706,6 +786,7 @@ void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows, bool wild)
             if (lodOf[i] < 0) continue;
             float* to = &sorted[size_t(at[lodOf[i]]++) * 8];
             std::copy_n(&instances[i * 8], 8, to);
+            if (cards) to[7] = turned[i];
             if (!wild) to[1] += float(-(double(to[0]) * to[0] + double(to[2]) * to[2]) / (2.0 * view.planetRadiusM));
         }
         if (sorted.empty()) continue;
@@ -726,8 +807,20 @@ void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows, bool wild)
     glBindVertexArray(0);
 }
 
+void PlazaLifeRenderer::bakeImpostors() {
+    impostors_ = std::make_unique<TreeImpostors>();
+    for (Prop& prop : props_) {
+        if (prop.kind != int(PropKind::Tree)) continue;
+        std::vector<TreeImpostors::Part> parts;
+        for (const PropDraw& d : prop.draws)
+            if (d.lod == 0) parts.push_back({d.count, d.firstIndex, d.baseVertex, prop.pictures[size_t(d.part)], bool(prop.leaf[size_t(d.part)])});
+        prop.impostor = impostors_->bake(prop.vao, prop.instanceVbo, parts, prop.lo, prop.hi, prop.kind);
+    }
+}
+
 void PlazaLifeRenderer::drawWild(const SiteView& view, const std::vector<WildProp>& things) {
     if (props_.empty()) return;
+    if (!impostors_ && !sunShadowState().drawing) bakeImpostors();
     // Each thing takes one of the models of its kind (and of its ground, for a plant), by its seed.
     std::vector<size_t> fits[3][2];
     for (size_t i = 0; i < props_.size(); ++i) {

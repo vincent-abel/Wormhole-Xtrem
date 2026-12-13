@@ -5,6 +5,7 @@
 
 #include "core/hash.h"
 #include "core/noise_table.h"
+#include "planet/flora.h"
 #include "planet/settlements.h"
 #include "planet/terrain.h"
 #include "planet/wild_cover.h"
@@ -93,8 +94,12 @@ void Sward::fill(int face, int64_t pi, int64_t pj, std::vector<SwardTuft>& out) 
         return 1.0 - std::fabs(dot(nrm, nodes[y][x].dir));
     };
     // What only changes over metres is worked out at the corners and the middle of the patch: the
-    // claims of the gate and the settlements.
+    // colour of the ground (for where the picture cannot give it), the claims of the gate and the
+    // settlements.
+    const FloraLook look = floraLook(seed_, terrain_.type());
+    const dvec3 seed = shaderSeed(seed_);
     struct Coarse {
+        float rgb[3] = {0, 0, 0};
         bool wild = false;
     };
     Coarse coarse[3][3];
@@ -104,6 +109,18 @@ void Sward::fill(int face, int64_t pi, int64_t pj, std::vector<SwardTuft>& out) 
             const Node& nd = nodes[y][x];
             Coarse& c = coarse[cy][cx];
             if (!nd.inside) continue;
+            terrain_.color(nd.dir, nd.h, slopeAt(x, y), c.rgb);
+            // The planet-wide markings the ground shader lays over its colour.
+            const double macro = shaderNoise(nd.dir * 6.0 + seed) + 0.6 * shaderNoise(nd.dir * 19.0 + dvec3(seed.y, seed.z, seed.x)) +
+                                 0.4 * shaderNoise(nd.dir * 61.0 + dvec3(seed.z, seed.x, seed.y));
+            const float k = float(std::clamp(1.0 + 0.55 * macro, 0.4, 1.7));
+            for (float& v : c.rgb) v *= k;
+            // On a strange world the grass is of the world's own colour, as bright as the ground.
+            if (look.alien > 0) {
+                const float lum = 0.3f * c.rgb[0] + 0.55f * c.rgb[1] + 0.15f * c.rgb[2];
+                const float own = 0.3f * look.grass[0] + 0.55f * look.grass[1] + 0.15f * look.grass[2];
+                for (int i = 0; i < 3; ++i) c.rgb[i] = 0.5f * c.rgb[i] + 0.5f * look.grass[i] * lum / std::max(own, 0.02f);
+            }
             bool wild = !terrain_.settlements().under(nd.dir);
             if (wild) {
                 const SettlementGround g = terrain_.settlements().groundAt(nd.dir);
@@ -144,6 +161,12 @@ void Sward::fill(int face, int64_t pi, int64_t pj, std::vector<SwardTuft>& out) 
             SwardTuft t;
             t.posKm = dir * (radiusKm + h - 0.00004);   // its foot a little in the ground
             t.normal = nrm;
+            // The colour between the corners of the patch.
+            const double fx = (x + u) / n, fy = (y + v) / n;
+            const int cx = fx < 0.5 ? 0 : 1, cy = fy < 0.5 ? 0 : 1;
+            const double tx = fx * 2.0 - cx, ty = fy * 2.0 - cy;
+            for (int i = 0; i < 3; ++i)
+                t.rgb[i] = float(lerp(lerp(coarse[cy][cx].rgb[i], coarse[cy][cx + 1].rgb[i], tx), lerp(coarse[cy + 1][cx].rgb[i], coarse[cy + 1][cx + 1].rgb[i], tx), ty));
             // Taller in some patches some metres across, cropped short in others.
             const double tall = 0.65 + 0.9 * smoothstep(0.3, 0.72, noiseTableAt(t.posKm * 2.5));
             t.heightM = float(std::min(grow, 1.0) * (0.2 + 0.15 * (1.0 - dry)) * tall);

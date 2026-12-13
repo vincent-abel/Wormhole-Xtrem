@@ -3,10 +3,15 @@
 #pragma once
 #include <epoxy/gl.h>
 
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "render/site_common.h"
+
+namespace wx {
+class TreeImpostors;
+}
 
 namespace wx {
 
@@ -51,12 +56,18 @@ private:
         std::vector<GLuint> pictures;    // per part
         std::vector<bool> leaf;          // per part
         int lods = 1;
-        std::vector<float> instances;    // 8 floats each: x, y, z, heading, scale, seed, sway, 0
+        float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};   // bounds of the model, metres
+        int impostor = -1;               // its far views (a tree of the open ground), once drawn
+        std::vector<float> instances;    // 8 floats each: x, y, z, heading, scale, seed, sway, and how far it has turned into its far card
         std::vector<float> wild;         // the same, for the open ground
     };
     void loadProps(const std::string& assets);
     void placeProps(const Site& site);
     void drawProps(const SiteView& view, bool shadows, bool wild = false);
+    // The far views of the trees, drawn the first time trees of the open ground are.
+    void bakeImpostors();
+    std::unique_ptr<TreeImpostors> impostors_;
+    std::vector<float> far_;             // the far trees of one model, as the props
     std::vector<Prop> props_;
     std::vector<GLuint> propPictures_;
     GLuint propProgram_ = 0;

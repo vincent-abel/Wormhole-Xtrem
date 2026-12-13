@@ -182,6 +182,7 @@ if(WX_BUILD_GAME)
     src/render/traffic_renderer.cpp
     src/render/alien_renderer.cpp
     src/render/plaza_life_renderer.cpp
+    src/render/tree_impostors.cpp
     src/render/wild_life_renderer.cpp
     src/render/prop_models.cpp
     src/render/effects_renderer.cpp

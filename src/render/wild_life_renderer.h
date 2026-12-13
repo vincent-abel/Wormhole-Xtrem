@@ -39,7 +39,7 @@ struct WildTuft {
     float heightM = 0.3f, seed = 0;
     float normalX = 0, normalZ = 0;   // of the ground, in the view's axes (its y follows)
     float dry = 0;                    // 0 green .. 1 turned to straw
-    float pad[3] = {0, 0, 0};
+    float rgb[3] = {0, 0, 0};         // the estimate of the ground's colour, for where its foot is hidden
 };
 static_assert(sizeof(WildTuft) == 12 * sizeof(float));
 struct WildSwardPatch {
@@ -60,8 +60,9 @@ public:
     void drawAnimals(const SiteView& view, const std::vector<WildAnimal>& animals);
     // The tufts and their patches, in the metres of the view drawSward is then given.
     void setSward(const std::vector<WildTuft>& tufts, std::vector<WildSwardPatch> patches);
-    // Drawn over the ground, whose colour each tuft takes from the picture as it stands at its foot:
-    // the framebuffer bound must hold the ground already drawn.
+    // Drawn over the ground, whose colour each tuft takes from the picture as it stands at its foot
+    // (unless something nearer hides the foot): the framebuffer bound must hold the ground already drawn,
+    // colour and depth.
     void drawSward(const SiteView& view);
     // What the last calls drew, for the frame statistics.
     int plantsDrawn() const { return plantsDrawn_; }
@@ -87,8 +88,12 @@ private:
     GLuint swardProgram_ = 0, swardVao_ = 0, swardVbo_ = 0, swardInstances_ = 0, swardCommands_ = 0;
     Mesh sward_[3];
     std::vector<WildSwardPatch> swardPatches_;
+    // How the ground as drawn compares with the estimate of its colour, tallied over the tufts whose
+    // foot shows: written in one frame, read in the next (see the sward's shader).
+    GLuint swardTally_[2] = {0, 0};
+    int tallyNext_ = 0;
     // A copy of the picture as it stands before the sward is drawn, with its mipmaps.
-    GLuint groundFbo_ = 0, groundCopy_ = 0;
+    GLuint groundFbo_ = 0, groundCopy_ = 0, groundDepth_ = 0;
     int groundW_ = 0, groundH_ = 0;
     Mesh plants_[kSpeciesCount][kLods];
     Mesh animals_[kCreatureCount][kLods];

@@ -207,19 +207,26 @@ void main() {
     float away = length(vRel) * 1000.0;
     vec3 off = vLocal + N * (mix(0.25, 2.2, smoothstep(60.0, 600.0, away)) + 4.0 * smoothstep(800.0, 4000.0, away));
     float shade = cityShadow(off);
-    ao *= cityOcclusion(vLocal + N * 6.0);
     // Kilometres away a house is a few pixels: the dark of its beams and tiles, averaged by the
     // pictures' smaller levels, its creases and the shadows the coarse map of the roofs casts on whole
-    // walls would make a dark smudge of it. There the air lights it from every side, its shade opens,
-    // and its walls and roofs keep the light tones that tell them apart.
+    // walls would make a dark smudge of it. There the air lights it from every side and its shade
+    // opens; but what tells its shape stays: the sun on one side of it and not the other (its plain
+    // faces, not the bumps of its pictures, which would only shimmer), its roof lit by the sky and
+    // stronger in colour than its walls, and the dark low between the houses, at the foot of the walls.
     float far = smoothstep(800.0, 4000.0, away);
+    n = normalize(mix(n, N, far));
     ao = mix(ao, 1.0, 0.85 * far);
-    shade = mix(shade, 0.6 + 0.4 * shade, far);
-    albedo = mix(albedo, min(albedo * 1.5 + 0.02, vec3(0.85)), far);
+    float between = cityOcclusion(vLocal + N * 6.0);
+    ao *= mix(between, between * between * mix(0.62, 1.0, smoothstep(0.0, 9.0, vLocal.y)), far);
+    shade = mix(shade, 0.55 + 0.45 * shade, far);
+    float roofness = smoothstep(0.25, 0.6, N.y), lum = dot(albedo, vec3(0.30, 0.59, 0.11));
+    vec3 lifted = min(albedo * mix(1.25, 1.55, roofness) + 0.015, vec3(0.85));
+    lifted = mix(vec3(dot(lifted, vec3(0.30, 0.59, 0.11))), lifted, mix(1.0, 1.3, roofness));
+    albedo = mix(albedo, max(lifted, vec3(0.0)), far * (1.0 - 0.7 * smoothstep(0.3, 0.65, lum)));
     vec3 sun = uSunColor * shade;
 
     vec3 col = modelLight(albedo, metal, rough, n, toEye, ao, sun);
-    col += albedo * (1.0 - metal) * skyAbove() * (0.35 * far);
+    col += albedo * (1.0 - metal) * skyAbove() * (far * mix(0.12, 0.42, roofness) * ao);
     float alpha = 1.0;
     if (m.info.w > 1.5) {
         // Glass: what it mirrors stays whole however clear it is, and hides what is behind it.
@@ -235,6 +242,9 @@ void main() {
         // Smooth, it is taken for coated glazing, and mirrors the sky as much as the towers of the scifi cities do.
         float glazing = 1.0 - smoothstep(0.08, 0.25, coatRough);
         float f = m.coat.x * (mix(0.04, 0.46, glazing) + mix(0.96, 0.54, glazing) * pow(1.0 - max(dot(N, toEye), 0.0), mix(5.0, 3.6, glazing)));
+        // Kilometres away the panes of a tower mirror the pale sky over the whole of its face, and the
+        // far quarters of a city would wash out into it: less of it there, the walls keep their tone.
+        f *= 1.0 - 0.4 * far;
         vec3 gloss = pbrLight(vec3(0.0), 0.0, coatRough, N, toEye, uSunSite, sun) * m.coat.x
                    + pbrSky(reflect(-toEye, N), vec3(0.0, 1.0, 0.0), mix(skyAbove(), uSky, glazing), skyBelow(), coatRough) * f * ao;
         col = col * (1.0 - f) + gloss;

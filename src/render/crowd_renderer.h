@@ -36,6 +36,11 @@ public:
     // The people of `view.pilots` alone, away from any city.
     void drawPilots(const SiteView& view);
     void drawWild(const SiteView& view, const std::vector<WildProp>& things);
+    // Into the framebuffer bound (two channels, with the scene's depth), how far each point of the
+    // walking people drawn by the last draw() moved on the screen since the frame before, in normalized
+    // device coordinates: the temporal antialiasing follows them back by it. Nothing if draw() has not
+    // drawn since the last call.
+    void drawMotion();
     // The calls of the folk of another people since the last time (alien_folk.h).
     void takeFolkCues(std::vector<FolkCue>& out);
 
@@ -68,6 +73,9 @@ private:
     GLuint skins_ = 0, cloths_ = 0;     // the pictures: an array of large ones and an array of small ones
     std::vector<float> rows_;
     int peopleDrawn_ = 0;
+    double peopleTime_ = -1;            // the time the walkers were last placed at
+    SiteView motionView_;               // the view of the last draw(), for drawMotion()
+    bool motionReady_ = false;
     std::unique_ptr<TrafficRenderer> traffic_;
     std::unique_ptr<AlienRenderer> aliens_;   // the folk and the ships of another people, in place of humans and aircars
     std::unique_ptr<PlazaLifeRenderer> life_;

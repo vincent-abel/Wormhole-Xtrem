@@ -30,8 +30,9 @@ constexpr int kMaxPeople = 1024;
 // The ground a ship on the plaza takes, with room to walk round it: half its width and half its length,
 // for the wider of its designs (render/ship_design.h).
 constexpr double kShipHalfWidthM = std::max({kModernShip.halfWidth, kClassicShip.halfWidth, kRunicShip.halfWidth}) + 2.8, kShipHalfLengthM = kShipHalfLength + 3.6;
-// One row of the bone texture per person: three texels per bone, then six texels of looks.
-constexpr int kLookTexel = kFigureBones * 3, kRowTexels = kLookTexel + 6;
+// One row of the bone texture per person: three texels per bone, six texels of looks, then how far he
+// moved since the last frame (for the temporal antialiasing, drawMotion()).
+constexpr int kLookTexel = kFigureBones * 3, kMotionTexel = kLookTexel + 6, kRowTexels = kLookTexel + 7;
 
 const char* kPeopleVs = R"(
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal;
@@ -41,6 +42,7 @@ uniform sampler2D uBones;            // one row per person
 uniform int uRow0;
 uniform vec3 uJoints[13];
 out vec3 vRel; out vec3 vNormal; out vec3 vBody; out vec3 vExtra;
+out vec2 vMotion;                    // how far the point moved on the screen since the last frame, in NDC
 flat out int vMaterial; flat out vec4 vTop; flat out vec4 vLegs; flat out vec4 vHair; flat out vec4 vLook; flat out vec4 vFace;
 vec4 texel(int index) { return texelFetch(uBones, ivec2(index, uRow0 + gl_InstanceID), 0); }
 void carry(int bone, vec3 p, vec3 n, out vec3 q, out vec3 m) {
@@ -63,6 +65,8 @@ void main() {
     float c = cos(spot.w), s = sin(spot.w);
     vec3 local = vec3(spot.x + p.x * c + p.z * s, spot.y + p.y, spot.z - p.x * s + p.z * c);
     vRel = placed(castShadow(local));
+    vec4 now = uViewProj * vec4(vRel, 1.0), before = uViewProj * vec4(placed(castShadow(local - texel(45).xyz)), 1.0);
+    vMotion = now.xy / now.w - before.xy / max(before.w, 1e-6);
     vNormal = uAxes * vec3(n.x * c + n.z * s, n.y, -n.x * s + n.z * c);
     vBody = aPos;
     vExtra = aExtra;
@@ -77,6 +81,8 @@ void main() {
 
 const char* kPeopleFs = R"(
 in vec3 vRel; in vec3 vNormal; in vec3 vBody; in vec3 vExtra;
+in vec2 vMotion;
+uniform int uMotion;                       // 1: only the motion on the screen is drawn (drawMotion())
 flat in int vMaterial; flat in vec4 vTop; flat in vec4 vLegs; flat in vec4 vHair; flat in vec4 vLook; flat in vec4 vFace;
 uniform float uCast, uShadowLight;
 uniform int uVariant, uLod;
@@ -142,6 +148,7 @@ float strands(float s, float l, float which) {
 }
 void main() {
     if (uCast > 0.5) { oCol = vec4(0.0, 0.0, 0.0, uShadowLight); return; }
+    if (uMotion == 1) { oCol = vec4(vMotion, 0.0, 1.0); return; }
     vec3 n = normalize(vNormal);
     vec3 view = normalize(-vRel);
     if (dot(n, view) < 0.0) n = -n;          // both sides of a sheet are lit as seen
@@ -783,6 +790,9 @@ void CrowdRenderer::updatePeople(const SiteView& view, bool crowd) {
         }
         return std::pair<double, double>(x, z);
     };
+    // How long since the walkers were last placed, for how far each moved since (none after a jump in time).
+    const double since = crowd && peopleTime_ >= 0.0 && view.time > peopleTime_ && view.time - peopleTime_ < 0.25 ? view.time - peopleTime_ : 0.0;
+    if (crowd) peopleTime_ = view.time;
     for (const Walker& w : site_.walkers) {
         if (!crowd || int(entries.size()) >= kMaxPeople) break;
         WalkerState state, ahead;
@@ -832,6 +842,14 @@ void CrowdRenderer::updatePeople(const SiteView& view, bool crowd) {
         float* out = e.row;
         for (const BoneTransform& b : pose.bones) out = writeBone(out, b);
         writeLooks(out, rng, cast_ ? 0 : e.variant, x, -(x * x + z * z) / (2.0 * view.planetRadiusM), z, heading, scale, girth, cast_ ? ages_[size_t(e.variant)] : -1.0, cast_ && darkHair_[size_t(e.variant)]);
+        float* moved = e.row + kMotionTexel * 4;
+        moved[0] = moved[1] = moved[2] = moved[3] = 0.0f;
+        if (since > 0.0 && w.kind == WalkerKind::Walks) {
+            WalkerState was;
+            const auto [x0, z0] = placeOf(w, view.time - since, was);
+            moved[0] = float(x - x0);
+            moved[2] = float(z - z0);
+        }
         entries.push_back(e);
     }
     // The other players.
@@ -862,6 +880,7 @@ void CrowdRenderer::updatePeople(const SiteView& view, bool crowd) {
         float* out = e.row;
         for (const BoneTransform& b : pose.bones) out = writeBone(out, b);
         writeLooks(out, rng, cast_ ? 0 : e.variant, p.atM.x, p.atM.y, p.atM.z, p.heading, scale, girth, cast_ ? ages_[size_t(e.variant)] : -1.0, cast_ && darkHair_[size_t(e.variant)]);
+        std::fill(e.row + kMotionTexel * 4, e.row + kRowTexels * 4, 0.0f);
         entries.push_back(e);
     }
     // The portrait scene: one figure of each kind in a row, turning their heads slowly; who they are
@@ -889,6 +908,7 @@ void CrowdRenderer::updatePeople(const SiteView& view, bool crowd) {
             float* out = e.row;
             for (const BoneTransform& b : pose.bones) out = writeBone(out, b);
             writeLooks(out, rng, cast_ ? 0 : e.variant, x, -(x * x + z * z) / (2.0 * view.planetRadiusM), z, h, scale, girth, cast_ ? ages_[size_t(e.variant)] : -1.0, cast_ && darkHair_[size_t(e.variant)]);
+            std::fill(e.row + kMotionTexel * 4, e.row + kRowTexels * 4, 0.0f);
             entries.push_back(e);
         }
     }
@@ -1000,6 +1020,8 @@ void CrowdRenderer::draw(const SiteView& view) {
     } else {
         peopleDrawn_ = 0;
     }
+    motionView_ = view;
+    motionReady_ = true;
     {
         WX_TRACE("traffic");
         traffic_->draw(view, false);
@@ -1021,6 +1043,21 @@ void CrowdRenderer::draw(const SiteView& view) {
     });
     // What is blended over the rest: the water of the fountains and the like.
     life_->drawBlended(view);
+    glBindVertexArray(0);
+}
+
+void CrowdRenderer::drawMotion() {
+    if (!motionReady_) return;
+    motionReady_ = false;
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    if (peopleDrawn_ > 0) {
+        glUseProgram(peopleProgram_);
+        setInt(peopleProgram_, "uMotion", 1);
+        drawPeople(motionView_, false);
+        setInt(peopleProgram_, "uMotion", 0);
+    }
+    if (aliens_->active()) aliens_->drawMotion(motionView_);
     glBindVertexArray(0);
 }
 

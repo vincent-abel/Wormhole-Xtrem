@@ -69,6 +69,10 @@ public:
     void setSite(const SiteMesh& mesh);
     // `people`: the crowd to draw in place of its own.
     void draw(const SiteView& view, CrowdRenderer* people = nullptr);
+    // How far its walking people moved on the screen since the last frame (CrowdRenderer::drawMotion()).
+    void drawMotion() {
+        if (crowd_) crowd_->drawMotion();
+    }
     // The people of `view.pilots` alone, away from the site.
     void drawPilots(const SiteView& view) {
         if (crowd_) crowd_->drawPilots(view);

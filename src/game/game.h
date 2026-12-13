@@ -523,6 +523,9 @@ private:
     // (hdrFbo_ and ldrFbo_), then resolved into the plain textures the post passes read (resolveFbo_
     // holds hdrColor_ and hdrDepth_) and into the picture that is shown (outFbo_ holds ldrColor_).
     GLuint msColor_ = 0, msDepth_ = 0, msLdrColor_ = 0, resolveFbo_ = 0, outFbo_ = 0;
+    // How far the walking people moved on the screen since the last frame (two channels), drawn against
+    // the resolved depth (hdrDepth_), for the temporal antialiasing to follow them back.
+    GLuint motionFbo_ = 0, motionColor_ = 0;
     int samples_ = 1;
     bool hdrResolved_ = false, depthResolved_ = false;
     // The last finished picture before the traveller steps into an open gate: the surface that fills

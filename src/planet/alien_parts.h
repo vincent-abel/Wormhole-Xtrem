@@ -49,6 +49,10 @@ struct AlienLightMap {
     void at(double x, double z, float out[3]) const;
 };
 AlienLightMap alienLightMap(People people, const std::vector<AlienLight>& lights);
+// The coarse likeness of a pool's pattern (the Oomri's mottling, the Vessik's rays, the slats of the
+// Taluun's lanterns) that the map keeps, as a factor of the plain pool at dx, dz metres from the
+// light, where a texel spans `texel` metres: about 1 on average, 1 within a texel or two of the light.
+float alienPoolPattern(People people, const AlienLight& light, float dx, float dz, float texel);
 // How far from a light its pool is drawn at all (metres), in every people's shape of it.
 float alienPoolReach(People people, const AlienLight& light);
 // Which lights light each cell of a square grid round the site's centre, for the ground near the

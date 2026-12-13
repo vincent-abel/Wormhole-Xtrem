@@ -14,13 +14,13 @@ int Game::wantedSamples() const {
 void Game::createTargets(int w, int h) {
     releaseBackdrop();
     if (hdrFbo_) {
-        const GLuint fbos[] = {hdrFbo_, ldrFbo_, lensFbo_, resolveFbo_, outFbo_ != ldrFbo_ ? outFbo_ : 0};
+        const GLuint fbos[] = {hdrFbo_, ldrFbo_, lensFbo_, resolveFbo_, outFbo_ != ldrFbo_ ? outFbo_ : 0, motionFbo_};
         for (GLuint f : fbos)
             if (f) glDeleteFramebuffers(1, &f);
-        const GLuint textures[] = {hdrColor_, hdrDepth_, ldrColor_, lensColor_, msColor_, msDepth_, msLdrColor_};
+        const GLuint textures[] = {hdrColor_, hdrDepth_, ldrColor_, lensColor_, msColor_, msDepth_, msLdrColor_, motionColor_};
         for (GLuint t : textures)
             if (t) glDeleteTextures(1, &t);
-        resolveFbo_ = outFbo_ = msColor_ = msDepth_ = msLdrColor_ = 0;
+        resolveFbo_ = outFbo_ = msColor_ = msDepth_ = msLdrColor_ = motionFbo_ = motionColor_ = 0;
     }
     if (heldFbo_) {
         glDeleteFramebuffers(1, &heldFbo_);
@@ -60,6 +60,8 @@ void Game::createTargets(int w, int h) {
     ldrColor_ = makeTexture(GL_RGBA8);
     lensColor_ = makeTexture(GL_RGBA16F);
     lensFbo_ = makeFbo(GL_TEXTURE_2D, lensColor_, 0, "lensing");
+    motionColor_ = makeTexture(GL_RG16F);
+    motionFbo_ = makeFbo(GL_TEXTURE_2D, motionColor_, hdrDepth_, "motion");
     if (samples_ > 1) {
         msColor_ = makeMultisampled(GL_RGBA16F);
         msDepth_ = makeMultisampled(GL_DEPTH_COMPONENT32F);
@@ -1006,6 +1008,25 @@ void Game::render() {
             }
             tv.shiftM = temporalPast_.spin.rotate(cameraBodyKm - temporalPast_.cameraBodyKm) * 1000.0;
             tv.reset = length(tv.shiftM) > 400.0;      // a jump to another place, not a motion
+        }
+        {
+            // The walking people's own motion, which the camera's does not tell: drawn again over the
+            // resolved depth, a little nearer so that they pass where they were drawn.
+            glBindFramebuffer(GL_FRAMEBUFFER, motionFbo_);
+            glViewport(0, 0, fbW_, fbH_);
+            const float none[4] = {0, 0, 0, 0};
+            glClearBufferfv(GL_COLOR, 0, none);
+            glEnable(GL_DEPTH_TEST);
+            glDepthFunc(GL_GEQUAL);
+            glDepthMask(GL_FALSE);
+            glEnable(GL_POLYGON_OFFSET_FILL);
+            glPolygonOffset(1.0f, 64.0f);
+            if (siteRenderer_) siteRenderer_->drawMotion();
+            if (townCrowd_) townCrowd_->drawMotion();
+            glDisable(GL_POLYGON_OFFSET_FILL);
+            glDepthFunc(GL_GREATER);
+            glDepthMask(GL_TRUE);
+            tv.objectMotion = motionColor_;
         }
         temporal_->resolve(hdrColor_, hdrDepth_, fbW_, fbH_, tv);
         temporalPast_ = {true, nearPlanet_, spinNow, cameraBodyKm, steadyViewProj};

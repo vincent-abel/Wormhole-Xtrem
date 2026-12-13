@@ -138,7 +138,23 @@ vec3 peopleLights(vec2 p) {
         if (blur > 0.0) {
             float v = 0.5 * s2, a = v + gPixel.x, b = gPixel.y, c = v + gPixel.z, det = max(a * c - b * b, 1e-6);
             float q = (c * d.x * d.x - 2.0 * b * d.x * d.y + a * d.y * d.y) / det;
-            pool = mix(pool, peak * v / sqrt(det) * exp(-0.5 * q), blur);
+            // Its pattern kept as coarse as the pixel lets it be seen, about 1 on average, so that it
+            // neither shimmers nor gives the pool more light: the mottling of a pod in larger patches,
+            // the slats of a lantern's shade only where they are pixels apart, a crystal's rays wider.
+            float r = sqrt(r2), apart = r / max(pixelSd, 1e-3), ang = atan(d.y, d.x), shape = 1.0, rays = 0.0;
+            if (uPeople == 1) {
+                float scale = min(0.35, 0.22 / max(pixelSd, 1e-3));
+                shape = mix(1.0, 0.65 + 0.7 * rich(vec3(p * scale, seed * 7.0)), smoothstep(0.03, 0.12, scale));
+            } else if (uPeople == 2) {
+                // As sharp as they can be at that distance from the light, and as bright in all.
+                float n = clamp(0.12 * apart * apart, 1.0, 24.0);
+                rays = 0.55 * pow(abs(cos(3.0 * (ang + seed * 6.2831))), n) * sqrt(n / 24.0) * exp(-r / (at.z * 1.3));
+                shape = 0.85;
+            } else {
+                float slat = 0.5 + 0.5 * cos(8.0 * (ang + 0.7854 * seed));
+                shape = 1.0 + 0.45 * (slat - 0.5) * smoothstep(2.5, 6.0, apart);
+            }
+            pool = mix(pool, peak * v / sqrt(det) * exp(-0.5 * q) * shape + rays, blur);
         }
         sum += rgb * pool;
     }
@@ -570,6 +586,14 @@ void main() {
     float shade = uShipShadow * (1.0 - smoothstep(0.5, 1.1, length(inShip)));
     float sun = cityShadow(p) * (1.0 - 0.85 * shade);
     float ao = cityOcclusion(p) * (1.0 - 0.45 * shade) * (1.0 - 0.5 * hollow);
+    if (uCityMap > 0.5 && dist > 600.0) {
+        // Kilometres away the streets and yards between the houses are narrower than the houses are
+        // high and lie in their shade: darker the closer the roofs round them, so that the houses stand
+        // apart from each other instead of melting into one pale floor. Smooth, from the coarse map of
+        // the roofs, so that it does not shimmer.
+        float around = max(cityHeightAt(vSite, 1.5), 0.85 * cityHeightAt(vSite, 3.0));
+        ao *= 1.0 - 0.55 * smoothstep(0.2, 4.0, around) * smoothstep(600.0, 2200.0, dist) * (1.0 - openCountry);
+    }
     vec3 col = siteLight(albedo, metal, rough, n, toEye, ao, sun) + glow * (0.4 + 0.6 * albedo * 3.0);
     // The ground comes in first over that of the far blocks, which goes once it is there.
     oCol = vec4(haze(col, length(vRel)), alpha * smoothstep(0.0, 0.5, 1.0 - uDissolve));
@@ -994,7 +1018,7 @@ void main() {
                     vec3 reflGlass = mirrored(reflect(V, gn), seed);
                     if (uEra == 4) reflGlass *= vec3(0.62, 0.84, 1.08);
                     vec3 nearGlass = mix(seen * gTint, reflGlass, fres);
-                    vec3 distGlass = mix(vec3(0.20, 0.46, 0.70) * (0.4 + 0.6 * max(dot(N, uSunSite), 0.0)) + lamp * on * 0.28, reflGlass, clamp(fres + 0.25, 0.0, 1.0));
+                    vec3 distGlass = mix(vec3(0.20, 0.46, 0.70) * (0.4 + 0.6 * max(dot(N, uSunSite), 0.0)) + lamp * on * 0.28, reflGlass, clamp(fres + 0.25, 0.0, 1.0) * (1.0 - 0.45 * smoothstep(900.0, 3500.0, dist)));
                     col = mix(nearGlass, distGlass, farSmooth * 0.72);
                     col += pbrLight(vec3(0.0), 0.0, 0.04, gn, toEye, uSunSite, uSunColor * cityShadow(p) * sunShare);
                     done = true;
@@ -1058,7 +1082,10 @@ void main() {
                     vec3 refl = mirrored(reflect(V, N), seed);
                     if (uEra == 4) refl *= vec3(0.62, 0.84, 1.08);
                     vec3 lamps = (uEra == 4 ? vec3(0.92, 0.88, 0.80) : vec3(1.0, 0.66, 0.32)) * 0.75 * (0.10 + (uEra == 2 ? 0.35 : 0.48) * nightLit);
-                    vec3 pane = mix(vec3(0.20, 0.46, 0.70) * (0.4 + 0.6 * max(dot(N, uSunSite), 0.0)) + lamps * 0.28, refl, clamp(fres + 0.25, 0.0, 1.0));
+                    // Kilometres away the coated panes would mirror the pale sky over whole faces and
+                    // wash the far quarters out: there they mirror less, and the sunlit faces stand out.
+                    float farPanes = smoothstep(900.0, 3500.0, dist);
+                    vec3 pane = mix(vec3(0.20, 0.46, 0.70) * (0.4 + 0.6 * max(dot(N, uSunSite), 0.0)) + lamps * 0.28, refl, clamp(fres + 0.25, 0.0, 1.0) * (1.0 - 0.45 * farPanes));
                     wall = mix(wall, pane, share);
                 } else if (ruins && share > 0.0) {
                     wall = mix(wall, siteLight(vec3(0.08, 0.09, 0.09), 0.04, 0.8, N, toEye, occluded, cityShadow(p)), share);

@@ -143,7 +143,7 @@ public:
 
 private:
     struct Place {
-        GLuint blockVao = 0, roofVao = 0, instances = 0;
+        GLuint blockVao = 0, roofVao = 0, shellVao = 0, instances = 0;
         GLuint patchVao = 0, patchVbo = 0, patchIbo = 0;
         GLuint laneMap = 0;
         GLsizei blocks = 0, indices = 0;
@@ -179,8 +179,8 @@ private:
     GLuint lightVao_ = 0, lightVbo_ = 0, farVao_ = 0, farVbo_ = 0, folkVao_ = 0, folkVbo_ = 0;
     GLsizei lightCount_ = 0, farCount_ = 0;
     uint64_t planetKey_ = 0;
-    GLuint boxVbo_ = 0, roofVbo_ = 0;
-    GLsizei boxVertices_ = 0, roofVertices_ = 0;
+    GLuint boxVbo_ = 0, roofVbo_ = 0, shellVbo_ = 0;
+    GLsizei boxVertices_ = 0, roofVertices_ = 0, shellVertices_ = 0;
     std::unordered_map<int, Place> places_;
     std::vector<Anchor> anchors_;
     double radiusKm_ = 1;

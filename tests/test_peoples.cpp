@@ -500,6 +500,22 @@ int main() {
         float empty[3];
         map.at(map.halfM * 0.999, map.halfM * 0.999, empty);
         CHECK(alone > 5 && lit == alone && empty[0] + empty[1] + empty[2] < 1e-3f);
+        // The coarse pattern the map keeps of each pool: none at the light itself, about as much light
+        // as the plain pool round it, and some pattern there.
+        {
+            const AlienLight& l = lights.front();
+            const float texel = 2.0f * map.halfM / float(map.size);
+            double mean = 0, low = 1e9, high = 0;
+            for (int i = 0; i < 64; ++i) {
+                const double a = 2.0 * kPi * i / 64.0;
+                const double f = alienPoolPattern(people, l, float(4.0 * std::cos(a)), float(4.0 * std::sin(a)), texel);
+                mean += f / 64.0;
+                low = std::min(low, f);
+                high = std::max(high, f);
+            }
+            CHECK(std::fabs(alienPoolPattern(people, l, 0.0f, 0.0f, texel) - 1.0f) < 1e-6f);
+            CHECK(mean > 0.8 && mean < 1.45 && high - low > 0.1 && low > 0.3);
+        }
         // The grid the ground finds its nearest pools by: round any point, the lights it lists give
         // nearly all the light that all of them give there.
         const AlienLightGrid grid = alienLightGrid(people, lights);

@@ -48,10 +48,11 @@ layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(loca
 layout(location=3) in vec4 aWhere;   // x, y, z, heading
 layout(location=4) in vec4 aGait;    // metres walked, 0 standing .. 1 at full pace, seed, attention to the pilot
 layout(location=5) in vec4 aLook;    // head turned (radians, from the body), raised, size, greeting 0..1
-layout(location=6) in vec4 aMood;    // fear 0..1, mood (alien_folk.h), unused, unused
+layout(location=6) in vec4 aMood;    // fear 0..1, mood (alien_folk.h), metres it moved east and north since the last frame
 uniform int uPeople;
 uniform vec3 uPivot[12];
 out vec3 vRel, vNormal, vModel, vSite;
+out vec2 vMotion;                    // how far the point moved on the screen since the last frame, in NDC
 out float vMat, vWeight;
 flat out float vSeed, vAlert, vGesture, vFear;
 void main() {
@@ -146,6 +147,8 @@ void main() {
     vec3 local = aWhere.xyz + turnY(p, aWhere.w);
     vSite = local;
     vRel = placed(castShadow(local));
+    vec4 now = uViewProj * vec4(vRel, 1.0), before = uViewProj * vec4(placed(castShadow(local - vec3(aMood.z, 0.0, aMood.w))), 1.0);
+    vMotion = now.xy / now.w - before.xy / max(before.w, 1e-6);
     vNormal = uAxes * turnY(n, aWhere.w);
     vModel = aPos;
     vMat = aInfo.z;
@@ -159,11 +162,14 @@ void main() {
 
 const char* kFolkFs = R"(
 in vec3 vRel, vNormal, vModel, vSite;
+in vec2 vMotion;
 in float vMat, vWeight;
 flat in float vSeed, vAlert, vGesture, vFear;
+uniform int uMotion;                 // 1: only the motion on the screen is drawn (drawMotion())
 out vec4 oCol;
 void main() {
     if (uCast > 0.5) { oCol = vec4(0.0, 0.0, 0.0, uShadowLight); return; }
+    if (uMotion == 1) { oCol = vec4(vMotion, 0.0, 1.0); return; }
     vec3 n = normalize(vNormal), view = normalize(-vRel);
     if (dot(n, view) < 0.0) n = -n;
     float sun = cityShadow(vSite + vec3(0.0, 0.3, 0.0));
@@ -393,7 +399,15 @@ void AlienRenderer::draw(const SiteView& view, bool shadows) {
         around.shipHere = view.shipHere;
         around.shipM = view.shipM;
         around.shipDir = view.shipDir;
+        // Where each was, for how far it moves (none after a jump in time).
+        const bool step = lastTime_ >= 0.0 && view.time > lastTime_ && view.time - lastTime_ < 0.25;
+        before_.resize(folk_.poses().size() * 2);
+        for (size_t i = 0; i < folk_.poses().size(); ++i) {
+            before_[i * 2] = folk_.poses()[i].x;
+            before_[i * 2 + 1] = folk_.poses()[i].z;
+        }
         folk_.update(view.time, around);
+        if (!step || before_.size() != folk_.poses().size() * 2) before_.clear();
         lastTime_ = view.time;
     }
     glEnable(GL_DEPTH_TEST);
@@ -410,6 +424,8 @@ void AlienRenderer::drawFolk(const SiteView& view, bool shadows) {
     for (auto& r : rows_) r.clear();
     const double eyeY = view.cameraM.y;
     for (const FolkPose& s : folk_.poses()) {
+        const size_t i = size_t(&s - folk_.poses().data());
+        const float movedX = before_.empty() ? 0.0f : s.x - before_[i * 2], movedZ = before_.empty() ? 0.0f : s.z - before_[i * 2 + 1];
         const double ground = -(double(s.x) * s.x + double(s.z) * s.z) / (2.0 * view.planetRadiusM);
         const dvec3 at(s.x, ground, s.z);
         const double dist = length(at - view.cameraM);
@@ -420,7 +436,7 @@ void AlienRenderer::drawFolk(const SiteView& view, bool shadows) {
         const double raise = std::atan2(eyeY - double(body_.height), std::max(dist, 1.0)) * s.attention;
         const int lod = dist < kFineFolkM ? 0 : 1;
         rows_[lod].insert(rows_[lod].end(), {s.x, float(ground), s.z, s.heading, float(s.walked), s.moving, s.seed, s.attention, float(headTurn), float(raise),
-                                             s.size, s.gesture, s.fear, float(int(s.mood)), 0.0f, 0.0f});
+                                             s.size, s.gesture, s.fear, float(int(s.mood)), movedX, movedZ});
     }
     setSiteCommon(folkProgram_, view, noise_);
     setCast(folkProgram_, view, shadows);
@@ -435,6 +451,17 @@ void AlienRenderer::drawFolk(const SiteView& view, bool shadows) {
         glBindVertexArray(m.vao);
         glDrawArraysInstanced(GL_TRIANGLES, 0, m.count, GLsizei(rows_[lod].size() / kFolkFloats));
     }
+}
+
+void AlienRenderer::drawMotion(const SiteView& view) {
+    if (!active_) return;
+    glEnable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glUseProgram(folkProgram_);
+    setInt(folkProgram_, "uMotion", 1);
+    drawFolk(view, false);
+    setInt(folkProgram_, "uMotion", 0);
 }
 
 void AlienRenderer::drawShips(const SiteView& view, bool shadows) {

@@ -5,6 +5,7 @@
 #include <cstring>
 #include <iterator>
 #include <string>
+#include <utility>
 
 #include "core/hash.h"
 #include "planet/alien_parts.h"
@@ -113,12 +114,15 @@ float nearShare(float dist) { return 1.0 - smoothstep(uFarKm * 0.78, uFarKm, dis
 // Blocks: a box from the ground to the building's height, and on the older houses a gabled roof
 // along their longer side, turned as the building stands. Far off, where a house would be less than
 // a pixel or two, it grows a little, so that a village stays a cluster of roofs and not a haze.
+// Another people's houses keep their outline instead (uOutline): the Oomri's domes, the Vessik's
+// six-sided crystals and their spires, the Taluun's terraces of two steps, some of them round drums.
 const char* kBlockVs = R"(
 layout(location=0) in vec3 aPos;      // box: x, z in -1..1, y in 0..1; roof: the same, ridge at y = 1
 layout(location=1) in vec3 aNormal;
 layout(location=2) in vec4 aBox;      // x, z, half width, half depth (metres)
 layout(location=3) in vec4 aInfo;     // height, height of a spire (0: an ordinary roof), seed (1 more: from a model), yaw
 uniform int uPart;                    // 0 walls, 1 roofs, 2 shadows on the ground
+uniform int uOutline;                 // 1: aPos is the angle round the house and the ring up it (shellMesh)
 uniform int uEra;
 uniform int uPeople;                  // 0 humans, else another people (planet/peoples.h)
 uniform vec3 uSunSite;                // the sun in the place's axes
@@ -147,6 +151,29 @@ void main() {
         p.xz *= aInfo.y > 0.0 && p.y > 0.5 ? 0.0 : 1.1;
     }
     vec3 local = vec3(p.x * hw, uPart == 1 ? h + p.y * roofH : mix(uPart == 2 ? 0.0 : -3.0, h, p.y), p.z * hd);
+    if (uOutline == 1) {
+        // The heights of its five rings and how far out each is, of the outline's radius.
+        float a = aPos.x, spire = aInfo.y * mix(1.0, grow, 0.55), across = 1.0;
+        float ys[5], rs[5];
+        if (uPeople == 1) {
+            float top = h * 0.7 + min(hw, hd) * 0.8 + spire;
+            ys = float[5](-3.0, top * 0.4, top * 0.72, top * 0.92, top);
+            rs = float[5](1.12, 1.04, 0.80, 0.46, 0.0);
+        } else if (uPeople == 2) {
+            float point = max(spire, h * 0.3);
+            ys = float[5](-3.0, h, h + 0.45 * point, h + 0.8 * point, h + point);
+            rs = float[5](1.0, 1.0, 0.5, 0.18, 0.0);
+            across = 0.8660 / cos(mod(a - 0.2618, 1.0472) - 0.5236);     // six corners
+        } else {
+            float terrace = h * mix(0.5, 0.68, fract(aInfo.z * 3.7));
+            ys = float[5](-3.0, terrace, terrace, h, h + spire);
+            rs = float[5](1.0, 1.0, 0.72, 0.72, 0.0);
+            if (fract(aInfo.z * 7.9) >= 0.4) across = 1.0 / max(abs(cos(a)), abs(sin(a)));   // square, else a drum
+        }
+        int k = int(aPos.y + 0.5);
+        local = vec3(cos(a) * across * rs[k] * hw, ys[k], sin(a) * across * rs[k] * hd);
+        if (uPart == 2) local.y = max(local.y, 0.0);
+    }
     vLocalNormal = n;
     float c = cos(aInfo.w), sn = sin(aInfo.w);
     vec3 m = vec3(aBox.x + local.x * c - local.z * sn, local.y, aBox.y + local.x * sn + local.z * c);
@@ -167,19 +194,21 @@ void main() {
     vMark = aInfo.y > 0.0 ? 1.0 : 0.0;
     vShare = nearShare(dist) * (1.0 - cloudCover(uDir));
     gl_Position = uViewProj * vec4(uPart == 2 ? overGround(vRel, uUp, 0.0) : vRel, 1.0);
-    if ((uPart == 1 && roofH <= 0.0) || vShare <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    if ((uPart == 1 && (roofH <= 0.0 || uOutline == 1)) || vShare <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 })";
 const char* kBlockFs = R"(
 in vec3 vNormal, vRel, vLocal, vLocalNormal;
 flat in float vSeed, vRoof, vHeight, vGrow, vMark, vShare;
 uniform vec3 uUp, uSoil;
 uniform int uPart, uEra, uRuins;
-uniform int uPeople;
+uniform int uPeople, uOutline;
 uniform vec3 uPeopleWall, uPeopleRoof, uPeopleLight;
 uniform float uNight, uFull;      // uFull: share of the place drawn in full by its own renderer
 out vec4 oCol;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 void main() {
+    // The outline of another people's house is lit face by face, as the screen sees its facets.
+    vec3 facet = cross(dFdx(vRel), dFdy(vRel)), localFacet = cross(dFdx(vLocal), dFdy(vLocal));
     float level = dissolveLevel();
     if (level < uFull || level > vShare) discard;
     float sinDown = -dot(normalize(vRel), uUp);
@@ -189,7 +218,12 @@ void main() {
         oCol = vec4(farVeil(farLit(ground, -uSunDir, uUp) + ground * uSunColor * 0.10 * max(dot(uUp, uSunDir), 0.0), length(vRel), sinDown), 1.0);
         return;
     }
-    vec3 n = normalize(vNormal);
+    vec3 n = normalize(vNormal), localN = vLocalNormal;
+    if (uOutline == 1) {
+        n = normalize(facet);
+        if (dot(n, vRel) > 0.0) n = -n;
+        localN = localFacet;
+    }
     float k = fract(vSeed * 7.31), k2 = fract(vSeed * 13.7);
     // Colours of what the houses are built of (linear albedo, as the ground's).
     vec3 wall, roof;
@@ -243,12 +277,12 @@ void main() {
     // The tower that marks the place from afar: stone up to its point.
     if (vMark > 0.5 && uEra < 4 && uPeople == 0) { wall = vec3(0.24, 0.215, 0.18); roof = vec3(0.21, 0.195, 0.175); }
     if (uRuins == 1) { wall *= 0.62; roof *= 0.55; }
-    bool top = vRoof > 0.5 || n.y > 0.5 || dot(n, uUp) > 0.7;
+    bool top = uOutline == 1 ? dot(n, uUp) > 0.6 || (uPeople == 2 && vLocal.y > vHeight + 0.5) : vRoof > 0.5 || n.y > 0.5 || dot(n, uUp) > 0.7;
     // Rows of windows on the walls, a share of them lit at night; from afar, where a pane is less
     // than a pixel, their mean glow.
     float glow = 0.0;
     if (!top && uRuins == 0 && (uEra >= 2 || uPeople > 0)) {
-        float along = abs(vLocalNormal.x) > abs(vLocalNormal.z) ? vLocal.z : vLocal.x;
+        float along = abs(localN.x) > abs(localN.z) ? vLocal.z : vLocal.x;
         vec2 cell = vec2(floor(along / 3.6), floor(vLocal.y / 3.4));
         vec2 f = vec2(fract(along / 3.6), fract(vLocal.y / 3.4));
         float pane = step(0.3, f.x) * step(f.x, 0.7) * step(0.35, f.y) * step(f.y, 0.75) * step(1.0, vLocal.y);
@@ -679,44 +713,78 @@ void main() {
     if (max(oCol.a, max(oCol.r, oCol.g)) < 0.003) discard;
 })";
 
-// The glow another people's towns give the night sky over them: a dome of light in the colour of the
-// people (PeopleLook::glow), seen from outside the town over its roofs and against the sky, out to
-// where the air hides it. A quad standing over the middle of the town, turned to the camera.
+// The glow another people's towns give the night sky over them: their light scattered by the air
+// above them, a soft dome in the colour of the people (PeopleLook::glow) that thins out with the
+// height and spreads wider than the town, brighter where clouds hang over it to throw it back, seen
+// from outside the town over its roofs and against the sky, out to where the air hides it. A quad
+// over the town, turned to the camera, only bounds it: each pixel adds up the light of the air along
+// its own ray through the dome, stopping at the ground.
 const char* kGlowVs = R"(
 layout(location=0) in vec4 aPos;      // as kFarVs
 layout(location=1) in vec4 aSize;
 uniform mat4 uViewProj;
 uniform mat3 uSpin;
 uniform vec3 uCentre;
-out vec2 vAt;                         // across the dome -1..1, up it from a little under the ground to 1
-flat out float vStrength;
+uniform float uGlowGain;
+out vec3 vRel;
+flat out vec3 vTown, vUp;             // the middle of the town on the ground (km from the camera), its up
+flat out vec3 vScale;                 // how wide the dome is, how fast it thins with the height, its bound (km)
+flat out float vStrength, vCloud;
 void main() {
-    vec3 up = normalize(aPos.xyz), centre = uCentre + uSpin * aPos.xyz, vUp = uSpin * up;
+    vec3 up = normalize(aPos.xyz), centre = uCentre + uSpin * aPos.xyz;
+    vUp = uSpin * up;
+    vTown = centre;
     float dist = length(centre);
     int kind = int(aSize.w + 0.5);
     float night = 1.0 - smoothstep(-0.10, 0.06, dot(vUp, uSunDir));
-    float built = aSize.x * 0.001, wide = built * 2.3 + 0.4, high = wide * 0.6;
+    float built = aSize.x * 0.001, wide = built * 1.8 + 0.5, thin = wide * 0.28 + 0.15, bound = wide * 2.8;
+    vScale = vec3(wide, thin, bound);
     // Not from within the town, where its own lights are seen; fainter as the air between thickens.
-    float strength = aSize.z * night * uAir * smoothstep(built * 2.0 + 2.0, built * 4.0 + 7.0, dist) * (1.0 - smoothstep(70.0, 180.0, dist)) * (1.0 - cloudCover(up));
+    float strength = aSize.z * night * uAir * uGlowGain * smoothstep(built * 2.0 + 2.0, built * 4.0 + 7.0, dist) * (1.0 - smoothstep(70.0, 180.0, dist)) * (1.0 - cloudCover(up));
     if (kind < 2) strength = 0.0;
-    vec3 side = normalize(cross(vUp, centre));
-    vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
-    vAt = vec2(corner.x * 2.0 - 1.0, mix(-0.3, 1.0, corner.y));
-    vec3 rel = centre + side * vAt.x * wide + vUp * (vAt.y * high);
-    gl_Position = uViewProj * vec4(rel, 1.0);
+    // How much cloud hangs over it, seen from under the clouds (cloudCover() counts it only from above them).
+    vec3 q = up * 2.3 + uSeed + vec3(uClock * 0.0006, 0.0, 0.0);
+    float f = cloudNoise(q) * 0.6 + cloudNoise(q * 2.7 + 0.4) * 0.3 + cloudNoise(q * 7.9 + 0.8) * 0.15;
+    vCloud = uClouds * smoothstep(0.0, 0.13, f) * (1.0 - smoothstep(3.0, 8.0, uAlt));
+    // Round the middle of the dome, as wide as the sphere that bounds it, standing across the view.
+    vec3 middle = centre + vUp * (thin * 0.8);
+    vec3 side = normalize(cross(vUp, middle)), rise = normalize(cross(middle, side));
+    vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0;
+    vRel = middle + (side * corner.x + rise * corner.y) * bound * 1.3;
+    gl_Position = uViewProj * vec4(vRel, 1.0);
     vStrength = strength;
     if (strength <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 })";
 const char* kGlowFs = R"(
-in vec2 vAt;
-flat in float vStrength;
+in vec3 vRel;
+flat in vec3 vTown, vUp, vScale;
+flat in float vStrength, vCloud;
 uniform vec3 uGlowRgb;
 out vec4 oCol;
 void main() {
-    // Faint at the ground, where the town's own lights are, so that the hills before it cut no edge.
-    float g = exp(-(vAt.x * vAt.x * 3.2 + vAt.y * vAt.y * 4.5)) * (1.0 - smoothstep(0.75, 1.0, abs(vAt.x))) * (1.0 - smoothstep(0.7, 1.0, vAt.y)) *
-              smoothstep(-0.05, 0.3, vAt.y);
-    oCol = vec4(uGlowRgb * g * vStrength * 0.22, 0.0);
+    float wide = vScale.x, thin = vScale.y, bound = vScale.z;
+    vec3 d = normalize(vRel), s = vTown + vUp * (thin * 0.8);
+    // Where the ray goes through the sphere that bounds the dome, and no further than the ground.
+    float b = dot(d, s), disc = b * b - dot(s, s) + bound * bound;
+    if (disc <= 0.0) discard;
+    float t0 = max(b - sqrt(disc), 0.0), t1 = b + sqrt(disc), down = dot(d, vUp);
+    if (down < 0.0) t1 = min(t1, dot(vTown, vUp) / down);
+    if (t1 <= t0) discard;
+    // The light of the air along it: the denser and the nearer the town, the more; under a cloud, the
+    // light it throws back from its base, two kilometres up, over a wider round.
+    const int kSteps = 12;
+    float dt = (t1 - t0) / float(kSteps), sum = 0.0;
+    for (int i = 0; i < kSteps; ++i) {
+        vec3 q = d * (t0 + (float(i) + 0.5) * dt) - vTown;
+        float h = dot(q, vUp), r2 = dot(q, q) - h * h;
+        float air = exp(-r2 / (wide * wide) - max(h, 0.0) / thin) * smoothstep(-0.02, 0.04, h);
+        float deck = (h - 2.0) / 0.35;
+        air += vCloud * 1.6 * exp(-r2 / (2.4 * wide * wide) - deck * deck);
+        sum += air;
+    }
+    // Over the width of the dome, 1 through its foot.
+    float g = sum * dt / (wide * 1.77);
+    oCol = vec4(uGlowRgb * (1.0 - exp(-g)) * vStrength * 0.36, 0.0);
 })";
 
 // People too far to be drawn as figures: slim upright shapes in the colours of their clothes.
@@ -774,6 +842,22 @@ std::vector<BlockVertex> roofMesh() {
     face(v, c, d, r0, r1, north);
     for (const float* p : {b, c, r1}) v.push_back({{p[0], p[1], p[2]}, {east[0], east[1], east[2]}});
     for (const float* p : {d, a, r0}) v.push_back({{p[0], p[1], p[2]}, {west[0], west[1], west[2]}});
+    return v;
+}
+
+// The outline of another people's house: twelve sides round it, from 15 degrees on by 30 (so that the
+// same vertices make a round, a square and a hexagon), between five rings up it. Each vertex holds its
+// angle and its ring; the block shader gives them their shape.
+std::vector<BlockVertex> shellMesh() {
+    std::vector<BlockVertex> v;
+    constexpr int kSides = 12, kRings = 5;
+    for (int ring = 0; ring + 1 < kRings; ++ring)
+        for (int side = 0; side < kSides; ++side) {
+            const float a0 = float(kPi / 12.0 + side * kPi / 6.0), a1 = float(kPi / 12.0 + (side + 1) * kPi / 6.0);
+            const float lo = float(ring), hi = float(ring + 1);
+            for (const auto& [a, r] : {std::pair{a0, lo}, std::pair{a1, lo}, std::pair{a1, hi}, std::pair{a0, lo}, std::pair{a1, hi}, std::pair{a0, hi}})
+                v.push_back({{a, r, 0.0f}, {0.0f, 1.0f, 0.0f}});
+        }
     return v;
 }
 
@@ -885,11 +969,11 @@ SettlementRenderer::SettlementRenderer() {
     roadProgram_ = makeProgram("settlement roads", (air + kRoadVs).c_str(), (air + kGroundLayoutGlsl + kRoadFs).c_str());
     farProgram_ = makeProgram("settlement patches", (air + kOverGroundGlsl + kFarVs).c_str(), (air + "#define GATE_GLOW " + std::to_string(kGateGlow) + "\n" + kGroundLayoutGlsl + kFarFs).c_str());
     folkProgram_ = makeProgram("settlement folk", (air + kFolkVs).c_str(), (air + kFolkFs).c_str());
-    glowProgram_ = makeProgram("settlement sky glow", (air + kGlowVs).c_str(), (head + kGlowFs).c_str());
+    glowProgram_ = makeProgram("settlement sky glow", (air + kGlowVs).c_str(), (air + kGlowFs).c_str());
     noise_ = makeNoiseTexture3D();
 
     for (GLuint* vao : {&lightVao_, &farVao_, &folkVao_}) glGenVertexArrays(1, vao);
-    for (GLuint* vbo : {&lightVbo_, &farVbo_, &folkVbo_, &boxVbo_, &roofVbo_}) glGenBuffers(1, vbo);
+    for (GLuint* vbo : {&lightVbo_, &farVbo_, &folkVbo_, &boxVbo_, &roofVbo_, &shellVbo_}) glGenBuffers(1, vbo);
     glBindVertexArray(lightVao_);
     glBindBuffer(GL_ARRAY_BUFFER, lightVbo_);
     attribute(0, 4, 7, 0);
@@ -907,9 +991,12 @@ SettlementRenderer::SettlementRenderer() {
     attribute(0, 4, 4, 0, 1);
     glBindVertexArray(0);
 
-    const std::vector<BlockVertex> box = boxMesh(), roof = roofMesh();
+    const std::vector<BlockVertex> box = boxMesh(), roof = roofMesh(), shell = shellMesh();
     boxVertices_ = GLsizei(box.size());
     roofVertices_ = GLsizei(roof.size());
+    shellVertices_ = GLsizei(shell.size());
+    glBindBuffer(GL_ARRAY_BUFFER, shellVbo_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(shell.size() * sizeof(BlockVertex)), shell.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, boxVbo_);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(box.size() * sizeof(BlockVertex)), box.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, roofVbo_);
@@ -920,7 +1007,7 @@ SettlementRenderer::SettlementRenderer() {
 SettlementRenderer::~SettlementRenderer() {
     for (auto& [id, p] : places_) release(p);
     for (auto& [id, r] : roads_) release(r);
-    for (GLuint b : {lightVbo_, farVbo_, folkVbo_, boxVbo_, roofVbo_}) glDeleteBuffers(1, &b);
+    for (GLuint b : {lightVbo_, farVbo_, folkVbo_, boxVbo_, roofVbo_, shellVbo_}) glDeleteBuffers(1, &b);
     for (GLuint a : {lightVao_, farVao_, folkVao_}) glDeleteVertexArrays(1, &a);
     for (GLuint p : {lightProgram_, blockProgram_, patchProgram_, roadProgram_, farProgram_, folkProgram_, glowProgram_}) glDeleteProgram(p);
     glDeleteTextures(1, &noise_);
@@ -928,7 +1015,7 @@ SettlementRenderer::~SettlementRenderer() {
 
 void SettlementRenderer::release(Place& p) {
     for (GLuint b : {p.instances, p.patchVbo, p.patchIbo, p.lightVbo}) glDeleteBuffers(1, &b);
-    for (GLuint a : {p.blockVao, p.roofVao, p.patchVao, p.lightVao}) glDeleteVertexArrays(1, &a);
+    for (GLuint a : {p.blockVao, p.roofVao, p.shellVao, p.patchVao, p.lightVao}) glDeleteVertexArrays(1, &a);
     glDeleteTextures(1, &p.laneMap);
     p = {};
 }
@@ -1012,6 +1099,7 @@ void SettlementRenderer::addPlace(int id, const SettlementPlace& s) {
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(data.size() * sizeof(float)), data.data(), GL_STATIC_DRAW);
     p.blockVao = meshVao(boxVbo_, p.instances);
     p.roofVao = meshVao(roofVbo_, p.instances);
+    p.shellVao = meshVao(shellVbo_, p.instances);
 
     glGenVertexArrays(1, &p.patchVao);
     glGenBuffers(1, &p.patchVbo);
@@ -1266,7 +1354,11 @@ void SettlementRenderer::draw(const SettlementView& view) {
                 glDisable(GL_BLEND);
                 glDepthMask(GL_TRUE);
             }
+            // Another people's houses are their outline alone, which has its roof.
+            const bool shell = alienPeople(people_);
+            if (shell && part == 1) continue;
             setInt(blockProgram_, "uPart", part);
+            setInt(blockProgram_, "uOutline", shell ? 1 : 0);
             for (const auto& [at, p] : near) {
                 if (at->full >= 1.0 || p->blocks == 0) continue;
                 const dvec3 sun(dot(view.sunDir, at->east), dot(view.sunDir, at->up), dot(view.sunDir, at->north));
@@ -1274,8 +1366,8 @@ void SettlementRenderer::draw(const SettlementView& view) {
                 if (part == 2 && (sun.y < 0.06 || length(at->originKm) > 14.0)) continue;
                 setPlace(l, *at, *p);
                 put(sunSite, sun);
-                glBindVertexArray(part == 1 ? p->roofVao : p->blockVao);
-                glDrawArraysInstanced(GL_TRIANGLES, 0, part == 1 ? roofVertices_ : boxVertices_, p->blocks);
+                glBindVertexArray(shell ? p->shellVao : part == 1 ? p->roofVao : p->blockVao);
+                glDrawArraysInstanced(GL_TRIANGLES, 0, shell ? shellVertices_ : part == 1 ? roofVertices_ : boxVertices_, p->blocks);
             }
         }
     }
@@ -1334,7 +1426,12 @@ void SettlementRenderer::draw(const SettlementView& view) {
         glBlendFunc(GL_ONE, GL_ONE);
         setCommon(glowProgram_, view);
         const PeopleLook& look = peopleLook(people_);
-        glUniform3f(glGetUniformLocation(glowProgram_, "uGlowRgb"), look.glow[0], look.glow[1], look.glow[2]);
+        // As bright to the eye for every people: the green of the Oomri is seen more easily than the
+        // violet of the Vessik, and the Taluun's lanterns light their streets the most.
+        const float luma = 0.2126f * look.glow[0] + 0.7152f * look.glow[1] + 0.0722f * look.glow[2];
+        const float gain[kPeopleCount] = {1.0f, 1.0f, 1.35f, 0.9f};
+        glUniform3f(glGetUniformLocation(glowProgram_, "uGlowRgb"), look.glow[0] / luma * 0.7f, look.glow[1] / luma * 0.7f, look.glow[2] / luma * 0.7f);
+        setFloat(glowProgram_, "uGlowGain", gain[int(people_)]);
         glBindVertexArray(farVao_);
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, farCount_);
         glDisable(GL_BLEND);

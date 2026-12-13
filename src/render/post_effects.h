@@ -103,6 +103,8 @@ public:
         Mat4 previousViewProj;                // the last frame's, without its jitter
         bool reset = false;                   // the history shows nothing of this view
         dvec3 jitter;                         // the picture's jitter this frame, in pixels (jitter())
+        GLuint objectMotion = 0;              // how far what moves of itself moved on the picture since the last
+                                              // frame (two channels, normalized device coordinates); 0: nothing does
     };
     // Blends the picture `color` (its depth `depth`, w x h) with its history; the result is result().
     void resolve(GLuint color, GLuint depth, int width, int height, const View& view);

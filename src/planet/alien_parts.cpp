@@ -1147,6 +1147,35 @@ AlienPool alienPool(People people, const AlienLight& l) {
     return {1.0f, 0.0f};
 }
 
+float alienPoolPattern(People people, const AlienLight& l, float dx, float dz, float texel) {
+    const float r = std::sqrt(dx * dx + dz * dz), ang = std::atan2(dz, dx);
+    // Within a texel or two of the light no direction can be told apart.
+    const float shown = smoothstep(0.7 * double(texel), 2.5 * double(texel), double(r));
+    float f = 1.0f;
+    switch (people) {
+    case People::Oomri: {
+        // Mottled by the membrane of the pod: value noise of about the ground shader's grain.
+        const float x = (l.x + dx) * 0.35f + l.seed * 7.0f, z = (l.z + dz) * 0.35f + l.seed * 3.0f;
+        const float ix = std::floor(x), iz = std::floor(z), fx = x - ix, fz = z - iz;
+        auto corner = [&](float a, float b) { return float(hashCombine(uint64_t(int64_t(a) + 4096), uint64_t(int64_t(b) + 4096)) % 1024u) / 1023.0f; };
+        const float sx = fx * fx * (3 - 2 * fx), sz = fz * fz * (3 - 2 * fz);
+        const float n = (corner(ix, iz) * (1 - sx) + corner(ix + 1, iz) * sx) * (1 - sz) + (corner(ix, iz + 1) * (1 - sx) + corner(ix + 1, iz + 1) * sx) * sz;
+        f = 0.65f + 0.7f * n;
+        break;
+    }
+    case People::Vessik:
+        // The rays of the facets.
+        f = 0.8f + 2.0f * float(std::pow(std::fabs(std::cos(3.0 * (double(ang) + double(l.seed) * 2.0 * kPi))), 8.0));
+        break;
+    case People::Taluun:
+        // The slats of the lantern's shade.
+        f = 1.0f + 0.3f * float(std::cos(8.0 * double(ang) + 2.0 * kPi * double(l.seed))) * 0.5f;
+        break;
+    case People::Human: break;
+    }
+    return 1.0f + (f - 1.0f) * float(shown);
+}
+
 AlienLightMap alienLightMap(People people, const std::vector<AlienLight>& lights) {
     AlienLightMap map;
     if (lights.empty() || !alienPeople(people)) return map;
@@ -1159,6 +1188,7 @@ AlienLightMap alienLightMap(People people, const std::vector<AlienLight>& lights
     map.size = map.halfM > 320.0f ? 1024 : 512;
     map.rgb.assign(size_t(map.size) * size_t(map.size) * 3, 0.0f);
     const float texel = 2.0f * map.halfM / float(map.size);
+    std::vector<float> weights;
     for (const AlienLight& l : lights) {
         const AlienPool pool = alienPool(people, l);
         // The mean over a texel: the pool widened by the texel's own width, its peak lowered to keep
@@ -1168,11 +1198,25 @@ AlienLightMap alienLightMap(People people, const std::vector<AlienLight>& lights
         const float cx = (l.x + map.halfM) / texel - 0.5f, cz = (l.z + map.halfM) / texel - 0.5f, cells = radius / texel;
         const int i0 = std::max(0, int(std::floor(cx - cells))), i1 = std::min(map.size - 1, int(std::ceil(cx + cells)));
         const int j0 = std::max(0, int(std::floor(cz - cells))), j1 = std::min(map.size - 1, int(std::ceil(cz + cells)));
+        // With a coarse likeness of the pattern the ground draws near (alienPoolPattern), as much
+        // light in all as the plain pool.
+        weights.clear();
+        double plain = 0, patterned = 0;
         for (int j = j0; j <= j1; ++j)
             for (int i = i0; i <= i1; ++i) {
                 const float dx = (float(i) - cx) * texel, dz = (float(j) - cz) * texel;
                 const float w = peak * std::exp(-(dx * dx + dz * dz) / spread2);
-                if (w < 1e-4f) continue;
+                const float f = w < 1e-4f ? 0.0f : w * alienPoolPattern(people, l, dx, dz, texel);
+                weights.push_back(f);
+                plain += w < 1e-4f ? 0.0 : double(w);
+                patterned += double(f);
+            }
+        const float keep = patterned > 0.0 ? float(plain / patterned) : 0.0f;
+        size_t k = 0;
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i) {
+                const float w = weights[k++] * keep;
+                if (w <= 0.0f) continue;
                 float* t = &map.rgb[(size_t(j) * size_t(map.size) + size_t(i)) * 3];
                 t[0] += w * l.rgb[0];
                 t[1] += w * l.rgb[1];

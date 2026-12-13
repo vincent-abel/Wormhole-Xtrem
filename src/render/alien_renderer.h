@@ -27,6 +27,9 @@ public:
     bool active() const { return active_; }
     // The folk and the ships, or the shadows they throw on the ground (`shadows`).
     void draw(const SiteView& view, bool shadows);
+    // How far each point of the folk drawn by the last draw() moved on the screen since the frame
+    // before (CrowdRenderer::drawMotion()).
+    void drawMotion(const SiteView& view);
 
     const std::vector<AlienShipPlan>& ships() const { return ships_; }
     // The calls of the folk since the last time, for the sound (alien_folk.h).
@@ -54,6 +57,7 @@ private:
     GLuint folkProgram_ = 0, shipProgram_ = 0, noise_ = 0;
     AlienFolk folk_;
     double lastTime_ = -1;
+    std::vector<float> before_;                // where each of the folk stood the frame before (x, z), or empty
     std::vector<float> rows_[kAlienLods];
 };
 

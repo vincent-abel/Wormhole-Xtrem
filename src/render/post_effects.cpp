@@ -200,6 +200,8 @@ uniform vec3 uShiftM;
 uniform mat4 uPrevViewProj;
 uniform float uReset;
 uniform vec2 uJitter;            // where the pixels of the picture now were seen, from their centres
+uniform sampler2D uObjectMotion; // how far what walks moved on the picture since the last frame (NDC)
+uniform float uObjectMoves;      // 0 when nothing does
 layout(location = 0) out vec4 oCol;
 layout(location = 1) out float oMotion;
 const float kSky = 60000.0;
@@ -271,6 +273,8 @@ void main() {
     // Its motion on the picture, carried over to this pixel.
     vec4 clip = uPrevViewProj * vec4(before, 1.0);
     vec2 uv = clip.xy / clip.w * 0.5 + 0.5 + vec2(px - nearestPx) / vec2(size);
+    // A passer-by was where he walked from: his history is followed back there.
+    if (uObjectMoves > 0.5) uv -= texelFetch(uObjectMotion, nearestPx, 0).xy * 0.5;
     float fresh = uReset;
     if (clip.w <= 0.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) fresh = 1.0;
     // What the history showed there: if everything round that place was nearer than the point, it
@@ -593,6 +597,11 @@ void TemporalAntialiasing::resolve(GLuint color, GLuint depth, int width, int he
     setMat4(program_, "uPrevViewProj", v.previousViewProj);
     setFloat(program_, "uReset", v.reset || fresh_ ? 1.0 : 0.0);
     glUniform2f(glGetUniformLocation(program_, "uJitter"), float(v.jitter.x), float(v.jitter.y));
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, v.objectMotion);
+    setInt(program_, "uObjectMotion", 3);
+    setFloat(program_, "uObjectMoves", v.objectMotion ? 1.0 : 0.0);
+    glActiveTexture(GL_TEXTURE0);
     fresh_ = false;
     glBindVertexArray(vao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);

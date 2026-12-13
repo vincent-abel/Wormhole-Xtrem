@@ -228,9 +228,13 @@ void main() {
             wall = shells[int(k * 5.999)] * 0.62;
             roof = mix(caps[int(k2 * 4.999)], shells[int(k3 * 5.999)], 0.3) * 0.62;
         } else if (uPeople == 3) {
-            // Taluun roofs: tiled floors, gardens, awnings, white rims, seen from above as their mean.
-            vec3 tops[5] = vec3[5](vec3(0.66, 0.40, 0.24), vec3(0.30, 0.42, 0.18), vec3(0.80, 0.52, 0.18), vec3(0.70, 0.66, 0.58), vec3(0.62, 0.22, 0.14));
-            roof = mix(tops[int(k2 * 4.999)], tops[int(k3 * 4.999)], 0.35);
+            // Taluun roofs as their finish has them (alien_glsl.h: tiles in bands, lime wash, blue glaze,
+            // turf, fired tiles, paint), with the gardens and cloths they carry, seen from above as their mean.
+            int finish = int(fract(vSeed * 5.31) * 6.0);
+            float pick = fract(vSeed * 11.3);
+            vec3 paint = pick < 0.34 ? vec3(0.84, 0.46, 0.48) : pick < 0.67 ? vec3(0.90, 0.66, 0.24) : vec3(0.40, 0.58, 0.76);
+            vec3 tops[6] = vec3[6](vec3(0.64, 0.42, 0.27), vec3(0.84, 0.81, 0.74), vec3(0.44, 0.56, 0.66), vec3(0.24, 0.35, 0.11), vec3(0.55, 0.24, 0.13), paint);
+            roof = mix(tops[finish], vec3(0.30, 0.42, 0.18), 0.15 + 0.2 * k3);
             wall = mix(uPeopleWall, vec3(0.70, 0.50, 0.32), k) * (0.85 + 0.3 * k3);
         }
     }
@@ -881,8 +885,8 @@ SettlementRenderer::~SettlementRenderer() {
 }
 
 void SettlementRenderer::release(Place& p) {
-    for (GLuint b : {p.instances, p.patchVbo, p.patchIbo}) glDeleteBuffers(1, &b);
-    for (GLuint a : {p.blockVao, p.roofVao, p.patchVao}) glDeleteVertexArrays(1, &a);
+    for (GLuint b : {p.instances, p.patchVbo, p.patchIbo, p.lightVbo}) glDeleteBuffers(1, &b);
+    for (GLuint a : {p.blockVao, p.roofVao, p.patchVao, p.lightVao}) glDeleteVertexArrays(1, &a);
     glDeleteTextures(1, &p.laneMap);
     p = {};
 }
@@ -910,7 +914,13 @@ void SettlementRenderer::setPlanet(uint64_t key, const std::vector<Settlement>& 
     const float pools[5] = {0, 0.14f, 0.34f, 0.70f, 0.85f};
     const float kinds[5] = {0.16f, 0.32f, 0.7f, 1.2f, 1.6f};
     const float* rgb = alienPeople(people) ? peopleLook(people).light : colours[int(era)];
+    radiusKm_ = radiusKm;
+    anchors_.assign(list.size(), Anchor{});
     for (const Settlement& s : list) {
+        Anchor& anchor = anchors_[size_t(&s - list.data())];
+        anchor.dir = s.dir;
+        anchor.heightKm = s.heightKm;
+        anchor.first = GLint(data.size() / 7);
         const dvec3 centre = s.dir * (radiusKm + s.heightKm);
         // The gate city has no fields.
         const uint32_t seed = groundSeed(s.seed);
@@ -934,6 +944,8 @@ void SettlementRenderer::setPlanet(uint64_t key, const std::vector<Settlement>& 
             const float tint = float(rng.range(0.85, 1.1));
             data.insert(data.end(), {float(p.x), float(p.y), float(p.z), b, rgb[0] * tint, rgb[1], rgb[2] / tint});
         }
+        anchor.count = GLsizei(n);
+        anchor.brightness = alienPeople(people) ? std::max(strength[int(era)], 4.5f) : strength[int(era)];
     }
     lightCount_ = GLsizei(data.size() / 7);
     glBindBuffer(GL_ARRAY_BUFFER, lightVbo_);
@@ -995,6 +1007,36 @@ void SettlementRenderer::addPlace(int id, const SettlementPlace& s) {
     std::copy(s.soil, s.soil + 3, p.soil);
     p.trackEnd = float(trackEndM(s.kind));
     p.reachKm = std::max(p.sizes[0], p.sizes[1]) * 0.001f + 0.1f;
+
+    // Its own lights in place of its scattered points: as many as twice those, at most, giving out as
+    // much light together; each where it stands, in the planet's frame as those are.
+    if (!s.lights.empty() && id >= 0 && size_t(id) < anchors_.size() && anchors_[size_t(id)].count > 0) {
+        const Anchor& a = anchors_[size_t(id)];
+        dvec3 east, north;
+        settlementAxes(a.dir, east, north);
+        const size_t most = size_t(std::max(2 * a.count, 24));
+        const double step = std::max(1.0, double(s.lights.size()) / double(most));
+        std::vector<float> points;
+        for (double k = 0; size_t(k) < s.lights.size(); k += step) {
+            const SettlementPlace::Light& l = s.lights[size_t(k)];
+            const dvec3 dir = normalize(a.dir + (east * double(l.x) + north * double(l.z)) / (radiusKm_ * 1000.0));
+            const dvec3 at = dir * (radiusKm_ + a.heightKm + 0.004);
+            points.insert(points.end(), {float(at.x), float(at.y), float(at.z), 0.0f, l.rgb[0], l.rgb[1], l.rgb[2]});
+        }
+        const GLsizei count = GLsizei(points.size() / 7);
+        const float each = a.brightness * float(a.count) / float(count);
+        for (GLsizei k = 0; k < count; ++k) points[size_t(k) * 7 + 3] = each;
+        glGenVertexArrays(1, &p.lightVao);
+        glGenBuffers(1, &p.lightVbo);
+        glBindVertexArray(p.lightVao);
+        glBindBuffer(GL_ARRAY_BUFFER, p.lightVbo);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(points.size() * sizeof(float)), points.data(), GL_STATIC_DRAW);
+        attribute(0, 4, 7, 0);
+        attribute(1, 3, 7, 4);
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        p.lights = count;
+    }
 }
 
 void SettlementRenderer::addRoad(int id, const RoadRibbon& ribbon) {
@@ -1196,8 +1238,30 @@ void SettlementRenderer::draw(const SettlementView& view) {
         glEnable(GL_PROGRAM_POINT_SIZE);
         setCommon(lightProgram_, view);
         setVec3(lightProgram_, "uSunBody", unspin.rotate(view.sunDir));
+        // The scattered points of every settlement but those seen by their own lights.
+        std::vector<GLint> firsts;
+        std::vector<GLsizei> counts;
+        GLint from = 0;
+        for (size_t i = 0; i < anchors_.size(); ++i) {
+            const auto it = places_.find(int(i));
+            if (it == places_.end() || it->second.lights == 0) continue;
+            if (anchors_[i].first > from) {
+                firsts.push_back(from);
+                counts.push_back(anchors_[i].first - from);
+            }
+            from = anchors_[i].first + anchors_[i].count;
+        }
+        if (lightCount_ > from) {
+            firsts.push_back(from);
+            counts.push_back(lightCount_ - from);
+        }
         glBindVertexArray(lightVao_);
-        glDrawArrays(GL_POINTS, 0, lightCount_);
+        if (!firsts.empty()) glMultiDrawArrays(GL_POINTS, firsts.data(), counts.data(), GLsizei(firsts.size()));
+        for (const auto& [id, p] : places_)
+            if (p.lights > 0) {
+                glBindVertexArray(p.lightVao);
+                glDrawArrays(GL_POINTS, 0, p.lights);
+            }
         glDisable(GL_PROGRAM_POINT_SIZE);
         glDisable(GL_BLEND);
         glDepthMask(GL_TRUE);

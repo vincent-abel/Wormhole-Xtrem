@@ -121,9 +121,52 @@ bool alienSurface(int kind, int style, float seed, vec3 N, vec3 toEye, float nig
     }
     // Taluun.
     if (kind == 0 && N.y > 0.8) {
-        // The floor of a roof or a terrace: tiles laid in squares round its middle, bands of colour
-        // between plain clay, a star at the centre; a pattern of its own on each house.
+        // The floor of a roof or a terrace, finished as each house has it (taluunFinish): the block
+        // `style` of a house takes the finish after that of the one before.
+        int finish = (int(fract(seed * 5.31) * 6.0) + style) % 6;
         vec2 q = vTop;
+        if (finish == 1) {
+            // Lime wash, renewed in patches, cracked here and there.
+            float patchy = rich(vec3(vLocal.xz * 0.35, seed * 5.0)), crack = rich(vec3(vLocal.xz * 2.4, seed));
+            albedo = vec3(0.90, 0.87, 0.80) * (0.86 + 0.12 * patchy) * (0.92 + 0.1 * stain) * (1.0 - 0.25 * (1.0 - smoothstep(0.02, 0.05, abs(crack - 0.5))) * visible(0.3, vLocal.x));
+            rough = 0.82;
+            return true;
+        }
+        if (finish == 2) {
+            // Glazed tiles, blue and white, laid in a check.
+            vec2 cell = floor(q / 0.5);
+            float check = mod(cell.x + cell.y, 2.0);
+            vec3 blue = mix(vec3(0.10, 0.28, 0.52), vec3(0.12, 0.44, 0.50), fract(seed * 3.7));
+            albedo = mix(blue, vec3(0.86, 0.88, 0.86), check) * (0.9 + 0.12 * hash(cell + seed));
+            vec2 tile = abs(fract(q / 0.5) - 0.5);
+            albedo *= 0.85 + 0.15 * (1.0 - smoothstep(0.43, 0.48, max(tile.x, tile.y)) * visible(0.25, q.x));
+            rough = 0.28;
+            return true;
+        }
+        if (finish == 3) {
+            // Turf: the roof grown over with grass, darker in its hollows.
+            float tuft = rich(vLocal * vec3(1.6, 0.0, 1.6) + seed * 4.0), patchy = rich(vLocal * vec3(0.25, 0.0, 0.25));
+            albedo = mix(vec3(0.16, 0.30, 0.08), vec3(0.34, 0.40, 0.14), patchy) * (0.75 + 0.45 * tuft);
+            rough = 0.95;
+            return true;
+        }
+        if (finish == 4) {
+            // Rows of fired tiles, each row a little out of line with the next.
+            float row = floor(vLocal.z / 0.38), along = vLocal.x / 0.52 + 0.5 * mod(row, 2.0);
+            vec2 f2 = vec2(fract(along), fract(vLocal.z / 0.38));
+            float joint = max(1.0 - smoothstep(0.0, 0.08, f2.x) , 1.0 - smoothstep(0.0, 0.12, f2.y)) * visible(0.2, vLocal.z);
+            albedo = vec3(0.60, 0.26, 0.14) * (0.8 + 0.3 * hash(vec2(floor(along), row) + seed)) * (1.0 - 0.35 * joint);
+            rough = 0.7;
+            return true;
+        }
+        if (finish == 5) {
+            // Plaster painted in a strong colour, faded by the sun.
+            float pick = fract(seed * 11.3);
+            vec3 paint = pick < 0.34 ? vec3(0.84, 0.46, 0.48) : pick < 0.67 ? vec3(0.90, 0.66, 0.24) : vec3(0.40, 0.58, 0.76);
+            albedo = paint * (0.82 + 0.2 * rich(vLocal * 0.5 + seed * 3.0)) * (0.9 + 0.12 * stain);
+            rough = 0.8;
+            return true;
+        }
         float ring = max(abs(q.x), abs(q.y));
         float band = floor(ring / 1.3);
         vec3 a = vec3(0.70, 0.32, 0.18), b = vec3(0.80, 0.72, 0.56), c = seed < 0.5 ? vec3(0.14, 0.46, 0.48) : vec3(0.24, 0.26, 0.56);
@@ -160,6 +203,19 @@ bool alienSurface(int kind, int style, float seed, vec3 N, vec3 toEye, float nig
         albedo = mix(albedo, vec3(0.05, 0.035, 0.03), window);
         float on = step(hash(cell * 2.1 + seed), 0.66);
         glow = vec3(1.0, 0.70, 0.36) * window * on * (0.04 + 1.1 * nightLit);
+        return true;
+    }
+    if (kind == 4 && style == 2) {
+        // The dye in a vat: deep, still and glossy.
+        albedo = tint * (0.75 + 0.15 * rich(vLocal * 2.0 + seed));
+        rough = 0.12;
+        return true;
+    }
+    if (kind == 4 && style == 3) {
+        // Spices and fruit spread to dry: a grainy heap of one colour.
+        float grain = rich(vLocal * 9.0 + seed * 3.0);
+        albedo = tint * (0.7 + 0.5 * grain);
+        rough = 0.95;
         return true;
     }
     if (kind == 4) {

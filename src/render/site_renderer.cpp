@@ -82,8 +82,11 @@ uniform vec3 uPeopleLight;
 uniform int uLights;
 uniform vec4 uLightAt[40];   // x, z, height of its glow, seed
 uniform vec3 uLightRgb[40];
-float gFar = 1.0;            // 0 near the camera .. 1 where the near pools have given way to the far lines
-vec3 lampTint(vec3 human) { return uPeople == 0 ? human : uPeopleLight * gFar; }
+float gFar = 1.0;            // 0 near the camera .. 1 where the near pools have given way to the map of them
+// From afar the pools of another people's lights are read from the map of all of them (uLightMap), so
+// that they stay where the lights are; the human patterns of lamps are left out. Without a map, the
+// lines of light of the streets in its own colour.
+vec3 lampTint(vec3 human) { return uPeople == 0 ? human : uLightMapHalf > 0.0 ? vec3(0.0) : uPeopleLight * gFar; }
 vec3 peopleLights(vec2 p) {
     vec3 sum = vec3(0.0);
     for (int i = 0; i < uLights; ++i) {
@@ -96,7 +99,7 @@ vec3 peopleLights(vec2 p) {
             // Oomri pods: a soft round pool, mottled as light through a membrane, breathing slowly.
             float breathe = 0.85 + 0.15 * sin(uTime * 1.3 + seed * 31.0);
             float mottle = 0.65 + 0.7 * rich(vec3(p * 0.35, seed * 7.0));
-            pool = exp(-r2 / (0.5 * at.z * at.z + 1.0)) * breathe * mottle * 0.7;
+            pool = exp(-r2 / (0.24 * at.z * at.z + 0.5)) * breathe * mottle * 0.7;     // alienPool: kept small
         } else if (uPeople == 2) {
             // Vessik crystals: a crisp six-sided pool, the rays of the facets running out of it.
             float a = seed * 6.2831;
@@ -519,7 +522,11 @@ void main() {
         }
     }
 
-    if (uPeople > 0 && !ruins && gFar < 1.0) glow += peopleLights(vSite) * nightLit * (1.0 - gFar) * (1.0 - openCountry);
+    if (uPeople > 0 && !ruins) {
+        vec3 pools = gFar < 1.0 ? peopleLights(vSite) * (1.0 - gFar) : vec3(0.0);
+        if (gFar > 0.0) pools += lightMapAt(vSite, -1.0) * gFar;
+        glow += pools * nightLit * (1.0 - openCountry);
+    }
     albedo *= 1.0 - 0.6 * hollow;
     bump *= 1.0 - smoothstep(30.0, 220.0, dist);
     vec3 n = normalize(vec3(bump.x * 1.4, 1.0, bump.y * 1.4));
@@ -1123,6 +1130,7 @@ SiteRenderer::~SiteRenderer() {
     glDeleteTextures(1, &noise_);
     if (cityHeight_) glDeleteTextures(1, &cityHeight_);
     if (laneMap_) glDeleteTextures(1, &laneMap_);
+    if (lightMap_) glDeleteTextures(1, &lightMap_);
 }
 
 std::shared_ptr<SiteMesh> SiteRenderer::prepare(const Site& site, const model::SiteDressing& dressing) {
@@ -1148,6 +1156,7 @@ std::shared_ptr<SiteMesh> SiteRenderer::prepare(const Site& site, const model::S
 
     const std::vector<ArchPart> parts = cityParts(site, &dressing);
     m.lights = alienLights(site);
+    m.lightMap = alienLightMap(site.people, m.lights);
     // The meshes of the sculpted parts, each at both levels of detail, are made on all cores, then
     // joined in the order of the parts.
     struct LoftMesh {
@@ -1297,6 +1306,21 @@ void SiteRenderer::setSite(const SiteMesh& m) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glBindTexture(GL_TEXTURE_2D, 0);
     }
+    if (lightMap_) glDeleteTextures(1, &lightMap_);
+    lightMap_ = 0;
+    lightMapHalfM_ = m.lightMap.halfM;
+    lightMapSize_ = m.lightMap.size;
+    if (m.lightMap.size > 0) {
+        glGenTextures(1, &lightMap_);
+        glBindTexture(GL_TEXTURE_2D, lightMap_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R11F_G11F_B10F, m.lightMap.size, m.lightMap.size, 0, GL_RGB, GL_FLOAT, m.lightMap.rgb.data());
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
     cityTopM_ = 1.0f;
     for (float h : m.heights) cityTopM_ = std::max(cityTopM_, h);
     laneHalfM_ = m.laneHalfM;
@@ -1338,6 +1362,9 @@ void SiteRenderer::draw(const SiteView& given, CrowdRenderer* people) {
     CrowdRenderer* crowd = people ? people : crowd_.get();
     view.cityHeightTex = cityHeight_;
     view.cityTopM = cityTopM_;
+    view.lightMapTex = site_.state == SettlementState::Ruins ? 0 : lightMap_;
+    view.lightMapHalfM = lightMapHalfM_;
+    view.lightMapSize = lightMapSize_;
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_GREATER);
     glDisable(GL_CULL_FACE);

@@ -7,6 +7,7 @@
 // at night.
 #include "game/game.h"
 #include "model/site_dressing.h"
+#include "planet/alien_parts.h"
 
 namespace wx {
 
@@ -411,6 +412,7 @@ void Game::updatePlaces(const Terrain& terrain, const CivilizationProfile& civ) 
                 place.gridFromM = site.lanes.empty() ? 0.0f : site.organicRadius * 1.1f;
             }
             place.blocks = blocksOf(site, model::dressSite(site, *catalog));
+            for (const AlienLight& l : alienLights(site)) place.lights.push_back({l.x, l.z, {l.rgb[0], l.rgb[1], l.rgb[2]}});
             groundAround(land, s, double(shape.radiusM), place);
             load.places.emplace_back(i, std::move(place));
         }

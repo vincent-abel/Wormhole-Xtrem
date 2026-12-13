@@ -31,6 +31,15 @@ enum class Sound { Click, Target, JumpStart, JumpEnd, Land, Step, Board, GateLoc
                    Wade, Stroke, Splash, Drip,     // of a walker in the water
                    FolkOomri, FolkVessik, FolkTaluun };   // the soft calls of the folk of another people
 
+// How a sound at some place is heard: from which side (-1 left .. 1 right), how loud (1 within refM, then
+// falling as one over the distance, and to nothing at rangeM), and how dull (0 .. 1: the air takes the
+// high notes of a far sound, the head those of one behind). `right`, `up`, `ahead`: where it is from the
+// ears, in metres along the listener's right, up and forward.
+struct HeardAt {
+    float pan = 0, level = 1, dull = 0;
+};
+HeardAt heardAt(double right, double up, double ahead, double refM, double rangeM);
+
 class Synth {
 public:
     explicit Synth(uint64_t seed, int sampleRate = 48000);
@@ -39,6 +48,8 @@ public:
     void trigger(Sound sound, float level = 1);
     // The same at a pitch of its own: 1 as usual, higher for a startled call.
     void trigger(Sound sound, float level, float pitch);
+    // The same from a place: on the side it is heard from, dulled as it says.
+    void trigger(Sound sound, float pitch, const HeardAt& at);
     // Writes `frames` stereo frames (left, right, left, ...) in -1..1. Called from the audio thread.
     void render(float* out, int frames);
     int sampleRate() const { return rate_; }
@@ -64,6 +75,8 @@ private:
         float pan = 0;
         float pitch = 1;
         float level = 1;
+        float dull = 0;            // 0 .. 1: how much of its high notes the distance takes
+        float air[2] = {};         // the memories of that filter
         float low[4] = {};         // filter memories of its own
         float vary[4] = {};        // -1..1, what makes it differ from the others of its kind
         Bubbles bubbles;

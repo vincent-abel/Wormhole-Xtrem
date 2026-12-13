@@ -381,6 +381,14 @@ void AlienRenderer::draw(const SiteView& view, bool shadows) {
     if (!shadows && view.time != lastTime_) {
         FolkSurroundings around;
         around.cameraM = view.cameraM;
+        {
+            // The camera's right and forward, from the rows of the view (x and w of the clip space).
+            const float* m = view.viewProj.m;
+            const dvec3 right = normalize(dvec3(m[0], m[4], m[8])), ahead = normalize(dvec3(m[3], m[7], m[11]));
+            auto inSite = [&](const dvec3& v) { return dvec3(dot(v, view.east), dot(v, view.up), dot(v, view.north)); };
+            around.cameraRight = inSite(right);
+            around.cameraAhead = inSite(ahead);
+        }
         around.onFoot = view.cameraM.y < 6.0;
         around.shipHere = view.shipHere;
         around.shipM = view.shipM;

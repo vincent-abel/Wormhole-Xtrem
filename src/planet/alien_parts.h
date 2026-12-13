@@ -30,6 +30,24 @@ struct AlienLight {
 // The lights of a living site of another people (none for humans, in ruins or for a site without a
 // city): along its streets and lanes, round its plaza, clear of its buildings and plaza things.
 std::vector<AlienLight> alienLights(const Site& site);
+// The pool of light one throws on the ground, as the site's ground shader draws it (site_renderer.cpp):
+// exp(-r^2 / spread2) times peak, in its own colour. The two are kept in step with that shader.
+struct AlienPool {
+    float spread2, peak;
+};
+AlienPool alienPool(People people, const AlienLight& light);
+// The same pools added up over a square of 2 halfM metres a side round the site's centre, size by size
+// texels of rgb (row by row, from the south-west): what the ground and the air read from afar, where
+// the pools are no longer drawn one by one, so that the far glow of a town lies where its lights are.
+// Each texel holds the mean over its area. Empty when there are no lights.
+struct AlienLightMap {
+    int size = 0;
+    float halfM = 0;
+    std::vector<float> rgb;
+    // The mean light round a point, as the GPU's bilinear filter reads it (for tests).
+    void at(double x, double z, float out[3]) const;
+};
+AlienLightMap alienLightMap(People people, const std::vector<AlienLight>& lights);
 // Their parts, as street furniture (ArchPart::building -1).
 void alienLightParts(std::vector<ArchPart>& out, const Site& site, const std::vector<AlienLight>& lights);
 

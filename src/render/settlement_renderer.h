@@ -51,6 +51,12 @@ struct SettlementPlace {
     // Makes laneMap (builtM already set).
     void mapLanes(const std::vector<Lane>& lanes);
     std::vector<SettlementBlock> blocks;
+    // The lights of another people's streets (alienLights), in its metres: at night from afar it is
+    // seen by them, where they stand and in their own colours, instead of by scattered points.
+    struct Light {
+        float x = 0, z = 0, rgb[3] = {1, 1, 1};
+    };
+    std::vector<Light> lights;
     std::vector<PatchVertex> ground;
     std::vector<uint32_t> groundIndices;    // triangles
 };
@@ -142,6 +148,16 @@ private:
         float sizes[4] = {0, 0, 0, 0}, exits[4] = {0, 0, 0, 0}, soil[3] = {0, 0, 0}, trackEnd = 0;
         float laneHalf = 0, grid[2] = {0, 0};
         float reachKm = 1;
+        GLuint lightVao = 0, lightVbo = 0;       // its own lights as points, when it has them
+        GLsizei lights = 0;
+    };
+    // Where each settlement of the planet is, and its scattered points in lightVbo_.
+    struct Anchor {
+        dvec3 dir;
+        double heightKm = 0;
+        GLint first = 0;
+        GLsizei count = 0;
+        float brightness = 0;     // the mean of one of them
     };
     struct Road {
         GLuint vao = 0, vbo = 0;
@@ -161,6 +177,8 @@ private:
     GLuint boxVbo_ = 0, roofVbo_ = 0;
     GLsizei boxVertices_ = 0, roofVertices_ = 0;
     std::unordered_map<int, Place> places_;
+    std::vector<Anchor> anchors_;
+    double radiusKm_ = 1;
     std::unordered_map<int, Road> roads_;
     int era_ = 0, state_ = 0;
     People people_ = People::Human;

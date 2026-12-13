@@ -371,14 +371,46 @@ void taluunPlatform(Parts& m, float x, float z, float r, float bottom, float top
 }
 
 // What a Taluun roof carries, the side they show the sky: a garden of beds in rows with a tree, a
-// court under a great striped awning laid with rugs, a basin of water among pots, or cloths hung out to
-// dry over a mosaic floor. Within hw, hd of (x, z), from `y` to `top`.
+// court under a great striped awning laid with rugs, a basin of water among pots, cloths hung out to
+// dry over a mosaic floor, the round vats of a dyer, each of its own strong colour, or spices and
+// fruit spread out to dry in patches. Within hw, hd of (x, z), from `y` to `top`.
 void taluunRoof(Parts& m, Rng& rng, float x, float z, float hw, float hd, float y, float top, Rgb cloth, bool terrace) {
     const Rgb wood{0.36f, 0.24f, 0.16f};
     const float room = top - y;
     if (hw < 1.6f || hd < 1.6f || room < 0.8f) return;
-    const int motif = terrace ? (rng.uniform() < 0.6 ? 1 : 2) : rng.rangeInt(0, 3);
+    const int motif = terrace ? (rng.uniform() < 0.6 ? 1 : 2) : rng.rangeInt(0, 5);
     switch (motif) {
+    case 4: {
+        // A dyer's vats: rows of round tubs rimmed in white, each of its own colour (style 2: the dye).
+        static const Rgb kDyes[5] = {{0.12f, 0.16f, 0.52f}, {0.90f, 0.62f, 0.08f}, {0.66f, 0.10f, 0.12f}, {0.16f, 0.48f, 0.30f}, {0.52f, 0.16f, 0.46f}};
+        const float r = std::clamp(std::min(hw, hd) * 0.22f, 0.55f, 0.95f), pitch = r * 2.0f + 0.45f;
+        const int nx = std::clamp(int(hw * 2.0f / pitch), 1, 6), nz = std::clamp(int(hd * 2.0f / pitch), 1, 6);
+        const int palette = rng.rangeInt(0, 4);
+        for (int i = 0; i < nx; ++i)
+            for (int k = 0; k < nz; ++k) {
+                if (rng.uniform() < 0.15) continue;
+                const float vx = x + (float(i) - 0.5f * float(nx - 1)) * pitch, vz = z + (float(k) - 0.5f * float(nz - 1)) * pitch;
+                const Rgb dye = kDyes[(palette + (rng.uniform() < 0.55 ? 0 : rng.rangeInt(1, 4))) % 5];
+                m.add(ArchShape::Cylinder, PartKind::Stone, vx, vz, r, r, y - 0.05f, y + 0.45f, 0.0f, kRim);
+                m.add(ArchShape::Cylinder, PartKind::Roof, vx, vz, r * 0.82f, r * 0.82f, y + 0.2f, y + 0.42f, 0.0f, dye, 2.0f);
+            }
+        break;
+    }
+    case 5: {
+        // Spices and fruit spread out to dry on mats in patches of colour (style 3), a basket here and there.
+        static const Rgb kSpread[5] = {{0.86f, 0.42f, 0.08f}, {0.70f, 0.12f, 0.08f}, {0.92f, 0.76f, 0.16f}, {0.42f, 0.30f, 0.14f}, {0.56f, 0.60f, 0.20f}};
+        const int patches = rng.rangeInt(3, 7);
+        for (int k = 0; k < patches; ++k) {
+            const float pw = hw * float(rng.range(0.15, 0.32)), pd = hd * float(rng.range(0.15, 0.32));
+            const float px = x + (hw - pw) * float(rng.range(-0.95, 0.95)), pz = z + (hd - pd) * float(rng.range(-0.95, 0.95));
+            m.add(ArchShape::BevelBox, PartKind::Roof, px, pz, pw, pd, y - 0.02f, y + 0.07f, 0.0f, kSpread[rng.rangeInt(0, 4)], 3.0f);
+        }
+        for (int k = 0; k < 3; ++k) {
+            const float bx = x + hw * float(rng.range(-0.8, 0.8)), bz = z + hd * float(rng.range(-0.8, 0.8));
+            m.add(ArchShape::Cylinder, PartKind::Metal, bx, bz, 0.3f, 0.3f, y, y + 0.45f, 0.0f, {0.62f, 0.46f, 0.26f});
+        }
+        break;
+    }
     case 0: {
         // Beds in rows, a path between each, and a tree in one corner.
         const bool alongX = hw >= hd;
@@ -457,11 +489,288 @@ void taluunRoof(Parts& m, Rng& rng, float x, float z, float hw, float hd, float 
     }
 }
 
+// A rectangle of a Taluun house, in the building's own metres.
+struct Block {
+    float x, z, hw, hd;
+};
+
+// How a Taluun house is built, so that from the air a town is a patchwork and not a grid of the same
+// square: 0 terraces standing back from one side, 1 wings round a court open to the sky, 2 blocks of
+// different heights side by side, 3 a house under a tall wind tower, 4 a house with whitewashed domes
+// on its roof. The landmark is always the stepped tower (-1).
+int taluunHabit(const Building& b) {
+    if (b.style == kAlienLandmark) return -1;
+    const uint32_t h = uint32_t(mix64(uint64_t(b.seed) * 0x7A1Bull + 0x54ull));
+    const uint32_t pick = h % 100;
+    const float narrow = std::min(b.halfW, b.halfD);
+    if (narrow >= 7.0f && pick < 20) return 1;
+    if (pick < 46) return 0;
+    if (pick < 72) return 2;
+    if (pick < 86 && narrow >= 3.5f) return 3;
+    return narrow >= 3.0f ? 4 : 2;
+}
+
+// The finish of the top of a block of clay, which its walls carry as their style (alien_glsl.h): 0
+// tiles in bands round a star, 1 lime wash, 2 blue glazed tiles, 3 turf, 4 rows of fired tiles, 5
+// plaster painted in a strong colour. Drawn from the house's seed so that the far blocks know it too
+// (settlement_renderer.cpp): the block `k` of a house takes the finish after that of block k - 1.
+float taluunFinish(int k) { return float(k); }
+
+struct StackTop {
+    Block top;
+    float y;   // the height of its roof
+};
+
+// A stack of `levels` terraces on `base`, from y0 up to y1, each standing back from the one under it:
+// `side` 0 from the front, 1 from the left, 2 from the right, 3 all round, 4 towards a corner that
+// changes from one level to the next. The freed strip of each terrace carries a garden, and an awning
+// on poles against the wall above it. `door`: a door at the front of the lowest.
+StackTop taluunStack(Parts& m, Rng& rng, const Block& base, float y0, float y1, int levels, int side, float shrink, Rgb clay, Rgb rim, Rgb cloth,
+                     float finish, bool ruins, bool door) {
+    const Rgb wood{0.36f, 0.24f, 0.16f};
+    const float levelH = (y1 - y0) / float(levels);
+    Block c = base;
+    float roofY = y0;
+    for (int k = 0; k < levels; ++k) {
+        const float bottom = y0 + float(k) * levelH, top = bottom + levelH - 0.3f;
+        if (ruins && k > 0 && rng.uniform() < 0.5) break;
+        if (k == 0 && door) {
+            // The door at the front, under a short awning.
+            const float face = c.z + c.hd, dh = std::min(2.4f, (top - bottom) * 0.7f);
+            m.add(ArchShape::BevelBox, PartKind::Metal, c.x, face + 0.02f, std::min(0.7f, c.hw * 0.3f), 0.12f, bottom, bottom + dh, 0.0f, {0.22f, 0.13f, 0.08f});
+            if (!ruins)
+                m.add(ArchShape::SlantRoof, PartKind::Roof, c.x, std::min(face + 0.22f, base.z + base.hd + 0.1f), std::min(1.2f, c.hw * 0.45f), 0.25f,
+                      std::min(bottom + dh + 0.1f, top - 0.4f), std::min(bottom + dh + 0.5f, top), float(kPi), cloth, 1.0f);
+        }
+        LoftSpec walls;
+        walls.exponent = 7.0f;
+        walls.taper = 0.96f;
+        walls.loftBottom = bottom;
+        walls.loftTop = top;
+        m.loft(LoftKind::Body, PartKind::Facade, c.x, c.z, c.hw, c.hd, k == 0 ? (y0 <= 0.0f ? -2.0f : y0 - 0.2f) : bottom - 0.2f, top, clay, finish, walls).shades = true;
+        m.loft(LoftKind::Band, PartKind::Stone, c.x, c.z, c.hw * 0.96f, c.hd * 0.96f, top - 0.02f, top + 0.32f, rim, 0.0f, walls, 0.12f).shades = true;
+        roofY = top + 0.3f;
+        if (k + 1 >= levels) break;
+        // The next one stands back.
+        Block n = c;
+        switch (side) {
+        case 0:
+            n.hw = c.hw * (1.0f - shrink * 0.6f), n.hd = c.hd * (1.0f - shrink);
+            n.z = c.z - (c.hd - n.hd) * 0.55f;
+            break;
+        case 1:
+        case 2:
+            n.hw = c.hw * (1.0f - shrink), n.hd = c.hd * (1.0f - shrink * 0.5f);
+            n.x = c.x + (c.hw - n.hw) * 0.55f * (side == 1 ? 1.0f : -1.0f);
+            n.z = c.z - (c.hd - n.hd) * 0.5f;
+            break;
+        case 3:
+            n.hw = c.hw * (1.0f - shrink * 0.8f), n.hd = c.hd * (1.0f - shrink * 0.8f);
+            break;
+        default: {
+            n.hw = c.hw * (1.0f - shrink), n.hd = c.hd * (1.0f - shrink);
+            const float sx = rng.uniform() < 0.5 ? -1.0f : 1.0f, sz = rng.uniform() < 0.5 ? -1.0f : 1.0f;
+            n.x = c.x + (c.hw - n.hw) * 0.5f * sx;
+            n.z = c.z + (c.hd - n.hd) * 0.5f * sz;
+            break;
+        }
+        }
+        if (!ruins) {
+            // The widest strip the next one leaves free: a planter along it, a tree at one end, and
+            // over a door in the wall above, an awning on poles.
+            const float strips[4] = {(c.z + c.hd) - (n.z + n.hd), (n.z - n.hd) - (c.z - c.hd), (c.x + c.hw) - (n.x + n.hw), (n.x - n.hw) - (c.x - c.hw)};
+            const int wide = int(std::max_element(strips, strips + 4) - strips);
+            const float depth = strips[wide] - 0.5f;
+            if (depth > 1.8f) {
+                const bool alongX = wide < 2;
+                const float sgn = wide % 2 == 0 ? 1.0f : -1.0f;
+                const float length = alongX ? c.hw * 0.96f : c.hd * 0.96f;
+                // The outer edge of the strip and the foot of the wall above it, across the strip.
+                const float edge = alongX ? c.z + sgn * (c.hd * 0.92f - 0.35f) : c.x + sgn * (c.hw * 0.92f - 0.35f);
+                const float wall = alongX ? n.z + sgn * n.hd : n.x + sgn * n.hw;
+                const float along = alongX ? c.x : c.z;
+                auto at = [&](float u, float v, float& px, float& pz) {
+                    px = alongX ? u : v;
+                    pz = alongX ? v : u;
+                };
+                float px, pz;
+                at(along - length * 0.5f, edge, px, pz);
+                m.add(ArchShape::BevelBox, PartKind::Foliage, px, pz, alongX ? length * 0.32f : 0.35f, alongX ? 0.35f : length * 0.32f, top + 0.3f, top + 0.95f, 0.0f,
+                      {0.9f, 1.0f, 0.86f});
+                at(along + length * 0.62f, edge - sgn * 0.25f, px, pz);
+                m.add(ArchShape::Foliage, PartKind::Foliage, px, pz, 0.9f, 0.9f, top + 0.3f, top + std::min(2.2f, levelH * 0.6f), 0.0f, {0.95f, 1.0f, 0.88f});
+                if (rng.uniform() < 0.75 && levelH > 3.3f) {
+                    const float span = std::min(alongX ? n.hw * 0.45f : n.hd * 0.45f, 3.5f), reach = std::min(depth, 2.4f);
+                    const float au = along + (alongX ? n.hw : n.hd) * float(rng.range(-0.3, 0.3)), av = wall + sgn * reach * 0.5f;
+                    at(au, av, px, pz);
+                    const float ah = std::min(2.6f, levelH - 0.7f);
+                    m.add(ArchShape::SlantRoof, PartKind::Roof, px, pz, alongX ? span : reach * 0.5f, alongX ? reach * 0.5f : span, top + ah, top + ah + 0.5f,
+                          alongX ? (sgn > 0 ? float(kPi) : 0.0f) : (sgn > 0 ? float(kPi) * 0.5f : -float(kPi) * 0.5f), cloth, 1.0f);
+                    for (float s : {-1.0f, 1.0f}) {
+                        at(au + s * (span - 0.15f), wall + sgn * (reach - 0.15f), px, pz);
+                        m.add(ArchShape::Cylinder, PartKind::Metal, px, pz, 0.07f, 0.07f, top + 0.3f, top + ah + 0.05f, 0.0f, wood);
+                    }
+                }
+            }
+        }
+        c = n;
+    }
+    return {c, roofY};
+}
+
+// The pavilion of cloth on four poles that a roof may carry, from y up `room` metres.
+void taluunPavilion(Parts& m, float x, float z, float pr, float y, float room, Rgb cloth) {
+    if (room < 2.4f || pr < 0.6f) return;
+    const float poles = std::min(2.0f, room - 0.9f);
+    for (int k = 0; k < 4; ++k) {
+        const float a = kTau * (float(k) + 0.5f) / 4.0f;
+        m.add(ArchShape::Cylinder, PartKind::Metal, x + pr * std::cos(a), z + pr * std::sin(a), 0.09f, 0.09f, y, y + poles, 0.0f, {0.36f, 0.24f, 0.16f});
+    }
+    m.add(ArchShape::HipRoof, PartKind::Roof, x, z, pr * 1.25f, pr * 1.25f, y + poles - 0.1f, y + std::min(room, poles + 0.9f), float(kPi) * 0.25f, cloth, 1.0f);
+}
+
+// What the top of a block carries, given the room left under the building's height.
+void taluunTop(Parts& m, Rng& rng, const StackTop& t, float height, Rgb cloth, bool ruins) {
+    if (ruins) return;
+    const float headroom = std::min(height - t.y, 3.2f);
+    if (headroom > 0.8f) taluunRoof(m, rng, t.top.x, t.top.z, t.top.hw * 0.88f, t.top.hd * 0.88f, t.y - 0.3f, t.y - 0.3f + headroom, cloth, false);
+}
+
 void taluunBuilding(Parts& m, const Building& b, bool ruins) {
     Rng rng(hashCombine(uint64_t(b.seed), 0x54414C55ull));
     const Rgb clay = mixRgb(kClays[b.seed % 4], kClays[(b.seed >> 4) % 4], float(rng.uniform()) * 0.35f);
     const Rgb cloth = kCloths[(b.seed >> 2) % 4];
+    // Most rims are lime-washed; some houses paint theirs blue, or leave them in fired clay.
+    const uint32_t rimPick = (b.seed >> 9) % 20;
+    const Rgb rim = rimPick < 14 ? kRim : rimPick < 17 ? Rgb{0.30f, 0.50f, 0.68f} : Rgb{0.68f, 0.34f, 0.20f};
     const bool landmark = b.style == kAlienLandmark;
+    const int habit = taluunHabit(b);
+    const Block lot{b.x, b.z, b.halfW * 0.96f, b.halfD * 0.96f};
+    // Its blocks other than the first: another shade of clay.
+    auto shade = [&](int k) { return k == 0 ? clay : mixRgb(clay, kClays[(b.seed + uint32_t(k) * 3) % 4], 0.6f); };
+
+    if (habit == 1) {
+        // Wings round a court: the back one the tallest, terraced towards the court, the front one low
+        // with the door, the sides between; in the court a garden round a basin or a tree.
+        const float t = std::clamp(std::min(lot.hw, lot.hd) * 0.34f, 2.4f, 5.0f);
+        const float backH = std::max(b.height - 1.6f, 3.4f), frontH = std::max(3.2f, b.height * float(rng.range(0.4, 0.6)));
+        const Block back{lot.x, lot.z - lot.hd + t, lot.hw, t};
+        const Block front{lot.x, lot.z + lot.hd - t * 0.8f, lot.hw, t * 0.8f};
+        const float sideFrom = lot.z - lot.hd + 2.0f * t, sideTo = lot.z + lot.hd - 1.6f * t;
+        const float sideZ = 0.5f * (sideFrom + sideTo), sideHd = 0.5f * (sideTo - sideFrom);
+        const StackTop tb = taluunStack(m, rng, back, 0.0f, backH, std::clamp(int(backH / 4.2f), 1, 3), 0, 0.22f, clay, rim, cloth, taluunFinish(0), ruins, false);
+        taluunTop(m, rng, tb, b.height, cloth, ruins);
+        const StackTop tf = taluunStack(m, rng, front, 0.0f, frontH, 1, 0, 0.0f, shade(1), rim, cloth, taluunFinish(1), ruins, true);
+        taluunTop(m, rng, tf, std::min(b.height, frontH + 2.4f), cloth, ruins);
+        if (sideHd > 1.0f)
+            for (float s : {-1.0f, 1.0f}) {
+                const Block wing{lot.x + s * (lot.hw - t * 0.45f), sideZ, t * 0.45f, sideHd};
+                const float h = std::max(3.2f, b.height * float(rng.range(0.45, 0.8)));
+                taluunStack(m, rng, wing, 0.0f, h, 1, 0, 0.0f, shade(s < 0 ? 2 : 1), rim, cloth, taluunFinish(s < 0 ? 2 : 1), ruins, false);
+            }
+        // The court, open to the sky.
+        const float cw = lot.hw - t * 0.9f - 0.3f, cz = 0.5f * (lot.z - lot.hd + 2.0f * t + lot.z + lot.hd - 1.6f * t), cd = sideHd - 0.3f;
+        if (cw > 1.4f && cd > 1.4f) {
+            m.add(ArchShape::BevelBox, PartKind::Stone, lot.x, cz, cw, cd, -0.1f, 0.06f, 0.0f, scaled(kRim, 0.9f));
+            if (!ruins) {
+                if (rng.uniform() < 0.55) {
+                    const float pw = cw * 0.4f, pd = cd * 0.4f;
+                    m.add(ArchShape::BevelBox, PartKind::Stone, lot.x, cz, pw + 0.25f, pd + 0.25f, 0.0f, 0.4f, 0.0f, rim);
+                    m.add(ArchShape::BevelBox, PartKind::Water, lot.x, cz, pw, pd, 0.0f, 0.34f, 0.0f, {1, 1, 1});
+                } else {
+                    const float r = std::min({cw, cd, 3.2f}) * 0.8f;
+                    m.add(ArchShape::Cylinder, PartKind::Metal, lot.x, cz, 0.16f, 0.16f, 0.0f, std::min(b.height, 5.0f) * 0.55f, 0.0f, {0.36f, 0.24f, 0.16f});
+                    m.add(ArchShape::Foliage, PartKind::Foliage, lot.x, cz, r, r, std::min(b.height, 5.0f) * 0.35f, std::min(b.height, 5.5f), 0.0f, {0.95f, 1.0f, 0.88f});
+                }
+                for (float sx : {-1.0f, 1.0f})
+                    for (float sz : {-1.0f, 1.0f})
+                        m.add(ArchShape::Foliage, PartKind::Foliage, lot.x + sx * (cw - 0.5f), cz + sz * (cd - 0.5f), 0.45f, 0.45f, 0.0f, 1.2f, 0.0f, {0.9f, 1.0f, 0.86f});
+            }
+        }
+        return;
+    }
+    if (habit == 2) {
+        // Blocks side by side along the longer side of the lot, each of its own height, shade and
+        // finish, the tallest terraced.
+        const bool alongX = lot.hw >= lot.hd;
+        const int count = (alongX ? lot.hw : lot.hd) > 7.0f && rng.uniform() < 0.6 ? 3 : 2;
+        float share[3], total = 0;
+        for (int k = 0; k < count; ++k) total += share[k] = float(rng.range(0.7, 1.3));
+        const int tallest = rng.rangeInt(0, count - 1);
+        const int doorAt = alongX ? rng.rangeInt(0, count - 1) : count - 1;
+        float from = -(alongX ? lot.hw : lot.hd);
+        for (int k = 0; k < count; ++k) {
+            const float span = 2.0f * (alongX ? lot.hw : lot.hd) * share[k] / total;
+            const float mid = from + span * 0.5f;
+            from += span;
+            // Not all as deep: some stand back from the street, others reach it.
+            const float across = (alongX ? lot.hd : lot.hw) * float(rng.range(0.72, 1.0));
+            const float off = ((alongX ? lot.hd : lot.hw) - across) * (rng.uniform() < 0.7 ? -1.0f : 1.0f);
+            Block blk = alongX ? Block{lot.x + mid, lot.z + off, span * 0.5f - 0.15f, across} : Block{lot.x + off, lot.z + mid, across, span * 0.5f - 0.15f};
+            const float h = k == tallest ? std::max(b.height - float(rng.range(1.2, 2.8)), 3.0f) : std::max(3.0f, b.height * float(rng.range(0.35, 0.75)));
+            const int levels = std::clamp(int(h / 4.2f), 1, 4);
+            const StackTop top = taluunStack(m, rng, blk, 0.0f, h, levels, rng.rangeInt(0, 4), 0.2f, shade(k), rim, cloth, taluunFinish(k), ruins, k == doorAt);
+            taluunTop(m, rng, top, k == tallest ? b.height : std::min(b.height, h + 2.6f), kCloths[(b.seed + uint32_t(k)) % 4], ruins);
+        }
+        return;
+    }
+    if (habit == 3) {
+        // A wind tower over a low house: a tall square shaft at a back corner, open at the top on all
+        // four sides behind slats, capped flat in white.
+        const float s = std::clamp(std::min(lot.hw, lot.hd) * 0.3f, 1.3f, 2.6f);
+        const float corner = rng.uniform() < 0.5 ? -1.0f : 1.0f;
+        const float tx = lot.x + corner * (lot.hw - s), tz = lot.z - lot.hd + s;
+        const float houseH = std::max(3.0f, b.height * float(rng.range(0.4, 0.58)));
+        const StackTop top = taluunStack(m, rng, lot, 0.0f, houseH, std::clamp(int(houseH / 4.0f), 1, 2), 0, 0.2f, clay, rim, cloth, taluunFinish(0), ruins, true);
+        taluunTop(m, rng, StackTop{{top.top.x - corner * s * 0.5f, top.top.z + s * 0.5f, std::max(top.top.hw - s, 0.5f), std::max(top.top.hd - s * 0.5f, 0.5f)}, top.y},
+                  std::min(b.height, houseH + 2.8f), cloth, ruins);
+        const float towerTop = ruins ? std::max(houseH + 1.0f, b.height * 0.7f) : b.height - 0.35f;
+        LoftSpec walls;
+        walls.exponent = 7.0f;
+        walls.taper = 0.94f;
+        walls.loftBottom = 0.0f;
+        walls.loftTop = towerTop;
+        m.loft(LoftKind::Body, PartKind::Facade, tx, tz, s, s, -2.0f, towerTop, shade(1), taluunFinish(1), walls).shades = true;
+        m.add(ArchShape::BevelBox, PartKind::Stone, tx, tz, s * 1.06f, s * 1.06f, towerTop - 0.05f, towerTop + 0.3f, 0.0f, rim).shades = true;
+        if (!ruins && towerTop - houseH > 3.0f)
+            for (int k = 0; k < 4; ++k) {
+                // Three dark slats on each face.
+                const float a = float(k) * float(kPi) * 0.5f, ox = std::sin(a), oz = std::cos(a);
+                for (int j = 0; j < 3; ++j) {
+                    const float y = towerTop - 0.55f - 0.45f * float(j);
+                    m.add(ArchShape::BevelBox, PartKind::Metal, tx + ox * (s * 0.94f), tz + oz * (s * 0.94f), std::fabs(oz) * s * 0.7f + 0.06f, std::fabs(ox) * s * 0.7f + 0.06f,
+                          y - 0.12f, y + 0.12f, 0.0f, {0.16f, 0.10f, 0.07f});
+                }
+            }
+        return;
+    }
+    if (habit == 4) {
+        // Whitewashed domes over the store rooms, one large or a cluster of small ones.
+        const float houseH = std::max(3.0f, b.height * float(rng.range(0.5, 0.7)));
+        const StackTop top = taluunStack(m, rng, lot, 0.0f, houseH, std::clamp(int(houseH / 4.2f), 1, 2), rng.rangeInt(0, 4), 0.18f, clay, rim, cloth, taluunFinish(0), ruins,
+                                         true);
+        if (ruins) return;
+        const float room = b.height - top.y;
+        const int domes = rng.uniform() < 0.4 ? 1 : rng.rangeInt(2, 4);
+        const float r0 = std::min(top.top.hw, top.top.hd) * (domes == 1 ? 0.62f : 0.4f);
+        for (int k = 0; k < domes; ++k) {
+            const float r = std::min(r0 * float(rng.range(0.7, 1.0)), room / 0.95f);
+            if (r < 0.6f) break;
+            float dx = 0, dz = 0;
+            if (domes > 1) {
+                dx = (k % 2 == 0 ? -1.0f : 1.0f) * (top.top.hw - r - 0.2f);
+                dz = (k < 2 ? 1.0f : -1.0f) * (top.top.hd - r - 0.2f) * (domes == 2 ? 0.0f : 1.0f);
+            }
+            const float x = top.top.x + dx, z = top.top.z + dz;
+            const Rgb wash = k == 0 && rng.uniform() < 0.3 ? Rgb{0.36f, 0.58f, 0.74f} : scaled(kRim, 1.02f);
+            m.add(ArchShape::Cylinder, PartKind::Stone, x, z, r, r, top.y - 0.35f, top.y + 0.15f, 0.0f, wash).shades = true;
+            m.add(ArchShape::Dome, PartKind::Stone, x, z, r, r, top.y + 0.1f, top.y + 0.1f + r * 0.85f, 0.0f, wash).shades = true;
+        }
+        return;
+    }
+
+    // Terraces (and the landmark): each standing back from the one under it, a platform moored above
+    // the tallest ones.
     const bool floats = !ruins && (landmark || b.style == 1 || b.style == 3) && b.height > 9.0f;
     // The terraces take the lower part of the height when a platform floats above them.
     const bool pavilion = !floats && !ruins && b.height > 8.0f;
@@ -469,74 +778,22 @@ void taluunBuilding(Parts& m, const Building& b, bool ruins) {
     const float carried = rng.uniform() < 0.6 ? 1.4f : 2.8f;
     const float built = floats ? b.height * (landmark ? 0.58f : 0.62f) : pavilion ? b.height - 3.0f : std::max(b.height - carried, 2.6f);
     const int levels = std::clamp(int(built / (landmark ? 5.5f : 4.2f)), 1, landmark ? 9 : 5);
-    const float levelH = built / float(levels);
-    float hw = b.halfW * 0.96f, hd = b.halfD * 0.96f, cz = b.z;
-    const float shrink = landmark ? 0.11f : 0.17f;
-    for (int k = 0; k < levels; ++k) {
-        const float bottom = float(k) * levelH, top = bottom + levelH - 0.3f;
-        if (ruins && k > 0 && rng.uniform() < 0.5) break;
-        if (k == 0) {
-            // The door at the front, under a short awning.
-            const float face = cz + hd, dh = std::min(2.4f, top * 0.7f);
-            m.add(ArchShape::BevelBox, PartKind::Metal, b.x, face + 0.02f, std::min(0.7f, hw * 0.3f), 0.12f, 0.0f, dh, 0.0f, {0.22f, 0.13f, 0.08f});
-            if (!ruins)
-                m.add(ArchShape::SlantRoof, PartKind::Roof, b.x, std::min(face + 0.22f, b.z + b.halfD - 0.02f), std::min(1.2f, hw * 0.45f), 0.25f, std::min(dh + 0.1f, top - 0.4f), std::min(dh + 0.5f, top),
-                      float(kPi), cloth, 1.0f);
-        }
-        LoftSpec walls;
-        walls.exponent = 7.0f;
-        walls.taper = 0.96f;
-        walls.loftBottom = bottom;
-        walls.loftTop = top;
-        m.loft(LoftKind::Body, PartKind::Facade, b.x, cz, hw, hd, k == 0 ? -2.0f : bottom - 0.2f, top, clay, 0.0f, walls).shades = true;
-        m.loft(LoftKind::Band, PartKind::Stone, b.x, cz, hw * 0.96f, hd * 0.96f, top - 0.02f, top + 0.32f, kRim, 0.0f, walls, 0.12f).shades = true;
-        // The next one stands back, mostly from the front, leaving a terrace there.
-        const float nhw = hw * (1.0f - shrink * 0.6f), nhd = hd * (1.0f - shrink);
-        const float ncz = cz - (hd - nhd) * 0.55f;
-        if (!ruins && k + 1 < levels) {
-            // Along the front of the terrace: a garden, and an awning on poles over a door.
-            const float front = cz + hd * 0.96f * 0.96f - 0.5f, back = ncz + nhd;
-            const float depth = std::max(0.0f, front - back);
-            if (depth > 1.8f) {
-                m.add(ArchShape::BevelBox, PartKind::Foliage, b.x - hw * 0.55f, front - 0.35f, hw * 0.3f, 0.35f, top + 0.3f, top + 0.95f, 0.0f, {0.9f, 1.0f, 0.86f});
-                m.add(ArchShape::Foliage, PartKind::Foliage, b.x + hw * 0.62f, front - 0.6f, 0.9f, 0.6f, top + 0.3f, top + 2.2f, 0.0f, {0.95f, 1.0f, 0.88f});
-                const float aw = std::min(nhw * 0.45f, 3.5f);
-                const float ax = b.x + nhw * float(rng.range(-0.3, 0.3));
-                m.add(ArchShape::SlantRoof, PartKind::Roof, ax, back + std::min(depth, 2.4f) * 0.5f, aw, std::min(depth, 2.4f) * 0.5f, top + 2.6f, top + 3.1f,
-                      float(kPi), cloth, 1.0f);
-                for (float s : {-1.0f, 1.0f})
-                    m.add(ArchShape::Cylinder, PartKind::Metal, ax + s * (aw - 0.15f), back + std::min(depth, 2.4f) - 0.15f, 0.07f, 0.07f, top + 0.3f, top + 2.65f, 0.0f,
-                          {0.36f, 0.24f, 0.16f});
-            }
-        }
-        if (k + 1 < levels) {
-            hw = nhw;
-            hd = nhd;
-            cz = ncz;
-        }
-    }
-    const float roofY = float(levels) * levelH;
+    const int side = landmark ? 3 : int((b.seed >> 13) % 5);
+    const StackTop top = taluunStack(m, rng, lot, 0.0f, built, levels, side, landmark ? 0.11f : 0.17f, clay, rim, cloth, taluunFinish(0), ruins, true);
+    const float roofY = top.y, hw = top.top.hw, hd = top.top.hd, cx = top.top.x, cz = top.top.z;
     // The top: what the roof carries, seen from the air. A pavilion or a platform leaves less room.
     if (!ruins) {
         const float headroom = floats ? std::min(4.0f, b.height - roofY - 1.0f) : pavilion ? 3.0f : b.height - roofY;
         if (pavilion) {
             // Round the pavilion only rugs fit.
             Rng rugs(hashCombine(uint64_t(b.seed), 0x52554753ull));
-            taluunRoof(m, rugs, b.x, cz, hw * 0.9f, hd * 0.9f, roofY - 0.3f, roofY + 0.3f, cloth, true);
+            taluunRoof(m, rugs, cx, cz, hw * 0.9f, hd * 0.9f, roofY - 0.3f, roofY + 0.3f, cloth, true);
         } else if (headroom > 0.8f) {
-            taluunRoof(m, rng, b.x, cz, hw * 0.88f, hd * 0.88f, roofY - 0.3f, roofY - 0.3f + headroom, cloth, floats);
+            taluunRoof(m, rng, cx, cz, hw * 0.88f, hd * 0.88f, roofY - 0.3f, roofY - 0.3f + headroom, cloth, floats);
         }
     }
     if (!floats) {
-        if (pavilion) {
-            // A light pavilion of cloth on the roof.
-            const float pr = std::min(hw, hd) * 0.42f;
-            for (int k = 0; k < 4; ++k) {
-                const float a = kTau * (float(k) + 0.5f) / 4.0f;
-                m.add(ArchShape::Cylinder, PartKind::Metal, b.x + pr * std::cos(a), cz + pr * std::sin(a), 0.09f, 0.09f, roofY, roofY + 2.0f, 0.0f, {0.36f, 0.24f, 0.16f});
-            }
-            m.add(ArchShape::HipRoof, PartKind::Roof, b.x, cz, pr * 1.25f, pr * 1.25f, roofY + 1.9f, roofY + 2.9f, float(kPi) * 0.25f, cloth, 1.0f);
-        }
+        if (pavilion) taluunPavilion(m, cx, cz, std::min(hw, hd) * 0.42f, roofY, b.height - roofY, cloth);
         return;
     }
     // The platforms moored above: one over a house, three over the landmark, each higher and smaller.
@@ -547,8 +804,8 @@ void taluunBuilding(Parts& m, const Building& b, bool ruins) {
     for (int k = 0; k < platforms; ++k) {
         const float slot = room / float(platforms);
         const float bottom = roofY + slot * float(k) + std::min(5.0f, slot * 0.38f);
-        const float top = roofY + slot * float(k + 1);
-        taluunPlatform(m, b.x, cz, r, bottom, top, kCloths[(b.seed + uint32_t(k)) % 4], k == platforms - 1 || !landmark);
+        const float pTop = roofY + slot * float(k + 1);
+        taluunPlatform(m, cx, cz, r, bottom, pTop, kCloths[(b.seed + uint32_t(k)) % 4], k == platforms - 1 || !landmark);
         r *= 0.78f;
     }
 }
@@ -572,7 +829,12 @@ void shapeAlienSite(Site& site) {
             break;
         }
         case People::Vessik: b.height = std::max(b.height * 1.45f, narrow * 2.2f + 3.0f); break;
-        case People::Taluun: b.height = std::max(b.height, 5.0f); break;
+        case People::Taluun: {
+            // Low courts and tall towers side by side: the skyline of a Taluun town is ragged.
+            const float vary = float((b.seed >> 7) % 1000) / 1000.0f;
+            b.height = std::max(b.height * (0.6f + 0.9f * vary * vary + 0.25f * vary), 4.5f);
+            break;
+        }
         case People::Human: break;
         }
         // The landmark wants room: a lot at least as wide as most.
@@ -681,6 +943,68 @@ std::vector<AlienLight> alienLights(const Site& site) {
             add(b.x + side * c - front * sn, b.z + side * sn + front * c, true);
         }
     return out;
+}
+
+AlienPool alienPool(People people, const AlienLight& l) {
+    const float h2 = l.height * l.height;
+    switch (people) {
+    case People::Oomri: return {0.24f * h2 + 0.5f, 0.6f};        // the pods: a soft round pool, kept small
+    case People::Vessik: return {0.55f * h2, 0.9f};              // the crystals: a crisp core and its rays, as one
+    case People::Taluun: return {1.1f * h2 + 1.0f, 0.82f};       // the lanterns: a broad warm pool
+    case People::Human: break;
+    }
+    return {1.0f, 0.0f};
+}
+
+AlienLightMap alienLightMap(People people, const std::vector<AlienLight>& lights) {
+    AlienLightMap map;
+    if (lights.empty() || !alienPeople(people)) return map;
+    float reach = 0, widest = 0;
+    for (const AlienLight& l : lights) {
+        reach = std::max({reach, std::fabs(l.x), std::fabs(l.z)});
+        widest = std::max(widest, alienPool(people, l).spread2);
+    }
+    map.halfM = reach + 2.2f * std::sqrt(widest) + 4.0f;
+    map.size = map.halfM > 320.0f ? 1024 : 512;
+    map.rgb.assign(size_t(map.size) * size_t(map.size) * 3, 0.0f);
+    const float texel = 2.0f * map.halfM / float(map.size);
+    for (const AlienLight& l : lights) {
+        const AlienPool pool = alienPool(people, l);
+        // The mean over a texel: the pool widened by the texel's own width, its peak lowered to keep
+        // the light it throws.
+        const float spread2 = pool.spread2 + texel * texel / 6.0f, peak = pool.peak * pool.spread2 / spread2;
+        const float radius = std::sqrt(4.6f * spread2);   // where it falls under a hundredth
+        const float cx = (l.x + map.halfM) / texel - 0.5f, cz = (l.z + map.halfM) / texel - 0.5f, cells = radius / texel;
+        const int i0 = std::max(0, int(std::floor(cx - cells))), i1 = std::min(map.size - 1, int(std::ceil(cx + cells)));
+        const int j0 = std::max(0, int(std::floor(cz - cells))), j1 = std::min(map.size - 1, int(std::ceil(cz + cells)));
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i) {
+                const float dx = (float(i) - cx) * texel, dz = (float(j) - cz) * texel;
+                const float w = peak * std::exp(-(dx * dx + dz * dz) / spread2);
+                if (w < 1e-4f) continue;
+                float* t = &map.rgb[(size_t(j) * size_t(map.size) + size_t(i)) * 3];
+                t[0] += w * l.rgb[0];
+                t[1] += w * l.rgb[1];
+                t[2] += w * l.rgb[2];
+            }
+    }
+    return map;
+}
+
+void AlienLightMap::at(double x, double z, float out[3]) const {
+    out[0] = out[1] = out[2] = 0.0f;
+    if (size == 0) return;
+    const double texel = 2.0 * double(halfM) / double(size);
+    const double u = (x + halfM) / texel - 0.5, v = (z + halfM) / texel - 0.5;
+    const int i = int(std::floor(u)), j = int(std::floor(v));
+    const double fu = u - i, fv = v - j;
+    for (int dj = 0; dj < 2; ++dj)
+        for (int di = 0; di < 2; ++di) {
+            const int ii = std::clamp(i + di, 0, size - 1), jj = std::clamp(j + dj, 0, size - 1);
+            const double w = (di ? fu : 1.0 - fu) * (dj ? fv : 1.0 - fv);
+            const float* t = &rgb[(size_t(jj) * size_t(size) + size_t(ii)) * 3];
+            for (int c = 0; c < 3; ++c) out[c] += float(w * t[c]);
+        }
 }
 
 void alienLightParts(std::vector<ArchPart>& out, const Site& site, const std::vector<AlienLight>& lights) {

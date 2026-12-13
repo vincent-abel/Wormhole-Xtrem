@@ -41,10 +41,38 @@ void Synth::trigger(Sound sound, float level) { trigger(sound, level, 1.0f); }
 void Synth::trigger(Sound sound, float level, float pitch) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (voices_.size() >= 32) return;
-    Voice v{sound, 0.0, float(rng_.range(-0.3, 0.3)), float(rng_.range(0.92, 1.08)) * pitch, level, {}, {}, {}};
+    Voice v{sound, 0.0, float(rng_.range(-0.3, 0.3)), float(rng_.range(0.92, 1.08)) * pitch, level, 0.0f, {}, {}, {}, {}};
     v.bubbles.random = uint32_t(rng_.range(1.0, 4.0e9));
     for (float& x : v.vary) x = v.bubbles.chance() * 2.0f - 1.0f;
     voices_.push_back(v);
+}
+
+void Synth::trigger(Sound sound, float pitch, const HeardAt& at) {
+    if (at.level <= 1e-4f) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (voices_.size() >= 32) return;
+    Voice v{sound, 0.0, std::clamp(at.pan, -1.0f, 1.0f), float(rng_.range(0.92, 1.08)) * pitch, at.level, std::clamp(at.dull, 0.0f, 1.0f), {}, {}, {}, {}};
+    v.bubbles.random = uint32_t(rng_.range(1.0, 4.0e9));
+    for (float& x : v.vary) x = v.bubbles.chance() * 2.0f - 1.0f;
+    voices_.push_back(v);
+}
+
+HeardAt heardAt(double right, double up, double ahead, double refM, double rangeM) {
+    HeardAt h;
+    const double d = std::sqrt(right * right + up * up + ahead * ahead);
+    if (d >= rangeM) {
+        h.level = 0.0f;
+        h.dull = 1.0f;
+        return h;
+    }
+    // Both ears hear it, the nearer more: never wholly on one side.
+    h.pan = d > 1e-6 ? float(0.8 * right / std::max(d, 0.5)) : 0.0f;
+    const double fade = 1.0 - std::clamp((d - 0.7 * rangeM) / (0.3 * rangeM), 0.0, 1.0);
+    h.level = float(refM / std::max(d, refM) * fade * fade * (3.0 - 2.0 * fade));
+    const double far = std::clamp((d - refM) / std::max(rangeM - refM, 1e-6), 0.0, 1.0);
+    const double behind = d > 1e-6 ? std::max(0.0, -ahead / d) : 0.0;
+    h.dull = float(std::min(1.0, 0.75 * far + 0.3 * behind));
+    return h;
 }
 
 float Synth::Bubbles::chance() {
@@ -371,7 +399,12 @@ void Synth::render(float* out, int frames) {
 
         for (size_t v = 0; v < voices.size();) {
             bool alive = false;
-            const float s = oneShot(voices[v], alive) * voices[v].level;
+            float s = oneShot(voices[v], alive) * voices[v].level;
+            if (voices[v].dull > 0.0f) {
+                // The far and the behind lose their high notes: from about 12 kHz to a few hundred hertz.
+                const double cut = 12000.0 * std::pow(0.04, double(voices[v].dull));
+                s = lowpass(voices[v].air[1], lowpass(voices[v].air[0], s, cut, dt_), cut, dt_);
+            }
             left += s * (0.5f - 0.5f * voices[v].pan) * 2.0f * state_.effects;
             right += s * (0.5f + 0.5f * voices[v].pan) * 2.0f * state_.effects;
             if (alive) ++v;

@@ -12,6 +12,8 @@
 #include "planet/peoples.h"
 #include "planet/site.h"
 #include "planet/site_obstacles.h"
+#include "planet/terrain.h"
+#include "planet/wild_cover.h"
 #include "render/alien_folk.h"
 #include "render/alien_meshes.h"
 
@@ -57,6 +59,42 @@ bool hullsClear(const Site& site, const std::vector<AlienShipPlan>& ships) {
         }
     }
     return true;
+}
+
+// How near the rocks, trees and shrubs of the open ground come to the hulls of the ships parked at a
+// settlement (metres from the hull's side to the thing's bulk; negative: in it), or 1e9 for none.
+double wildClearance(const Terrain& land, uint64_t seed, const dvec3& centre, People people, const std::vector<AlienShipPlan>& ships, int* seen = nullptr) {
+    dvec3 east, north;
+    settlementAxes(centre, east, north);
+    const double radiusM = land.radiusKm() * 1000.0;
+    double least = 1e9;
+    for (const AlienShipPlan& s : ships) {
+        if (!s.parked) continue;
+        const double hw = alienShipHalfWidth(people, s.design), hl = alienShipLength(people, s.design) * 0.5;
+        const double dx = std::sin(double(s.heading)), dz = std::cos(double(s.heading));
+        const dvec3 at = normalize(centre + (east * double(s.x) + north * double(s.z)) / radiusM);
+        for (int tier = 0; tier < kWildTiers; ++tier) {
+            const WildTier& t = wildTier(tier);
+            int face;
+            double a, b;
+            wildFaceAngles(at, face, a, b);
+            const double cell = t.cellM / radiusM;
+            const int64_t ci = int64_t(std::floor(a / cell)), cj = int64_t(std::floor(b / cell)), n = int64_t(std::ceil((hl + 8.0) / t.cellM)) + 1;
+            for (int64_t i = ci - n; i <= ci + n; ++i)
+                for (int64_t j = cj - n; j <= cj + n; ++j) {
+                    WildThing w;
+                    if (!wildThingAt(land, seed, tier, face, i, j, w)) continue;
+                    if (w.kind == WildKind::Cover) continue;
+                    if (seen) ++*seen;
+                    const dvec3 off = (normalize(w.posKm) - centre) * radiusM;
+                    const double x = dot(off, east) - s.x, z = dot(off, north) - s.z;
+                    const double along = std::clamp(x * dx + z * dz, -(hl - hw), hl - hw);
+                    const double bulk = w.kind == WildKind::Tree ? std::max(1.2, 0.25 * double(w.sizeM)) : 0.4 * double(w.sizeM);
+                    least = std::min(least, std::hypot(x - along * dx, z - along * dz) - hw - bulk);
+                }
+        }
+    }
+    return least;
 }
 
 // How many pairs of folk overlap by more than `by` metres, seen as the discs of their bodies.
@@ -322,6 +360,8 @@ int main() {
         }
         folk.takeCues(cues);
         std::printf("peoples: %s greeted %d, shy %d (stepped back %d), %zu calls\n", peopleName(people), greeted, shy, backed, cues.size());
+        // Each call is placed where its caller stands, as the camera sees it.
+        for (const FolkCue& c : cues) CHECK(std::fabs(std::sqrt(c.right * c.right + c.up * c.up + c.ahead * c.ahead) - c.distance) < 2.5f);
         CHECK(greeted > 0 && shy > 0 && backed * 2 >= shy && !cues.empty());
 
         // A ship that comes down among them: those near run, and are further from it a few seconds on.
@@ -340,6 +380,117 @@ int main() {
         }
         CHECK(fled > 60);
         CHECK(std::hypot(folk.poses()[who].x - start.x - 12.0, folk.poses()[who].z - start.z) > 22.0);
+    }
+
+    // A Taluun town is varied from the air: houses of several plans and heights, roofs of several
+    // finishes carrying several uses, not one square repeated.
+    {
+        const Planet p = world(0x7A1Bull);
+        const CivilizationProfile civ = civilizationProfile(p, CivilizationEra::Medieval, SettlementState::Outpost, People::Taluun);
+        const SiteShape shape{SettlementKind::Town, float(settlementRadiusM(SettlementKind::Town, CivilizationEra::Medieval)), 0x51DEull, true, {}};
+        const Site site = generateSite(p, &civ, &shape);
+        const std::vector<ArchPart> parts = cityParts(site);
+        double sum = 0, sum2 = 0;
+        for (const Building& b : site.buildings) sum += b.height, sum2 += double(b.height) * b.height;
+        const double mean = sum / double(site.buildings.size()), spread = std::sqrt(std::max(sum2 / double(site.buildings.size()) - mean * mean, 0.0));
+        // Per house: how many blocks of walls stand on the ground, its domes, a wind tower's slats.
+        std::vector<int> blocks(site.buildings.size(), 0), domes(site.buildings.size(), 0);
+        int vats = 0, spices = 0, finishes[6] = {};
+        for (const ArchPart& part : parts) {
+            if (part.building < 0) continue;
+            if (part.kind == PartKind::Facade && part.loft.kind == LoftKind::Body && part.bottom < -1.0f) ++blocks[size_t(part.building)];
+            if (part.shape == ArchShape::Dome && part.kind == PartKind::Stone) ++domes[size_t(part.building)];
+            if (part.kind == PartKind::Roof && part.style == 2.0f) ++vats;
+            if (part.kind == PartKind::Roof && part.style == 3.0f) ++spices;
+            if (part.kind == PartKind::Facade && part.loft.kind == LoftKind::Body)
+                ++finishes[(int(std::fmod(part.seed * 5.31f, 1.0f) * 6.0f) + int(part.style + 0.5f)) % 6];
+        }
+        int several = 0, domed = 0, used = 0;
+        for (size_t i = 0; i < blocks.size(); ++i) several += blocks[i] >= 2, domed += domes[i] > 0;
+        for (int f : finishes) used += f > 0;
+        std::printf("peoples: Taluun town of %zu houses, heights %.1f +- %.1f m, %d of several blocks, %d domed, %d vats, %d spice mats, %d finishes\n",
+                    site.buildings.size(), mean, spread, several, domed, vats, spices, used);
+        CHECK(spread > 0.25 * mean);
+        CHECK(several * 5 > int(site.buildings.size()) && domed * 20 > int(site.buildings.size()));
+        CHECK(vats > 0 && spices > 0 && used == 6);
+    }
+
+    // The map of the pools of a site's lights: bright where they stand, in their colours, dark between
+    // them, and as much light in all as the pools give.
+    for (int pi = 1; pi < kPeopleCount; ++pi) {
+        const People people = People(pi);
+        const Planet p = world(0x11A9ull + uint64_t(pi));
+        const CivilizationProfile civ = civilizationProfile(p, CivilizationEra::Medieval, SettlementState::Outpost, people);
+        const SiteShape shape{SettlementKind::Town, float(settlementRadiusM(SettlementKind::Town, CivilizationEra::Medieval)), 0x9A7ull + uint64_t(pi), true, {}};
+        const Site site = generateSite(p, &civ, &shape);
+        const std::vector<AlienLight> lights = alienLights(site);
+        const AlienLightMap map = alienLightMap(people, lights);
+        CHECK(map.size > 0 && map.rgb.size() == size_t(map.size) * map.size * 3);
+        double given = 0, held = 0;
+        for (const AlienLight& l : lights) {
+            const AlienPool pool = alienPool(people, l);
+            given += double(pool.peak) * kPi * pool.spread2 * (l.rgb[0] + l.rgb[1] + l.rgb[2]);
+        }
+        const double texel = 2.0 * map.halfM / map.size;
+        for (float v : map.rgb) held += double(v) * texel * texel;
+        CHECK(std::fabs(held - given) < 0.03 * given);
+        // At a light alone, its own colour; far from all, nothing.
+        int lit = 0, alone = 0;
+        for (const AlienLight& l : lights) {
+            bool lone = true;
+            for (const AlienLight& o : lights) lone = lone && (&o == &l || std::hypot(o.x - l.x, o.z - l.z) > 12.0f);
+            if (!lone) continue;
+            ++alone;
+            float at[3];
+            map.at(l.x, l.z, at);
+            const float peak = alienPool(people, l).peak;
+            lit += at[0] > 0.4f * peak * l.rgb[0] && std::fabs(at[0] / std::max(at[1], 1e-6f) - l.rgb[0] / l.rgb[1]) < 0.05f * l.rgb[0] / l.rgb[1];
+        }
+        float empty[3];
+        map.at(map.halfM * 0.999, map.halfM * 0.999, empty);
+        CHECK(alone > 5 && lit == alone && empty[0] + empty[1] + empty[2] < 1e-3f);
+    }
+    // The Oomri pods light a small pool: half its light within about two metres for the tallest.
+    {
+        AlienLight tall{};
+        tall.height = 4.4f;
+        const AlienPool pod = alienPool(People::Oomri, tall);
+        CHECK(std::sqrt(pod.spread2 * std::log(2.0)) < 2.0);
+        CHECK(pod.spread2 < 0.5f * tall.height * tall.height + 1.0f);
+    }
+
+    // Ships parked at settlements on the real ground of a world keep off its trees, rocks and shrubs.
+    for (int pi = 1; pi < kPeopleCount; ++pi) {
+        const People people = People(pi);
+        Planet p = world(0x7EE5ull + uint64_t(pi) * 101);
+        p.radiusKm = 3000.0;
+        const Terrain land(p);
+        const CivilizationProfile civ = civilizationProfile(p, CivilizationEra::Medieval, SettlementState::Outpost, people);
+        double least = 1e9;
+        int towns = 0, things = 0, parked = 0, country = 0;
+        for (const Settlement& s : land.settlements().list()) {
+            if (towns >= 8) break;
+            ++towns;
+            SiteShape shape{s.kind, float(settlementRadiusM(s.kind, civ.era)), s.seed, false, {}};
+            shape.exits.assign(s.exits, s.exits + s.exitCount);
+            const Site site = generateSite(p, &civ, &shape);
+            const std::vector<AlienShipPlan> ships = planAlienShips(site);
+            for (const AlienShipPlan& sh : ships) parked += sh.parked;
+            least = std::min(least, wildClearance(land, p.seed, s.dir, people, ships, &things));
+            // The same ship out in the country does meet them: the check sees what stands there.
+            AlienShipPlan out;
+            out.parked = true;
+            out.x = float(s.flatKm * 1000.0 + 400.0);
+            std::vector<AlienShipPlan> lone{out};
+            wildClearance(land, p.seed, s.dir, people, lone, &country);
+        }
+        if (land.hasSite()) {
+            const Site gate = generateSite(p, &civ);
+            least = std::min(least, wildClearance(land, p.seed, land.siteDir(), people, planAlienShips(gate), &things));
+        }
+        std::printf("peoples: %s %d places, %d parked ships, %d wild things near them (%d by one in the country), nearest %.1f m\n", peopleName(people), towns, parked, things, country, least);
+        CHECK(towns > 0 && parked > 0 && country > 0);
+        CHECK(least > 0.5);
     }
 
     if (failures) std::printf("%d failure(s)\n", failures);

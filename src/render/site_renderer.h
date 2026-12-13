@@ -42,6 +42,7 @@ struct SiteMesh {
     std::vector<float> laneMap;
     float laneHalfM = 0;
     std::vector<AlienLight> lights;   // of another people's streets, whose pools the ground draws
+    AlienLightMap lightMap;           // and those pools added up, for the ground and the air from afar
 };
 
 class SiteRenderer {
@@ -91,6 +92,9 @@ private:
     GLuint laneMap_ = 0;         // distance to the nearest lane of a village, over a square laneHalfM_ round it
     float laneHalfM_ = 0;
     std::vector<AlienLight> lights_;
+    GLuint lightMap_ = 0;        // their pools added up (alienLightMap), or 0
+    float lightMapHalfM_ = 0;
+    int lightMapSize_ = 0;
     GLuint groundVao_ = 0, groundVbo_ = 0;
     std::array<GLuint, kArchShapeCount> shapeVaos_{};
     std::array<GLsizei, kArchShapeCount> shapeOffsets_{};

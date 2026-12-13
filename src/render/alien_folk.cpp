@@ -244,7 +244,11 @@ void AlienFolk::update(double time, const FolkSurroundings& around) {
             st.moodSince = time;
             const bool startled = (mood == FolkMood::Shy || mood == FolkMood::Flee) && was != FolkMood::Shy && was != FolkMood::Flee;
             if ((startled || mood == FolkMood::Greet) && dCam < kCueWithinM && time - lastCue_ > kCueGapSeconds) {
-                cues_.push_back({startled ? FolkCueKind::Startle : FolkCueKind::Greet, people_, float(x), float(z), float(dCam)});
+                // From its head, as the camera sees it.
+                const dvec3 rel(x - around.cameraM.x, 1.4 * pose.size - around.cameraM.y, z - around.cameraM.z);
+                const dvec3 up = cross(around.cameraAhead, around.cameraRight);
+                cues_.push_back({startled ? FolkCueKind::Startle : FolkCueKind::Greet, people_, float(x), float(z), float(dCam), float(dot(rel, around.cameraRight)),
+                                 float(dot(rel, up)), float(dot(rel, around.cameraAhead))});
                 lastCue_ = time;
             }
         }

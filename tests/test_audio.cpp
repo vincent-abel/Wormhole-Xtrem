@@ -94,6 +94,35 @@ int main() {
             const Level call = measure(renderSeconds(quiet, 1.5));
             CHECK(call.finite && call.peak > 0.03 && call.peak < 0.35);
         }
+    // A call is heard from where it is: on its side, fainter and duller further off or behind, and not
+    // at all beyond its reach.
+    {
+        const HeardAt right = heardAt(6, 0, 2, 4, 45), left = heardAt(-6, 0, 2, 4, 45), ahead = heardAt(0, 0, 3, 4, 45);
+        CHECK(right.pan > 0.5f && left.pan < -0.5f && std::fabs(ahead.pan) < 0.01f);
+        CHECK(std::fabs(right.pan) <= 1.0f && ahead.level > 0.99f);
+        const HeardAt near = heardAt(0, 0, 8, 4, 45), far = heardAt(0, 0, 30, 4, 45), behind = heardAt(0, 0, -8, 4, 45), gone = heardAt(0, 0, 46, 4, 45);
+        CHECK(far.level < 0.5f * near.level && far.level > 0.0f && gone.level == 0.0f);
+        CHECK(far.dull > near.dull && behind.dull > near.dull && near.dull < 0.3f);
+        // Panned, it is louder in that ear; dulled, its high notes are gone.
+        auto ears = [](float pan, float dull) {
+            Synth quiet(5);
+            AudioState off;
+            off.music = 0;
+            quiet.setState(off);
+            renderSeconds(quiet, 0.5);
+            HeardAt at;
+            at.pan = pan;
+            at.dull = dull;
+            quiet.trigger(Sound::FolkVessik, 1.0f, at);
+            return renderSeconds(quiet, 1.2);
+        };
+        const std::vector<float> panned = ears(0.8f, 0.0f), dulled = ears(0.0f, 0.9f), clear = ears(0.0f, 0.0f);
+        double l = 0, r = 0;
+        for (size_t i = 0; i + 1 < panned.size(); i += 2) l += double(panned[i]) * panned[i], r += double(panned[i + 1]) * panned[i + 1];
+        std::printf("folk call: right/left energy %.1f\n", r / std::max(l, 1e-12));
+        CHECK(r > 4.0 * l);
+        CHECK(measure(dulled).finite && measure(dulled).rms < 0.5 * measure(clear).rms);
+    }
     // Water laps round who stands in it; with the ears under it the high notes are gone.
     AudioState wet;
     wet.music = 0;

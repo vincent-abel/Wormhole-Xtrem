@@ -92,6 +92,9 @@ struct SiteView {
     int era = 0;                  // its civilization, as CivilizationEra
     int lampEra = 0;              // the civilization that lights it; 0 for none, as in ruins
     int lampPeople = 0;           // and the people who built and light it, as People (peoples.h): its colours from afar
+    GLuint lightMapTex = 0;       // the map of another people's pools of light (alienLightMap), or 0
+    double lightMapHalfM = 0;
+    int lightMapSize = 0;
     double afar = 0;              // 1 from so far that its houses are seen as one patch, its lamps as one pool of light
     double cityKm = 1;            // the radius of the city
     double pixelM = 0;            // metres a pixel spans a kilometre away; 0: its details are never run together
@@ -120,6 +123,18 @@ uniform float uAfar, uPixelM;
 uniform mat3 uToPlan;        // from a pixel to the ground of the site: its place there over the radius of the city
 uniform float uCityKm;
 uniform sampler3D uNoise;
+// The pools of light of another people's lights added up (alienLightMap), over a square of
+// 2 uLightMapHalf metres round the centre; uLightMapHalf is 0 when there is none.
+layout(binding = 13) uniform sampler2D uLightMap;
+uniform float uLightMapHalf;
+uniform float uLightMapTexel;
+// Their light round a point of the site (metres): at the level of detail given, or as the pixel asks (lod < 0).
+vec3 lightMapAt(vec2 m, float lod) {
+    if (uLightMapHalf <= 0.0) return vec3(0.0);
+    vec2 uv = m / (2.0 * uLightMapHalf) + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec3(0.0);
+    return lod < 0.0 ? texture(uLightMap, uv).rgb : textureLod(uLightMap, uv, lod).rgb;
+}
 #define CITY_HEIGHTS
 // The city's buildings as a map of roof heights over the ground (metres).
 uniform sampler2D uCityHeight;
@@ -190,7 +205,14 @@ vec3 haze(vec3 col, float distKm) {
         vec2 net = plan * uCityKm / 0.55, across = abs(fract(net) - 0.5), wide = max(fwidth(net), vec2(0.05));
         vec2 lamps = (1.0 - smoothstep(wide * 0.5, wide * 1.2, across)) * (1.0 - smoothstep(0.25, 0.6, fwidth(net)));
         float share = 0.75 + 0.55 * max(lamps.x, lamps.y);
-        lights = uLightsAfar * uNight * (0.12 + exp(-3.0 * dot(plan, plan))) * (0.35 + 1.1 * quarter) * share;
+        if (uLightMapHalf > 0.0) {
+            // Another people's lights where they stand: the mean of their pools round the pixel, the
+            // brighter the further, for a lamp outshines the pool it throws.
+            float lod = max(log2(max(px, 0.01) / uLightMapTexel), 0.0);
+            lights = uLightsAfar * uNight * lightMapAt(plan * uCityKm * 1000.0, lod) * mix(1.0, 7.0, smoothstep(0.0, 5.0, lod));
+        } else {
+            lights = uLightsAfar * uNight * (0.12 + exp(-3.0 * dot(plan, plan))) * (0.35 + 1.1 * quarter) * share;
+        }
         col *= 1.0 - 0.5 * uAfar * uNight;       // its own lamps are in that light
     }
     return mix(col, uSky * (1.0 - uNight) * 1.1, veil) + lights;
@@ -349,7 +371,13 @@ inline void setSiteCommon(GLuint prog, const SiteView& view, GLuint noise) {
         const float* own = peopleLook(People(view.lampPeople)).light;
         afarLamp = dvec3(own[0], own[1], own[2]) * std::max(length(afarLamp) / std::sqrt(1.0 + 0.66 * 0.66 + 0.34 * 0.34), 0.45);
     }
+    // With a map of another people's lights, their own colours come from the map.
+    if (view.lightMapTex) afarLamp = dvec3(1.0, 1.0, 1.0);
     setVec3(prog, "uLightsAfar", afarLamp * (kGateGlow * view.afar));
+    setFloat(prog, "uLightMapHalf", view.lightMapTex ? view.lightMapHalfM : 0.0);
+    setFloat(prog, "uLightMapTexel", view.lightMapTex ? 2.0 * view.lightMapHalfM / std::max(view.lightMapSize, 1) : 1.0);
+    glActiveTexture(GL_TEXTURE13);
+    glBindTexture(GL_TEXTURE_2D, view.lightMapTex);
     setFloat(prog, "uDissolve", 1.0 - view.fade);
     setFloat(prog, "uCityTop", view.cityTopM);
     setVec3(prog, "uSunSite", dvec3(dot(view.sunDir, view.east), dot(view.sunDir, view.up), dot(view.sunDir, view.north)));

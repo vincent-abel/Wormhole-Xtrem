@@ -43,11 +43,13 @@ struct FolkCue {
     People people;
     float x, z;        // where, site metres
     float distance;    // from the camera
+    float right = 0, up = 0, ahead = 0;   // where from the camera: metres along its right, its up and its view
 };
 
 // What the folk react to, in the site's metres.
 struct FolkSurroundings {
     dvec3 cameraM;
+    dvec3 cameraRight{1, 0, 0}, cameraAhead{0, 0, 1};   // unit, in the site's axes: where the calls are heard from
     bool onFoot = false;
     bool shipHere = false;     // the player's ship is at this site: shipM and shipDir mean something
     dvec3 shipM;

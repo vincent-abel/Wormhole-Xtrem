@@ -199,7 +199,9 @@ uniform mat3 uTurn;
 uniform vec3 uShiftM;
 uniform mat4 uPrevViewProj;
 uniform float uReset;
-out vec4 oCol;
+uniform vec2 uJitter;            // where the pixels of the picture now were seen, from their centres
+layout(location = 0) out vec4 oCol;
+layout(location = 1) out float oMotion;
 const float kSky = 60000.0;
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 vec3 squeeze(vec3 c) { return c / (1.0 + luma(c)); }
@@ -226,19 +228,27 @@ void main() {
     ivec2 size = textureSize(uCurrent, 0), px = ivec2(gl_FragCoord.xy);
     // The colours round the pixel now, their mean and spread; and the nearest depth among them, which
     // is followed back, so that the edges of what stands in front keep their own history.
-    vec3 m1 = vec3(0.0), m2 = vec3(0.0), here = vec3(0.0);
-    float nearest = 0.0;
+    // Each pixel of the picture now was seen uJitter pixels aside of its centre: the colour at the
+    // centre is filtered from the nine round it by how near they were seen to it, so that what the
+    // frames add is the same place each time and a still view settles instead of trembling.
+    vec3 m1 = vec3(0.0), m2 = vec3(0.0), here = vec3(0.0), centre = vec3(0.0);
+    float nearest = 0.0, weights = 0.0;
     ivec2 nearestPx = px;
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x) {
             ivec2 q = clamp(px + ivec2(x, y), ivec2(0), size - 1);
             vec3 c = toYCoCg(squeeze(min(texelFetch(uCurrent, q, 0).rgb, vec3(65000.0))));
-            if (x == 0 && y == 0) here = c;
+            if (x == 0 && y == 0) centre = c;
+            vec2 d = vec2(x, y) - uJitter;
+            float w = exp(-3.0 * dot(d, d));
+            here += c * w;
+            weights += w;
             m1 += c;
             m2 += c * c;
-            float d = texelFetch(uDepth, q, 0).r;
-            if (d > nearest) { nearest = d; nearestPx = q; }
+            float dd = texelFetch(uDepth, q, 0).r;
+            if (dd > nearest) { nearest = dd; nearestPx = q; }
         }
+    here /= weights;
     m1 /= 9.0;
     vec3 sigma = sqrt(max(m2 / 9.0 - m1 * m1, vec3(0.0)));
     // The distance of the pixel's point from the camera, kept with the result for the next frame.
@@ -265,28 +275,60 @@ void main() {
     if (clip.w <= 0.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) fresh = 1.0;
     // What the history showed there: if everything round that place was nearer than the point, it
     // showed what stood in front of it then and has moved away since (a passer-by, the ship's legs).
-    // A point nearer than the history is kept: a house smaller than a pixel is in one frame and not
-    // in the next, and the clamping below deals with what has come in front.
+    // Far off, a point nearer than the history is kept: a house smaller than a pixel is in one frame
+    // and not in the next, and the clamping below deals with what has come in front. Near by, the
+    // history must have been at the point's own distance: a passer-by walking over the ground behind
+    // him takes none of it.
     ivec2 hp = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
-    float hi = 0.0;
+    float hi = 0.0, closest = 1e9;
     for (int y = -1; y <= 1; ++y)
-        for (int x = -1; x <= 1; ++x) hi = max(hi, texelFetch(uHistory, clamp(hp + ivec2(x, y), ivec2(0), size - 1), 0).a);
+        for (int x = -1; x <= 1; ++x) {
+            float h = texelFetch(uHistory, clamp(hp + ivec2(x, y), ivec2(0), size - 1), 0).a;
+            hi = max(hi, h);
+            closest = min(closest, abs(h - expected));
+        }
     float slack = 0.04 * expected + 0.3;
-    float seen = 1.0 - smoothstep(slack, 2.0 * slack, expected - hi);
+    float seenFar = 1.0 - smoothstep(slack, 2.0 * slack, expected - hi);
+    float seenNear = 1.0 - smoothstep(slack, 2.0 * slack, closest);
+    float seen = mix(seenNear, seenFar, smoothstep(40.0, 150.0, expected));
     vec3 past = toYCoCg(squeeze(historyAt(uv, vec2(size))));
-    // Kept within the colours round the pixel now: clipped towards their mean, closer the faster the
-    // picture moves, and more of the frame now then, so that nothing smears.
+    // How far the picture has moved under the pixel since the last frame, in pixels.
     float moved = length((uv - (vec2(px) + 0.5) / vec2(size)) * vec2(size));
-    vec3 extent = sigma * mix(1.6, 1.0, smoothstep(1.0, 6.0, moved)) + vec3(0.002);
+    // 1 for a view that does not move; 1 for what is near and passes quickly across the picture.
+    float still = 1.0 - smoothstep(0.02, 0.6, moved);
+    float nearMoving = (1.0 - smoothstep(20.0, 300.0, distNow)) * smoothstep(0.15, 2.0, moved);
+    // Kept within the colours round the pixel now: clipped towards their mean, closer the faster the
+    // picture moves, and more of the frame now then, so that nothing smears. A still view is allowed
+    // a little more: what the jitter shows of a thin edge differs from frame to frame, and it is the
+    // average of those that is wanted.
+    vec3 extent = sigma * mix(mix(1.5, 1.0, smoothstep(1.0, 6.0, moved)), 1.6, still) + vec3(0.002);
     vec3 offset = past - m1;
+    vec3 apart = abs(offset) / (sigma + vec3(0.004));
     vec3 reach = abs(offset) / extent;
     float most = max(reach.x, max(reach.y, reach.z));
     if (most > 1.0) past = m1 + offset / most;
-    // Near by, where the edges are many pixels long and the multisampling smooths them, the picture
-    // now counts for more: the passers-by and the grass at one's feet stay sharp.
-    float keep = mix(0.95, 0.82, smoothstep(2.0, 12.0, moved)) * mix(0.72, 1.0, smoothstep(30.0, 300.0, distNow)) * seen * (1.0 - fresh);
-    vec3 col = unsqueeze(fromYCoCg(mix(here, past, keep)));
+    // A history far outside those colours showed something else that has moved since (a passer-by
+    // walks: only the camera's motion is followed). Near by it is let go quickly, or he would leave a
+    // veil behind; far off it is not, for there it is the shimmer of the houses a pixel wide.
+    float changed = smoothstep(1.5, 4.0, max(apart.x, max(apart.y, apart.z))) * (1.0 - smoothstep(60.0, 400.0, distNow));
+    // Far off, even while it moves, the history holds: the houses a pixel wide stop shimmering. Near
+    // by, where the edges are many pixels long and the multisampling smooths them, what passes quickly
+    // is mostly the frame now, sharpened (present): the passers-by and the grass stay crisp. In a still
+    // view the far settles over thirty frames and the near over a few, so that a passer-by walking
+    // through it leaves no veil.
+    float keep = mix(0.95, 0.84, smoothstep(2.0, 12.0, moved));
+    keep = mix(keep, 0.4, nearMoving);
+    keep = mix(keep, mix(0.72, 0.97, smoothstep(15.0, 150.0, distNow)), still);
+    keep = mix(keep, min(keep, 0.45), changed);
+    keep *= seen * (1.0 - fresh);
+    // The filtered centre stands for the frame now, but for what is near and moves fast, where the
+    // motion hides the jitter and the filter would only soften it: there the pixel as it was drawn.
+    vec3 now = mix(here, centre, nearMoving);
+    vec3 col = unsqueeze(fromYCoCg(mix(now, past, keep)));
     oCol = vec4(max(col, vec3(0.0)), distNow);
+    // How much the result is to be sharpened when it is shown: more where it has been resampled while
+    // moving, least where it is still.
+    oMotion = max(smoothstep(0.3, 3.0, moved), 1.0 - keep) * (1.0 - 0.6 * still);
 }
 )";
 
@@ -294,6 +336,7 @@ void main() {
 // Never beyond the colours round each pixel, so that no edge gets a halo.
 const char* kSharpenFs = R"(#version 450 core
 uniform sampler2D uSrc;
+uniform sampler2D uMotion;       // how much each pixel is sharpened, 0 .. 1 (written by the resolve)
 uniform float uAmount;
 out vec4 oCol;
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
@@ -307,7 +350,8 @@ void main() {
     vec3 e = squeeze(texelFetch(uSrc, clamp(px + ivec2(1, 0), ivec2(0), size - 1), 0).rgb);
     vec3 w = squeeze(texelFetch(uSrc, clamp(px - ivec2(1, 0), ivec2(0), size - 1), 0).rgb);
     vec3 lo = min(c, min(min(n, s), min(e, w))), hi = max(c, max(max(n, s), max(e, w)));
-    vec3 sharp = clamp(c + (4.0 * c - n - s - e - w) * (0.25 * uAmount), lo, hi);
+    float amount = uAmount * mix(1.0, 1.6, texelFetch(uMotion, px, 0).r);
+    vec3 sharp = clamp(c + (4.0 * c - n - s - e - w) * (0.25 * amount), lo, hi);
     oCol = vec4(unsqueeze(sharp), 1.0);
 }
 )";
@@ -455,6 +499,10 @@ void TemporalAntialiasing::present(double amount) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex_[current_]);
     setInt(sharpenProgram_, "uSrc", 0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, motion_);
+    setInt(sharpenProgram_, "uMotion", 1);
+    glActiveTexture(GL_TEXTURE0);
     setFloat(sharpenProgram_, "uAmount", amount);
     glBindVertexArray(vao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -468,11 +516,28 @@ void TemporalAntialiasing::resize(int width, int height) {
         if (fbo_[i]) glDeleteFramebuffers(1, &fbo_[i]);
         tex_[i] = fbo_[i] = 0;
     }
+    if (motion_) glDeleteTextures(1, &motion_);
+    motion_ = 0;
     w_ = width;
     h_ = height;
     fresh_ = true;
     if (w_ <= 0 || h_ <= 0) return;
-    for (int i = 0; i < 2; ++i) tex_[i] = renderTexture(GL_RGBA16F, w_, h_, fbo_[i]);
+    // Both targets also write how much each pixel is to be sharpened, into the one picture that
+    // present() reads after the resolve.
+    glGenTextures(1, &motion_);
+    glBindTexture(GL_TEXTURE_2D, motion_);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, w_, h_);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    const GLenum targets[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+    for (int i = 0; i < 2; ++i) {
+        tex_[i] = renderTexture(GL_RGBA16F, w_, h_, fbo_[i]);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo_[i]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, motion_, 0);
+        glDrawBuffers(2, targets);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("temporal antialiasing framebuffer is incomplete");
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
 dvec3 TemporalAntialiasing::jitter(uint64_t frame) {
@@ -527,6 +592,7 @@ void TemporalAntialiasing::resolve(GLuint color, GLuint depth, int width, int he
     setVec3(program_, "uShiftM", v.shiftM);
     setMat4(program_, "uPrevViewProj", v.previousViewProj);
     setFloat(program_, "uReset", v.reset || fresh_ ? 1.0 : 0.0);
+    glUniform2f(glGetUniformLocation(program_, "uJitter"), float(v.jitter.x), float(v.jitter.y));
     fresh_ = false;
     glBindVertexArray(vao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);

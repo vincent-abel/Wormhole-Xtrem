@@ -131,6 +131,92 @@ double Game::nearestBridgeM(int planet, const dvec3& posKm) const {
     return nearest;
 }
 
+double Game::BridgeCall::alongM() const { return end == 0 ? 0.5 * bridge->bankA : 0.5 * (bridge->length + bridge->bankB); }
+double Game::BridgeCall::walkerM() const { return side * (bridge->halfWidth + 72.0); }
+double Game::BridgeCall::shipM() const { return -side * (bridge->halfWidth + 32.0); }
+
+// The bridge and the end of it where the bridge-call scene is played best: the banks there flat and dry
+// from the walker to the ship, and no tree or rock between them to hide one from the other; nearer to
+// the gate city, a little better.
+Game::BridgeCall Game::bridgeCallPlace() const {
+    const Terrain* terrain = planets_->terrain(sitePlanet_);
+    const std::vector<Bridge>& all = terrain->settlements().bridges();
+    const Planet& p = system_.planets[size_t(sitePlanet_)];
+    const double radiusM = p.radiusKm * 1000.0;
+    struct Scored {
+        BridgeCall place;
+        double score;
+    };
+    std::vector<Scored> scored;
+    for (const Bridge& b : all) {
+        const Bridge::Frame f = b.frame(p.radiusKm);
+        const double cityKm = length(b.a - terrain->siteDir()) * p.radiusKm;
+        for (int end = 0; end < 2; ++end)
+            for (double side : {1.0, -1.0}) {
+                const BridgeCall c{&b, end, side};
+                // Heights of the ground over the river, across the bank from behind the walker to
+                // beyond the ship, on three lines along the bridge; and how much of that is under water
+                // (a river bends, a lake opens beside the bridge).
+                double low = 1e9, high = -1e9, wet = 0;
+                for (double alongOff : {-14.0, 0.0, 14.0}) {
+                    const double x = c.alongM() + alongOff - 0.5 * b.length;
+                    for (double t = -0.15; t <= 1.151; t += 0.1) {
+                        const double z = c.walkerM() + (c.shipM() - c.walkerM()) * t;
+                        // Under the deck and its ramp the ground does not matter.
+                        if (std::fabs(z) < b.halfWidth + 6.0) continue;
+                        const dvec3 at = f.origin + (f.x * x + f.z * z) / 1000.0;
+                        const dvec3 dir = normalize(at);
+                        const double h = (p.radiusKm + terrain->surfaceHeight(dir) - length(f.origin)) * 1000.0;
+                        low = std::min(low, h);
+                        high = std::max(high, h);
+                        if (h < 0.6 || terrain->waterDepth(dir) > 0.0) wet += 1.0;
+                    }
+                }
+                scored.push_back({c, (high - low) + 6.0 * wet + 0.15 * cityKm});
+            }
+    }
+    std::sort(scored.begin(), scored.end(), [](const Scored& l, const Scored& r) { return l.score < r.score; });
+    // The trees and the large rocks near the line from the walker to the ship, for the flattest: each
+    // place of the wild costs a height of the ground.
+    const size_t looked = std::min<size_t>(scored.size(), 40);
+    for (size_t k = 0; k < looked; ++k) {
+        const BridgeCall& c = scored[k].place;
+        const Bridge::Frame f = c.bridge->frame(p.radiusKm);
+        const double x = c.alongM() - 0.5 * c.bridge->length;
+        const dvec3 from = normalize(f.origin + (f.x * x + f.z * (c.walkerM() + 6.0 * c.side)) / 1000.0);
+        const dvec3 to = normalize(f.origin + (f.x * x + f.z * (c.shipM() - 10.0 * c.side)) / 1000.0);
+        int blocking = 0;
+        for (int tier : {0, 1, 3}) {
+            const WildTier& t = wildTier(tier);
+            const double cell = t.cellM / radiusM;
+            std::vector<std::pair<int, std::pair<int64_t, int64_t>>> seen;
+            const int steps = int(std::ceil(length(to - from) * radiusM / (0.5 * t.cellM))) + 1;
+            for (int s = 0; s <= steps; ++s) {
+                int face;
+                double a, bb;
+                wildFaceAngles(normalize(from + (to - from) * (double(s) / steps)), face, a, bb);
+                const int64_t ci = int64_t(std::floor(a / cell)), cj = int64_t(std::floor(bb / cell));
+                for (int64_t di = -1; di <= 1; ++di)
+                    for (int64_t dj = -1; dj <= 1; ++dj) {
+                        const auto key = std::make_pair(face, std::make_pair(ci + di, cj + dj));
+                        if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
+                        seen.push_back(key);
+                        WildThing w;
+                        if (!wildThingAt(*terrain, p.seed, tier, face, ci + di, cj + dj, w)) continue;
+                        if (w.kind != WildKind::Tree && !(w.kind == WildKind::Rock && w.sizeM > 1.2)) continue;
+                        // Its distance from the line, in metres.
+                        const dvec3 d = w.up - from, line = to - from;
+                        const double u = std::clamp(dot(d, line) / std::max(dot(line, line), 1e-30), 0.0, 1.0);
+                        if (length(d - line * u) * radiusM < (w.kind == WildKind::Tree ? 0.4 * w.sizeM + 3.0 : w.sizeM + 1.0)) ++blocking;
+                    }
+            }
+        }
+        scored[k].score += 25.0 * blocking;
+    }
+    std::sort(scored.begin(), scored.begin() + long(looked), [](const Scored& l, const Scored& r) { return l.score < r.score; });
+    return scored.front().place;
+}
+
 // The `settlement` scene at a bridge: the ship hovers beside the one nearest to the gate city, the pilot
 // stands on the road at its near end (onFoot), or calls the ship over it from the bank (call).
 void Game::placeBridgeScene(bool onFoot, bool call) {
@@ -143,21 +229,24 @@ void Game::placeBridgeScene(bool onFoot, bool call) {
     const Planet& p = system_.planets[size_t(sitePlanet_)];
     nearPlanet_ = sitePlanet_;
     const Quat turned = spin(sitePlanet_);
+    BridgeCall place{best, 0, 1.0};
+    if (call) place = bridgeCallPlace();
+    best = place.bridge;
     const Bridge::Frame f = best->frame(p.radiusKm);
     const dvec3 centre = p.posKm + turned.rotate(f.origin), along = turned.rotate(f.x), up = turned.rotate(f.y), across = turned.rotate(f.z);
     if (call) {
-        // The ship stands on the bank right beside the near ramp. The walker, on the other side of it and
+        // The ship stands on the bank right beside a ramp. The walker, on the other side of it and
         // facing it, calls the ship a second in (--press call_ship): it lands between the walker and the
         // bridge, and its hop from the ground must lift over the deck (CalledFlight::lifts).
-        const double alongM = 0.5 * best->bankA;
+        const double alongM = place.alongM();
         auto ground = [&](double asideM, double heightKm) {
             const dvec3 at = centre + (along * (alongM - 0.5 * best->length) + across * asideM) / 1000.0;
             return p.posKm + normalize(at - p.posKm) * (groundRadiusKm(sitePlanet_, at) + heightKm);
         };
         onFoot_ = true;
-        sysKm_ = ground(best->halfWidth + 72.0, (kEyeM + 0.2) / 1000.0);
-        parked_ = {true, frame_.cell, system_.id, sitePlanet_, ground(-best->halfWidth - 32.0, kEyeHeightKm), quatLookAt(along, up)};
-        footHeading_ = -across;
+        sysKm_ = ground(place.walkerM(), (kEyeM + 0.2) / 1000.0);
+        parked_ = {true, frame_.cell, system_.id, sitePlanet_, ground(place.shipM(), kEyeHeightKm), quatLookAt(along, up)};
+        footHeading_ = across * -place.side;
         footPitch_ = 0.12;
         rot_ = quatLookAt(footHeading_, up);
         bool called = false;

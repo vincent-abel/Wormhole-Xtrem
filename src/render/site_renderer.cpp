@@ -1079,7 +1079,7 @@ void main() {
         col = siteLight(albedo, metal, rough, n, toEye, ao, cityShadow(p) * sunShare) + glow;
     }
     if (facadeSmear > 0.0) col = mix(col, facadeMean + glow * 0.5, facadeSmear);
-    oCol = vec4(haze(col, length(vRel)), 1.0);
+    oCol = vec4(haze(airAfar(col, length(vRel)), length(vRel)), 1.0);
 })";
 
 void bindInstanceAttribsAtOffset(GLuint instanceVbo, GLsizei baseInstance) {

@@ -14,7 +14,7 @@ class Terrain;
 struct SettlementView;
 
 constexpr int kMaxWaterLights = 32;
-constexpr int kMaxWaterDecks = 32;
+constexpr int kMaxWaterDecks = 64;    // room for the pieces of two arches
 
 struct WaterLight {
     dvec3 relKm;               // the lamp, relative to the camera, in the frame of the system

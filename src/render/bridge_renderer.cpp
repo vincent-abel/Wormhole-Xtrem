@@ -299,18 +299,26 @@ void BridgeRenderer::waterLights(const SettlementView& view, WaterLights& out) c
         auto stretch = [&](double from, double to) {
             const dvec3 p0 = at(from, b.deckAt(from), 0.0), p1 = at(to, b.deckAt(to), 0.0);
             own.push_back({(p0 + p1) * 0.5, (p1 - p0) * 0.5, z * (b.halfWidth / 1000.0)});
+            // The fill under a ramp is a wall down to the ground: a lamp on the bank beyond it, lower than
+            // the way over its top, is hidden by it too. Its middle plane stands for it.
+            const double top = 0.5 * (b.deckAt(from) + b.deckAt(to));
+            own.push_back({(at(from, 0.5 * top, 0.0) + at(to, 0.5 * top, 0.0)) * 0.5, x * (0.5 * (to - from) / 1000.0), y * (0.5 * top / 1000.0)});
         };
         stretch(0.0, 0.5 * b.bankA);
         stretch(0.5 * b.bankA, b.bankA - 6.0);
         stretch(b.bankB + 6.0, 0.5 * (b.bankB + b.length));
         stretch(0.5 * (b.bankB + b.length), b.length);
         if (scifi) {
-            constexpr int kRibStretches = 4;
+            // Each rib in stretches short enough to follow its curve within its own thickness, as a band as
+            // thick as it across its line, in the upright plane it leans in: the lamps on the banks are
+            // seen past it low over the water.
+            constexpr int kRibStretches = 10;
             for (double side : {-1.0, 1.0})
                 for (int k = 0; k < kRibStretches; ++k) {
                     const dvec3 r0 = bridgeArchAt(b, double(k) / kRibStretches, side), r1 = bridgeArchAt(b, double(k + 1) / kRibStretches, side);
                     const dvec3 p0 = at(r0.x + 0.5 * b.length, r0.y, r0.z), p1 = at(r1.x + 0.5 * b.length, r1.y, r1.z);
-                    own.push_back({(p0 + p1) * 0.5, (p1 - p0) * 0.5, z * 0.0008});
+                    const dvec3 along = (p1 - p0) * 0.5, across = normalize(cross(along, z)) * 0.0009;
+                    own.push_back({(p0 + p1) * 0.5, along, across});
                 }
         }
         int deck = -1;

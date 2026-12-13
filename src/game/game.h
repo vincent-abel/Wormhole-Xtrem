@@ -856,6 +856,17 @@ private:
     std::vector<FlightObstacle> bridgeObstacles(int planet, const dvec3& nearKm, double withinKm) const;
     double nearestBridgeM(int planet, const dvec3& posKm) const;
     void placeBridgeScene(bool onFoot, bool call = false);
+    // Where the bridge-call scene stands round a bridge: by the ramp at one end (0 at `a`, 1 at `b`),
+    // the walker on one side of it (+1 along the bridge's z, -1 against) and the ship on the other.
+    struct BridgeCall {
+        const Bridge* bridge = nullptr;
+        int end = 0;
+        double side = 1.0;
+        double alongM() const;     // metres from `a`
+        double walkerM() const;    // metres across from the middle of the road
+        double shipM() const;
+    };
+    BridgeCall bridgeCallPlace() const;
     int settlementPlanet_ = -1, settlementIndex_ = -1;   // the town nearest the ship: index into Terrain::settlements()
     std::future<SettlementLoad> settlementLoading_;
     int loadingPlanet_ = -1, loadingIndex_ = -1;

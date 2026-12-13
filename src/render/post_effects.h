@@ -75,7 +75,9 @@ private:
 // resolve() blends it with what the frames before made of the same place: each pixel is followed back
 // through the depth to where it was seen in the last frame, and that history is kept within the colours
 // round the pixel now, and dropped where it showed something else (a nearer thing, or the sky), so that
-// what moves leaves no trail. What is drawn after the resolve (the ships, the HUD) is not in it.
+// what moves leaves no trail. The picture now is taken at the pixels' centres, filtered from where the
+// jitter put its samples, so that a still view settles; what is near and moves fast keeps more of the
+// frame now and is sharpened more. What is drawn after the resolve (the ships, the HUD) is not in it.
 class TemporalAntialiasing {
 public:
     TemporalAntialiasing();
@@ -100,19 +102,21 @@ public:
         dvec3 shiftM;
         Mat4 previousViewProj;                // the last frame's, without its jitter
         bool reset = false;                   // the history shows nothing of this view
+        dvec3 jitter;                         // the picture's jitter this frame, in pixels (jitter())
     };
     // Blends the picture `color` (its depth `depth`, w x h) with its history; the result is result().
     void resolve(GLuint color, GLuint depth, int width, int height, const View& view);
     GLuint result() const { return tex_[current_]; }
-    // Draws the result, sharpened by `amount` (0 none .. 1), into the framebuffer bound, over all of it.
+    // Draws the result, sharpened by `amount` (0 none .. 1), into the framebuffer bound, over all of it:
+    // more where the picture moves and has been resampled from the frames before, less where it is still.
     void present(double amount);
-    size_t bytes() const { return size_t(w_) * size_t(h_) * 8u * 2u; }
+    size_t bytes() const { return size_t(w_) * size_t(h_) * (8u * 2u + 1u); }
 
 private:
     void resize(int width, int height);
     int w_ = 0, h_ = 0, current_ = 0;
     bool fresh_ = true;
-    GLuint tex_[2] = {0, 0}, fbo_[2] = {0, 0};
+    GLuint tex_[2] = {0, 0}, fbo_[2] = {0, 0}, motion_ = 0;
     GLuint program_ = 0, sharpenProgram_ = 0, vao_ = 0;
 };
 

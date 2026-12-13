@@ -205,11 +205,21 @@ void main() {
     // A little off the wall, so that it does not lie in its own shadow: the sun's maps need less of
     // that than the coarse map of the roofs, whose boxes are wider than the model.
     float away = length(vRel) * 1000.0;
-    vec3 off = vLocal + N * mix(0.25, 2.2, smoothstep(60.0, 600.0, away));
-    vec3 sun = uSunColor * cityShadow(off);
+    vec3 off = vLocal + N * (mix(0.25, 2.2, smoothstep(60.0, 600.0, away)) + 4.0 * smoothstep(800.0, 4000.0, away));
+    float shade = cityShadow(off);
     ao *= cityOcclusion(vLocal + N * 6.0);
+    // Kilometres away a house is a few pixels: the dark of its beams and tiles, averaged by the
+    // pictures' smaller levels, its creases and the shadows the coarse map of the roofs casts on whole
+    // walls would make a dark smudge of it. There the air lights it from every side, its shade opens,
+    // and its walls and roofs keep the light tones that tell them apart.
+    float far = smoothstep(800.0, 4000.0, away);
+    ao = mix(ao, 1.0, 0.85 * far);
+    shade = mix(shade, 0.6 + 0.4 * shade, far);
+    albedo = mix(albedo, min(albedo * 1.5 + 0.02, vec3(0.85)), far);
+    vec3 sun = uSunColor * shade;
 
     vec3 col = modelLight(albedo, metal, rough, n, toEye, ao, sun);
+    col += albedo * (1.0 - metal) * skyAbove() * (0.35 * far);
     float alpha = 1.0;
     if (m.info.w > 1.5) {
         // Glass: what it mirrors stays whole however clear it is, and hides what is behind it.
@@ -246,6 +256,7 @@ void main() {
     col += glow * mix(1.0, 1.6, uNight);      // as the lamps of the city, stronger to eyes used to the dark
 
     float distKm = length(vRel);
+    col = airAfar(col, distKm);
     // Premultiplied: the veil of the air over the part of the picture it covers.
     oCol = vec4(haze(col, distKm) - haze(vec3(0.0), distKm) * (1.0 - alpha), alpha);
 })";

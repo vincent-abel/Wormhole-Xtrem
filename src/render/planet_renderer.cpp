@@ -283,7 +283,7 @@ vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, flo
 uniform int uLamps;
 uniform vec3 uLampAt[32], uLampTo[32], uLampRgb[32];
 uniform int uLampDeck[32], uLampDecks[32];
-uniform vec3 uDeck[96];
+uniform vec3 uDeck[192];
 // Whether the way from the water at p up to the lamp at l passes under the deck: 0 where it does.
 float pastDeck(int k, vec3 p, vec3 l) {
     vec3 c = uDeck[k * 3], u = uDeck[k * 3 + 1], v = uDeck[k * 3 + 2];

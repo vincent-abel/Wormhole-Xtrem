@@ -220,6 +220,13 @@ vec3 haze(vec3 col, float distKm) {
     }
     return mix(col, uSky * (1.0 - uNight) * 1.1, veil) + lights;
 }
+// What is built and stands up from the ground, kilometres away, takes a little of the colour of the
+// air even where the air is clear (haze() alone hardly veils it then): the far houses of a city stand
+// out lighter against the dark of their own mass, as they do seen across the country.
+vec3 airAfar(vec3 col, float distKm) {
+    float veil = (1.0 - exp(-max(distKm - 1.0, 0.0) / 30.0)) * (1.0 - uNight);
+    return mix(col, mix(vec3(dot(uSky, vec3(0.3, 0.5, 0.2))), uSky, 0.45) * 0.75, veil);
+}
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 // Leaves out the pixels that the site's far blocks still hold (the same pattern as theirs).
 uniform float uDissolve;

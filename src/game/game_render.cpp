@@ -993,6 +993,7 @@ void Game::render() {
         tv.aspect = aspect;
         tv.nearKm = nearPlaneKm();
         tv.previousViewProj = temporalPast_.viewProj;
+        tv.jitter = jitterPx;
         tv.reset = !temporalPast_.valid || temporalPast_.planet != nearPlanet_;
         if (!tv.reset) {
             // A point relative to the camera now, then on the planet, then relative to the camera before.

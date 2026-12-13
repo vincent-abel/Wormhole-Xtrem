@@ -276,6 +276,29 @@ vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, flo
     }
     return lit;
 }
+// The lamps by the water at night (WaterLight): where they are, relative to the camera, and the light of
+// their reflections.
+uniform int uLamps;
+uniform vec3 uLampAt[32], uLampRgb[32];
+// Each mirrored in the water as a streak drawn out towards the eye, broken up by the ripples that lean
+// the right way to send its light there; ripples smaller than a pixel only widen and dim it.
+vec3 lampsOnWater(vec3 n, vec3 view, vec3 up, float unseen) {
+    vec3 fwd = view - up * dot(view, up);
+    fwd /= max(length(fwd), 1e-5);
+    vec3 side = cross(up, fwd);
+    float fres = 0.05 + 0.95 * pow(1.0 - clamp(dot(n, -view), 0.0, 1.0), 5.0);
+    float sharp = mix(0.03, 0.06, unseen), spread = 0.09;
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < uLamps; ++i) {
+        vec3 h = normalize(normalize(uLampAt[i] - vRel) - view);
+        // How far the ripple here, and the water as a whole, would have to lean to mirror the lamp to the eye.
+        vec3 tilt = h - n * dot(h, n), lean = h - up * dot(h, up);
+        float a = dot(tilt, fwd) / (3.0 * sharp), c = dot(tilt, side) / sharp;
+        float b = dot(lean, fwd) / (2.5 * spread), d = dot(lean, side) / (0.4 * spread);
+        sum += uLampRgb[i] * (exp(-a * a - c * c) * (1.0 - 0.5 * unseen) + 0.18 * exp(-b * b - d * d));
+    }
+    return sum * fres;
+}
 // The sea, flat with small moving waves; frozen near the poles of a cold enough world; lava glows on
 // its own, brighter where it churns.
 vec3 shadeSea(float dist, vec3 view, vec3 point, vec3 dir, float h, float above0, float inland, float fw, float lat, float fine, float blotch, vec3 sunColor) {
@@ -308,6 +331,7 @@ vec3 shadeSea(float dist, vec3 view, vec3 point, vec3 dir, float h, float above0
     // The sky mirrored in it, more the lower one looks along it.
     float mirror = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, -view), 0.0, 1.0), 5.0);
     col = mix(col, skyColor(point) * 0.75, mirror * 0.8 * min(uAtmStrength, 1.0) * (1.0 - uEmissive) * (1.0 - ice));
+    if (uLamps > 0) col += lampsOnWater(n, view, dir, unseen) * (1.0 - uEmissive) * (1.0 - ice);
     col += albedo * uEmissive * (1.3 + 1.2 * noise(p1 + vec3(uTime * 0.01)));
     return col;
 }
@@ -984,6 +1008,11 @@ void PlanetRenderer::setClock(double clock) {
     for (const Planet& p : system_.planets) spins_.push_back(planetSpin(p, clock_));
 }
 
+void PlanetRenderer::setWaterLights(int planet, std::vector<WaterLight> lights) {
+    lightsPlanet_ = planet;
+    waterLights_ = std::move(lights);
+}
+
 const Terrain* PlanetRenderer::terrain(int planet) const {
     return hasSystem_ && planet >= 0 && size_t(planet) < terrains_.size() ? terrains_[size_t(planet)].get() : nullptr;
 }
@@ -1294,6 +1323,21 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
     setFloat(terrainProgram_, "uRingOuter", planet.rings.present() ? planet.rings.outerRadii * radius : 0.0);
     setFloat(terrainProgram_, "uTime", view.time);
     setFloat(terrainProgram_, "uClouds", clouds);
+    {
+        // The lamps by the water, turned into the planet's frame with the rest.
+        const int count = index == lightsPlanet_ ? int(std::min(waterLights_.size(), size_t(kMaxWaterLights))) : 0;
+        float at[kMaxWaterLights * 3], rgb[kMaxWaterLights * 3];
+        for (int i = 0; i < count; ++i) {
+            const dvec3 p = unspin.rotate(waterLights_[size_t(i)].relKm);
+            at[i * 3] = float(p.x), at[i * 3 + 1] = float(p.y), at[i * 3 + 2] = float(p.z);
+            for (int c = 0; c < 3; ++c) rgb[i * 3 + c] = waterLights_[size_t(i)].rgb[c];
+        }
+        setInt(terrainProgram_, "uLamps", count);
+        if (count > 0) {
+            glUniform3fv(glGetUniformLocation(terrainProgram_, "uLampAt"), count, at);
+            glUniform3fv(glGetUniformLocation(terrainProgram_, "uLampRgb"), count, rgb);
+        }
+    }
     glUniform3f(glGetUniformLocation(terrainProgram_, "uSeed"), seed[0], seed[1], seed[2]);
     {
         const Terrain::SurfaceLayers l = terrain.layers();

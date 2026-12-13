@@ -13,6 +13,7 @@ namespace wx {
 namespace {
 
 constexpr double kCastWithinKm = 0.7;      // a bridge this near the camera throws the sun's shadow
+constexpr double kMirroredWithinKm = 2.5;  // the reflections of its lamps are seen from this near
 
 const char* kVs = R"(#version 450 core
 layout(location=0) in vec3 aPos;
@@ -273,6 +274,44 @@ void BridgeRenderer::draw(const SettlementView& view) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_3D, 0);
     if (!casting) glDisable(GL_DEPTH_TEST);
+}
+
+void BridgeRenderer::waterLights(const SettlementView& view, std::vector<WaterLight>& out) const {
+    if (view.ruins) return;
+    const bool scifi = view.era == CivilizationEra::SciFi;
+    const float lamp[3] = {scifi ? 0.55f : 1.0f, scifi ? 0.85f : 0.68f, scifi ? 1.0f : 0.36f};
+    for (const auto& [id, m] : meshes_) {
+        const dvec3 origin = view.centreKm + view.spin.rotate(m.frame.origin);
+        const double km = length(origin);
+        if (km > kMirroredWithinKm) continue;
+        const dvec3 x = view.spin.rotate(m.frame.x), y = view.spin.rotate(m.frame.y), z = view.spin.rotate(m.frame.z);
+        const double night = 1.0 - smoothstep(-0.10, 0.12, dot(y, view.sunDir));
+        if (night <= 0.0) continue;
+        const Bridge& b = m.bridge;
+        // As bright as the lamps' glass (the draw above), fading out before the reflections are thinner than a pixel.
+        const double bright = 3.0 * night * (1.0 - smoothstep(kMirroredWithinKm * 0.7, kMirroredWithinKm, km));
+        auto add = [&](double along, double high, double side) {
+            WaterLight light;
+            light.relKm = origin + (x * (along - 0.5 * b.length) + y * high + z * side) / 1000.0;
+            for (int i = 0; i < 3; ++i) light.rgb[i] = float(lamp[i] * bright);
+            out.push_back(light);
+        };
+        if (m.lamps.count >= 2) {
+            // Only those over the water or near it: the others stand over the banks.
+            for (int k = 0; k < m.lamps.count; ++k) {
+                const double along = b.length * k / (m.lamps.count - 1);
+                if (along < b.bankA - 15.0 || along > b.bankB + 15.0) continue;
+                for (double side : {-1.0, 1.0}) add(along, b.deckAt(along) + m.lamps.highM, side * m.lamps.sideM);
+            }
+        } else {
+            // The lines of light along its edges, as lamps some twenty metres apart.
+            const int n = std::max(2, int(std::lround((b.bankB - b.bankA) / 20.0)) + 1);
+            for (int k = 0; k < n; ++k) {
+                const double along = b.bankA + (b.bankB - b.bankA) * k / (n - 1);
+                for (double side : {-1.0, 1.0}) add(along, b.deckAt(along) + 0.35, side * m.lamps.sideM);
+            }
+        }
+    }
 }
 
 }  // namespace wx

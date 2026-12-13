@@ -14,6 +14,7 @@
 #include "planet/spun_terrain.h"
 #include "planet/terrain.h"
 #include "render/ground_textures.h"
+#include "render/water_lights.h"
 
 namespace wx {
 
@@ -40,6 +41,8 @@ public:
     // its spin has it at that time.
     void setClock(double clock);
     void draw(const FrameView& view);
+    // The lamps mirrored in the water of a planet this frame (nearest first; none for -1).
+    void setWaterLights(int planet, std::vector<WaterLight> lights);
     bool idle() const;
 
     // Height of a point above the ground (or the cloud tops of a giant), in km. `posKm` is in the
@@ -106,6 +109,8 @@ private:
     std::vector<std::shared_ptr<Terrain>> terrains_;
     std::vector<Quat> spins_;        // of each planet at clock_
     double clock_ = 0;
+    int lightsPlanet_ = -1;
+    std::vector<WaterLight> waterLights_;
     std::unordered_map<ChunkKey, Chunk, ChunkKeyHash> chunks_;
     std::unordered_set<ChunkKey, ChunkKeyHash> pending_;
     uint64_t generation_ = 0, frame_ = 0;

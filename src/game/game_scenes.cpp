@@ -413,6 +413,63 @@ void Game::placeWaterScene(const std::string& scene) {
         return m;
     };
     const bool sea = scene == "sea";
+    // Landing at sea, the ship faces the finest horizon in sight: the coast or the island that rises highest
+    // over it, across a stretch of open water. Out of the first places with one high enough, the first; else
+    // the best of them.
+    struct Skyline {
+        double angle = -1.0, bearing = 0.0;
+    };
+    auto skyline = [&](const dvec3& dir, double eyeKm) {
+        constexpr int kBearings = 36;
+        double angles[kBearings];
+        for (int k = 0; k < kBearings; ++k) {
+            const double bearing = k * 2.0 * kPi / kBearings;
+            double highest = -1.0, d = 0.6;
+            bool open = true;      // still over the water
+            for (; d < 90.0; d *= 1.3) {
+                const double rise = land.surfaceHeight(beside(dir, bearing, d * 1000.0)) - land.surfaceHeight(dir);
+                // Land closer than a kilometre and a half fills the view: no horizon there.
+                if (rise > 0.0005 && open && d < 1.5) {
+                    highest = -1.0;
+                    break;
+                }
+                if (rise > 0.0005) open = false;
+                highest = std::max(highest, (rise - eyeKm) / d - d / (2.0 * p.radiusKm));
+            }
+            angles[k] = highest;
+        }
+        Skyline best;
+        for (int k = 0; k < kBearings; ++k) {
+            // Broad land rather than one peak: the mean with the bearings on each side.
+            const double broad = (angles[(k + kBearings - 1) % kBearings] + 2.0 * angles[k] + angles[(k + 1) % kBearings]) / 4.0;
+            if (angles[k] > -1.0 && broad > best.angle) best = {broad, k * 2.0 * kPi / kBearings};
+        }
+        return best;
+    };
+    constexpr double kFineSkyline = 0.007;      // radians over the horizon: a range or a cliff well in view
+    Skyline bestSea;
+    dvec3 bestDir;
+    double bestLeast = 0;
+    int seaTried = 0;
+    const Quat turned = spin(nearPlanet_);
+    auto bearingFrom = [&](const dvec3& dir, double bearing) {
+        dvec3 e, n;
+        settlementAxes(dir, e, n);
+        const dvec3 facing = turned.rotate(e * std::cos(bearing) + n * std::sin(bearing)), up = turned.rotate(dir);
+        return normalize(facing - up * dot(facing, up));
+    };
+    auto placeAfloat = [&](const dvec3& dir, const dvec3& heading, double least, double skylineAngle) {
+        const dvec3 up = turned.rotate(dir);
+        footHeading_ = heading;
+        sysKm_ = p.posKm + up * (p.radiusKm + land.surfaceHeight(dir) + opt_.fromHeightKm);
+        rot_ = quatLookAt(normalize(Quat::axisAngle(up, opt_.lookYaw * kPi / 180.0).rotate(footHeading_)), up);
+        onFoot_ = false;
+        parked_ = {};
+        referenceDistanceLy(&nearPlanet_, &altitudeKm_);
+        std::printf("%s: over water %.1f m deep, %.0f m from the nearest bank", scene.c_str(), land.waterDepth(dir) * 1000.0, least);
+        if (skylineAngle > -1.0) std::printf(", facing land %.2f degrees over the horizon", skylineAngle * 180.0 / kPi);
+        std::printf("\n");
+    };
     for (int i = 0; i < 700000; ++i) {
         // A spiral outwards, a point for about every square kilometre, and wider ones past 380 km.
         const double r = i < 400000 ? 0.6 * std::sqrt(double(i)) : 1.6 * std::sqrt(double(i) - 343750.0), a = double(i) * 2.399963229728653;
@@ -433,20 +490,17 @@ void Game::placeWaterScene(const std::string& scene) {
         const dvec3 stand = beside(dir, bank, least + 12.0), ship = beside(dir, bank, least + 48.0);
         const double level = std::max(water, 0.0), up = land.surfaceHeight(stand) - level;
         if (land.waterDepth(stand) > 0 || up > 0.0025) continue;
-        const Quat turned = spin(nearPlanet_);
         auto at = [&](const dvec3& d, double aboveKm) { return p.posKm + turned.rotate(d * (p.radiusKm + land.surfaceHeight(d) + aboveKm)); };
         sysKm_ = at(stand, kEyeM / 1000.0);
         const dvec3 vertical = turned.rotate(stand), ahead = turned.rotate(dir - stand);
         footHeading_ = normalize(ahead - vertical * dot(ahead, vertical));
         if (opt_.fromHeightKm > 0) {
             // In the ship instead, over the water, for the flight down to it.
-            sysKm_ = at(dir, opt_.fromHeightKm);
-            rot_ = quatLookAt(normalize(Quat::axisAngle(vertical, opt_.lookYaw * kPi / 180.0).rotate(footHeading_)), turned.rotate(dir));
-            onFoot_ = false;
-            parked_ = {};
-            referenceDistanceLy(&nearPlanet_, &altitudeKm_);
-            std::printf("%s: over water %.1f m deep, %.0f m from the nearest bank\n", scene.c_str(), land.waterDepth(dir) * 1000.0, least);
-            return;
+            if (!sea) return placeAfloat(dir, footHeading_, least, -1.0);
+            const Skyline seen = skyline(dir, opt_.fromHeightKm);
+            if (seen.angle > bestSea.angle) bestSea = seen, bestDir = dir, bestLeast = least;
+            if (seen.angle < kFineSkyline && ++seaTried < 24) continue;
+            return placeAfloat(bestDir, bearingFrom(bestDir, bestSea.bearing), bestLeast, bestSea.angle);
         }
         // Behind him the ship, on ground that is level under the whole of it.
         onFoot_ = true;
@@ -463,6 +517,7 @@ void Game::placeWaterScene(const std::string& scene) {
         std::printf("%s: %.0f m across at the narrowest, %.1f m deep, %.0f km from the landing place\n", scene.c_str(), narrow, land.waterDepth(dir) * 1000.0, r);
         return;
     }
+    if (bestSea.angle > -1.0) return placeAfloat(bestDir, bearingFrom(bestDir, bestSea.bearing), bestLeast, bestSea.angle);
     throw std::runtime_error("this world has no water of the kind '" + scene + "' near its landing place");
 }
 

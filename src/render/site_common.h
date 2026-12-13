@@ -163,6 +163,9 @@ vec3 cityMass(vec2 plan, float px, float quarter) {
 }
 // What lies outside the city's blocks keeps its own colour there: 1 for a fragment of open country.
 float openCountry = 0.0;
+// Metres of the ground a pixel spans along its longest side, where a shader knows it (0: as far as the
+// distance alone says): seen low over a city, a pixel stretches over several of them away from the eye.
+float footprintM = 0.0;
 // Aerial perspective: past the first hundred metres the air veils what is far, so the farthest towers
 // fade into the colour of the sky at the horizon.
 vec3 haze(vec3 col, float distKm) {
@@ -171,7 +174,8 @@ vec3 haze(vec3 col, float distKm) {
     // next a street, and all of them would change as the camera moves. There it takes by degrees the
     // colour that they have together round each place, and its lamps and windows add up to one light.
     vec3 lights = vec3(0.0);
-    float px = distKm * uPixelM, together = mix(smoothstep(3.5, 17.0, px), uAfar, uNight) * (1.0 - openCountry);
+    float stretched = uPixelM > 0.0 ? footprintM : 0.0, px = max(distKm * uPixelM, 0.5 * stretched);
+    float together = mix(max(smoothstep(3.5, 17.0, px), smoothstep(4.0, 14.0, stretched)), uAfar, uNight) * (1.0 - openCountry);
     if (together > 0.0 || uAfar > 0.0) {
         vec3 at = uToPlan * vec3(gl_FragCoord.xy, 1.0);
         vec2 plan = at.xy / at.z;

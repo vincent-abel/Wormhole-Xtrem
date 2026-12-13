@@ -11,6 +11,7 @@
 #include "planet/civilization.h"
 #include "render/bridge_mesh.h"
 #include "render/settlement_renderer.h"
+#include "render/water_lights.h"
 
 namespace wx {
 
@@ -29,6 +30,8 @@ public:
     const Bridge::Frame* casting(const SettlementView& view) const;
     // Expects the scene's depth buffer bound. While the sun's shadow maps are drawn, only what casts.
     void draw(const SettlementView& view);
+    // The lamps of the bridges near enough for their reflections in the river to be seen, at night.
+    void waterLights(const SettlementView& view, std::vector<WaterLight>& out) const;
 
 private:
     struct Mesh {

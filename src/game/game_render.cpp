@@ -761,6 +761,15 @@ void Game::render() {
         }
         {
             WX_TRACE("planets");
+            // The lamps of the bridges and of the places by the water, mirrored in it.
+            std::vector<WaterLight> lights;
+            if (places) {
+                bridgeRenderer_->waterLights(*places, lights);
+                const CivilizationProfile civ = planetCivilization(nearPlanet_);
+                shoreLights_.collect(*places, *planets_->terrain(nearPlanet_), civ.era, civ.state, lights);
+                keepNearestWaterLights(lights);
+            }
+            planets_->setWaterLights(places ? nearPlanet_ : -1, std::move(lights));
             planets_->draw(view);
         }
         if (places) drawSettlements(*places);

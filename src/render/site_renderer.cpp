@@ -108,6 +108,7 @@ float laneCover(vec2 p, float fray) { return 1.0 - smoothstep(-0.5, 0.9, laneDis
 void main() {
     float r = length(vSite), angle = atan(vSite.y, vSite.x);
     float dist = length(vRel) * 1000.0;
+    footprintM = max(length(dFdx(vSite)), length(dFdy(vSite)));
     float coarse = texture(uNoise, vec3(vSite * 0.013, 0.31)).r;
     float stain = rich(vec3(vSite * 0.047, 0.55)) * 0.6 + rich(vec3(vSite * 0.21, 0.71)) * 0.4;
     bool ruins = (uState == 1);
@@ -606,6 +607,9 @@ void main() {
     vec3 p = vLocal + N * 2.2;
     bool done = false;
     vec3 col = vec3(0.0);
+    // Far off, where its bays are a pixel or less, a facade takes the mean of its walls and its glass.
+    float facadeSmear = 0.0;
+    vec3 facadeMean = vec3(0.0);
     float stain = rich(vec3(vFace.x * 0.9, vFace.y * 0.05, seed * 5.0)) * 0.6 + rich(vec3(vFace * 0.11, seed * 9.0)) * 0.4;
 
     if (kind == 7) {
@@ -671,6 +675,7 @@ void main() {
         } else {
             // Sleek architectural roof panels / solar cells
             float seam = step(0.06, fract(vLocal.x * 0.6)) * step(0.06, fract(vLocal.z * 0.6));
+            seam = mix(0.88, seam, visible(1.67, vLocal.x) * visible(1.67, vLocal.z));     // their mean, where they would shimmer
             albedo = builtAlbedo(roofL, cTex, vTint.rgb) * (0.75 + 0.25 * seam);
             metal = 0.55; rough = 0.32;
         }
@@ -696,7 +701,7 @@ void main() {
         float metalL = uEra == 3 ? (fract(seed * 7.3) < 0.5 ? 24.0 : 25.0) : 6.0;
         vec2 uv = vFace / 2.4 + seed * 3.0;
         vec4 c = builtColour(metalL, uv);
-        float slat = builtPhoto(metalL) ? 1.0 : fract(vFace.y / 0.14);
+        float slat = builtPhoto(metalL) ? 1.0 : mix(0.5, fract(vFace.y / 0.14), visible(0.14, vFace.y));
         albedo = builtAlbedo(metalL, c, vTint.rgb) * (0.85 + 0.25 * slat);
         metal = 0.82; rough = 0.36;
     } else if (kind == 1) {
@@ -819,6 +824,9 @@ void main() {
             }
 
             bool solid = q.y < 0.0 || (cell.y + 1.0) * floorH > topY - 0.5 || cell.y * floorH < botY - 0.01;
+            // A pixel that spans most of a bay would be a window here and the wall between there, and
+            // they would swap from frame to frame as the camera moves.
+            facadeSmear = smoothstep(0.3, 0.8, max(fwidth(q.x) / bw, fwidth(q.y) / floorH));
             // Each room draws its lights from its own cell and the side of the building it is on. On a
             // lofted wall the tangent turns from pixel to pixel, so it is left out there: fed to the hash
             // it scattered the lights of one window into salt and pepper.
@@ -947,6 +955,28 @@ void main() {
                 ao = (builtPhoto(layer) ? 1.0 : 0.74 + 0.26 * c.a) * (1.0 - 0.50 * clamp(deep / max(depth, 0.01), 0.0, 1.0) * (side ? 1.0 : 0.0));
             }
             if (q.y < 0.9 && q.y > 0.0) albedo *= 0.78 + 0.22 * smoothstep(0.0, 0.9, q.y);
+            if (facadeSmear > 0.0) {
+                // The mean: the plain wall, lit as a whole, and the glass of its share of the bay as seen from afar.
+                vec4 c = builtColour(layer, q / tile + seed * 7.0);
+                vec3 wallAlbedo = builtAlbedo(layer, c, vTint.rgb) * (0.78 + 0.36 * stain);
+                if (uEra == 4 && style != 3) wallAlbedo = min(wallAlbedo * 1.28, vec3(0.92));
+                float wallMetal = (uEra == 4 && (style == 1 || style == 3)) ? 0.58 : 0.04;
+                float occluded = cityOcclusion(vLocal + N * 6.0) * (0.78 + 0.22 * smoothstep(0.0, 25.0, vLocal.y));
+                vec3 wall = siteLight(wallAlbedo, wallMetal, builtRough(layer, c, (uEra == 4) ? 0.42 : 0.78), N, toEye, 0.85 * occluded, cityShadow(p));
+                float share = solid ? 0.0 : clamp((hi.x - lo.x) * (hi.y - lo.y) / (bw * floorH), 0.0, 1.0);
+                if (!ruins && share > 0.0) {
+                    float fres = 0.14 + 0.86 * pow(1.0 - max(dot(toEye, N), 0.0), 3.6);
+                    if (uEra == 4) fres = mix(0.38, 1.0, fres);
+                    vec3 refl = mirrored(reflect(V, N), seed);
+                    if (uEra == 4) refl *= vec3(0.62, 0.84, 1.08);
+                    vec3 lamps = (uEra == 4 ? vec3(0.92, 0.88, 0.80) : vec3(1.0, 0.66, 0.32)) * 0.75 * (0.10 + (uEra == 2 ? 0.35 : 0.48) * nightLit);
+                    vec3 pane = mix(vec3(0.20, 0.46, 0.70) * (0.4 + 0.6 * max(dot(N, uSunSite), 0.0)) + lamps * 0.28, refl, clamp(fres + 0.25, 0.0, 1.0));
+                    wall = mix(wall, pane, share);
+                } else if (ruins && share > 0.0) {
+                    wall = mix(wall, siteLight(vec3(0.08, 0.09, 0.09), 0.04, 0.8, N, toEye, occluded, cityShadow(p)), share);
+                }
+                facadeMean = wall;
+            }
         }
         ao *= cityOcclusion(vLocal + N * 6.0) * (0.78 + 0.22 * smoothstep(0.0, 25.0, vLocal.y));
     }
@@ -960,6 +990,7 @@ void main() {
         }
         col = siteLight(albedo, metal, rough, n, toEye, ao, cityShadow(p) * sunShare) + glow;
     }
+    if (facadeSmear > 0.0) col = mix(col, facadeMean + glow * 0.5, facadeSmear);
     oCol = vec4(haze(col, length(vRel)), 1.0);
 })";
 

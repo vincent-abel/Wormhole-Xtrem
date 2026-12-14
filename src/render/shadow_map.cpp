@@ -30,7 +30,7 @@ void bindSunShadows(GLuint program, const dvec3& originKm, const dvec3& east, co
     const SunShadowState& s = sunShadowState();
     const bool on = s.on && !s.drawing;
     glActiveTexture(GL_TEXTURE6);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, on ? s.map : 0);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, on ? s.map : s.blank);
     setInt(program, "uSunShadow", 6);
     glActiveTexture(GL_TEXTURE0);
     glUniformMatrix4fv(glGetUniformLocation(program, "uSunShadowMat"), kSunCascades, GL_FALSE, &s.lookup[0].m[0]);
@@ -64,13 +64,25 @@ SunShadowMaps::SunShadowMaps(int size) : size_(size) {
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("shadow framebuffer is incomplete");
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     sunShadowState().map = map_;
+    glGenTextures(1, &blank_);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, blank_);
+    glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_DEPTH_COMPONENT32F, 1, 1, kSunCascades);
+    const float nearest[kSunCascades] = {};
+    glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, 1, 1, kSunCascades, GL_DEPTH_COMPONENT, GL_FLOAT, nearest);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_COMPARE_FUNC, GL_GEQUAL);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    sunShadowState().blank = blank_;
 }
 
 SunShadowMaps::~SunShadowMaps() {
     off();
-    sunShadowState().map = 0;
+    sunShadowState().map = sunShadowState().blank = 0;
     glDeleteFramebuffers(1, &fbo_);
     glDeleteTextures(1, &map_);
+    glDeleteTextures(1, &blank_);
 }
 
 void SunShadowMaps::off() {

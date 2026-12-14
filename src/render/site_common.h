@@ -45,6 +45,7 @@ struct PilotFigure {
     // In water: how high its surface is over the feet (metres), how much he swims (0 on his feet .. 1),
     // where he is in his strokes (radians) and how much of them shows (0 treading water .. 1).
     double waterM = 0, swimming = 0, stroke = 0, stroking = 0;
+    dvec3 movedM;             // how far he went since the last frame, in the site's metres
 };
 
 // How bright the lamps of a city are together from tens of kilometres: still short of white.

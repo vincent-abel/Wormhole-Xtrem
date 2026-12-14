@@ -20,6 +20,8 @@ struct SunShadowState {
     bool on = false;          // the maps hold this frame's shadows
     bool drawing = false;     // the maps are being drawn: only what casts a shadow is drawn, nothing reads them
     GLuint map = 0;           // depth array texture, one layer per cascade
+    GLuint blank = 0;         // one texel of depth per cascade, read while the maps are off (a shadow sampler
+                              // may not be given no texture, nor one of colours)
     Mat4 lookup[kSunCascades];      // km relative to the camera -> texture coordinates and depth
     float reachKm[kSunCascades] = {0, 0, 0};   // far edge of each cascade, distance from the camera
 };
@@ -96,7 +98,7 @@ public:
 
 private:
     int size_;
-    GLuint map_ = 0, fbo_ = 0;
+    GLuint map_ = 0, fbo_ = 0, blank_ = 0;
     Mat4 caster_[kSunCascades];
     Mat4 lookup_[kSunCascades];
     float reachKm_[kSunCascades] = {0, 0, 0};

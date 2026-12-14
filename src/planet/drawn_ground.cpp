@@ -5,8 +5,6 @@
 
 namespace wx {
 
-namespace {
-// The face of the cube a direction goes through, and where (the inverse of cubeDirection).
 int cubePlace(const dvec3& d, double& u, double& v) {
     const double x = std::fabs(d.x), y = std::fabs(d.y), z = std::fabs(d.z);
     if (x >= y && x >= z) {
@@ -23,7 +21,33 @@ int cubePlace(const dvec3& d, double& u, double& v) {
     v = d.y / z;
     return d.z > 0 ? 4 : 5;
 }
+
+namespace {
+// The height of a quad's surface at (s, t) in it, from the heights of its corners: its two triangles
+// meet along the diagonal from its corner (1, 0) to (0, 1).
+template <typename Corner>
+double inQuad(double s, double t, const Corner& corner) {
+    const double h10 = corner(1, 0), h01 = corner(0, 1);
+    if (s + t <= 1.0) {
+        const double h00 = corner(0, 0);
+        return h00 + (h10 - h00) * s + (h01 - h00) * t;
+    }
+    const double h11 = corner(1, 1);
+    return h11 + (h01 - h11) * (1.0 - s) + (h10 - h11) * (1.0 - t);
+}
 }  // namespace
+
+double meshHeight(const Terrain& terrain, int level, const dvec3& dir) {
+    double u, v;
+    const int face = cubePlace(dir, u, v);
+    const int64_t n = int64_t(kChunkQuads) << level;
+    const double a = (u + 1.0) * 0.5 * double(n), b = (v + 1.0) * 0.5 * double(n);
+    const int64_t i = std::clamp(int64_t(a), int64_t(0), n - 1), j = std::clamp(int64_t(b), int64_t(0), n - 1);
+    const int octaves = std::min(level + 5, kMaxOctaves);
+    return inQuad(a - double(i), b - double(j), [&](int di, int dj) {
+        return terrain.surfaceHeight(cubeDirection(face, -1.0 + 2.0 * double(i + di) / double(n), -1.0 + 2.0 * double(j + dj) / double(n)), octaves);
+    });
+}
 
 DrawnGround::DrawnGround(const Terrain& terrain) : terrain_(terrain), first_(std::max(0, terrain.maxLevel() - kDrawnLevels)) {}
 
@@ -46,17 +70,7 @@ void DrawnGround::offsets(const dvec3& dir, double out[kDrawnLevels]) {
         const int64_t n = int64_t(kChunkQuads) << level;
         const double a = (u + 1.0) * 0.5 * double(n), b = (v + 1.0) * 0.5 * double(n);
         const int64_t i = std::clamp(int64_t(a), int64_t(0), n - 1), j = std::clamp(int64_t(b), int64_t(0), n - 1);
-        const double s = a - double(i), t = b - double(j);
-        // The two triangles of a quad meet along the diagonal from its corner (1, 0) to (0, 1).
-        const double h10 = vertex(level, face, i + 1, j), h01 = vertex(level, face, i, j + 1);
-        double h;
-        if (s + t <= 1.0) {
-            const double h00 = vertex(level, face, i, j);
-            h = h00 + (h10 - h00) * s + (h01 - h00) * t;
-        } else {
-            const double h11 = vertex(level, face, i + 1, j + 1);
-            h = h11 + (h01 - h11) * (1.0 - s) + (h10 - h11) * (1.0 - t);
-        }
+        const double h = inQuad(a - double(i), b - double(j), [&](int di, int dj) { return vertex(level, face, i + di, j + dj); });
         out[k] = h - ground;
     }
 }

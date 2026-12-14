@@ -34,6 +34,15 @@ public:
         }
         cv_.notify_one();
     }
+    // Before every job already waiting: for what the player is held up by.
+    void submitFirst(std::function<void()> job) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            queue_.push_front(std::move(job));
+            ++pending_;
+        }
+        cv_.notify_one();
+    }
     // Jobs queued or running.
     int pending() const { return pending_.load(); }
 

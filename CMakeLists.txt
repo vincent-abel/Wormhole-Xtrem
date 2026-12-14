@@ -84,6 +84,7 @@ add_library(wx_core STATIC
   src/game/menu.cpp
   src/game/hyperdrive.cpp
   src/core/paths.cpp
+  src/core/thread_priority.cpp
   src/core/disk_cache.cpp
   src/core/json.cpp
   src/model/names.cpp

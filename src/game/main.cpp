@@ -116,6 +116,7 @@ void usage() {
         "  --record-seconds S  length of a recording (default 40)\n"
         "  --frame-log FILE    write the time of every frame and of its slowest parts to FILE\n"
         "                      (also $WORMHOLE_FRAME_LOG)\n"
+        "                      ($WORMHOLE_GL_DEBUG set: a debug context, its errors and warnings on stderr)\n"
         "  --galaxy X,Y,Z      start in the galaxy of this universe cell instead of the home galaxy\n"
         "  --jump-galaxy X,Y,Z start with a hyperspace jump to the galaxy of this universe cell\n"
         "  --list-galaxies     print the galaxies around the home galaxy and quit\n"

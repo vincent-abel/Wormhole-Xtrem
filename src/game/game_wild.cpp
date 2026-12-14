@@ -285,6 +285,10 @@ void Game::prepareWild(const dvec3& camKm, const Mat4& viewProj) {
         w.belowM = a.belowM;
         w.pitch = a.pitch;
         w.shown = a.shown;
+        // Its own motion since the last frame, for the temporal antialiasing; none for a jump (a group
+        // just made, or put in its place).
+        const dvec3 moved = turned.rotate(a.movedKm) * 1000.0;
+        if (length(moved) < 30.0) w.movedM = {dot(moved, v.east), dot(moved, v.up), dot(moved, v.north)};
         animals.push_back(w);
     }
 }

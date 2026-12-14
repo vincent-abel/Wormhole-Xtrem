@@ -220,10 +220,12 @@ namespace {
 constexpr double kOnSiteKm = 3.0;        // nearer than this to a gate a player on foot is drawn with its site
 constexpr double kPilotSeenKm = 0.45;    // further, a person is too small to see
 
-// A player on foot as a person standing in a view, from where his eyes are from the camera.
-PilotFigure figureOf(const RemotePlayerState& s, const dvec3& eyesKm, const Quat& rot, const SiteView& v) {
-    const dvec3 m = (eyesKm - v.originKm) * 1000.0, fwd = basisFromQuat(rot).fwd;
+// A player on foot as a person standing in a view, from where his eyes are from the camera, and how
+// far he went since the last frame (km, system frame).
+PilotFigure figureOf(const RemotePlayerState& s, const dvec3& eyesKm, const Quat& rot, const dvec3& movedKm, const SiteView& v) {
+    const dvec3 m = (eyesKm - v.originKm) * 1000.0, fwd = basisFromQuat(rot).fwd, moved = movedKm * 1000.0;
     PilotFigure f;
+    f.movedM = {dot(moved, v.east), dot(moved, v.up), dot(moved, v.north)};
     f.atM = {dot(m, v.east), dot(m, v.up) - kEyeM, dot(m, v.north)};
     f.heading = std::atan2(dot(fwd, v.east), dot(fwd, v.north));
     f.lookPitch = std::asin(clampd(dot(fwd, v.up), -1.0, 1.0));
@@ -235,12 +237,34 @@ PilotFigure figureOf(const RemotePlayerState& s, const dvec3& eyesKm, const Quat
 
 }  // namespace
 
+void Game::trackPilots() {
+    std::unordered_map<PlayerId, PilotTrack> now;
+    for (const OtherPlayer& o : otherPlayers()) {
+        const int planet = o.state.zone.planet;
+        if (!o.state.onFoot || planet < 0 || planet >= int(system_.planets.size())) continue;
+        PilotTrack t{planet, o.state.posKm, time_, {}};
+        const auto was = pilotTracks_.find(o.state.id);
+        // None after a pause, a jump in time or a move to another world.
+        if (was != pilotTracks_.end() && was->second.planet == planet && time_ > was->second.time && time_ - was->second.time < 0.25) {
+            const dvec3 moved = spin(planet).rotate(t.bodyKm - was->second.bodyKm);
+            if (length(moved) < 0.03) t.movedKm = moved;
+        }
+        now.emplace(o.state.id, t);
+    }
+    pilotTracks_.swap(now);
+}
+
+dvec3 Game::pilotMovedKm(PlayerId id) const {
+    const auto it = pilotTracks_.find(id);
+    return it != pilotTracks_.end() ? it->second.movedKm : dvec3();
+}
+
 std::vector<PilotFigure> Game::pilotsOnSite(const SiteView& site) const {
     std::vector<PilotFigure> out;
     const dvec3 camKm = sysKm_ + cameraOffsetKm_;
     for (const OtherPlayer& o : otherPlayers())
         if (o.state.onFoot && o.state.zone.planet == sitePlanet_ && length(o.posKm - camKm - site.originKm) < kOnSiteKm) {
-            out.push_back(figureOf(o.state, o.posKm - camKm, o.rot, site));
+            out.push_back(figureOf(o.state, o.posKm - camKm, o.rot, pilotMovedKm(o.state.id), site));
             putInWater(out.back(), o.state.id);
         }
     return out;
@@ -256,7 +280,7 @@ void Game::drawPilotsInTheWild(const dvec3& camKm, const Mat4& viewProj, const s
         dvec3 feet = spin(planet).conjugate().rotate(o.posKm - system_.planets[size_t(planet)].posKm);
         feet -= normalize(feet) * (kEyeM / 1000.0);
         SiteView v = wildView(planet, feet, camKm, viewProj);
-        v.pilots.push_back(figureOf(o.state, o.posKm - camKm, o.rot, v));
+        v.pilots.push_back(figureOf(o.state, o.posKm - camKm, o.rot, pilotMovedKm(o.state.id), v));
         putInWater(v.pilots.back(), o.state.id);
         siteRenderer_->drawPilots(v);
     }

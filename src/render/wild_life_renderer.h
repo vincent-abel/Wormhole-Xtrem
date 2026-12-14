@@ -30,6 +30,7 @@ struct WildAnimal {
     float sizeM = 1, seed = 0, gait = 0, pace = 0, graze = 0, alarm = 0;
     float belowM = 0;       // a fish: how deep under the water it swims
     float shown = 1;        // a fish: how much of it shows (0 where the water is too shallow)
+    dvec3 movedM;           // how far it went since the last frame, in the view's axes
 };
 
 // The sward as it is kept on the GPU: its tufts in the metres of a view fixed on the ground near the
@@ -58,6 +59,9 @@ public:
     void setLook(const FloraLook& look, uint64_t planetSeed, PlanetType type);
     void drawPlants(const SiteView& view, const std::vector<WildPlant>& plants);
     void drawAnimals(const SiteView& view, const std::vector<WildAnimal>& animals);
+    // How far the animals of the last drawAnimals (into the picture) moved on it since the frame
+    // before, into the motion target of the temporal antialiasing; once.
+    void drawAnimalsMotion();
     // The tufts and their patches, in the metres of the view drawSward is then given.
     void setSward(const std::vector<WildTuft>& tufts, std::vector<WildSwardPatch> patches);
     // Drawn over the ground, whose colour each tuft takes from the picture as it stands at its foot
@@ -96,6 +100,10 @@ private:
     FloraLook look_;
     float coat_[kCreatureCount][2][3] = {};   // the two colours of each kind of animal on this world
     int plantsDrawn_ = 0, animalsDrawn_ = 0, tuftsDrawn_ = 0;
+    // What the last drawAnimals into the picture drew, for drawAnimalsMotion.
+    std::vector<float> motionLists_[kCreatureCount][kLods];
+    SiteView motionView_;
+    bool motionReady_ = false;
 };
 
 }  // namespace wx

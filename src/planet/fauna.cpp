@@ -542,14 +542,19 @@ void Fauna::update(const dvec3& cameraKm, double time, double dt, const std::vec
     }
     std::sort(keys.begin(), keys.end());
     animals_.clear();
+    std::vector<dvec3> before;
     for (uint64_t key : keys) {
         Group& g = groups_[key];
         if (g.members.empty()) continue;
+        before.clear();
+        for (const Member& m : g.members) before.push_back(m.posKm);
         if (g.kind == Creature::Bird || g.kind == Creature::Floater) moveFlock(g, time, dt, threats);
         else if (g.kind == Creature::Fish) moveSchool(g, time, dt, threats);
         else moveHerd(g, time, dt, threats, cameraKm);
-        for (const Member& m : g.members) {
+        for (size_t n = 0; n < g.members.size(); ++n) {
+            const Member& m = g.members[n];
             Animal a;
+            if (n < before.size()) a.movedKm = m.posKm - before[n];
             a.kind = g.kind;
             a.posKm = m.posKm;
             a.up = normalize(m.posKm);

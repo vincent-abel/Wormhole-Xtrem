@@ -462,6 +462,17 @@ private:
         Quat shipRot;
     };
     std::vector<OtherPlayer> otherPlayers() const;
+    // How far each other player on foot went since the last frame (system frame, km), for the temporal
+    // antialiasing: noted once a frame from where he stands on his planet.
+    struct PilotTrack {
+        int planet = -1;
+        dvec3 bodyKm;          // planet frame
+        double time = 0;
+        dvec3 movedKm;
+    };
+    std::unordered_map<PlayerId, PilotTrack> pilotTracks_;
+    void trackPilots();
+    dvec3 pilotMovedKm(PlayerId id) const;
     std::vector<PilotFigure> pilotsOnSite(const SiteView& site) const;   // those on foot near the gate
     void drawPilotsInTheWild(const dvec3& camKm, const Mat4& viewProj, const std::optional<SiteView>& site);
     void drawControls();

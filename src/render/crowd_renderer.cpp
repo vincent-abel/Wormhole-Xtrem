@@ -27,6 +27,7 @@ namespace {
 // simplified up to the third, as a few hundred triangles up to the fourth, and not at all beyond.
 constexpr double kLodM[kFigureLods] = {4.5, 24.0, 90.0, CrowdRenderer::kFiguresWithinM};
 constexpr int kMaxPeople = 1024;
+constexpr int kPilotRows = 16;     // past the people of the site: the pilots drawn away from it (drawPilots)
 // The ground a ship on the plaza takes, with room to walk round it: half its width and half its length,
 // for the wider of its designs (render/ship_design.h).
 constexpr double kShipHalfWidthM = std::max({kModernShip.halfWidth, kClassicShip.halfWidth, kRunicShip.halfWidth}) + 2.8, kShipHalfLengthM = kShipHalfLength + 3.6;
@@ -686,7 +687,7 @@ CrowdRenderer::CrowdRenderer(const std::string& assetsDirectory) {
 
     glGenTextures(1, &boneTexture_);
     glBindTexture(GL_TEXTURE_2D, boneTexture_);
-    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32F, kRowTexels, kMaxPeople);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32F, kRowTexels, kMaxPeople + kPilotRows);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -853,8 +854,9 @@ void CrowdRenderer::updatePeople(const SiteView& view, bool crowd) {
         entries.push_back(e);
     }
     // The other players.
+    const int room = rowBase_ > 0 ? kMaxPeople + kPilotRows - rowBase_ : kMaxPeople;
     for (const PilotFigure& p : view.pilots) {
-        if (int(entries.size()) >= kMaxPeople) break;
+        if (int(entries.size()) >= room) break;
         const double dist = length(p.atM + dvec3(0, 1.2, 0) - view.cameraM);
         if (dist > kLodM[kFigureLods - 1]) continue;
         Rng rng(hashCombine(uint64_t(p.seed), 0x50494C4Full));
@@ -880,7 +882,11 @@ void CrowdRenderer::updatePeople(const SiteView& view, bool crowd) {
         float* out = e.row;
         for (const BoneTransform& b : pose.bones) out = writeBone(out, b);
         writeLooks(out, rng, cast_ ? 0 : e.variant, p.atM.x, p.atM.y, p.atM.z, p.heading, scale, girth, cast_ ? ages_[size_t(e.variant)] : -1.0, cast_ && darkHair_[size_t(e.variant)]);
-        std::fill(e.row + kMotionTexel * 4, e.row + kRowTexels * 4, 0.0f);
+        float* moved = e.row + kMotionTexel * 4;
+        moved[0] = float(p.movedM.x);
+        moved[1] = float(p.movedM.y);
+        moved[2] = float(p.movedM.z);
+        moved[3] = 0.0f;
         entries.push_back(e);
     }
     // The portrait scene: one figure of each kind in a row, turning their heads slowly; who they are
@@ -918,7 +924,7 @@ void CrowdRenderer::updatePeople(const SiteView& view, bool crowd) {
     for (int variant = 0; variant < kinds; ++variant)
         for (int lod = 0; lod < kFigureLods; ++lod) {
             Group& g = groups_[size_t(variant)][size_t(lod)];
-            g.row0 = row;
+            g.row0 = rowBase_ + row;
             for (const Entry& e : entries) {
                 if (e.variant != variant || e.lod != lod) continue;
                 std::copy(e.row, e.row + kRowTexels * 4, rows_.begin() + std::ptrdiff_t(row) * kRowTexels * 4);
@@ -929,7 +935,7 @@ void CrowdRenderer::updatePeople(const SiteView& view, bool crowd) {
     peopleDrawn_ = row;
     if (row > 0) {
         glBindTexture(GL_TEXTURE_2D, boneTexture_);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kRowTexels, row, GL_RGBA, GL_FLOAT, rows_.data());
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, rowBase_, kRowTexels, row, GL_RGBA, GL_FLOAT, rows_.data());
         glBindTexture(GL_TEXTURE_2D, 0);
     }
 }
@@ -1047,6 +1053,7 @@ void CrowdRenderer::draw(const SiteView& view) {
 }
 
 void CrowdRenderer::drawMotion() {
+    drawPilotsMotion();
     if (!motionReady_) return;
     motionReady_ = false;
     glDisable(GL_BLEND);
@@ -1061,16 +1068,45 @@ void CrowdRenderer::drawMotion() {
     glBindVertexArray(0);
 }
 
+void CrowdRenderer::drawPilotsMotion() {
+    if (pilotDraws_.empty()) return;
+    const auto siteGroups = groups_;
+    const int siteDrawn = peopleDrawn_;
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glUseProgram(peopleProgram_);
+    setInt(peopleProgram_, "uMotion", 1);
+    for (const PilotDraw& d : pilotDraws_) {
+        groups_ = d.groups;
+        peopleDrawn_ = 1;
+        drawPeople(d.view, false);
+    }
+    setInt(peopleProgram_, "uMotion", 0);
+    groups_ = siteGroups;
+    peopleDrawn_ = siteDrawn;
+    pilotDraws_.clear();
+    glBindVertexArray(0);
+}
+
 void CrowdRenderer::drawPilots(const SiteView& view) {
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_GREATER);
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
+    // Each in a row of its own past those of the site's people: what draw() left of them (their rows,
+    // groups and count) is kept, for their motion and the next shadow maps, of which these are not.
+    if (!pilotDraws_.empty() && pilotDraws_.front().view.time != view.time) pilotDraws_.clear();   // of an earlier frame
+    const auto siteGroups = groups_;
+    const int siteDrawn = peopleDrawn_;
+    rowBase_ = kMaxPeople + std::min(int(pilotDraws_.size()), kPilotRows - 1);
     updatePeople(view, false);
+    rowBase_ = 0;
     drawPeople(view, false);
     drawFlatShadows(view, [&] { drawPeople(view, true); });
-    peopleDrawn_ = 0;       // they are not of the site: none of them in its next shadow maps
+    if (peopleDrawn_ > 0 && int(pilotDraws_.size()) < kPilotRows - 1) pilotDraws_.push_back({view, groups_});
+    groups_ = siteGroups;
+    peopleDrawn_ = siteDrawn;
     glBindVertexArray(0);
 }
 

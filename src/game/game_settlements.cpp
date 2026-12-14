@@ -6,6 +6,7 @@
 // out on another thread too; the rest of the planet's as patches of ground, and all of them as lights
 // at night.
 #include "game/game.h"
+#include "core/thread_priority.h"
 #include "model/site_dressing.h"
 #include "planet/alien_parts.h"
 
@@ -453,6 +454,8 @@ void Game::updateFarLights(uint64_t key, const CivilizationProfile& civ) {
     farLightsCancel_ = std::make_shared<std::atomic<bool>>(false);
     farLightsLoading_ = std::async(std::launch::async, [key, planet = system_.planets[size_t(nearPlanet_)], jobs = std::move(jobs), gate = std::move(gate),
                                                         cancel = farLightsCancel_] {
+        // Seconds of one core, wanted only some time later: the chunks of the terrain go first.
+        LowThreadPriority low;
         FarLightsLoad load;
         load.key = key;
         auto keep = [&](int id, const Site& site) {

@@ -17,6 +17,7 @@ namespace {
 
 constexpr double kWindHeading = 1.1;   // as PlazaLifeRenderer's
 constexpr double kMinWingPixels = 14.0; // the least span of a bird on the screen
+constexpr int kAnimalFloats = 16;       // the instance data of an animal: four vec4
 constexpr double kFarthestPlantM = 3000.0;   // the far forest's reach
 
 // The plants: they bend with the wind, more towards their top, and the grass and the leaves flutter.
@@ -190,8 +191,10 @@ layout(location=2) in vec4 aData;    // part, then what the part needs
 layout(location=3) in vec4 aWhere;   // x, height, z, heading
 layout(location=4) in vec4 aLook;    // size, seed, gait, pace
 layout(location=5) in vec4 aMore;    // graze (a fish: how much of it shows), alarm, pitch, depth of a fish
+layout(location=6) in vec4 aMoved;   // how far it went since the last frame (x, height, z), in metres
 uniform int uKind;
 out vec3 vLocal; out vec3 vRel; out vec3 vNormal; out vec3 vModel; out vec4 vData; out float vSeed; out vec2 vMore;
+out vec2 vMotion;                    // how far the point moved on the screen since the last frame, in NDC
 flat out float vBeat;
 vec3 turnX(vec3 p, float a) { float c = cos(a), s = sin(a); return vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c); }
 vec3 turnZ(vec3 p, float a) { float c = cos(a), s = sin(a); return vec3(p.x * c - p.y * s, p.x * s + p.y * c, p.z); }
@@ -251,16 +254,21 @@ void main() {
     vec3 seen = vRel;
     if (uKind == 3) seen -= normalize(vRel) * min((aMore.w + 0.2 * aLook.x + 0.1) * 0.001 / max(abs(dot(normalize(vRel), uAxes[1])), 0.25), length(vRel) * 0.5);
     gl_Position = uViewProj * vec4(seen, 1.0);
+    vec4 before = uViewProj * vec4(seen + placed(local - aMoved.xyz) - vRel, 1.0);
+    vMotion = gl_Position.xy / gl_Position.w - before.xy / max(before.w, 1e-6);
 })";
 const char* kAnimalFs = R"(
 in vec3 vLocal; in vec3 vRel; in vec3 vNormal; in vec3 vModel; in vec4 vData; in float vSeed; in vec2 vMore;
+in vec2 vMotion;
 flat in float vBeat;
 uniform vec3 uCoatA, uCoatB, uGlow;
 uniform float uGlows, uUnderwater, uCasting;
 uniform int uKind;
+uniform int uMotion;                 // 1: only the motion on the screen is drawn (drawAnimalsMotion())
 out vec4 oCol;
 void main() {
     if (uCasting > 0.5) { oCol = vec4(0.0); return; }   // drawn into the shadow maps: only its depth counts
+    if (uMotion == 1) { oCol = vec4(vMotion, 0.0, 1.0); return; }
     int part = int(vData.x + 0.5);
     vec3 n = normalize(vNormal);
     if (!gl_FrontFacing) n = -n;
@@ -499,7 +507,7 @@ WildLifeRenderer::WildLifeRenderer() {
             append(all, mesh, animals_[k][lod]);
             animals_[k][lod].radius = std::max(radius, 0.1f);
         }
-    upload(animalVao_, animalVbo_, animalInstances_, all, 3);
+    upload(animalVao_, animalVbo_, animalInstances_, all, 4);
     all.clear();
     for (int lod = 0; lod < kSwardLods; ++lod) append(all, swardMesh(lod), sward_[lod]);
     upload(swardVao_, swardVbo_, swardInstances_, all, 3);
@@ -641,7 +649,7 @@ void WildLifeRenderer::drawAnimals(const SiteView& view, const std::vector<WildA
         const int lod = d < radiusM * 40.0 ? 0 : 1;
         const float graze = a.kind == Creature::Fish ? a.shown : a.graze;   // a fish does not graze: how much of it shows
         lists[k][lod].insert(lists[k][lod].end(), {float(a.atM.x), float(a.atM.y), float(a.atM.z), a.heading, size, a.seed, a.gait, a.pace, graze,
-                                                   a.alarm, a.pitch, a.belowM});
+                                                   a.alarm, a.pitch, a.belowM, float(a.movedM.x), float(a.movedM.y), float(a.movedM.z), 0.0f});
         ++animalsDrawn_;
     }
     setSiteCommon(animalProgram_, view, noise_);
@@ -665,10 +673,39 @@ void WildLifeRenderer::drawAnimals(const SiteView& view, const std::vector<WildA
             const std::vector<float>& list = lists[k][lod];
             if (list.empty()) continue;
             glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(list.size() * sizeof(float)), list.data(), GL_STREAM_DRAW);
-            glDrawArraysInstanced(GL_TRIANGLES, animals_[k][lod].first, animals_[k][lod].count, GLsizei(list.size() / 12));
+            glDrawArraysInstanced(GL_TRIANGLES, animals_[k][lod].first, animals_[k][lod].count, GLsizei(list.size() / kAnimalFloats));
         }
         if (fish) glDisable(GL_BLEND);
     }
+    glBindVertexArray(0);
+    if (!sunShadowState().drawing) {
+        for (int k = 0; k < kCreatureCount; ++k)
+            for (int lod = 0; lod < kLods; ++lod) motionLists_[k][lod].swap(lists[k][lod]);
+        motionView_ = view;
+        motionReady_ = animalsDrawn_ > 0;
+    }
+}
+
+void WildLifeRenderer::drawAnimalsMotion() {
+    if (!motionReady_) return;
+    motionReady_ = false;
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    setSiteCommon(animalProgram_, motionView_, noise_);
+    setFloat(animalProgram_, "uCasting", 0.0);
+    setInt(animalProgram_, "uMotion", 1);
+    glBindVertexArray(animalVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, animalInstances_);
+    for (int k = 0; k < kCreatureCount; ++k) {
+        setInt(animalProgram_, "uKind", k);
+        for (int lod = 0; lod < kLods; ++lod) {
+            const std::vector<float>& list = motionLists_[k][lod];
+            if (list.empty()) continue;
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(list.size() * sizeof(float)), list.data(), GL_STREAM_DRAW);
+            glDrawArraysInstanced(GL_TRIANGLES, animals_[k][lod].first, animals_[k][lod].count, GLsizei(list.size() / kAnimalFloats));
+        }
+    }
+    setInt(animalProgram_, "uMotion", 0);
     glBindVertexArray(0);
 }
 

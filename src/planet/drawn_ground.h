@@ -12,6 +12,12 @@ namespace wx {
 constexpr double kChunkSplitFactor = 8.0;    // a chunk is split when nearer than this many of its radii
 constexpr int kDrawnLevels = 8;              // of detail, each half as fine as the one after it
 
+// The face of the cube a direction goes through, and where on it, u and v in [-1, 1] (the inverse of
+// cubeDirection).
+int cubePlace(const dvec3& dir, double& u, double& v);
+// The height (km) of the mesh of a chunk of that level at a direction (unit, planet frame), as drawn.
+double meshHeight(const Terrain& terrain, int level, const dvec3& dir);
+
 class DrawnGround {
 public:
     explicit DrawnGround(const Terrain& terrain);

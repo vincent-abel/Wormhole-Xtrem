@@ -4,6 +4,10 @@
 
 namespace wx {
 
+namespace {
+constexpr double kOverDrawnGroundKm = 0.001;    // the least the camera keeps over the ground as drawn
+}  // namespace
+
 int Game::wantedSamples() const {
     const int n = opt_.antialiasing > 0 ? opt_.antialiasing : settings_.antialiasing;
     GLint most = 1;
@@ -357,6 +361,7 @@ dvec3 Game::cockpitHeadM() const {
 }
 
 void Game::render() {
+    trackPilots();
     const Basis basis = viewBasis();                 // the camera's axes
     // The ship's own; seen from the pilot's seat, leant along the slope it stands on, as the view is.
     const Basis shipBasis = basisFromQuat(!chaseView_ && !onFoot_ ? restLean(rot_) : rot_);
@@ -464,6 +469,17 @@ void Game::render() {
         if (afloat_ > 0 && nearPlanet_ >= 0) cameraOffsetKm += shipBobKm(normalize(sysKm_ - system_.planets[size_t(nearPlanet_)].posKm));
     }
 
+    // Nor under the ground as it is drawn: until the finer chunks of the terrain under the camera come
+    // in (on a busy machine, after a landing or a fast walk), a coarse one stands for them and may pass
+    // over the real ground by more than the height of the eyes. The camera rises over it meanwhile,
+    // and comes down again as the finer ones replace it.
+    if (inSystem_ && nearPlanet_ >= 0 && altitudeKm_ < 2.0) {
+        const dvec3 eyeKm = sysKm_ + cameraOffsetKm;
+        const double above = planets_->drawnAboveKm(nearPlanet_, eyeKm);
+        const double clearance = planets_->altitude(nearPlanet_, eyeKm) - above;
+        if (above > 0.0 && clearance < kOverDrawnGroundKm)
+            cameraOffsetKm += normalize(eyeKm - system_.planets[size_t(nearPlanet_)].posKm) * (kOverDrawnGroundKm - clearance);
+    }
     cameraOffsetKm_ = cameraOffsetKm;
 
     shadowTex_ = 0;
@@ -1025,6 +1041,7 @@ void Game::render() {
             glPolygonOffset(1.0f, 64.0f);
             if (siteRenderer_) siteRenderer_->drawMotion();
             if (townCrowd_) townCrowd_->drawMotion();
+            if (wildLife_) wildLife_->drawAnimalsMotion();
             glDisable(GL_POLYGON_OFFSET_FILL);
             glDepthFunc(GL_GREATER);
             glDepthMask(GL_TRUE);

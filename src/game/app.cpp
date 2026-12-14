@@ -6,6 +6,15 @@
 
 namespace wx {
 
+namespace {
+// With $WORMHOLE_GL_DEBUG set, the driver checks every call and reports what it finds wrong: on the
+// thread of the faulty call, so that a debugger stops in it.
+void APIENTRY onGlMessage(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei, const GLchar* message, const void*) {
+    if (severity == GL_DEBUG_SEVERITY_NOTIFICATION) return;
+    std::fprintf(stderr, "GL %s (source 0x%x, type 0x%x, id %u): %s\n", severity == GL_DEBUG_SEVERITY_HIGH ? "error" : "warning", source, type, id, message);
+}
+}  // namespace
+
 Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     // A plain start opens the title menu with nothing loaded; anything asked on the command line
     // (a scene, a position, a save, a recording...) goes straight into the world as before.
@@ -30,6 +39,8 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 5);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     glfwWindowHint(GLFW_VISIBLE, opt_.hidden ? GLFW_FALSE : GLFW_TRUE);
+    const bool glDebug = !environment("WORMHOLE_GL_DEBUG").empty();
+    if (glDebug) glfwWindowHint(GLFW_OPENGL_DEBUG_CONTEXT, GLFW_TRUE);
     GLFWmonitor* monitor = nullptr;
     if (opt_.fullscreen) {
         monitor = glfwGetPrimaryMonitor();
@@ -42,6 +53,11 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     windowSystem_.window = window_;
     glfwMakeContextCurrent(window_);
     glfwSwapInterval(opt_.screenshot.empty() && opt_.record.empty() ? 1 : 0);
+    if (glDebug) {
+        glEnable(GL_DEBUG_OUTPUT);
+        glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+        glDebugMessageCallback(onGlMessage, nullptr);
+    }
     glfwSetWindowUserPointer(window_, this);
     glfwSetScrollCallback(window_, onScroll);
     glfwSetMouseButtonCallback(window_, onMouseButton);

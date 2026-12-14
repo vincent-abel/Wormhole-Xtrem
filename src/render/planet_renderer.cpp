@@ -1080,14 +1080,50 @@ PlanetRenderer::Chunk* PlanetRenderer::lookup(const ChunkKey& key) {
     return &it->second;
 }
 
-void PlanetRenderer::request(const ChunkKey& key) {
-    if (pending_.count(key) || pending_.size() >= kMaxPendingChunks) return;
+void PlanetRenderer::request(const ChunkKey& key, bool first) {
+    // The chunks under the camera go past the limit, and before the others: until they come, a
+    // coarser one is drawn there, which may stand over the eyes.
+    if (pending_.count(key) || (pending_.size() >= kMaxPendingChunks && !first)) return;
     pending_.insert(key);
-    jobs_.submit([shared = shared_, terrain = terrains_[size_t(key.planet)], key, generation = generation_] {
+    auto job = [shared = shared_, terrain = terrains_[size_t(key.planet)], key, generation = generation_, first] {
         Result r{generation, key, buildChunk(*terrain, key.face, key.level, key.i, key.j)};
         std::lock_guard<std::mutex> lock(shared->mutex);
-        shared->done.push_back(std::move(r));
-    });
+        if (first) shared->done.insert(shared->done.begin(), std::move(r));
+        else shared->done.push_back(std::move(r));
+    };
+    if (first) jobs_.submitFirst(std::move(job));
+    else jobs_.submit(std::move(job));
+}
+
+bool PlanetRenderer::underCamera(const ChunkKey& key) const {
+    if (key.planet != nadir_.planet || key.face != nadir_.face) return false;
+    const double cells = double(1 << key.level);
+    const double i = (nadir_.u + 1.0) * 0.5 * cells, j = (nadir_.v + 1.0) * 0.5 * cells;
+    return i >= double(key.i) && i <= double(key.i + 1) && j >= double(key.j) && j <= double(key.j + 1);
+}
+
+double PlanetRenderer::drawnAboveKm(int planet, const dvec3& posKm) const {
+    const Terrain* t = terrain(planet);
+    if (!t || !t->solid()) return 0.0;
+    // The chunks drawn under the point, as select() chooses them, from a face down.
+    const dvec3 rel = spins_[size_t(planet)].conjugate().rotate(posKm - system_.planets[size_t(planet)].posKm);
+    const dvec3 dir = normalize(rel);
+    double u, v;
+    const int face = cubePlace(dir, u, v);
+    ChunkKey key{planet, face, 0, 0, 0};
+    auto it = chunks_.find(key);
+    if (it == chunks_.end()) return 0.0;
+    while (key.level < t->maxLevel() && length(it->second.center - rel) < it->second.radius * kSplitFactor) {
+        bool ready = true;
+        for (int n = 0; n < 4 && ready; ++n) ready = chunks_.count({planet, face, key.level + 1, key.i * 2 + (n & 1), key.j * 2 + (n >> 1)}) > 0;
+        if (!ready) break;
+        const int64_t cells = int64_t(1) << (key.level + 1);
+        key = {planet, face, key.level + 1, int(std::clamp(int64_t((u + 1.0) * 0.5 * double(cells)), int64_t(0), cells - 1)),
+               int(std::clamp(int64_t((v + 1.0) * 0.5 * double(cells)), int64_t(0), cells - 1))};
+        it = chunks_.find(key);
+    }
+    if (key.level >= t->maxLevel()) return 0.0;
+    return std::max(meshHeight(*t, key.level, dir) - t->surfaceHeight(dir), 0.0);
 }
 
 void PlanetRenderer::collectResults() {
@@ -1193,10 +1229,12 @@ bool PlanetRenderer::select(const ChunkKey& key, const Terrain& terrain, const d
     if (key.level < terrain.maxLevel() && dist < chunk->radius * kSplitFactor) {
         ChunkKey kids[4];
         bool ready = true;
+        // Those under the camera before the others: all four, for none replaces its parent without the rest.
+        const bool under = underCamera(key);
         for (int n = 0; n < 4; ++n) {
             kids[n] = {key.planet, key.face, key.level + 1, key.i * 2 + (n & 1), key.j * 2 + (n >> 1)};
             if (!lookup(kids[n])) {
-                request(kids[n]);
+                request(kids[n], under);
                 ready = false;
             }
         }
@@ -1300,6 +1338,8 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
     const double low = radius - kTerrainRelief;
     const double horizon = std::acos(clampd(low / std::max(camR, low), -1.0, 1.0)) + std::acos(low / (radius + kTerrainRelief));
     std::vector<const Chunk*> visible;
+    nadir_.planet = index;
+    nadir_.face = cubePlace(normalize(camRel), nadir_.u, nadir_.v);
     for (int face = 0; face < 6; ++face) select({index, face, 0, 0, 0}, terrain, camRel, view, horizon, visible);
     // Near to far, so that the depth test rejects the hidden ground before it is shaded: near the
     // surface the hills and the skirts of the chunks would otherwise shade most pixels several times.

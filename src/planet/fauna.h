@@ -41,6 +41,7 @@ struct Animal {
     float belowM = 0;       // a fish: how deep under the surface it swims
     float pitch = 0;        // a walker: how its body leans with the slope, radians, nose up
     float shown = 1;        // a fish: 1 seen under the water .. 0 hidden where the water is too shallow
+    dvec3 movedKm;          // how far it went at the last update (planet frame): its motion on the picture
 };
 
 // What the animals run from: the walker, a ship.

@@ -33,13 +33,14 @@ public:
     void setSite(const Site& site, const model::SiteDressing& dressing = {});
     // Expects the depth test set up by the caller (see SiteRenderer::draw).
     void draw(const SiteView& view);
-    // The people of `view.pilots` alone, away from any city.
+    // The people of `view.pilots` alone, away from any city. Their rows of the bone texture are their
+    // own: what draw() left for drawMotion() and the next shadow maps stays.
     void drawPilots(const SiteView& view);
     void drawWild(const SiteView& view, const std::vector<WildProp>& things);
     // Into the framebuffer bound (two channels, with the scene's depth), how far each point of the
-    // walking people drawn by the last draw() moved on the screen since the frame before, in normalized
-    // device coordinates: the temporal antialiasing follows them back by it. Nothing if draw() has not
-    // drawn since the last call.
+    // walking people drawn by the last draw() (and the pilots by drawPilots()) moved on the screen since
+    // the frame before, in normalized device coordinates: the temporal antialiasing follows them back by
+    // it. Nothing if they have not been drawn since the last call.
     void drawMotion();
     // The calls of the folk of another people since the last time (alien_folk.h).
     void takeFolkCues(std::vector<FolkCue>& out);
@@ -58,6 +59,7 @@ private:
     void drawFlatShadows(const SiteView& view, const Casters& casters);
     // `shadows`: flattened on the ground; `coarse`: a simpler mesh, for the sun's shadow maps.
     void drawPeople(const SiteView& view, bool shadows, bool coarse = false);
+    void drawPilotsMotion();
 
     Site site_;
     GLuint peopleProgram_ = 0, screenProgram_ = 0, noise_ = 0, boneTexture_ = 0, emptyVao_ = 0;
@@ -76,6 +78,13 @@ private:
     double peopleTime_ = -1;            // the time the walkers were last placed at
     SiteView motionView_;               // the view of the last draw(), for drawMotion()
     bool motionReady_ = false;
+    int rowBase_ = 0;                   // the first row of the bone texture updatePeople() writes
+    // The pilots drawn by drawPilots() this frame, each in a row of its own, for drawMotion().
+    struct PilotDraw {
+        SiteView view;
+        std::vector<std::array<Group, kFigureLods>> groups;
+    };
+    std::vector<PilotDraw> pilotDraws_;
     std::unique_ptr<TrafficRenderer> traffic_;
     std::unique_ptr<AlienRenderer> aliens_;   // the folk and the ships of another people, in place of humans and aircars
     std::unique_ptr<PlazaLifeRenderer> life_;

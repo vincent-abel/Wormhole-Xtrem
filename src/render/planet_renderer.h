@@ -48,6 +48,10 @@ public:
     // Height of a point above the ground (or the cloud tops of a giant), in km. `posKm` is in the
     // frame of the system, like everything asked of the renderer.
     double altitude(int planet, const dvec3& posKm) const;
+    // How far (km) the ground is drawn above the real one under a point (system frame) near a planet:
+    // until the finer chunks under it come in, a coarse one stands for them, and may pass over a
+    // valley by metres or more. 0 where the finest level is drawn, or nothing yet.
+    double drawnAboveKm(int planet, const dvec3& posKm) const;
     // A planet's terrain in its own frame, which turns with it; null without one.
     const Terrain* terrain(int planet) const;
     // The same turned as it stands now, for questions asked with directions of the system frame.
@@ -82,7 +86,10 @@ private:
     };
 
     Chunk* lookup(const ChunkKey& key);
-    void request(const ChunkKey& key);
+    // `first`: before the chunks already asked for (those under the camera).
+    void request(const ChunkKey& key, bool first = false);
+    // Whether a chunk covers the point of the ground under the camera (nadir_).
+    bool underCamera(const ChunkKey& key) const;
     void collectResults();
     void evict();
     void clearChunks();
@@ -114,6 +121,10 @@ private:
     std::unordered_map<ChunkKey, Chunk, ChunkKeyHash> chunks_;
     std::unordered_set<ChunkKey, ChunkKeyHash> pending_;
     uint64_t generation_ = 0, frame_ = 0;
+    struct Nadir {
+        int planet = -1, face = 0;
+        double u = 0, v = 0;     // on the face, -1 .. 1
+    } nadir_;                    // the ground under the camera, of the planet being drawn
     GLuint terrainProgram_ = 0, skyProgram_ = 0, starProgram_ = 0, dotProgram_ = 0, ringProgram_ = 0;
     GLuint ringVao_ = 0, ringVbo_ = 0;
     GLuint plumeProgram_ = 0;     // the smoke of volcanoes

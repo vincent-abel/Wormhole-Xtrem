@@ -1133,6 +1133,27 @@ std::vector<AlienLight> alienLights(const Site& site) {
             const double c = std::cos(double(b.yaw)), sn = std::sin(double(b.yaw));
             add(b.x + side * c - front * sn, b.z + side * sn + front * c, true);
         }
+    if (site.people == People::Oomri && !out.empty()) {
+        // The pods of a grove grow alike, their membranes thinner in some groves than in others: from
+        // afar, where a pool is a pixel or two, their light lies in patches as each pool is mottled
+        // near by, with as much light in all.
+        const uint64_t groves = hashCombine(site.seed, 0x47524F56ull);
+        auto corner = [&](double a, double b) {
+            return double(hashCombine(groves, uint64_t(int64_t(a) + 65536), uint64_t(int64_t(b) + 65536)) % 4096u) / 4095.0;
+        };
+        std::vector<double> share(out.size());
+        double sum = 0;
+        for (size_t i = 0; i < out.size(); ++i) {
+            const double x = out[i].x / 46.0, z = out[i].z / 46.0, ix = std::floor(x), iz = std::floor(z);
+            const double sx = smoothstep(0.0, 1.0, x - ix), sz = smoothstep(0.0, 1.0, z - iz);
+            const double n = (corner(ix, iz) * (1 - sx) + corner(ix + 1, iz) * sx) * (1 - sz) + (corner(ix, iz + 1) * (1 - sx) + corner(ix + 1, iz + 1) * sx) * sz;
+            share[i] = 0.2 + 1.6 * smoothstep(0.25, 0.75, n) + 0.25 * (double(out[i].seed) - 0.5);
+            sum += share[i];
+        }
+        const double keep = double(out.size()) / sum;
+        for (size_t i = 0; i < out.size(); ++i)
+            for (float& c : out[i].rgb) c = float(c * share[i] * keep);
+    }
     return out;
 }
 
@@ -1160,7 +1181,7 @@ float alienPoolPattern(People people, const AlienLight& l, float dx, float dz, f
         auto corner = [&](float a, float b) { return float(hashCombine(uint64_t(int64_t(a) + 4096), uint64_t(int64_t(b) + 4096)) % 1024u) / 1023.0f; };
         const float sx = fx * fx * (3 - 2 * fx), sz = fz * fz * (3 - 2 * fz);
         const float n = (corner(ix, iz) * (1 - sx) + corner(ix + 1, iz) * sx) * (1 - sz) + (corner(ix, iz + 1) * (1 - sx) + corner(ix + 1, iz + 1) * sx) * sz;
-        f = 0.65f + 0.7f * n;
+        f = 0.4f + 1.2f * n;
         break;
     }
     case People::Vessik:

@@ -123,6 +123,7 @@ uniform float uNight;      // 0 by day .. 1 at night
 uniform float uTime;
 uniform float uHazeKm;
 uniform vec3 uLightsAfar, uRoofsAfar;
+uniform vec3 uGroundAfar;     // the mean of its streets, yards and gardens, as they are seen near by
 uniform vec3 uCountry;        // the grass outside the city
 uniform float uAfar, uPixelM, uSteady;
 uniform mat3 uToPlan;        // from a pixel to the ground of the site: its place there over the radius of the city
@@ -184,8 +185,29 @@ vec3 cityMass(vec2 plan, float px, float quarter) {
     vec3 mean = uRoofsAfar * 1.05;
     return mix(uCountry, mean * pow(max(tone, vec3(0.001)) / mean, vec3(mix(1.0, 1.9, smoothstep(25.0, 85.0, px)))), within);
 }
+// The same for the ground between its houses: its streets, yards and gardens in their own mean colour,
+// darker the closer and higher the roofs round them, whose shade they lie in, so that from afar they
+// part the houses as they do near by instead of taking the colour of the roofs.
+vec3 groundMass(vec2 plan, float px) {
+    float within = 1.0, shade = 0.0;
+    if (uCityMap > 0.5) {
+        float lod = clamp(log2(max(px, 1.0) / 3.8) + 1.0, 1.5, 9.0);
+        vec2 m = plan * uCityKm * 1000.0;
+        float h = max(cityHeightAt(m, lod), 0.85 * cityHeightAt(m, lod + 1.5));
+        shade = smoothstep(0.2, 6.0, h);
+        float about = cityHeightAt(m, 8.2) / max(uCityTop, 1.0), torn = rich(vec3(plan * 3.7, 0.23)) * 0.6 + rich(vec3(plan * 11.0, 0.59)) * 0.4;
+        within = smoothstep(-0.16, 0.16, about / (about + 0.022) * 1.9 - 0.16 - torn);
+    }
+    // Its own mottle of yards and gardens, each in its own share of trodden earth and green, so that the
+    // gaps read as ground between the houses and not as one wash of their roofs' colour.
+    float yards = rich(vec3(plan * uCityKm * 2.4, 0.61)) * 0.7 + rich(vec3(plan * uCityKm * 7.0, 0.29)) * 0.3;
+    vec3 ground = mix(uGroundAfar * vec3(0.78, 0.76, 0.70), mix(uGroundAfar, uCountry * 1.15, 0.45), smoothstep(0.35, 0.75, yards));
+    return mix(uCountry, ground * (1.0 - 0.5 * shade), within);
+}
 // What lies outside the city's blocks keeps its own colour there: 1 for a fragment of open country.
 float openCountry = 0.0;
+// 1 for a fragment of the ground between the houses (groundMass), 0 for what stands on it.
+float cityGround = 0.0;
 // Metres of the ground a pixel spans along its longest side, where a shader knows it (0: as far as the
 // distance alone says): seen low over a city, a pixel stretches over several of them away from the eye.
 float footprintM = 0.0;
@@ -205,7 +227,8 @@ vec3 haze(vec3 col, float distKm) {
         vec3 at = uToPlan * vec3(gl_FragCoord.xy, 1.0);
         vec2 plan = at.xy / at.z;
         float quarter = textureLod(uNoise, vec3(plan * 0.9, 0.37), 0.0).r * 0.6 + textureLod(uNoise, vec3(plan * 2.6, 0.71), 0.0).r * 0.4;
-        col = mix(col, lit(cityMass(plan, px, quarter), uAxesUp), 0.94 * together);
+        vec3 mass = cityGround > 0.5 ? groundMass(plan, px) : cityMass(plan, px, quarter);
+        col = mix(col, lit(mass, uAxesUp), 0.94 * together);
         // Bright in the middle and dim towards its edge, some quarters more than others; what stands out
         // is the net of its avenues, as long as it is wider than a pixel.
         vec2 net = plan * uCityKm / 0.55, across = abs(fract(net) - 0.5), wide = max(fwidth(net), vec2(0.05));
@@ -358,6 +381,13 @@ inline void setSiteCommon(GLuint prog, const SiteView& view, GLuint noise) {
     }
     setVec3(prog, "uRoofsAfar", (roofs * (1.0 - out) + patch * out) * (view.lampEra == 0 && !alienPeople(People(view.lampPeople)) ? 0.7 : 1.0));
     setVec3(prog, "uCountry", dvec3(view.lawn[0], view.lawn[1], view.lawn[2]) * 1.15);
+    // Its streets and yards with the gardens among them: worn earth and cobbles, then stone setts, then
+    // the paving of the last era kept dark, so that its towers stand out against it; about half of the
+    // older ones is grass.
+    static const dvec3 kGround[5] = {{0.30, 0.27, 0.20}, {0.30, 0.25, 0.17}, {0.27, 0.26, 0.20}, {0.25, 0.245, 0.235}, {0.24, 0.25, 0.28}};
+    const dvec3 lawn(view.lawn[0], view.lawn[1], view.lawn[2]);
+    const double green = view.era <= 2 ? 0.40 : view.era == 3 ? 0.25 : 0.30;
+    setVec3(prog, "uGroundAfar", kGround[std::clamp(view.era, 0, 4)] * (1.0 - green) + lawn * (1.3 * green));
     setFloat(prog, "uAfar", view.afar);
     setFloat(prog, "uPixelM", view.pixelM);
     setFloat(prog, "uSteady", view.steady);

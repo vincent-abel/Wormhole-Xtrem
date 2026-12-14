@@ -128,6 +128,7 @@ uniform int uPeople;                  // 0 humans, else another people (planet/p
 uniform vec3 uSunSite;                // the sun in the place's axes
 out vec3 vNormal, vRel, vLocalNormal;
 out vec3 vLocal;                      // metres in the building: along x, height, along z
+out float vRing;                      // which ring of an outline (9: not one)
 flat out float vSeed, vRoof, vHeight, vGrow, vMark, vShare;
 void main() {
     float h = aInfo.x, hw = aBox.z, hd = aBox.w;
@@ -151,28 +152,77 @@ void main() {
         p.xz *= aInfo.y > 0.0 && p.y > 0.5 ? 0.0 : 1.1;
     }
     vec3 local = vec3(p.x * hw, uPart == 1 ? h + p.y * roofH : mix(uPart == 2 ? 0.0 : -3.0, h, p.y), p.z * hd);
+    vRing = 9.0;
     if (uOutline == 1) {
-        // The heights of its five rings and how far out each is, of the outline's radius.
+        // The heights of its seven rings and how far out each is, of the outline's radius; up to three
+        // shells a house (aPos.z), the others folded away.
         float a = aPos.x, spire = aInfo.y * mix(1.0, grow, 0.55), across = 1.0;
-        float ys[5], rs[5];
-        if (uPeople == 1) {
+        int k = int(aPos.y + 0.5), shell = int(aPos.z + 0.5);
+        float ys[7], rs[7];
+        vec2 at = vec2(0.0), size = vec2(hw, hd);
+        bool shown = shell == 0;
+        float stacked = 0.0;     // the foot of a bulb grown on another is no ring of coral
+        if (uPeople == 1 && spire <= 0.0) {
+            // The Oomri's shells as they are grown near by (alien_parts.cpp), each swelling from a ring
+            // of coral and closing in its cap round a small vent, in the same habits: a tall bulb with
+            // smaller ones round it, a narrow conch with two at its foot, a wide low limpet, or a
+            // bulb grown on a bulb.
+            float habitPick = fract(aInfo.z * 5.73), side = fract(aInfo.z * 3.1) < 0.5 ? -1.0 : 1.0;
+            float least = min(hw, hd);
+            // Per shell: its centre and radius over the lot's half sizes, its foot and top (metres),
+            // its taper and bulge, and how tall its cap is.
+            vec3 place;
+            float bottom = 0.0, top = h, taper = 0.58, bulge = 0.30, capShare = 1.0;
+            if (habitPick < 0.42) {
+                place = shell == 0 ? vec3(-0.18 * side, -0.25, 0.56) : shell == 1 ? vec3(0.55 * side, 0.45, 0.40) : vec3(-0.55 * side, 0.58, 0.34);
+                if (shell > 0) top = min(h * 0.55, place.z * least * 2.0 + 1.5);
+                shown = shell < 2 || fract(aInfo.z * 9.7) > 0.4;
+            } else if (habitPick < 0.60) {
+                place = shell == 0 ? vec3(0.1 * side, -0.15, 0.48) : shell == 1 ? vec3(0.62 * side, 0.50, 0.32) : vec3(-0.60 * side, 0.55, 0.28);
+                if (shell == 0) { taper = 0.22; bulge = 0.12; capShare = 2.2; }
+                else top = min(h * 0.35, place.z * least * 1.6 + 1.2);
+                shown = true;     // the conch and the two at its foot, as it is grown near by
+            } else if (habitPick < 0.80) {
+                place = shell == 0 ? vec3(0.0, 0.0, 0.90) : vec3(0.70 * side, 0.70, 0.26);
+                if (shell == 0) { top = min(h, 0.9 * least * 0.75 + 2.0); taper = 0.82; bulge = 0.10; capShare = 0.45; }
+                else top = min(h * 0.4, place.z * least * 1.6 + 1.0);
+                shown = shell == 0 || (shell == 1 && fract(aInfo.z * 9.7) > 0.5);
+            } else {
+                float low = h * mix(0.45, 0.58, fract(aInfo.z * 13.1));
+                place = shell == 2 ? vec3(0.0) : vec3(0.15 * side, -0.25, shell == 0 ? 0.70 : 0.70 * 0.55);
+                if (shell == 0) { top = low; capShare = 0.5; }
+                else { bottom = low - 0.6; taper = 0.5; }
+                shown = shell < 2;
+            }
+            at = place.xy * vec2(hw, hd);
+            size = place.z * vec2(hw, hd);
+            float fit = 1.0 / max(1.0, 0.5 * (1.0 + taper) * (1.0 + bulge));
+            float capH = min(taper * fit * place.z * least * 1.15 * capShare, (top - bottom) * 0.6);
+            float wallTop = top - capH, ring = bottom > 0.0 ? 0.0 : min(0.8, 0.1 * top);
+            float foot = bottom > 0.0 ? bottom : -3.0;
+            ys = float[7](foot, bottom + ring, bottom + ring + 0.05, mix(bottom + ring, wallTop, 0.45), wallTop, wallTop + 0.65 * capH, top);
+            if (bottom > 0.0) stacked = 2.0;
+            rs = float[7](bottom > 0.0 ? fit * 0.9 : 1.08, bottom > 0.0 ? fit * 0.9 : 1.08, fit,
+                          mix(1.0, taper, 0.45) * (1.0 + bulge) * fit, taper * fit, taper * fit * 0.62, 0.0);
+        } else if (uPeople == 1) {
+            // The hive: bulbs stacked into a tall shell, crowned by its beacon.
             float top = h * 0.7 + min(hw, hd) * 0.8 + spire;
-            ys = float[5](-3.0, top * 0.4, top * 0.72, top * 0.92, top);
-            rs = float[5](1.12, 1.04, 0.80, 0.46, 0.0);
+            ys = float[7](-3.0, 1.0, top * 0.4, top * 0.62, top * 0.8, top * 0.93, top);
+            rs = float[7](1.12, 1.12, 1.04, 0.70, 0.62, 0.30, 0.0);
         } else if (uPeople == 2) {
             float point = max(spire, h * 0.3);
-            ys = float[5](-3.0, h, h + 0.45 * point, h + 0.8 * point, h + point);
-            rs = float[5](1.0, 1.0, 0.5, 0.18, 0.0);
+            ys = float[7](-3.0, h, h, h + 0.45 * point, h + 0.8 * point, h + point, h + point);
+            rs = float[7](1.0, 1.0, 1.0, 0.5, 0.18, 0.0, 0.0);
             across = 0.8660 / cos(mod(a - 0.2618, 1.0472) - 0.5236);     // six corners
         } else {
             float terrace = h * mix(0.5, 0.68, fract(aInfo.z * 3.7));
-            ys = float[5](-3.0, terrace, terrace, h, h + spire);
-            rs = float[5](1.0, 1.0, 0.72, 0.72, 0.0);
+            ys = float[7](-3.0, terrace, terrace, h, h + spire, h + spire, h + spire);
+            rs = float[7](1.0, 1.0, 0.72, 0.72, 0.0, 0.0, 0.0);
             if (fract(aInfo.z * 7.9) >= 0.4) across = 1.0 / max(abs(cos(a)), abs(sin(a)));   // square, else a drum
         }
-        int k = int(aPos.y + 0.5);
-        local = vec3(cos(a) * across * rs[k] * hw, ys[k], sin(a) * across * rs[k] * hd);
+        local = shown ? vec3(at.x + cos(a) * across * rs[k] * size.x, ys[k], at.y + sin(a) * across * rs[k] * size.y) : vec3(0.0, -3.0, 0.0);
         if (uPart == 2) local.y = max(local.y, 0.0);
+        vRing = max(float(k), stacked);
     }
     vLocalNormal = n;
     float c = cos(aInfo.w), sn = sin(aInfo.w);
@@ -198,6 +248,7 @@ void main() {
 })";
 const char* kBlockFs = R"(
 in vec3 vNormal, vRel, vLocal, vLocalNormal;
+in float vRing;
 flat in float vSeed, vRoof, vHeight, vGrow, vMark, vShare;
 uniform vec3 uUp, uSoil;
 uniform int uPart, uEra, uRuins;
@@ -239,7 +290,11 @@ void main() {
         roof = k2 < 0.8 ? mix(vec3(0.10, 0.105, 0.125), vec3(0.17, 0.165, 0.17), k) : mix(vec3(0.34, 0.13, 0.07), vec3(0.42, 0.19, 0.11), k);
     } else {
         wall = mix(vec3(0.62, 0.65, 0.69), vec3(0.40, 0.46, 0.52), step(0.7, k));
-        roof = mix(vec3(0.38, 0.41, 0.46), vec3(0.58, 0.61, 0.66), k2);
+        // Their roofs as their own renderer has them: blue domes and glazing, gardens, plain slabs.
+        roof = k2 < 0.45 ? mix(vec3(0.16, 0.34, 0.58), vec3(0.24, 0.46, 0.70), k) : k2 < 0.7 ? vec3(0.20, 0.30, 0.13) : mix(vec3(0.38, 0.41, 0.46), vec3(0.58, 0.61, 0.66), k);
+        // Kilometres away its pale walls would wash into the sky; there they take a deeper blue of
+        // their own, as the medieval town keeps its red at the same distance.
+        wall *= mix(vec3(1.0), vec3(0.55, 0.62, 0.78), smoothstep(900.0, 3500.0, length(vRel) * 1000.0));
     }
     // The models of houses, which the place's own renderer draws there, are darker than its plain ones.
     if (vSeed >= 1.0 && uEra == 2) {
@@ -262,6 +317,11 @@ void main() {
             vec3 caps[5] = vec3[5](vec3(0.74, 0.36, 0.22), vec3(0.30, 0.56, 0.48), vec3(0.88, 0.66, 0.28), vec3(0.58, 0.34, 0.46), vec3(0.96, 0.93, 0.86));
             wall = shells[int(k * 5.999)] * 0.62;
             roof = mix(caps[int(k2 * 4.999)], shells[int(k3 * 5.999)], 0.3) * 0.62;
+        } else if (uPeople == 2) {
+            // Vessik crystals in their four tints (alien_parts.cpp), dark as the near ones read.
+            vec3 crystals[4] = vec3[4](vec3(0.58, 0.46, 0.98), vec3(0.42, 0.58, 1.0), vec3(0.86, 0.50, 0.90), vec3(0.40, 0.86, 0.92));
+            wall = crystals[int(k * 3.999)] * 0.34 * (0.85 + 0.3 * k3);
+            roof = wall * 1.25;
         } else if (uPeople == 3) {
             // Taluun roofs as their finish has them (alien_glsl.h: tiles in bands, lime wash, blue glaze,
             // turf, fired tiles, paint), with the gardens and cloths they carry, seen from above as their mean.
@@ -274,24 +334,33 @@ void main() {
         }
     }
     roof *= 0.8 + 0.45 * fract(vSeed * 29.3);
+    // The Oomri's ring of coral round the foot of each bulb, and the vent that crowns its cap.
+    bool coral = uOutline == 1 && uPeople == 1 && vRing < 2.0;
+    bool vent = uOutline == 1 && uPeople == 1 && vRing > 5.2 && vMark < 0.5;
     // The tower that marks the place from afar: stone up to its point.
     if (vMark > 0.5 && uEra < 4 && uPeople == 0) { wall = vec3(0.24, 0.215, 0.18); roof = vec3(0.21, 0.195, 0.175); }
     if (uRuins == 1) { wall *= 0.62; roof *= 0.55; }
     bool top = uOutline == 1 ? dot(n, uUp) > 0.6 || (uPeople == 2 && vLocal.y > vHeight + 0.5) : vRoof > 0.5 || n.y > 0.5 || dot(n, uUp) > 0.7;
+    if (coral) { wall = vec3(0.62, 0.46, 0.40) * 0.55; roof = wall; }
+    if (vent) roof = vec3(0.66, 1.0, 0.52) * 0.45;
     // Rows of windows on the walls, a share of them lit at night; from afar, where a pane is less
     // than a pixel, their mean glow.
     float glow = 0.0;
-    if (!top && uRuins == 0 && (uEra >= 2 || uPeople > 0)) {
+    if (!top && !coral && uRuins == 0 && (uEra >= 2 || uPeople > 0)) {
         float along = abs(localN.x) > abs(localN.z) ? vLocal.z : vLocal.x;
         vec2 cell = vec2(floor(along / 3.6), floor(vLocal.y / 3.4));
         vec2 f = vec2(fract(along / 3.6), fract(vLocal.y / 3.4));
         float pane = step(0.3, f.x) * step(f.x, 0.7) * step(0.35, f.y) * step(f.y, 0.75) * step(1.0, vLocal.y);
-        float share = uEra == 2 ? 0.40 : 0.55;
+        if (uEra == 4 && uPeople == 0) pane = step(0.30, f.y) * step(f.y, 0.80) * step(1.0, vLocal.y);     // bands of glass round them
+        float share = uEra == 2 ? 0.26 : 0.45;
         float fine = pane * step(hash(cell + vSeed * 13.0), share);
         float tiny = smoothstep(0.4, 1.5, fwidth(along) / 3.6);
-        wall *= 1.0 - 0.35 * pane * (1.0 - tiny);
+        if (uEra == 4 && uPeople == 0) wall = mix(wall, vec3(0.16, 0.30, 0.46), mix(pane, 0.5, tiny) * 0.85);   // its bands of blue glass
+        else wall *= 1.0 - 0.35 * pane * (1.0 - tiny);
         glow = mix(fine, 0.16 * share * 1.8, tiny) * uNight;
+        if (uEra == 4 && uPeople == 0) glow *= 0.12;    // a band holds more of the wall than a window, and its rooms are dimmer
     }
+    if (vent && uRuins == 0) glow = max(glow, 0.5 * uNight);
     // The walls darker at their foot, where the ground keeps the light off.
     float foot = top ? 1.0 : mix(0.65, 1.0, smoothstep(0.0, 3.0, vLocal.y));
     vec3 albedo = (top ? roof : wall) * foot;
@@ -299,7 +368,8 @@ void main() {
     // so that walls in the shade keep their own colour.
     float grey = dot(uSky, vec3(0.3, 0.5, 0.2)) * uAir, upward = 0.5 + 0.5 * dot(n, uUp);
     vec3 ambient = mix(vec3(grey), uSky * uAir, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward);
-    vec3 col = albedo * (max(dot(n, uSunDir), 0.0) * uSunColor + ambient + 0.02);
+    // No sun on the walls once it is under the horizon, as near by.
+    vec3 col = albedo * (max(dot(n, uSunDir), 0.0) * uSunColor * smoothstep(-0.05, 0.03, dot(uUp, uSunDir)) + ambient + 0.02);
     vec3 lamp = uPeople > 0 ? uPeopleLight : uEra == 4 ? vec3(0.75, 0.88, 1.0) : vec3(1.0, 0.62, 0.28);
     col += lamp * glow * 2.4;
     oCol = vec4(farVeil(col, length(vRel), sinDown), 1.0);
@@ -466,7 +536,9 @@ void main() {
     float lamps = max(lampLine, roadCover * (1.0 - smoothstep(builtM * 0.8, builtM * 1.15, r)) * 0.6) * uNight;
     // Another people's streets are lit with their own lights.
     vec3 lampCol = uPeople > 0 ? uPeopleLight : uEra >= 4 ? vec3(0.55, 0.75, 1.0) : vec3(1.0, 0.55, 0.20);
-    col += lampCol * lamps * (uPeople > 0 ? 0.2 : uEra >= 3 ? 0.35 : uEra == 2 ? 0.12 : 0.05);
+    // As bright as the ground's own lamps or pools along them near by: the Oomri's small pools light
+    // little of a lane, the Taluun's broad lanterns most of it.
+    col += lampCol * lamps * (uPeople == 1 ? 0.04 : uPeople == 2 ? 0.07 : uPeople == 3 ? 0.14 : uEra >= 3 ? 0.35 : uEra == 2 ? 0.22 : 0.05);
     oCol = vec4(farVeil(col, dist, -dot(normalize(vRel), uUp)), alpha);
 })";
 
@@ -846,18 +918,20 @@ std::vector<BlockVertex> roofMesh() {
 }
 
 // The outline of another people's house: twelve sides round it, from 15 degrees on by 30 (so that the
-// same vertices make a round, a square and a hexagon), between five rings up it. Each vertex holds its
-// angle and its ring; the block shader gives them their shape.
+// same vertices make a round, a square and a hexagon), between seven rings up it, three times over for
+// the Oomri's clusters of bulbs. Each vertex holds its angle, its ring and its shell; the block shader
+// gives them their shape.
 std::vector<BlockVertex> shellMesh() {
     std::vector<BlockVertex> v;
-    constexpr int kSides = 12, kRings = 5;
-    for (int ring = 0; ring + 1 < kRings; ++ring)
-        for (int side = 0; side < kSides; ++side) {
-            const float a0 = float(kPi / 12.0 + side * kPi / 6.0), a1 = float(kPi / 12.0 + (side + 1) * kPi / 6.0);
-            const float lo = float(ring), hi = float(ring + 1);
-            for (const auto& [a, r] : {std::pair{a0, lo}, std::pair{a1, lo}, std::pair{a1, hi}, std::pair{a0, lo}, std::pair{a1, hi}, std::pair{a0, hi}})
-                v.push_back({{a, r, 0.0f}, {0.0f, 1.0f, 0.0f}});
-        }
+    constexpr int kSides = 12, kRings = 7, kShells = 3;
+    for (int shell = 0; shell < kShells; ++shell)
+        for (int ring = 0; ring + 1 < kRings; ++ring)
+            for (int side = 0; side < kSides; ++side) {
+                const float a0 = float(kPi / 12.0 + side * kPi / 6.0), a1 = float(kPi / 12.0 + (side + 1) * kPi / 6.0);
+                const float lo = float(ring), hi = float(ring + 1);
+                for (const auto& [a, r] : {std::pair{a0, lo}, std::pair{a1, lo}, std::pair{a1, hi}, std::pair{a0, lo}, std::pair{a1, hi}, std::pair{a0, hi}})
+                    v.push_back({{a, r, float(shell)}, {0.0f, 1.0f, 0.0f}});
+            }
     return v;
 }
 
@@ -1367,7 +1441,9 @@ void SettlementRenderer::draw(const SettlementView& view) {
                 setPlace(l, *at, *p);
                 put(sunSite, sun);
                 glBindVertexArray(shell ? p->shellVao : part == 1 ? p->roofVao : p->blockVao);
-                glDrawArraysInstanced(GL_TRIANGLES, 0, shell ? shellVertices_ : part == 1 ? roofVertices_ : boxVertices_, p->blocks);
+                // Only the Oomri's houses have more than one shell.
+                const GLsizei shellCount = people_ == People::Oomri ? shellVertices_ : shellVertices_ / 3;
+                glDrawArraysInstanced(GL_TRIANGLES, 0, shell ? shellCount : part == 1 ? roofVertices_ : boxVertices_, p->blocks);
             }
         }
     }

@@ -114,7 +114,7 @@ vec3 peopleLights(vec2 p) {
         if (uPeople == 1) {
             // Oomri pods: a soft round pool, mottled as light through a membrane, breathing slowly.
             float breathe = 0.85 + 0.15 * sin(uTime * 1.3 + seed * 31.0);
-            float mottle = 0.65 + 0.7 * rich(vec3(p * 0.35, seed * 7.0));
+            float mottle = 0.4 + 1.2 * rich(vec3(p * 0.35, seed * 7.0));
             pool = exp(-r2 / (0.24 * at.z * at.z + 0.5)) * breathe * mottle * 0.7;     // alienPool: kept small
         } else if (uPeople == 2) {
             // Vessik crystals: a crisp six-sided pool, the rays of the facets running out of it.
@@ -144,7 +144,7 @@ vec3 peopleLights(vec2 p) {
             float r = sqrt(r2), apart = r / max(pixelSd, 1e-3), ang = atan(d.y, d.x), shape = 1.0, rays = 0.0;
             if (uPeople == 1) {
                 float scale = min(0.35, 0.22 / max(pixelSd, 1e-3));
-                shape = mix(1.0, 0.65 + 0.7 * rich(vec3(p * scale, seed * 7.0)), smoothstep(0.03, 0.12, scale));
+                shape = mix(1.0, 0.4 + 1.2 * rich(vec3(p * scale, seed * 7.0)), smoothstep(0.03, 0.12, scale));
             } else if (uPeople == 2) {
                 // As sharp as they can be at that distance from the light, and as bright in all.
                 float n = clamp(0.12 * apart * apart, 1.0, 24.0);
@@ -196,6 +196,7 @@ float laneCover(vec2 p, float fray) { return 1.0 - smoothstep(-0.5, 0.9, laneDis
 void main() {
     float r = length(vSite), angle = atan(vSite.y, vSite.x);
     float dist = length(vRel) * 1000.0;
+    cityGround = 1.0;
     gFar = smoothstep(90.0, 170.0, dist);
     footprintM = max(length(dFdx(vSite)), length(dFdy(vSite)));
     // Another people's pools are drawn one by one, blurred by the pixel, as long as a pixel is narrower
@@ -1018,7 +1019,7 @@ void main() {
                     vec3 reflGlass = mirrored(reflect(V, gn), seed);
                     if (uEra == 4) reflGlass *= vec3(0.62, 0.84, 1.08);
                     vec3 nearGlass = mix(seen * gTint, reflGlass, fres);
-                    vec3 distGlass = mix(vec3(0.20, 0.46, 0.70) * (0.4 + 0.6 * max(dot(N, uSunSite), 0.0)) + lamp * on * 0.28, reflGlass, clamp(fres + 0.25, 0.0, 1.0) * (1.0 - 0.45 * smoothstep(900.0, 3500.0, dist)));
+                    vec3 distGlass = mix(vec3(0.10, 0.21, 0.30) * (0.6 + 0.4 * max(dot(N, uSunSite), 0.0)) + lamp * on * 0.28, reflGlass, clamp(fres + 0.25, 0.0, 1.0) * (1.0 - 0.7 * smoothstep(900.0, 3500.0, dist)));
                     col = mix(nearGlass, distGlass, farSmooth * 0.72);
                     col += pbrLight(vec3(0.0), 0.0, 0.04, gn, toEye, uSunSite, uSunColor * cityShadow(p) * sunShare);
                     done = true;
@@ -1030,7 +1031,9 @@ void main() {
                 vec3 tangent = abs(wallN.y) > 0.5 ? T : (side ? N : T);
                 n = normalize(wallN + tangent * b.x + (abs(wallN.y) > 0.5 ? N : vec3(0.0, 1.0, 0.0)) * b.y);
                 albedo = builtAlbedo(layer, c, vTint.rgb) * (0.78 + 0.36 * stain);
-                if (uEra == 4 && style != 3) albedo = min(albedo * 1.28, vec3(0.92));
+                // Kilometres away its bright walls take the pale sky over the whole face; there they take
+                // a deeper blue of their own, as the medieval town keeps its red at the same distance.
+                if (uEra == 4 && style != 3) albedo = min(albedo * mix(vec3(1.28), vec3(0.58, 0.64, 0.78), smoothstep(900.0, 3500.0, dist)), vec3(0.92));
                 if (glass && ruins) albedo = vec3(0.08, 0.09, 0.09);
 
                 // Medieval half-timber dark oak beams
@@ -1071,9 +1074,12 @@ void main() {
                 // The mean: the plain wall, lit as a whole, and the glass of its share of the bay as seen from afar.
                 vec4 c = builtColour(layer, q / tile + seed * 7.0);
                 vec3 wallAlbedo = builtAlbedo(layer, c, vTint.rgb) * (0.78 + 0.36 * stain);
-                if (uEra == 4 && style != 3) wallAlbedo = min(wallAlbedo * 1.28, vec3(0.92));
+                if (uEra == 4 && style != 3) wallAlbedo = min(wallAlbedo * mix(vec3(1.28), vec3(0.58, 0.64, 0.78), smoothstep(900.0, 3500.0, dist)), vec3(0.92));
                 float wallMetal = (uEra == 4 && (style == 1 || style == 3)) ? 0.58 : 0.04;
-                float occluded = cityOcclusion(vLocal + N * 6.0) * (0.78 + 0.22 * smoothstep(0.0, 25.0, vLocal.y));
+                float occluded = cityOcclusion(vLocal + N * 6.0);
+                // Kilometres away the lower floors between the towers lie in their shade, which keeps the
+                // far quarters apart instead of one pale wall.
+                occluded *= mix(0.78 + 0.22 * smoothstep(0.0, 25.0, vLocal.y), occluded * (0.55 + 0.45 * smoothstep(0.0, 45.0, vLocal.y)), smoothstep(900.0, 3500.0, dist));
                 vec3 wall = siteLight(wallAlbedo, wallMetal, builtRough(layer, c, (uEra == 4) ? 0.42 : 0.78), N, toEye, 0.85 * occluded, cityShadow(p));
                 float share = solid ? 0.0 : clamp((hi.x - lo.x) * (hi.y - lo.y) / (bw * floorH), 0.0, 1.0);
                 if (!ruins && share > 0.0) {
@@ -1085,7 +1091,7 @@ void main() {
                     // Kilometres away the coated panes would mirror the pale sky over whole faces and
                     // wash the far quarters out: there they mirror less, and the sunlit faces stand out.
                     float farPanes = smoothstep(900.0, 3500.0, dist);
-                    vec3 pane = mix(vec3(0.20, 0.46, 0.70) * (0.4 + 0.6 * max(dot(N, uSunSite), 0.0)) + lamps * 0.28, refl, clamp(fres + 0.25, 0.0, 1.0) * (1.0 - 0.45 * farPanes));
+                    vec3 pane = mix(vec3(0.10, 0.21, 0.30) * (0.6 + 0.4 * max(dot(N, uSunSite), 0.0)) + lamps * 0.28, refl, clamp(fres + 0.25, 0.0, 1.0) * (1.0 - 0.7 * farPanes));
                     wall = mix(wall, pane, share);
                 } else if (ruins && share > 0.0) {
                     wall = mix(wall, siteLight(vec3(0.08, 0.09, 0.09), 0.04, 0.8, N, toEye, occluded, cityShadow(p)), share);

@@ -218,7 +218,7 @@ void main() {
     ao = mix(ao, 1.0, 0.85 * far);
     float between = cityOcclusion(vLocal + N * 6.0);
     ao *= mix(between, between * between * mix(0.62, 1.0, smoothstep(0.0, 9.0, vLocal.y)), far);
-    shade = mix(shade, 0.55 + 0.45 * shade, far);
+    shade = mix(shade, (0.55 + 0.45 * shade) * smoothstep(-0.05, 0.03, uSunSite.y), far);     // but not from under the horizon
     float roofness = smoothstep(0.25, 0.6, N.y), lum = dot(albedo, vec3(0.30, 0.59, 0.11));
     vec3 lifted = min(albedo * mix(1.25, 1.55, roofness) + 0.015, vec3(0.85));
     lifted = mix(vec3(dot(lifted, vec3(0.30, 0.59, 0.11))), lifted, mix(1.0, 1.3, roofness));
@@ -244,7 +244,7 @@ void main() {
         float f = m.coat.x * (mix(0.04, 0.46, glazing) + mix(0.96, 0.54, glazing) * pow(1.0 - max(dot(N, toEye), 0.0), mix(5.0, 3.6, glazing)));
         // Kilometres away the panes of a tower mirror the pale sky over the whole of its face, and the
         // far quarters of a city would wash out into it: less of it there, the walls keep their tone.
-        f *= 1.0 - 0.4 * far;
+        f *= 1.0 - 0.65 * far;
         vec3 gloss = pbrLight(vec3(0.0), 0.0, coatRough, N, toEye, uSunSite, sun) * m.coat.x
                    + pbrSky(reflect(-toEye, N), vec3(0.0, 1.0, 0.0), mix(skyAbove(), uSky, glazing), skyBelow(), coatRough) * f * ao;
         col = col * (1.0 - f) + gloss;

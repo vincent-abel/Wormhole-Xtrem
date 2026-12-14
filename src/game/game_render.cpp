@@ -558,11 +558,12 @@ void Game::render() {
                                       p.type == PlanetType::Desert ? 0.45f : 1.0f};
                 const double day = smoothstep(-0.15, 0.25, dot(f.up, sv.sunDir));
                 for (int i = 0; i < 3; ++i) sv.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
-                // Its streets in their haze near by; from the sky or far across the country no more than the land round it.
+                // Its streets in a light haze near by; from the sky or far across the country no more than the land
+                // round it. Light enough that its far quarters keep their colours seen from its middle.
                 const CivilizationProfile civ = planetCivilization(sitePlanet_);
                 // A village of huts or a walled town has the clear air of the country round it.
                 const bool rural = civ.era == CivilizationEra::Prehistoric || civ.era == CivilizationEra::Medieval;
-                sv.hazeKm = float(lerp(2.6, p.radiusKm * 0.014 / 0.22, rural ? 1.0 : smoothstep(0.8, 5.0, length(origin))));
+                sv.hazeKm = float(lerp(14.0, p.radiusKm * 0.014 / 0.22, rural ? 1.0 : smoothstep(0.8, 5.0, length(origin))));
                 sv.afar = smoothstep(11.0, 36.0, length(origin));
                 sv.cityKm = double(site_.cityRadius) / 1000.0;
                 sv.pixelM = site_.city ? 1000.0 / pixelsPerRadian : 0.0;

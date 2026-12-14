@@ -122,6 +122,9 @@ void folded(Mesh& out, int nt, const Path& centre, const Path& side, double drop
 
 dvec3 heading(double a) { return dvec3(std::sin(a), 0, std::cos(a)); }
 
+// Of three numbers, the one for a level of detail: 0 the finest, 2 the far one.
+int byLod(int lod, int fine, int coarse, int far) { return lod <= 0 ? fine : (lod == 1 ? coarse : far); }
+
 // The sway a point of a plant takes in the wind: nothing at its foot, most at its top.
 float swayOf(const dvec3& p, double k) { return float(k * std::max(p.y, 0.0) * std::max(p.y, 0.0)); }
 
@@ -148,29 +151,31 @@ void blades(Mesh& out, Rng& rng, int count, double spread, double lo, double hi,
 Mesh conifer(int lod) {
     Mesh m;
     Rng rng(0xC0F1);
-    tube(m, lod == 0 ? 6 : 3, lod == 0 ? 8 : 5, [](double t) { return kUp * t; }, [](double t, double) { return 0.030 * (1.0 - t) + 0.003; },
+    tube(m, byLod(lod, 6, 3, 1), byLod(lod, 8, 5, 3), [](double t) { return kUp * t; }, [](double t, double) { return 0.030 * (1.0 - t) + 0.003; },
          [](double t, double) { return std::array<float, 4>{kPlantBark, float(t), 0, swayOf(kUp * t, 0.02)}; });
-    const int whorls = lod == 0 ? 14 : 7, branches = lod == 0 ? 7 : 5, segs = lod == 0 ? 3 : 2;
+    // From far off, fewer and broader whorls of drooping branches: two segments so that they bend, and
+    // turned up a little so that they are seen from the side and not edge-on.
+    const int whorls = byLod(lod, 14, 7, 6), branches = byLod(lod, 7, 5, 3), segs = byLod(lod, 3, 2, 2);
     for (int w = 0; w < whorls; ++w) {
         const double f = double(w) / (whorls - 1), y = 0.10 + 0.86 * std::pow(f, 0.9);
-        const double length = (0.36 * std::pow(1.0 - (y - 0.1) / 0.9, 0.85) + 0.05) * (lod == 0 ? 1.0 : 1.12);
+        const double length = (0.36 * std::pow(1.0 - (y - 0.1) / 0.9, 0.85) + 0.05) * (lod == 0 ? 1.0 : lod == 1 ? 1.12 : 1.16);
         for (int b = 0; b < branches; ++b) {
             const double a = w * 0.77 + b * 2.0 * kPi / branches + rng.range(-0.25, 0.25);
             const dvec3 dir = heading(a), perp = cross(kUp, dir);
             const double droop = rng.range(0.10, 0.22);
             const dvec3 root = kUp * y;
             const Path centre = [=](double t) { return root + dir * (0.01 + length * t) + kUp * (length * (0.06 * t - droop * t * t)); };
-            const double width = length * (lod == 0 ? 0.24 : 0.3);
+            const double width = length * (lod == 0 ? 0.24 : lod == 1 ? 0.3 : 0.44);
             auto data = [=](double t, double s) {
                 const dvec3 p = centre(t);
                 return std::array<float, 4>{kPlantNeedles, float(t), float(s), float(swayOf(p, 0.02) + 0.012 * t)};
             };
-            ribbon(m, segs, centre, [=](double t) { return (perp * (1.0 - 0.3 * t) + kUp * 0.12) * width; }, data, 0.5);
+            ribbon(m, segs, centre, [=](double t) { return (perp * (1.0 - 0.3 * t) + kUp * (lod == 2 ? 0.30 : 0.12)) * width; }, data, 0.5);
             if (lod == 0) ribbon(m, segs, centre, [=](double t) { return (kUp * 0.8 + perp * 0.25) * (width * 0.55 * (1.0 - 0.4 * t)); }, data, 0.5);
         }
     }
     // The leader at the top.
-    ribbon(m, 2, [](double t) { return kUp * (0.9 + 0.12 * t); }, [](double t) { return dvec3(0.05 * (1.0 - t), 0, 0); },
+    ribbon(m, lod == 2 ? 1 : 2, [](double t) { return kUp * (0.9 + 0.12 * t); }, [](double t) { return dvec3(0.05 * (1.0 - t), 0, 0); },
            [](double t, double s) { return std::array<float, 4>{kPlantNeedles, float(1.0 - 0.5 * t), float(s), 0.02f}; });
     return m;
 }
@@ -179,17 +184,17 @@ Mesh palm(int lod) {
     Mesh m;
     Rng rng(0xBA1E);
     const Path trunk = [](double t) { return dvec3(0.13 * t * t, 0.88 * t, 0.02 * std::sin(t * 3.0)); };
-    tube(m, lod == 0 ? 10 : 4, lod == 0 ? 9 : 5, trunk, [](double t, double) { return 0.026 * (1.0 - 0.25 * t) + 0.02 * std::max(0.0, 1.0 - t * 12.0); },
+    tube(m, byLod(lod, 10, 4, 2), byLod(lod, 9, 5, 3), trunk, [](double t, double) { return 0.026 * (1.0 - 0.25 * t) + 0.02 * std::max(0.0, 1.0 - t * 12.0); },
          [&](double t, double) { return std::array<float, 4>{kPlantBark, float(t), 1.0f, swayOf(trunk(t), 0.03)}; });
     const dvec3 top = trunk(1.0);
-    const int fronds = lod == 0 ? 12 : 7;
+    const int fronds = byLod(lod, 12, 7, 5);
     for (int k = 0; k < fronds; ++k) {
         const double a = k * 2.0 * kPi / fronds + rng.range(-0.2, 0.2), rise = rng.range(-0.05, 0.35) + (k % 3 == 0 ? 0.3 : 0.0);
         const double len = rng.range(0.42, 0.55);
         const dvec3 dir = heading(a), perp = cross(kUp, dir);
         const Path centre = [=](double t) { return top + dir * (len * t) + kUp * (len * (rise * t - 0.75 * t * t)); };
         const Path side = [=](double t) { return perp * (0.085 * std::sin(kPi * std::min(0.15 + t, 1.0))); };
-        folded(m, lod == 0 ? 6 : 3, centre, side, 0.45, [=](double t, double s) {
+        folded(m, byLod(lod, 6, 3, 2), centre, [=](double t) { return side(t) * (lod == 2 ? 1.25 : 1.0); }, 0.45, [=](double t, double s) {
             return std::array<float, 4>{kPlantFrond, float(t), float(s), float(0.03 + 0.06 * t)};
         });
     }
@@ -200,7 +205,7 @@ Mesh palm(int lod) {
 
 Mesh cactus(int lod) {
     Mesh m;
-    const int nt = lod == 0 ? 10 : 5, na = lod == 0 ? 20 : 8;
+    const int nt = byLod(lod, 10, 5, 3), na = byLod(lod, 20, 8, 6);
     auto ribbed = [=](double r) {
         return [=](double t, double a) {
             const double cap = t > 0.88 ? std::sqrt(std::max(0.0, 1.0 - std::pow((t - 0.88) / 0.12, 2.0))) : 1.0;
@@ -215,7 +220,7 @@ Mesh cactus(int lod) {
             const double out = 0.17 * std::sin(std::min(t * 1.6, 1.0) * kPi / 2), rise = up * smoothstep(0.25, 1.0, t) + 0.04 * t;
             return dvec3(side * (0.04 + out), y0 + rise, 0.0);
         };
-        tube(m, nt, na, arm, ribbed(0.058), [](double t, double s) { return std::array<float, 4>{kPlantFlesh, float(t), float(s), 0.0f}; });
+        tube(m, lod == 2 ? 2 : nt, lod == 2 ? 4 : na, arm, ribbed(0.058), [](double t, double s) { return std::array<float, 4>{kPlantFlesh, float(t), float(s), 0.0f}; });
     }
     return m;
 }
@@ -308,26 +313,26 @@ Mesh lantern(int lod) {
     Mesh m;
     Rng rng(0x1A27);
     const Path stem = [](double t) { return dvec3(0.08 * std::sin(t * 4.0), 0.82 * t, 0.05 * std::sin(t * 2.5 + 1.0)); };
-    tube(m, lod == 0 ? 10 : 4, lod == 0 ? 7 : 4, stem, [](double t, double) { return 0.032 * (1.0 - 0.6 * t) + 0.015 * std::max(0.0, 1.0 - 8.0 * t); },
+    tube(m, byLod(lod, 10, 4, 2), byLod(lod, 7, 4, 3), stem, [](double t, double) { return 0.032 * (1.0 - 0.6 * t) + 0.015 * std::max(0.0, 1.0 - 8.0 * t); },
          [&](double t, double) { return std::array<float, 4>{kPlantAlien, float(t), 0, swayOf(stem(t), 0.03)}; });
     const dvec3 top = stem(1.0);
-    const int stalks = lod == 0 ? 6 : 4;
+    const int stalks = byLod(lod, 6, 4, 3);
     for (int k = 0; k < stalks; ++k) {
         const double a = k * 2.0 * kPi / stalks + rng.range(-0.3, 0.3), out = rng.range(0.22, 0.34), fall = rng.range(0.3, 0.5);
         const dvec3 dir = heading(a);
         const Path stalk = [=](double t) { return top + dir * (out * std::sin(t * kPi * 0.6)) + kUp * (0.14 * t - fall * t * t); };
-        tube(m, lod == 0 ? 5 : 3, 4, stalk, [](double t, double) { return 0.009 * (1.0 - 0.4 * t); },
+        tube(m, byLod(lod, 5, 3, 1), lod == 2 ? 3 : 4, stalk, [](double t, double) { return 0.009 * (1.0 - 0.4 * t); },
              [=](double t, double) { return std::array<float, 4>{kPlantAlien, float(0.8 + 0.2 * t), 0, float(0.03 + 0.06 * t)}; });
         const double r = rng.range(0.035, 0.055);
-        ellipsoid(m, stalk(1.0) - kUp * r * 0.9, dvec3(r, r * 1.3, r), lod == 0 ? 6 : 3, lod == 0 ? 8 : 5,
+        ellipsoid(m, stalk(1.0) - kUp * r * 0.9, dvec3(r, r * 1.3, r) * (lod == 2 ? 1.15 : 1.0), byLod(lod, 6, 3, 2), byLod(lod, 8, 5, 3),
                   [=](double, double) { return std::array<float, 4>{kPlantGlow, float(k), 0, 0.09f}; });
     }
     // A crown of broad strange leaves.
-    for (int k = 0; k < (lod == 0 ? 7 : 4); ++k) {
+    for (int k = 0; k < byLod(lod, 7, 4, 3); ++k) {
         const double a = k * 2.0 * kPi / 7 + 0.3, len = rng.range(0.25, 0.36);
         const dvec3 dir = heading(a), perp = cross(kUp, dir);
         const Path centre = [=](double t) { return top + dir * (len * t) + kUp * (len * (0.9 * t - 0.8 * t * t)); };
-        folded(m, lod == 0 ? 4 : 2, centre, [=](double t) { return perp * (0.07 * std::sin(kPi * std::min(t + 0.1, 1.0))); }, 0.3,
+        folded(m, byLod(lod, 4, 2, 1), centre, [=](double t) { return perp * (0.07 * std::sin(kPi * std::min(t + 0.1, 1.0))); }, 0.3,
                [=](double t, double s) { return std::array<float, 4>{kPlantAlienFrond, float(t), float(s), float(0.03 + 0.05 * t)}; });
     }
     return m;
@@ -336,12 +341,12 @@ Mesh lantern(int lod) {
 Mesh spire(int lod) {
     Mesh m;
     Rng rng(0x5B12);
-    const int count = lod == 0 ? 8 : 4;
+    const int count = byLod(lod, 8, 4, 3);
     for (int k = 0; k < count; ++k) {
         const double a = rng.uniform() * 2.0 * kPi, r = k == 0 ? 0.0 : rng.range(0.05, 0.16);
         const double tilt = k == 0 ? 0.04 : rng.range(0.15, 0.5), len = k == 0 ? 1.0 : rng.range(0.35, 0.8), radius = k == 0 ? 0.085 : rng.range(0.035, 0.07);
         const dvec3 base = heading(a) * r - kUp * 0.05, dir = normalize(kUp * std::cos(tilt) + heading(a) * std::sin(tilt));
-        tube(m, 3, 6, [=](double t) { return base + dir * (len * t); }, [=](double t, double) { return radius * (t < 0.78 ? 1.0 - 0.15 * t : std::max(0.0, (1.0 - t) / 0.22) * 0.88); },
+        tube(m, lod == 2 ? 2 : 3, lod == 2 ? 4 : 6, [=](double t) { return base + dir * (len * t); }, [=](double t, double) { return radius * (t < 0.78 ? 1.0 - 0.15 * t : std::max(0.0, (1.0 - t) / 0.22) * 0.88); },
              [=](double t, double s) { return std::array<float, 4>{kPlantCrystal, float(t), float(s), float(k)}; }, 1.0, true);
     }
     return m;
@@ -350,26 +355,26 @@ Mesh spire(int lod) {
 Mesh parasol(int lod) {
     Mesh m;
     Rng rng(0x9A2A);
-    tube(m, lod == 0 ? 5 : 3, lod == 0 ? 10 : 6, [](double t) { return kUp * (0.46 * t); }, [](double t, double) { return 0.075 - 0.02 * t + 0.03 * std::max(0.0, 1.0 - 6.0 * t); },
+    tube(m, byLod(lod, 5, 3, 1), byLod(lod, 10, 6, 4), [](double t) { return kUp * (0.46 * t); }, [](double t, double) { return 0.075 - 0.02 * t + 0.03 * std::max(0.0, 1.0 - 6.0 * t); },
          [](double t, double) { return std::array<float, 4>{kPlantAlien, float(t * 0.5), 1, 0.0f}; });
-    const int arms = lod == 0 ? 6 : 4;
+    const int arms = byLod(lod, 6, 4, 3);
     for (int k = 0; k < arms; ++k) {
         const double a = k * 2.0 * kPi / arms + rng.range(-0.25, 0.25), out = rng.range(0.22, 0.4), high = rng.range(0.64, 0.86);
         const dvec3 from = kUp * 0.44, to = heading(a) * out + kUp * high;
         const Path branch = [=](double t) { return from + (to - from) * t + kUp * (-0.06 * std::sin(t * kPi)); };
-        tube(m, lod == 0 ? 4 : 2, lod == 0 ? 6 : 4, branch, [](double t, double) { return 0.036 - 0.016 * t; },
+        tube(m, byLod(lod, 4, 2, 1), byLod(lod, 6, 4, 3), branch, [](double t, double) { return 0.036 - 0.016 * t; },
              [=](double t, double) { return std::array<float, 4>{kPlantAlien, float(0.5 + 0.4 * t), 1, swayOf(branch(t), 0.015)}; });
         // The disc of foliage: a shallow dome, its underside darker.
-        const double r = rng.range(0.2, 0.28), thick = 0.05;
-        const int na = lod == 0 ? 16 : 8;
+        const double r = rng.range(0.2, 0.28) * (lod == 2 ? 1.08 : 1.0), thick = 0.05;
+        const int na = byLod(lod, 16, 8, 5), rings = lod == 2 ? 1 : 2;
         for (int j = 0; j < na; ++j) {
             auto rim = [&](int jj, double rr, double y) {
                 const double ang = double(jj) / na * 2.0 * kPi;
                 return to + dvec3(rr * std::cos(ang), y, rr * std::sin(ang));
             };
             const std::array<float, 4> top{kPlantAlien, 1.0f, 2.0f, swayOf(to, 0.015)}, under{kPlantAlien, 0.9f, 3.0f, swayOf(to, 0.015)};
-            for (int ring = 0; ring < 2; ++ring) {
-                const double r0 = r * ring / 2.0, r1 = r * (ring + 1) / 2.0;
+            for (int ring = 0; ring < rings; ++ring) {
+                const double r0 = r * ring / rings, r1 = r * (ring + 1) / rings;
                 const double y0 = thick * (1.0 - std::pow(r0 / r, 2.0)), y1 = thick * (1.0 - std::pow(r1 / r, 2.0));
                 const dvec3 n0 = normalize(dvec3(0, 1, 0) + (rim(j, r1, 0) - to) * 0.8), n1 = normalize(dvec3(0, 1, 0) + (rim(j + 1, r1, 0) - to) * 0.8);
                 quad(m, vertex(rim(j, r0, y0), n0, top), vertex(rim(j, r1, y1), n0, top), vertex(rim(j + 1, r1, y1), n1, top), vertex(rim(j + 1, r0, y0), n1, top));
@@ -557,8 +562,21 @@ float reach(const Mesh& m) {
 
 }  // namespace
 
+bool plantHasFarMesh(Species species) {
+    switch (species) {
+        case Species::Conifer:
+        case Species::Palm:
+        case Species::Cactus:
+        case Species::Lantern:
+        case Species::Spire:
+        case Species::Parasol: return true;
+        default: return false;
+    }
+}
+
 std::vector<WildVertex> plantMesh(Species species, int lod, float& radius) {
     Mesh m;
+    if (lod >= 2 && !plantHasFarMesh(species)) lod = 1;
     switch (species) {
         case Species::Conifer: m = conifer(lod); break;
         case Species::Palm: m = palm(lod); break;

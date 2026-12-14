@@ -80,6 +80,13 @@ public:
     void drawWild(const SiteView& view, const std::vector<WildProp>& things) {
         if (crowd_) crowd_->drawWild(view, things);
     }
+    // The far forest's trees read from files, binned and kept on the GPU (PlazaLifeRenderer::setWildFar).
+    void setWildFar(const std::vector<WildFarProp>& trees) {
+        if (crowd_) crowd_->setWildFar(trees);
+    }
+    void drawWildFar(const SiteView& view, const WildFarReach& reach) {
+        if (crowd_) crowd_->drawWildFar(view, reach);
+    }
     // The map of the city's roof heights that the shadows read, or 0 when the site has no city.
     GLuint cityHeightTex() const { return site_.city ? cityHeight_ : 0; }
 

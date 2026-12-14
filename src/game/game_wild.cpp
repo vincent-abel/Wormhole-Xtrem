@@ -5,10 +5,10 @@
 
 #include "core/frame_trace.h"
 #include "game/game.h"
+#include "planet/drawn_ground.h"
 #include "planet/settlements.h"
 #include "render/prop_models.h"
 #include "render/shadow_map.h"
-#include "render/view_frustum.h"
 
 namespace wx {
 
@@ -16,6 +16,8 @@ namespace {
 constexpr double kWildAltitudeKm = 3.0;   // higher, they are too small to see
 constexpr int kWildBudget = 1500;         // places worked out in one frame
 constexpr int kFarTreeBudget = 250;       // places of the far forest worked out in one frame
+constexpr int kFarRefreshFrames = 12;     // the far forest is handed to the GPU again at most this often while it changes
+constexpr double kFarWorkedM = 40.0;      // within this of the point the list is fixed on, its changes are handed over as it settles
 // The trees of the groves and the large trees give way to the far forest, which stands for them, over
 // these distances (metres): within the reach of their tiers (wild_cover.cpp).
 constexpr double kGroveHandOver[2] = {340.0, 410.0};
@@ -98,6 +100,7 @@ void Game::updateWild() {
     if (terrain != wildTerrain_) {
         wild_ = std::make_unique<WildCover>(*terrain, p.seed);
         wildFar_ = std::make_unique<WildCover>(*terrain, p.seed, WildCover::Reach::Far);
+        wildFrame_.far = false;   // the trees on the GPU are those of another world
         sward_ = std::make_unique<Sward>(*terrain, p.seed);
         wildFrame_.swardRevision = ~0ull;   // the tufts on the GPU are those of another world
         fauna_ = std::make_unique<Fauna>(*terrain, p.seed, p.atmosphere);
@@ -201,27 +204,8 @@ void Game::prepareWild(const dvec3& camKm, const Mat4& viewProj) {
             plants.push_back(w);
         }
     });
-    // Of the far forest only what is in sight (thousands of trees round the eye) is handed on.
-    const ViewFrustum frustum(viewProj);
-    if (wildFar_)
-        wildFar_->visit([&](const WildThing& t) {
-            const dvec3 relKm = p.posKm + turned.rotate(t.posKm + t.up * (0.0005 * t.sizeM)) - camKm;
-            if (!frustum.sees(relKm, 0.001 * t.sizeM)) return;
-            const dvec3 atM = inView(t.posKm);
-            // (and towards the edge of its reach it fades away into the forest's colour on the ground)
-            const double reach = wildTier(kFarTreeTier).rangeM, edge[2] = {0.75 * reach, 0.97 * reach};
-            const float shown = float(lerp(handOver(atM, kLargeHandOver), handOver(atM, kGroveHandOver), double(t.groveShare)) * (1.0 - handOver(atM, edge)));
-            if (shown <= 0.0f) return;
-            if (speciesFromFiles(t.species)) {
-                WildProp w = prop(t);
-                w.shown = shown;
-                things.push_back(w);
-            } else {
-                WildPlant w = plant(t);
-                w.shown = shown;
-                plants.push_back(w);
-            }
-        });
+    f.view = v;
+    keepFarForest(groundKm, camKm, viewProj);
     if (sward_ && sward_->grows() && altitudeKm_ < kSwardAltitudeKm) {
         // The tufts in the metres of a point of the ground near the walker, handed to the GPU again only
         // when the patches change or he has gone some way from it.
@@ -265,7 +249,6 @@ void Game::prepareWild(const dvec3& camKm, const Mat4& viewProj) {
         f.swardView.hazeKm = countryHazeKm;
         f.sward = true;
     }
-    f.view = v;
     f.ready = true;
     if (!fauna_) return;
     std::vector<WildAnimal>& animals = f.animals;
@@ -291,6 +274,90 @@ void Game::prepareWild(const dvec3& camKm, const Mat4& viewProj) {
         if (length(moved) < 30.0) w.movedM = {dot(moved, v.east), dot(moved, v.up), dot(moved, v.north)};
         animals.push_back(w);
     }
+}
+
+// The far forest: thousands of trees round the eye, too many to go through every frame. They are handed
+// to the GPU in the metres of a point of the ground under the eye, and only again once the eye has gone
+// some way from that point, or while it stays near it and the cover is still being worked out round the
+// eye (every few frames at most, as it settles); the GPU shows each as much as its distance to the eye
+// asks for. Once the eye has gone some way from the point, what is still to be worked out lies at the
+// faded edge of the reach, out of sight, and the list waits for the eye.
+void Game::keepFarForest(const dvec3& groundKm, const dvec3& camKm, const Mat4& viewProj) {
+    WildFrame& f = wildFrame_;
+    if (!wildFar_ || !wildLife_ || !siteRenderer_) {
+        f.far = false;
+        return;
+    }
+    const void* renderers = siteRenderer_.get();
+    ++f.farAge;
+    const double fromAnchor = length(groundKm - f.farAnchorKm) * 1000.0;
+    const bool moved = fromAnchor > kWildFarAnchorM;
+    const bool changed = wildFar_->revision() != f.farRevision && f.farAge >= kFarRefreshFrames && fromAnchor < kFarWorkedM;
+    const bool reborn = !f.far || moved || f.farRenderers != renderers;
+    if (reborn || changed) {
+        WX_TRACE("wild-far-forest");
+        f.far = true;
+        // A refresh while the cover settles gathers again in the metres of the point the list is already
+        // fixed on, so that the eye's way from it goes on counting; the list is fixed afresh once the eye
+        // has gone some way from that point.
+        const dvec3 fixedKm = reborn ? groundKm : f.farAnchorKm;
+        f.farAnchorKm = fixedKm;
+        f.farRevision = wildFar_->revision();
+        f.farAge = 0;
+        f.farRenderers = renderers;
+        const Quat turned = spin(nearPlanet_);
+        const SiteView anchor = wildView(nearPlanet_, fixedKm, camKm, viewProj);
+        std::vector<WildFarProp> trees;
+        std::vector<WildFarPlant> plants;
+        {
+            WX_TRACE("wild-far-gather");
+            wildFar_->visit([&](const WildThing& t) {
+                const dvec3 rel = turned.rotate(t.posKm - fixedKm) * 1000.0;
+                const dvec3 atM(dot(rel, anchor.east), dot(rel, anchor.up), dot(rel, anchor.north));
+                if (speciesFromFiles(t.species)) {
+                    WildFarProp w;
+                    w.prop.kind = int(PropKind::Tree);
+                    w.prop.arid = t.species == Species::AridTree;
+                    w.prop.atM = atM;
+                    w.prop.heading = t.heading;
+                    w.prop.sizeM = t.sizeM;
+                    w.prop.seed = t.seed;
+                    w.prop.shown = t.groveShare;
+                    std::copy(std::begin(t.drawnM), std::end(t.drawnM), w.drawnM);
+                    trees.push_back(w);
+                } else {
+                    WildFarPlant w;
+                    w.plant.species = t.species;
+                    w.plant.atM = atM;
+                    w.plant.heading = t.heading;
+                    w.plant.sizeM = t.sizeM;
+                    w.plant.seed = t.seed;
+                    w.plant.shown = t.groveShare;
+                    std::copy(std::begin(t.drawnM), std::end(t.drawnM), w.drawnM);
+                    plants.push_back(w);
+                }
+            });
+        }
+        {
+            WX_TRACE("wild-far-hand");
+            siteRenderer_->setWildFar(trees);
+            wildLife_->setFarPlants(plants);
+        }
+        // Where it takes over from the trees of the groves and the large trees (by the share of each it
+        // stands for), and towards the edge of its reach it fades away into the forest's colour on the ground.
+        const double reach = wildTier(kFarTreeTier).rangeM;
+        f.farReach.grove[0] = float(kGroveHandOver[0]);
+        f.farReach.grove[1] = float(kGroveHandOver[1]);
+        f.farReach.large[0] = float(kLargeHandOver[0]);
+        f.farReach.large[1] = float(kLargeHandOver[1]);
+        f.farReach.edge[0] = float(0.75 * reach);
+        f.farReach.edge[1] = float(0.97 * reach);
+        f.farReach.coarsestKm = float(DrawnGround(*wildTerrain_).coarsestKm(normalize(fixedKm)));
+    }
+    f.farView = wildView(nearPlanet_, f.farAnchorKm, camKm, viewProj);
+    f.farView.hazeKm = f.view.hazeKm;
+    f.farView.steady = f.view.steady;
+    std::copy_n(f.view.foliage, 3, f.farView.foliage);
 }
 
 bool Game::wildCastsShadows() const {
@@ -337,9 +404,15 @@ void Game::drawWild() {
     clock.end();
     clock.begin(WildGpuClock::kTrees);
     siteRenderer_->drawWild(f.view, f.things);
+    if (f.far) {
+        SiteView far = f.farView;
+        far.steady = f.view.steady;   // set after prepareWild
+        siteRenderer_->drawWildFar(far, f.farReach);
+    }
     clock.end();
     clock.begin(WildGpuClock::kPlants);
     wildLife_->drawPlants(f.view, f.plants);
+    if (f.far) wildLife_->drawFarPlants(f.farView, f.farReach);
     clock.end();
     clock.begin(WildGpuClock::kAnimals);
     wildLife_->drawAnimals(f.view, f.animals);

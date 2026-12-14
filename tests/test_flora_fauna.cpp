@@ -109,6 +109,12 @@ int main() {
         const size_t a = plantMesh(Species(s), 0, r0).size(), b = plantMesh(Species(s), 1, r1).size();
         CHECK(a > 0 && b > 0 && b <= a && a % 3 == 0);
         CHECK(r0 > 0.2f && r0 < 2.5f);
+        // The trees of the far forest have a far mesh of their own, a few dozen triangles; the other
+        // plants give their coarse one.
+        float r2 = 0;
+        const size_t c = plantMesh(Species(s), 2, r2).size();
+        if (plantHasFarMesh(Species(s))) CHECK(c > 0 && c % 3 == 0 && c * 2 <= b && c / 3 <= 120 && r2 > 0.5f * r1);
+        else CHECK(c == b);
     }
     for (int k = 0; k < kCreatureCount; ++k) {
         float r0 = 0, r1 = 0;

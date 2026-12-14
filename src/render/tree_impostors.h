@@ -6,6 +6,7 @@
 #pragma once
 #include <epoxy/gl.h>
 
+#include <utility>
 #include <vector>
 
 #include "render/site_common.h"
@@ -46,8 +47,17 @@ public:
     // The trees of model `id` given as the props are (8 floats each: x, y, z, heading, scale, seed,
     // sway, and how much of its card is shown, 0 to 1), in the view's metres.
     void draw(int id, const SiteView& view, const std::vector<float>& instances, const Look& look);
+    // The far forest, kept on the GPU until it is given again: 16 floats a tree, as the props (but the
+    // eighth: the share of the trees it stands for that grow in groves) and then how much higher than
+    // its foot the ground is drawn at each level of detail (WildFarProp), the trees of each model together.
+    void setFar(const std::vector<float>& instances);
+    // Those of model `id` in the runs given (first, count), all cards, shown and set on the ground as
+    // drawn by their distance to the eye.
+    void drawFar(int id, const SiteView& view, const std::vector<std::pair<int, int>>& runs, const Look& look, const WildFarReach& reach);
 
 private:
+    // Sets up the program for model `id`; false if it has no views.
+    bool use(int id, const SiteView& view, const Look& look, const WildFarReach* reach);
     struct Baked {
         GLuint colour = 0, normal = 0, near = 0;
         float centre[3] = {0, 0, 0};   // of its bounds
@@ -58,6 +68,7 @@ private:
     std::vector<Baked> baked_;
     GLuint bakeProgram_ = 0, drawProgram_ = 0, noise_ = 0;
     GLuint quadVao_ = 0, instanceVbo_ = 0;
+    GLuint farVao_ = 0, farVbo_ = 0;   // the quad with the far forest's trees
     GLuint fbo_ = 0, depth_ = 0;
 };
 

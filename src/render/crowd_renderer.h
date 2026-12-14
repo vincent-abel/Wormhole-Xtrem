@@ -37,6 +37,10 @@ public:
     // own: what draw() left for drawMotion() and the next shadow maps stays.
     void drawPilots(const SiteView& view);
     void drawWild(const SiteView& view, const std::vector<WildProp>& things);
+    // The far forest's trees, binned and kept on the GPU until they are given again (PlazaLifeRenderer).
+    std::vector<WildFarModel> wildFarModels() const;
+    void setWildFar(const std::vector<WildFarProp>& trees);
+    void drawWildFar(const SiteView& view, const WildFarReach& reach);
     // Into the framebuffer bound (two channels, with the scene's depth), how far each point of the
     // walking people drawn by the last draw() (and the pilots by drawPilots()) moved on the screen since
     // the frame before, in normalized device coordinates: the temporal antialiasing follows them back by

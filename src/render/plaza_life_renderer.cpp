@@ -740,6 +740,7 @@ void PlazaLifeRenderer::drawProps(const SiteView& view, bool shadows, bool wild)
         shift[1] = std::floor(float(std::fmod(n * 0.5698402910, 1.0)) * 64.0f);
     }
     glUniform2f(glGetUniformLocation(propProgram_, "uDitherShift"), shift[0], shift[1]);
+    if (wild && !coarse) std::copy_n(shift, 2, ditherShift_);
     glActiveTexture(GL_TEXTURE1);
     const ViewFrustum frustum(view.viewProj);
     std::vector<float> sorted;
@@ -837,8 +838,9 @@ void PlazaLifeRenderer::bakeNextImpostor() {
         Prop& prop = props_[impostorsBaked_];
         if (prop.kind != int(PropKind::Tree)) continue;
         std::vector<TreeImpostors::Part> parts;
-        // From the level of detail the far trees turn from (their card takes over from it).
-        const int from = std::min(2, prop.lods - 1);
+        // From the level of detail the trees turn from (their card takes over from it, kCardFrom and
+        // kCardTo in sizes, where the mesh is drawn at its level 1), so that both have the same leaves.
+        const int from = std::min(1, prop.lods - 1);
         for (const PropDraw& d : prop.draws)
             if (d.lod == from) parts.push_back({d.count, d.firstIndex, d.baseVertex, prop.pictures[size_t(d.part)], bool(prop.leaf[size_t(d.part)])});
         prop.impostor = impostors_->bake(prop.vao, prop.instanceVbo, parts, prop.lo, prop.hi, prop.kind);
@@ -847,24 +849,94 @@ void PlazaLifeRenderer::bakeNextImpostor() {
     }
 }
 
+int PlazaLifeRenderer::wildModel(const std::vector<WildFarModel>& models, const WildProp& t) {
+    // Each thing takes one of the models of its kind (and of its ground, for a plant), by its seed.
+    const int kind = std::clamp(t.kind, 0, 2);
+    auto count = [&](bool arid) {
+        int n = 0;
+        for (const WildFarModel& m : models) n += m.kind == kind && m.arid == arid;
+        return n;
+    };
+    bool arid = kind != int(PropKind::Rock) && t.arid;
+    int n = count(arid);
+    if (n == 0) n = count(arid = !t.arid);
+    if (n == 0) return -1;
+    int pick = std::min(n - 1, int(t.seed * float(n)));
+    for (size_t i = 0; i < models.size(); ++i)
+        if (models[i].kind == kind && models[i].arid == arid && pick-- == 0) return int(i);
+    return -1;
+}
+
+std::vector<WildFarModel> PlazaLifeRenderer::wildFarModels() const {
+    std::vector<WildFarModel> models;
+    for (const Prop& p : props_) models.push_back({p.kind, p.arid, p.height, p.radius});
+    return models;
+}
+
 void PlazaLifeRenderer::drawWild(const SiteView& view, const std::vector<WildProp>& things) {
     if (props_.empty()) return;
     if (impostors_ && impostorsBaked_ < props_.size() && !sunShadowState().drawing) bakeNextImpostor();
-    // Each thing takes one of the models of its kind (and of its ground, for a plant), by its seed.
-    std::vector<size_t> fits[3][2];
-    for (size_t i = 0; i < props_.size(); ++i) {
-        props_[i].wild.clear();
-        fits[props_[i].kind][props_[i].arid ? 1 : 0].push_back(i);
-    }
+    for (Prop& prop : props_) prop.wild.clear();
+    const std::vector<WildFarModel> models = wildFarModels();
     for (const WildProp& t : things) {
-        const std::vector<size_t>& list = fits[std::clamp(t.kind, 0, 2)][t.kind == int(PropKind::Rock) ? 0 : (t.arid ? 1 : 0)];
-        const std::vector<size_t>& any = list.empty() ? fits[std::clamp(t.kind, 0, 2)][t.arid ? 0 : 1] : list;
-        if (any.empty()) continue;
-        Prop& prop = props_[any[std::min(any.size() - 1, size_t(t.seed * float(any.size())))]];
+        const int model = wildModel(models, t);
+        if (model < 0) continue;
+        Prop& prop = props_[size_t(model)];
         prop.wild.insert(prop.wild.end(), {float(t.atM.x), float(t.atM.y), float(t.atM.z), t.heading, float(t.sizeM / prop.height), t.seed,
                                            t.kind == int(PropKind::Rock) ? 0.0f : 1.0f, t.shown});
     }
     drawProps(view, false, true);
+}
+
+FarForestBuffer PlazaLifeRenderer::prepareWildFar(const std::vector<WildFarModel>& models, const std::vector<WildFarProp>& trees) {
+    FarForestBuffer out;
+    out.groups.resize(models.size());
+    std::vector<std::vector<float>> each(models.size());
+    double tallM = 0;
+    for (const WildFarProp& t : trees) {
+        const int model = wildModel(models, t.prop);
+        if (model < 0 || models[size_t(model)].kind != int(PropKind::Tree)) continue;
+        const WildFarModel& m = models[size_t(model)];
+        std::vector<float>& list = each[size_t(model)];
+        list.insert(list.end(), {float(t.prop.atM.x), float(t.prop.atM.y), float(t.prop.atM.z), t.prop.heading, float(t.prop.sizeM / m.height), t.prop.seed, 1.0f,
+                                 t.prop.shown});
+        list.insert(list.end(), std::begin(t.drawnM), std::end(t.drawnM));
+        tallM = std::max(tallM, double(t.prop.sizeM) * std::max(1.0f, m.radius / m.height) * 1.2);
+    }
+    // Only the cards are drawn: none of the trees needs to be told apart by its distance.
+    for (size_t i = 0; i < each.size(); ++i) out.groups[i] = binFarTrees(each[i], out.all, 0.0, tallM + 60.0);
+    return out;
+}
+
+void PlazaLifeRenderer::setWildFar(FarForestBuffer&& trees) {
+    farPatches_.clear();
+    if (!impostors_ || trees.groups.size() != props_.size()) return;
+    farPatches_ = std::move(trees.groups);
+    impostors_->setFar(trees.all);
+}
+
+void PlazaLifeRenderer::drawWildFar(const SiteView& view, const WildFarReach& reach) {
+    if (!impostors_ || props_.empty() || farPatches_.size() != props_.size()) return;
+    if (impostorsBaked_ < props_.size() && !sunShadowState().drawing) bakeNextImpostor();
+    const ViewFrustum frustum(view.viewProj);
+    std::vector<std::pair<int, int>> runs;
+    for (size_t i = 0; i < props_.size(); ++i) {
+        const Prop& prop = props_[i];
+        // Until its views are drawn, a model's far trees wait (one model's views are drawn a frame).
+        if (farPatches_[i].empty() || prop.impostor < 0) continue;
+        farRuns(farPatches_[i], view, frustum, false, runs);
+        if (runs.empty()) continue;
+        TreeImpostors::Look look;
+        std::copy_n(view.foliage, 3, look.foliage);
+        look.heightM = prop.height;
+        look.sizeM = std::max(prop.height, prop.radius);
+        look.shadeFrom = float(kCardTo);
+        look.shadowedM = float(kWildShadowM);
+        look.wind[0] = float(std::sin(kWindHeading));
+        look.wind[1] = float(std::cos(kWindHeading));
+        std::copy_n(ditherShift_, 2, look.ditherShift);
+        impostors_->drawFar(prop.impostor, view, runs, look, reach);
+    }
 }
 
 void PlazaLifeRenderer::drawModel(const Model& model, const std::vector<float>& instances) {

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "render/far_forest.h"
 #include "render/site_common.h"
 
 namespace wx {
@@ -31,6 +32,14 @@ public:
     void drawBlended(const SiteView& view);
     // Rocks and plants of the open ground, each where it is given.
     void drawWild(const SiteView& view, const std::vector<WildProp>& things);
+    // The trees of the far forest, kept on the GPU (in the metres of the view drawWildFar is then given)
+    // until they are given again; drawn as cards. prepareWildFar bins them round the point they are given
+    // in (WildFarModel, as wildFarModels() tells of the models); setWildFar hands the buffer over on the
+    // GL thread.
+    std::vector<WildFarModel> wildFarModels() const;
+    static FarForestBuffer prepareWildFar(const std::vector<WildFarModel>& models, const std::vector<WildFarProp>& trees);
+    void setWildFar(FarForestBuffer&& trees);
+    void drawWildFar(const SiteView& view, const WildFarReach& reach);
 
 private:
     struct Model {
@@ -61,6 +70,8 @@ private:
         std::vector<float> instances;    // 8 floats each: x, y, z, heading, scale, seed, sway, and how far it has turned into its far card
         std::vector<float> wild;         // the same, for the open ground (but the last: how much of it is drawn)
     };
+    // The model a thing of the open ground is drawn with (of `models`, as props_), or -1.
+    static int wildModel(const std::vector<WildFarModel>& models, const WildProp& t);
     void loadProps(const std::string& assets);
     void placeProps(const Site& site);
     void drawProps(const SiteView& view, bool shadows, bool wild = false);
@@ -71,6 +82,8 @@ private:
     std::unique_ptr<TreeImpostors> impostors_;
     size_t impostorsBaked_ = 0;          // props_ before this one have their far views, if they are trees
     std::vector<float> far_;             // the far trees of one model, as the props
+    std::vector<std::vector<FarPatch>> farPatches_;   // the far forest's trees of each model, on the GPU (TreeImpostors::setFar)
+    float ditherShift_[2] = {0, 0};      // as it was last moved
     unsigned wildFrames_ = 0;            // frames of the open ground drawn, to move the dither from one to the next
     std::vector<Prop> props_;
     std::vector<GLuint> propPictures_;

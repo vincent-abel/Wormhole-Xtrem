@@ -24,10 +24,13 @@ enum PlantPart {
 // Parts of an animal (see the animal shader).
 enum AnimalPart { kAnimalBody = 0, kAnimalLeg = 1, kAnimalHead = 2, kAnimalWing = 3, kAnimalTail = 4, kAnimalFish = 5, kAnimalGlow = 6 };
 
-// Triangles, three vertices each. `lod` 0 is the finest, 1 coarser. `radius`: the reach of the mesh
+// Triangles, three vertices each. `lod` 0 is the finest, 1 coarser, 2 the far one of a tree (a few dozen
+// triangles; the other plants have none and give their coarser one). `radius`: the reach of the mesh
 // round its foot.
 std::vector<WildVertex> plantMesh(Species species, int lod, float& radius);
 std::vector<WildVertex> animalMesh(Creature kind, int lod, float& radius);
+// The plants that stand in the far forest, and have a far mesh of their own.
+bool plantHasFarMesh(Species species);
 // A tuft of the sward (sward.h): blades over a disc a little wider than its cell, in metres across and
 // 1 high (the renderer scales the height). Fewer, wider blades at each coarser level (0 to kSwardLods - 1).
 constexpr int kSwardLods = 3;

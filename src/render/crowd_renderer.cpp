@@ -1121,4 +1121,20 @@ void CrowdRenderer::drawWild(const SiteView& view, const std::vector<WildProp>& 
     glBindVertexArray(0);
 }
 
+std::vector<WildFarModel> CrowdRenderer::wildFarModels() const { return life_->wildFarModels(); }
+
+void CrowdRenderer::setWildFar(const std::vector<WildFarProp>& trees) {
+    life_->setWildFar(PlazaLifeRenderer::prepareWildFar(life_->wildFarModels(), trees));
+}
+
+void CrowdRenderer::drawWildFar(const SiteView& view, const WildFarReach& reach) {
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_GREATER);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    life_->drawWildFar(view, reach);
+    glBindVertexArray(0);
+}
+
 }  // namespace wx

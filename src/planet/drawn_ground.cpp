@@ -61,11 +61,11 @@ double DrawnGround::vertex(int level, int face, int64_t i, int64_t j) {
     return it->second;
 }
 
-void DrawnGround::offsets(const dvec3& dir, double out[kDrawnLevels]) {
+void DrawnGround::offsets(const dvec3& dir, double out[kDrawnLevels], int from, int to) {
     double u, v;
     const int face = cubePlace(dir, u, v);
     const double ground = terrain_.surfaceHeight(dir);
-    for (int k = 0; k < kDrawnLevels; ++k) {
+    for (int k = std::max(from, 0); k <= std::min(to, kDrawnLevels - 1); ++k) {
         const int level = first_ + k;
         const int64_t n = int64_t(kChunkQuads) << level;
         const double a = (u + 1.0) * 0.5 * double(n), b = (v + 1.0) * 0.5 * double(n);

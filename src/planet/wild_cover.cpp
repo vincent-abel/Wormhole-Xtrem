@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 #include "core/hash.h"
+#include "planet/drawn_ground.h"
 #include "planet/terrain.h"
 
 namespace wx {
@@ -42,6 +44,21 @@ double patches(uint64_t seed, const dvec3& posKm, double scaleKm) {
     for (int dz = 0; dz < 2; ++dz)
         for (int dy = 0; dy < 2; ++dy) c[dz][dy] = lerp(at(0, dy, dz), at(1, dy, dz), tx);
     return lerp(lerp(c[0][0], c[0][1], ty), lerp(c[1][0], c[1][1], ty), tz);
+}
+
+// A tree of the far forest stands on the ground as the terrain's mesh is drawn there, which leaves out
+// the small relief from afar: how much higher than its foot that is at each level of detail it is drawn
+// at, from the nearest it is shown (some hundreds of metres) to the edge of its reach. A level is
+// drawn from half as far as the one before it (DrawnGround::coarsestKm), and the next one is blended in
+// where they meet (as the roads do, settlement_renderer.cpp).
+void groundAsDrawn(DrawnGround& drawn, WildThing& t) {
+    static_assert(kWildDrawnLevels == kDrawnLevels);
+    const double coarsest = drawn.coarsestKm(t.up);
+    auto levelAt = [&](double km) { return std::clamp(int(std::floor(std::log2(coarsest / km) + 0.5)), 0, kDrawnLevels - 1); };
+    const int from = levelAt(kTiers[kFarTreeTier].rangeM / 1000.0), to = std::min(levelAt(0.3) + 1, kDrawnLevels - 1);
+    double offsets[kDrawnLevels] = {};
+    drawn.offsets(t.up, offsets, from, to);
+    for (int k = 0; k < kDrawnLevels; ++k) t.drawnM[k] = float(offsets[std::clamp(k, from, to)] * 1000.0);
 }
 
 }  // namespace
@@ -300,6 +317,7 @@ bool WildCover::update(const dvec3& dir, int budget) {
     int face;
     double a, b;
     wildFaceAngles(dir, face, a, b);
+    std::optional<DrawnGround> drawn;   // the heights of the vertices of the terrain's mesh met while working out places
     for (int tier = far_ ? kFarTreeTier : 0; tier < (far_ ? kFarTreeTier + 1 : kWildTiers); ++tier) {
         const WildTier& t = wildTier(tier);
         auto& places = places_[tier];
@@ -339,6 +357,12 @@ bool WildCover::update(const dvec3& dir, int budget) {
                     Place p;
                     p.full = wildThingAt(terrain_, seed_, tier, face, i, j, p.thing);
                     if (!p.full) p.thing.up = cubeDirection(face, std::tan((double(i) + 0.5) * cell), std::tan((double(j) + 0.5) * cell));
+                    // A tree of the far forest stands on the ground as drawn there, at once: a few heights
+                    // each, and only while places are being worked out.
+                    if (p.full && tier == kFarTreeTier) {
+                        if (!drawn) drawn.emplace(terrain_);
+                        groundAsDrawn(*drawn, p.thing);
+                    }
                     places.emplace(key, p);
                     changed = true;
                 }
@@ -348,6 +372,7 @@ bool WildCover::update(const dvec3& dir, int budget) {
         done = done && !spent;
     }
     if (changed) {
+        ++revision_;
         full_.clear();
         for (const auto& tier : places_)
             for (const auto& [key, p] : tier)

@@ -19,28 +19,49 @@ constexpr double kWindHeading = 1.1;   // as PlazaLifeRenderer's
 constexpr double kMinWingPixels = 14.0; // the least span of a bird on the screen
 constexpr int kAnimalFloats = 16;       // the instance data of an animal: four vec4
 constexpr double kFarthestPlantM = 3000.0;   // the far forest's reach
+// A tree built from code turns into its far mesh between these distances (metres), by a dither: the far
+// mesh is coarse, so it only takes over once the tree is a few tens of pixels on the screen.
+constexpr double kFarMeshM[2] = {750.0, 850.0};
 
 // The plants: they bend with the wind, more towards their top, and the grass and the leaves flutter.
 const char* kPlantVs = R"(
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal;
 layout(location=2) in vec4 aData;    // part, along, across, how far it sways (metres per metre of size)
 layout(location=3) in vec4 aWhere;   // x, height, z, heading
-layout(location=4) in vec4 aLook;    // size, seed, how much of it is shown, 0
+layout(location=4) in vec4 aLook;    // size, seed, how much of it is shown (the far forest: its share of groves), how far it has turned into its far mesh
+layout(location=5) in vec4 aDrawn0;  // the far forest: how much higher than its foot the ground is drawn,
+layout(location=6) in vec4 aDrawn1;  // at each level of detail (metres)
 uniform vec2 uWind;
+uniform float uLodSide;              // 1 when this is the far mesh of a tree, which takes over from its finer ones
+uniform vec2 uFarMesh;               // between these distances (metres) a tree of the far forest turns into its far mesh
 out vec3 vLocal; out vec3 vRel; out vec3 vNormal; out vec3 vModel; out vec4 vData; out float vSeed;
-flat out float vShown;
+flat out float vShown, vLodT;
 void main() {
+    vec4 where = aWhere;
     vShown = aLook.z;
+    vLodT = aLook.w;
+    if (uFar > 0.5) {
+        // A tree of the far forest: as much of it as its distance asks for, at the level of detail it asks
+        // for, on the ground as it is drawn there.
+        float distM = length(placed(aWhere.xyz)) * 1000.0;
+        vShown = farShown(distM, aLook.z);
+        vLodT = smoothstep(uFarMesh.x, uFarMesh.y, distM);
+        where.y += farLift(aDrawn0, aDrawn1, distM);
+        if (vShown <= 0.0 || (uLodSide > 0.5 ? vLodT <= 0.0 : vLodT >= 1.0)) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);   // out of sight: nothing is drawn
+            return;
+        }
+    }
     float s = aLook.x, seed = aLook.y, t = uTime;
     int part = int(aData.x + 0.5);
     vec3 p = aPos * s;
-    float c = cos(aWhere.w), sn = sin(aWhere.w);
-    vec3 local = vec3(aWhere.x + p.x * c + p.z * sn, aWhere.y + p.y, aWhere.z - p.x * sn + p.z * c);
-    float gust = 0.6 + 0.4 * sin(t * 0.31 + aWhere.x * 0.02 + seed * 3.0) * sin(t * 0.17 + aWhere.z * 0.03);
+    float c = cos(where.w), sn = sin(where.w);
+    vec3 local = vec3(where.x + p.x * c + p.z * sn, where.y + p.y, where.z - p.x * sn + p.z * c);
+    float gust = 0.6 + 0.4 * sin(t * 0.31 + where.x * 0.02 + seed * 3.0) * sin(t * 0.17 + where.z * 0.03);
     float sway = mod(aData.w, 10.0) * s;
-    float wave = 0.75 + 0.25 * sin(t * 1.3 + seed * 9.0 + aWhere.x * 0.3);
+    float wave = 0.75 + 0.25 * sin(t * 1.3 + seed * 9.0 + where.x * 0.3);
     if (part == 4 || part == 11 || part == 12 || part == 5 || part == 10)
-        wave = 0.55 + 0.45 * sin(t * 2.1 + aWhere.x * 0.35 + aWhere.z * 0.29 + aPos.x * 3.0);   // the grass ripples in waves
+        wave = 0.55 + 0.45 * sin(t * 2.1 + where.x * 0.35 + where.z * 0.29 + aPos.x * 3.0);   // the grass ripples in waves
     local.xz += uWind * sway * gust * wave + vec2(-uWind.y, uWind.x) * sway * 0.3 * sin(t * 0.9 + seed * 5.0 + aPos.z * 2.0);
     local.y -= sway * 0.25 * gust * wave * gust;
     vData = aData;
@@ -53,7 +74,8 @@ void main() {
 })";
 const char* kPlantFs = R"(
 in vec3 vLocal; in vec3 vRel; in vec3 vNormal; in vec3 vModel; in vec4 vData; in float vSeed;
-flat in float vShown;
+flat in float vShown, vLodT;
+uniform float uLodSide;
 uniform vec3 uLeaf, uNeedle, uDryLeaf, uGrass, uBark, uAlienBody, uAlienTip, uGlow;
 uniform vec3 uBloom[3];
 uniform float uGlows, uCasting;
@@ -68,6 +90,11 @@ bool cut(float inside) {
 void main() {
     // A far tree handing over to the far forest shows that much of itself, by a dither.
     if (vShown < 1.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy + 29.0, vec2(0.06711056, 0.00583715)))) >= vShown) discard;
+    // A tree turning into its far mesh: each pixel shows the one or the other.
+    if (vLodT > 0.0 || uLodSide > 0.5) {
+        float k = fract(52.9829189 * fract(dot(gl_FragCoord.xy + 41.0, vec2(0.06711056, 0.00583715))));
+        if (uLodSide > 0.5 ? k >= vLodT : k < vLodT) discard;
+    }
     int part = int(vData.x + 0.5);
     float u = vData.y, v = vData.z;
     float d = length(vRel);
@@ -477,7 +504,7 @@ void WildLifeRenderer::upload(GLuint& vao, GLuint& vbo, GLuint& instances, const
 }
 
 WildLifeRenderer::WildLifeRenderer() {
-    const std::string pvs = std::string("#version 450 core\n") + kSitePlacementGlsl + "uniform float uTime;\n" + kPlantVs;
+    const std::string pvs = std::string("#version 450 core\n") + kSitePlacementGlsl + kFarForestGlsl + "uniform float uTime;\n" + kPlantVs;
     const std::string pfs = std::string("#version 450 core\n") + kSiteLightingGlsl + kSunShadowGlsl + kCityShadowGlsl + kPlantFs;
     plantProgram_ = makeProgram("wild plants", pvs.c_str(), pfs.c_str());
     const std::string avs = std::string("#version 450 core\n") + kSitePlacementGlsl + kAnimalVs;
@@ -491,14 +518,34 @@ WildLifeRenderer::WildLifeRenderer() {
         for (const WildVertex& v : mesh) all.push_back({v.px, v.py, v.pz, v.nx, v.ny, v.nz, v.part, v.a, v.b, v.c});
     };
     std::vector<Vertex> all;
-    for (int s = 0; s < kSpeciesCount; ++s)
-        for (int lod = 0; lod < kLods; ++lod) {
+    for (int s = 0; s < kSpeciesCount; ++s) {
+        farMesh_[s] = plantHasFarMesh(Species(s));
+        for (int lod = 0; lod < kPlantLods; ++lod) {
             float radius = 1;
             const std::vector<WildVertex> mesh = plantMesh(Species(s), lod, radius);
             append(all, mesh, plants_[s][lod]);
             plants_[s][lod].radius = std::max(radius, 0.1f);
         }
+    }
     upload(plantVao_, plantVbo_, plantInstances_, all, 2);
+    // The same meshes, with the far forest's trees: 16 floats each.
+    glGenVertexArrays(1, &plantFarVao_);
+    glGenBuffers(1, &plantFarInstances_);
+    glBindVertexArray(plantFarVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, plantVbo_);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(3 * sizeof(float)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(6 * sizeof(float)));
+    glBindBuffer(GL_ARRAY_BUFFER, plantFarInstances_);
+    for (GLuint k = 0; k < 4; ++k) {
+        glEnableVertexAttribArray(3 + k);
+        glVertexAttribPointer(3 + k, 4, GL_FLOAT, GL_FALSE, 16 * sizeof(float), reinterpret_cast<void*>(size_t(k) * 4 * sizeof(float)));
+        glVertexAttribDivisor(3 + k, 1);
+    }
+    glBindVertexArray(0);
     all.clear();
     for (int k = 0; k < kCreatureCount; ++k)
         for (int lod = 0; lod < kLods; ++lod) {
@@ -524,13 +571,13 @@ WildLifeRenderer::WildLifeRenderer() {
 }
 
 WildLifeRenderer::~WildLifeRenderer() {
-    GLuint buffers[] = {plantVbo_, plantInstances_, animalVbo_, animalInstances_, swardVbo_, swardInstances_, swardCommands_};
-    glDeleteBuffers(7, buffers);
+    GLuint buffers[] = {plantVbo_, plantInstances_, animalVbo_, animalInstances_, swardVbo_, swardInstances_, swardCommands_, plantFarInstances_};
+    glDeleteBuffers(8, buffers);
     glDeleteFramebuffers(1, &groundFbo_);
     glDeleteTextures(1, &groundCopy_);
     glDeleteTextures(1, &groundDepth_);
-    GLuint arrays[] = {plantVao_, animalVao_, swardVao_};
-    glDeleteVertexArrays(3, arrays);
+    GLuint arrays[] = {plantVao_, animalVao_, swardVao_, plantFarVao_};
+    glDeleteVertexArrays(4, arrays);
     glDeleteProgram(swardProgram_);
     glDeleteTextures(1, &noise_);
     glDeleteProgram(plantProgram_);
@@ -562,13 +609,33 @@ void WildLifeRenderer::setLook(const FloraLook& look, uint64_t planetSeed, Plane
     }
 }
 
+void WildLifeRenderer::usePlants(const SiteView& view, const WildFarReach* reach) {
+    setSiteCommon(plantProgram_, view, noise_);
+    setFarReach(plantProgram_, reach);
+    glUniform2f(glGetUniformLocation(plantProgram_, "uFarMesh"), float(kFarMeshM[0]), float(kFarMeshM[1]));
+    glUniform2f(glGetUniformLocation(plantProgram_, "uWind"), float(std::sin(kWindHeading)), float(std::cos(kWindHeading)));
+    setColour(plantProgram_, "uLeaf", look_.leaf);
+    setColour(plantProgram_, "uNeedle", look_.needle);
+    setColour(plantProgram_, "uDryLeaf", look_.dryLeaf);
+    setColour(plantProgram_, "uGrass", look_.grass);
+    setColour(plantProgram_, "uBark", look_.bark);
+    setColour(plantProgram_, "uAlienBody", look_.alienBody);
+    setColour(plantProgram_, "uAlienTip", look_.alienTip);
+    setColour(plantProgram_, "uGlow", look_.glow);
+    glUniform3fv(glGetUniformLocation(plantProgram_, "uBloom"), 3, &look_.bloom[0][0]);
+    setFloat(plantProgram_, "uGlows", look_.glows ? 1.0 : 0.0);
+    setFloat(plantProgram_, "uCasting", sunShadowState().drawing ? 1.0 : 0.0);
+    glDisable(GL_CULL_FACE);
+}
+
 void WildLifeRenderer::drawPlants(const SiteView& view, const std::vector<WildPlant>& plants) {
     plantsDrawn_ = 0;
     if (plants.empty()) return;
     const ViewFrustum frustum(view.viewProj);
     // Each plant at the level of detail its distance asks for, measured in its own size; the ground
-    // cover thins out to nothing at the edge of its reach rather than vanishing at once.
-    std::vector<float> lists[kSpeciesCount][kLods];
+    // cover thins out to nothing at the edge of its reach rather than vanishing at once; a tree with a
+    // far mesh turns into it by a dither from some hundreds of metres.
+    std::vector<float> lists[kSpeciesCount][kPlantLods];
     for (const WildPlant& p : plants) {
         const int s = int(p.species);
         if (s <= 0 || s >= kSpeciesCount || plants_[s][0].count == 0) continue;
@@ -587,32 +654,88 @@ void WildLifeRenderer::drawPlants(const SiteView& view, const std::vector<WildPl
         }
         const int lod = d / std::max(radiusM, 0.5) < (cover ? 12.0 : 4.5) ? 0 : 1;
         if (d > kFarthestPlantM || p.shown <= 0.0f) continue;
-        lists[s][lod].insert(lists[s][lod].end(), {float(p.atM.x), float(p.atM.y), float(p.atM.z), p.heading, float(size), p.seed, p.shown, 0.0f});
+        const float turned = farMesh_[s] && !sunShadowState().drawing ? float(smoothstep(kFarMeshM[0], kFarMeshM[1], length(siteRelativeKm(view, p.atM)) * 1000.0)) : 0.0f;
+        const float q[8] = {float(p.atM.x), float(p.atM.y), float(p.atM.z), p.heading, float(size), p.seed, p.shown, turned};
+        if (turned < 1.0f) lists[s][lod].insert(lists[s][lod].end(), q, q + 8);
+        if (turned > 0.0f) lists[s][2].insert(lists[s][2].end(), q, q + 8);
         ++plantsDrawn_;
     }
-    setSiteCommon(plantProgram_, view, noise_);
-    glUniform2f(glGetUniformLocation(plantProgram_, "uWind"), float(std::sin(kWindHeading)), float(std::cos(kWindHeading)));
-    setColour(plantProgram_, "uLeaf", look_.leaf);
-    setColour(plantProgram_, "uNeedle", look_.needle);
-    setColour(plantProgram_, "uDryLeaf", look_.dryLeaf);
-    setColour(plantProgram_, "uGrass", look_.grass);
-    setColour(plantProgram_, "uBark", look_.bark);
-    setColour(plantProgram_, "uAlienBody", look_.alienBody);
-    setColour(plantProgram_, "uAlienTip", look_.alienTip);
-    setColour(plantProgram_, "uGlow", look_.glow);
-    glUniform3fv(glGetUniformLocation(plantProgram_, "uBloom"), 3, &look_.bloom[0][0]);
-    setFloat(plantProgram_, "uGlows", look_.glows ? 1.0 : 0.0);
-    setFloat(plantProgram_, "uCasting", sunShadowState().drawing ? 1.0 : 0.0);
-    glDisable(GL_CULL_FACE);
+    usePlants(view, nullptr);
     glBindVertexArray(plantVao_);
     glBindBuffer(GL_ARRAY_BUFFER, plantInstances_);
     for (int s = 0; s < kSpeciesCount; ++s)
-        for (int lod = 0; lod < kLods; ++lod) {
+        for (int lod = 0; lod < kPlantLods; ++lod) {
             const std::vector<float>& list = lists[s][lod];
             if (list.empty()) continue;
+            setFloat(plantProgram_, "uLodSide", lod == 2 ? 1.0 : 0.0);
             glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(list.size() * sizeof(float)), list.data(), GL_STREAM_DRAW);
             glDrawArraysInstanced(GL_TRIANGLES, plants_[s][lod].first, plants_[s][lod].count, GLsizei(list.size() / 8));
         }
+    glBindVertexArray(0);
+}
+
+std::vector<float> WildLifeRenderer::farRadii() const {
+    std::vector<float> radii(kSpeciesCount, 0.0f);
+    for (int s = 0; s < kSpeciesCount; ++s) radii[size_t(s)] = plants_[s][0].count > 0 ? plants_[s][0].radius : 0.0f;
+    return radii;
+}
+
+FarForestBuffer WildLifeRenderer::prepareFarPlants(const std::vector<float>& radii, const std::vector<WildFarPlant>& plants) {
+    // By species, in patches; the patches near where the view is fixed first: those alone may come near
+    // enough to the eye to be drawn with their finer mesh.
+    std::vector<float> each[kSpeciesCount];
+    double tallM[kSpeciesCount] = {};
+    for (const WildFarPlant& f : plants) {
+        const WildPlant& p = f.plant;
+        const int s = int(p.species);
+        if (s <= 0 || s >= kSpeciesCount || size_t(s) >= radii.size() || radii[size_t(s)] <= 0.0f) continue;
+        each[s].insert(each[s].end(), {float(p.atM.x), float(p.atM.y), float(p.atM.z), p.heading, p.sizeM, p.seed, p.shown, 0.0f});
+        each[s].insert(each[s].end(), std::begin(f.drawnM), std::end(f.drawnM));
+        tallM[s] = std::max(tallM[s], double(radii[size_t(s)] * p.sizeM));
+    }
+    FarForestBuffer out;
+    out.groups.resize(kSpeciesCount);
+    for (int s = 0; s < kSpeciesCount; ++s) out.groups[size_t(s)] = binFarTrees(each[s], out.all, kFarMeshM[1] + kWildFarAnchorM, tallM[s] + 60.0);
+    return out;
+}
+
+void WildLifeRenderer::setFarPlants(const std::vector<WildFarPlant>& plants) {
+    const FarForestBuffer buffer = prepareFarPlants(farRadii(), plants);
+    for (int s = 0; s < kSpeciesCount; ++s) farPatches_[s] = std::move(buffer.groups[size_t(s)]);
+    glBindBuffer(GL_ARRAY_BUFFER, plantFarInstances_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(buffer.all.size() * sizeof(float)), buffer.all.empty() ? nullptr : buffer.all.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+void WildLifeRenderer::drawFarPlants(const SiteView& view, const WildFarReach& reach) {
+    bool any = false;
+    for (int s = 0; s < kSpeciesCount; ++s) any = any || !farPatches_[s].empty();
+    if (!any) return;
+    usePlants(view, &reach);
+    glBindVertexArray(plantFarVao_);
+    const ViewFrustum frustum(view.viewProj);
+    std::vector<std::pair<int, int>> runs;
+    auto draw = [&](const Mesh& mesh) {
+        for (const auto& [first, count] : runs) glDrawArraysInstancedBaseInstance(GL_TRIANGLES, mesh.first, mesh.count, count, GLuint(first));
+    };
+    for (int s = 0; s < kSpeciesCount; ++s) {
+        if (farPatches_[s].empty()) continue;
+        // The finer mesh for the nearer ones, the far mesh for all in sight; each leaves the other's pixels.
+        if (!farMesh_[s]) {
+            glUniform2f(glGetUniformLocation(plantProgram_, "uFarMesh"), 1e9f, 2e9f);
+            setFloat(plantProgram_, "uLodSide", 0.0);
+            farRuns(farPatches_[s], view, frustum, false, runs);
+            draw(plants_[s][1]);
+            glUniform2f(glGetUniformLocation(plantProgram_, "uFarMesh"), float(kFarMeshM[0]), float(kFarMeshM[1]));
+            continue;
+        }
+        setFloat(plantProgram_, "uLodSide", 0.0);
+        farRuns(farPatches_[s], view, frustum, true, runs);
+        draw(plants_[s][1]);
+        setFloat(plantProgram_, "uLodSide", 1.0);
+        farRuns(farPatches_[s], view, frustum, false, runs);
+        draw(plants_[s][2]);
+    }
     glBindVertexArray(0);
 }
 

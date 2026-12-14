@@ -48,7 +48,10 @@ void main() {
     vec4 tex = texture(uPicture, vUv);
     if (uLeaf > 0.5 && tex.a * (1.0 + 0.28 * max(textureQueryLod(uPicture, vUv).x, 0.0)) < 0.5) discard;
     vec3 n = normalize(vNormal);
-    if (!gl_FrontFacing) n = -n;
+    // The site's axes (east, up, north) are turned the other way round from the views', so what faces the
+    // eye here is wound the other way from the picture of the site: a face seen from the front here is
+    // seen from the back there, and its normal is turned as the props' shader turns it.
+    if (gl_FrontFacing) n = -n;
     if (uLeaf > 0.5 && dot(n, uDir) < 0.0) n = -n;   // a leaf is lit on the side that is seen
     float open = uKind < 0.5 ? mix(0.45, 1.0, vUp) : mix(0.55, 1.0, vUp);
     oColour = vec4(tex.rgb, 1.0);
@@ -63,7 +66,9 @@ void main() {
 const char* kDrawVs = R"(
 layout(location=0) in vec2 aCorner;   // -1 .. 1
 layout(location=1) in vec4 aWhere;    // x, height, z, heading
-layout(location=2) in vec4 aLook;     // scale, seed, sway, how much of the card is shown
+layout(location=2) in vec4 aLook;     // scale, seed, sway, how much of the card is shown (the far forest: its share of groves)
+layout(location=3) in vec4 aDrawn0;   // the far forest: how much higher than its foot the ground is drawn,
+layout(location=4) in vec4 aDrawn1;   // at each level of detail (metres)
 uniform vec3 uCentre;                 // of the model's bounds, metres
 uniform float uRadius, uHeight, uTime;
 uniform vec4 uRows;                   // the heights of the eye of the rows of views
@@ -72,9 +77,21 @@ out vec3 vLocal; out vec3 vRel; out vec2 vCorner;
 flat out float vAround, vRow, vRowT, vHeading, vTurned, vScale, vSeed;
 flat out vec3 vToEye;
 void main() {
-    float s = aLook.x, c = cos(aWhere.w), sn = sin(aWhere.w);
+    vec4 where = aWhere;
+    float turned = aLook.w;
+    if (uFar > 0.5) {
+        // A tree of the far forest: as much of it as its distance asks for, on the ground as it is drawn there.
+        float distM = length(placed(aWhere.xyz)) * 1000.0;
+        turned = farShown(distM, aLook.w);
+        where.y += farLift(aDrawn0, aDrawn1, distM);
+        if (turned <= 0.0) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);   // out of sight: nothing is drawn
+            return;
+        }
+    }
+    float s = aLook.x, c = cos(where.w), sn = sin(where.w);
     vec3 m = uCentre * s;
-    vec3 centre = vec3(aWhere.x + m.x * c + m.z * sn, aWhere.y + m.y, aWhere.z - m.x * sn + m.z * c);
+    vec3 centre = vec3(where.x + m.x * c + m.z * sn, where.y + m.y, where.z - m.x * sn + m.z * c);
     vec3 toEye = normalize(transpose(uAxes) * -placed(centre));
     vec3 own = vec3(toEye.x * c - toEye.z * sn, toEye.y, toEye.x * sn + toEye.z * c);   // in the model's axes
     vAround = mod(atan(own.x, own.z) / 6.2831853 * KAROUND, KAROUND);
@@ -89,15 +106,15 @@ void main() {
     vec3 local = centre + (right * aCorner.x + cardUp * aCorner.y) * (uRadius * s);
     // The wind, as on the mesh (the props' shader): a steady push with gusts, and a slow swaying.
     float t = uTime, seed = aLook.y;
-    float gust = 0.6 + 0.4 * sin(t * 0.31 + aWhere.x * 0.02 + seed * 3.0) * sin(t * 0.17 + aWhere.z * 0.03);
-    float h = clamp((local.y - aWhere.y) / (uHeight * s), 0.0, 1.0);
+    float gust = 0.6 + 0.4 * sin(t * 0.31 + where.x * 0.02 + seed * 3.0) * sin(t * 0.17 + where.z * 0.03);
+    float h = clamp((local.y - where.y) / (uHeight * s), 0.0, 1.0);
     float sway = aLook.z * uHeight * s * 0.014 * h * h * gust * (0.75 + 0.25 * sin(t * 1.3 + seed * 9.0));
     local.xz += uWind * sway + vec2(-uWind.y, uWind.x) * sway * 0.3 * sin(t * 0.9 + seed * 5.0);
     vLocal = local;
     vRel = placed(local);
     vCorner = aCorner;
-    vHeading = aWhere.w;
-    vTurned = aLook.w;
+    vHeading = where.w;
+    vTurned = turned;
     vScale = s;
     vSeed = seed;
     vToEye = toEye;
@@ -189,7 +206,7 @@ dvec3 viewDirection(int around, int height) {
 
 TreeImpostors::TreeImpostors() {
     bakeProgram_ = makeProgram("tree impostor bake", kBakeVs, kBakeFs);
-    const std::string vs = std::string("#version 450 core\n") + kSitePlacementGlsl + withSizes(kDrawVs);
+    const std::string vs = std::string("#version 450 core\n") + kSitePlacementGlsl + kFarForestGlsl + withSizes(kDrawVs);
     const std::string fs = std::string("#version 450 core\n") + kSitePlacementGlsl + kSiteLightingGlsl + kSunShadowGlsl + kCityShadowGlsl + withSizes(kDrawFs);
     drawProgram_ = makeProgram("tree impostors", vs.c_str(), fs.c_str());
     noise_ = makeNoiseTexture3D();
@@ -217,8 +234,21 @@ TreeImpostors::TreeImpostors() {
         glVertexAttribPointer(1 + i, 4, GL_FLOAT, GL_FALSE, 8 * sizeof(float), reinterpret_cast<void*>(size_t(i) * 4 * sizeof(float)));
         glVertexAttribDivisor(1 + i, 1);
     }
+    // The same quad, with the far forest's trees.
+    glGenVertexArrays(1, &farVao_);
+    glGenBuffers(1, &farVbo_);
+    glBindVertexArray(farVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glBindBuffer(GL_ARRAY_BUFFER, farVbo_);
+    for (GLuint i = 0; i < 4; ++i) {
+        glEnableVertexAttribArray(1 + i);
+        glVertexAttribPointer(1 + i, 4, GL_FLOAT, GL_FALSE, 16 * sizeof(float), reinterpret_cast<void*>(size_t(i) * 4 * sizeof(float)));
+        glVertexAttribDivisor(1 + i, 1);
+    }
     glBindVertexArray(0);
-    glDeleteBuffers(1, &vbo);   // kept alive by the vertex array
+    glDeleteBuffers(1, &vbo);   // kept alive by the vertex arrays
 }
 
 TreeImpostors::~TreeImpostors() {
@@ -231,6 +261,8 @@ TreeImpostors::~TreeImpostors() {
     glDeleteRenderbuffers(1, &depth_);
     glDeleteBuffers(1, &instanceVbo_);
     glDeleteVertexArrays(1, &quadVao_);
+    glDeleteBuffers(1, &farVbo_);
+    glDeleteVertexArrays(1, &farVao_);
     glDeleteTextures(1, &noise_);
     glDeleteProgram(bakeProgram_);
     glDeleteProgram(drawProgram_);
@@ -349,10 +381,11 @@ int TreeImpostors::bake(GLuint vao, GLuint instances, const std::vector<Part>& p
     return int(baked_.size()) - 1;
 }
 
-void TreeImpostors::draw(int id, const SiteView& view, const std::vector<float>& instances, const Look& look) {
-    if (id < 0 || id >= int(baked_.size()) || instances.empty()) return;
+bool TreeImpostors::use(int id, const SiteView& view, const Look& look, const WildFarReach* reach) {
+    if (id < 0 || id >= int(baked_.size())) return false;
     const Baked& b = baked_[size_t(id)];
     setSiteCommon(drawProgram_, view, noise_);
+    setFarReach(drawProgram_, reach);
     glUniform3f(glGetUniformLocation(drawProgram_, "uCentre"), b.centre[0], b.centre[1], b.centre[2]);
     setFloat(drawProgram_, "uRadius", b.radius);
     setFloat(drawProgram_, "uHeight", look.heightM);
@@ -372,16 +405,40 @@ void TreeImpostors::draw(int id, const SiteView& view, const std::vector<float>&
     glBindTexture(GL_TEXTURE_2D, b.normal);
     glActiveTexture(GL_TEXTURE3);
     glBindTexture(GL_TEXTURE_2D, b.near);
-    glBindBuffer(GL_ARRAY_BUFFER, instanceVbo_);
-    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(instances.size() * sizeof(float)), instances.data(), GL_STREAM_DRAW);
-    glBindVertexArray(quadVao_);
-    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 2 * (kCardRows + 1), GLsizei(instances.size() / 8));
+    return true;
+}
+
+namespace {
+void unbindViews() {
     glBindVertexArray(0);
     for (GLenum unit : {GL_TEXTURE3, GL_TEXTURE2, GL_TEXTURE1}) {
         glActiveTexture(unit);
         glBindTexture(GL_TEXTURE_2D, 0);
     }
     glActiveTexture(GL_TEXTURE0);
+}
+}  // namespace
+
+void TreeImpostors::draw(int id, const SiteView& view, const std::vector<float>& instances, const Look& look) {
+    if (instances.empty() || !use(id, view, look, nullptr)) return;
+    glBindBuffer(GL_ARRAY_BUFFER, instanceVbo_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(instances.size() * sizeof(float)), instances.data(), GL_STREAM_DRAW);
+    glBindVertexArray(quadVao_);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 2 * (kCardRows + 1), GLsizei(instances.size() / 8));
+    unbindViews();
+}
+
+void TreeImpostors::setFar(const std::vector<float>& instances) {
+    glBindBuffer(GL_ARRAY_BUFFER, farVbo_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(instances.size() * sizeof(float)), instances.empty() ? nullptr : instances.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+void TreeImpostors::drawFar(int id, const SiteView& view, const std::vector<std::pair<int, int>>& runs, const Look& look, const WildFarReach& reach) {
+    if (runs.empty() || !use(id, view, look, &reach)) return;
+    glBindVertexArray(farVao_);
+    for (const auto& [first, count] : runs) glDrawArraysInstancedBaseInstance(GL_TRIANGLE_STRIP, 0, 2 * (kCardRows + 1), count, GLuint(first));
+    unbindViews();
 }
 
 }  // namespace wx

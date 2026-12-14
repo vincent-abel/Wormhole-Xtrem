@@ -16,6 +16,8 @@ namespace wx {
 
 class Terrain;
 
+constexpr int kWildDrawnLevels = 8;   // kDrawnLevels (drawn_ground.h)
+
 // Cover: a clump of the ground cover (grass, flowers, reeds...), small and close by.
 enum class WildKind : uint8_t { Rock, Shrub, Tree, Cover };
 
@@ -29,6 +31,9 @@ struct WildThing {
     float heading = 0, seed = 0;
     uint8_t tier = 0;         // of the grid it stands on (wildTier)
     float groveShare = 0;     // a tree of the far forest: the share of the trees it stands for that grow in groves
+    // A tree of the far forest: how much higher than its foot the ground is drawn there at each level of
+    // detail of the terrain's mesh (DrawnGround), metres, for the levels it is drawn at from its reach.
+    float drawnM[kWildDrawnLevels] = {};
     // Round what one cannot walk through, in metres: a rock's bulk, a tree's trunk; 0 for a shrub.
     double solidRadiusM() const;
 };
@@ -62,6 +67,8 @@ public:
     // Fills in the places within reach of `dir` (unit, planet frame), at most `budget` new ones, and
     // forgets those far behind. False while some within reach are still to be worked out.
     bool update(const dvec3& dir, int budget);
+    // Changes each time places are added or forgotten.
+    uint64_t revision() const { return revision_; }
     // Those within `rangeM` of `posKm` (planet frame).
     void near(const dvec3& posKm, double rangeM, std::vector<const WildThing*>& out) const;
     void visit(const std::function<void(const WildThing&)>& each) const;
@@ -88,6 +95,7 @@ private:
     };
     Settled settled_[kWildTiers + 1];
     std::vector<const WildThing*> full_;   // the places that hold something, in all the tiers
+    uint64_t revision_ = 0;
 };
 
 }  // namespace wx

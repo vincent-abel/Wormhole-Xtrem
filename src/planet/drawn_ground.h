@@ -21,8 +21,9 @@ double meshHeight(const Terrain& terrain, int level, const dvec3& dir);
 class DrawnGround {
 public:
     explicit DrawnGround(const Terrain& terrain);
-    // How much higher than the real ground (km) the mesh of each level is there, the coarsest first.
-    void offsets(const dvec3& dir, double out[kDrawnLevels]);
+    // How much higher than the real ground (km) the mesh of each level is there, the coarsest first;
+    // only the levels `from` to `to` are worked out (the others of `out` are left as they are).
+    void offsets(const dvec3& dir, double out[kDrawnLevels], int from = 0, int to = kDrawnLevels - 1);
     // Further than this (km) only the coarsest of the levels is drawn near there; each of the next ones
     // is from half that distance.
     double coarsestKm(const dvec3& dir) const;

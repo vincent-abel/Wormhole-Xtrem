@@ -31,6 +31,31 @@ struct WildProp {
     float heading = 0, sizeM = 1, seed = 0;
     float shown = 1;          // how much of it is drawn, 0 to 1 (a far tree handing over to the far forest)
 };
+// A tree of the far forest, kept on the GPU in the metres of a view fixed on the ground near the eye
+// (prop.shown: the share of the trees it stands for that grow in groves), and how much higher than its
+// foot the ground is drawn at each level of detail of the terrain's mesh (DrawnGround), metres.
+struct WildFarProp {
+    WildProp prop;
+    float drawnM[8] = {};
+};
+// One of the models of the open ground a far forest tree is told apart by and drawn with (the props of
+// PlazaLifeRenderer): its kind, its ground, and its reach in metres.
+struct WildFarModel {
+    int kind = 0;              // PropKind
+    bool arid = false;
+    float height = 1, radius = 1;
+};
+// How the far forest is shown round the eye: it takes over from the trees of the groves and the large
+// trees over these distances (metres), by the share of each it stands for, and fades away into the colour
+// of the ground towards its edge; `coarsestKm`: the ground under it is drawn at its coarsest level of
+// detail beyond this, each finer level from half as far (DrawnGround::coarsestKm).
+struct WildFarReach {
+    float grove[2] = {340, 410}, large[2] = {760, 880}, edge[2] = {2250, 2910};
+    float coarsestKm = 100;
+};
+// The far forest is handed to the GPU again (in the metres of a view fixed on the ground under the eye)
+// at the latest once the eye has gone this far from where it was fixed.
+constexpr double kWildFarAnchorM = 150.0;
 // The trees and animals of the open ground cast their shadows on the sun's maps this far round the eye.
 constexpr double kWildShadowM = 140.0;
 
@@ -110,6 +135,26 @@ struct SiteView {
 
 // Half the side of the square of ground that the map of the city's heights covers, in metres.
 constexpr double kCityMapHalfM = 3900.0;   // room for the largest city (site.h)
+
+// The far forest, kept on the GPU (WildFarProp, WildFarReach): how much of a tree of it is shown, and
+// how much higher than its foot the ground under it is drawn, from its distance to the eye.
+inline const char* const kFarForestGlsl = R"(
+uniform float uFar;            // 1 while the far forest is drawn
+uniform vec4 uFarHandOver;     // where it takes over from the trees of the groves (x to y) and the large ones (z to w), metres
+uniform vec2 uFarEdge;         // and where it fades away at its edge
+uniform float uFarCoarsestKm;  // the ground is drawn at its coarsest beyond this, each finer level from half as far
+// By the share of the trees it stands for that grow in groves.
+float farShown(float distM, float groves) {
+    return mix(smoothstep(uFarHandOver.z, uFarHandOver.w, distM), smoothstep(uFarHandOver.x, uFarHandOver.y, distM), groves) *
+           (1.0 - smoothstep(uFarEdge.x, uFarEdge.y, distM));
+}
+float drawnAt(vec4 d0, vec4 d1, int k) { return k < 4 ? d0[max(k, 0)] : (k < 8 ? d1[k - 4] : 0.0); }
+// Where one level of the ground gives way to the next, the two are blended (as the roads do).
+float farLift(vec4 d0, vec4 d1, float distM) {
+    float level = log2(uFarCoarsestKm / max(distM * 0.001, 1e-3)), change = floor(level + 0.5), past = level - change;
+    return mix(drawnAt(d0, d1, int(change)), drawnAt(d0, d1, int(change) + 1), smoothstep(-0.3, 0.3, past));
+}
+)";
 
 // Every program places a point given in the site's metres the same way.
 inline const char* const kSitePlacementGlsl = R"(
@@ -435,6 +480,15 @@ inline void setSiteCommon(GLuint prog, const SiteView& view, GLuint noise) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_3D, noise);
     setInt(prog, "uNoise", 0);
+}
+
+// Sets the uniforms of kFarForestGlsl: the far forest's reach, or none (uFar 0) when it is not drawn.
+inline void setFarReach(GLuint prog, const WildFarReach* reach) {
+    setFloat(prog, "uFar", reach ? 1.0 : 0.0);
+    if (!reach) return;
+    glUniform4f(glGetUniformLocation(prog, "uFarHandOver"), reach->grove[0], reach->grove[1], reach->large[0], reach->large[1]);
+    glUniform2f(glGetUniformLocation(prog, "uFarEdge"), reach->edge[0], reach->edge[1]);
+    setFloat(prog, "uFarCoarsestKm", reach->coarsestKm);
 }
 
 }  // namespace wx

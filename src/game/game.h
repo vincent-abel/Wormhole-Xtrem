@@ -612,9 +612,19 @@ private:
         SiteView swardView;
         dvec3 swardAnchorKm;
         uint64_t swardRevision = ~0ull;
+        // The far forest, kept on the GPU in the same way, handed over again when it changes (at most
+        // every few frames) or the eye has gone some way from that point.
+        bool far = false;
+        SiteView farView;
+        WildFarReach farReach;
+        dvec3 farAnchorKm;
+        uint64_t farRevision = ~0ull;
+        int farAge = 0;                     // frames since it was handed over
+        const void* farRenderers = nullptr; // the renderers it was handed to
     };
     WildFrame wildFrame_;
     void prepareWild(const dvec3& camKm, const Mat4& viewProj);
+    void keepFarForest(const dvec3& groundKm, const dvec3& camKm, const Mat4& viewProj);
     bool wildCastsShadows() const;
     void drawWildShadows(const Mat4& caster);
     void drawWild();

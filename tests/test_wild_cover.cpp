@@ -1,10 +1,12 @@
 // The rocks and plants of the open ground: the same for everyone, by kind of world, and never on a
 // gate's ground or in the sea.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <vector>
 
 #include "galaxy/system.h"
+#include "planet/drawn_ground.h"
 #include "planet/terrain.h"
 #include "planet/wild_cover.h"
 
@@ -110,6 +112,29 @@ int main() {
             const double h = t.rawHeight(w.up, kMaxOctaves);
             if (t.cover(w.up, h).bare > 0.99) CHECK(w.kind == WildKind::Rock);
         });
+
+        // The far forest: trees alone, set a few at a time on the ground as the terrain's mesh draws it
+        // from afar (DrawnGround), at the levels of detail it is drawn at from its reach, each change counted.
+        WildCover far(t, p.seed, WildCover::Reach::Far);
+        const uint64_t before = far.revision();
+        for (int i = 0; i < 12; ++i) far.update(land, 300);
+        CHECK(far.revision() > before);
+        DrawnGround drawn(t);
+        int trees = 0, set = 0;
+        far.visit([&](const WildThing& w) {
+            ++trees;
+            CHECK(w.kind == WildKind::Tree && w.tier == kFarTreeTier);
+            bool any = false;
+            for (float m : w.drawnM) any = any || m != 0.0f;
+            if (!any || ++set > 20) return;
+            const double coarsest = drawn.coarsestKm(w.up);
+            auto levelAt = [&](double km) { return std::clamp(int(std::floor(std::log2(coarsest / km) + 0.5)), 0, kDrawnLevels - 1); };
+            const int from = levelAt(wildTier(kFarTreeTier).rangeM / 1000.0), to = std::min(levelAt(0.3) + 1, kDrawnLevels - 1);
+            double offsets[kDrawnLevels] = {};
+            drawn.offsets(w.up, offsets);
+            for (int k = from; k <= to; ++k) CHECK(std::fabs(w.drawnM[k] - offsets[k] * 1000.0) < 0.01 && std::fabs(w.drawnM[k]) < 60.0f);
+        });
+        CHECK(trees > 50 && set > 20);
     }
     {
         const Planet p = world(PlanetType::GasGiant);

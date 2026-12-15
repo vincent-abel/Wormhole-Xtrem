@@ -360,6 +360,34 @@ dvec3 Game::cockpitHeadM() const {
     return dvec3(0.012 * camSwayM_.x + shake * std::sin(time_ * 61.0), 0.012 * camSwayM_.y + shake * std::sin(time_ * 47.0 + 1.3), 0.010 * camSwayM_.z);
 }
 
+// While a coarse chunk stands over the eyes of the walker on foot, the picture waits for the line of
+// chunks under the eye to come in (see holdForGround in game.h): the last picture stays on the screen,
+// the chunks keep uploading, and at most a moment passes before the world is drawn again as it is.
+bool Game::holdForGround() {
+    if (!inSystem_ || nearPlanet_ < 0 || !onFoot_) {
+        holdSince_.reset();
+        holdGaveUp_ = false;
+        return false;
+    }
+    const dvec3 eyeKm = sysKm_ + cameraOffsetKm_;
+    const double altKm = planets_->altitude(nearPlanet_, eyeKm);
+    const double aboveKm = planets_->drawnAboveKm(nearPlanet_, eyeKm);
+    if (altKm > 0.02 || !(aboveKm > altKm + 0.01)) {
+        holdSince_.reset();
+        holdGaveUp_ = false;
+        return false;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (!holdSince_) {
+        if (holdGaveUp_) return false;      // the wait ran out once: draw as it is until the ground clears
+        holdSince_ = now;
+    }
+    const double waited = std::chrono::duration<double>(now - *holdSince_).count();
+    if (waited < 3.0) return true;
+    holdGaveUp_ = true;
+    return false;
+}
+
 void Game::render() {
     trackPilots();
     const Basis basis = viewBasis();                 // the camera's axes

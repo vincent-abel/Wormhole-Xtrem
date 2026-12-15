@@ -517,6 +517,13 @@ private:
     Quat restLean(const Quat& rot) const;
     void updateHover();
     void render();
+    // While a coarse chunk stands over the eyes of the walker on foot, the picture waits (the last one
+    // shown, the loading line at a scene's start) for the line of chunks under the eye to come in: a
+    // held frame is better than a lift of kilometres over where the walker stands. False when the
+    // ground under the eye is fine, or the wait has run out; the chunks keep coming in either way.
+    bool holdForGround();
+    std::optional<std::chrono::steady_clock::time_point> holdSince_;
+    bool holdGaveUp_ = false;
     void drawHud();
     CockpitInstruments cockpitInstruments() const;
     dvec3 cockpitHeadM() const;

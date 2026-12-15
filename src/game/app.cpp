@@ -514,7 +514,12 @@ int Game::run() {
             settledFrames_ = 0;
         }
         if (backdropKept_ && canKeepBackdrop()) drawMenuOverBackdrop();
-        else {
+        else if (holdForGround()) {
+            // The ground under the eye is still a coarse chunk standing over it: the chunks keep
+            // coming in, the last picture stays on the screen for the moment.
+            WX_TRACE("hold-ground");
+            planets_->pump();
+        } else {
             WX_TRACE("render");
             render();
         }

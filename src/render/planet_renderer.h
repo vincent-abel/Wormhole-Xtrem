@@ -44,6 +44,9 @@ public:
     // The lamps mirrored in the water of a planet this frame, and the decks that hide them (none for -1).
     void setWaterLights(int planet, WaterLights lights);
     bool idle() const;
+    // Takes the chunks the workers have made and uploads them, without drawing: what keeps the ground
+    // coming in while the picture waits (Game::holdForGround).
+    void pump();
 
     // Height of a point above the ground (or the cloud tops of a giant), in km. `posKm` is in the
     // frame of the system, like everything asked of the renderer.
@@ -90,6 +93,9 @@ private:
     void request(const ChunkKey& key, bool first = false);
     // Whether a chunk covers the point of the ground under the camera (nadir_).
     bool underCamera(const ChunkKey& key) const;
+    // The line of chunks the ground under the eye is drawn from, from its face down, asked for all at
+    // once and ahead of the rest (see planet_renderer.cpp). `altKm`: the eye's height above the ground.
+    void refineUnderCamera(int index, const Terrain& terrain, double altKm);
     void collectResults();
     void evict();
     void clearChunks();

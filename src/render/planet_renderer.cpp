@@ -1073,6 +1073,11 @@ bool PlanetRenderer::idle() const {
     return shared_->done.empty();
 }
 
+void PlanetRenderer::pump() {
+    collectResults();
+    evict();
+}
+
 PlanetRenderer::Chunk* PlanetRenderer::lookup(const ChunkKey& key) {
     auto it = chunks_.find(key);
     if (it == chunks_.end()) return nullptr;
@@ -1100,6 +1105,32 @@ bool PlanetRenderer::underCamera(const ChunkKey& key) const {
     const double cells = double(1 << key.level);
     const double i = (nadir_.u + 1.0) * 0.5 * cells, j = (nadir_.v + 1.0) * 0.5 * cells;
     return i >= double(key.i) && i <= double(key.i + 1) && j >= double(key.j) && j <= double(key.j + 1);
+}
+
+void PlanetRenderer::refineUnderCamera(int index, const Terrain& terrain, double altKm) {
+    // The ground under the camera is drawn from the line of chunks that holds the eye's place, from
+    // its face down to the finest level. A chunk's key comes from the eye's place alone, not from the
+    // chunk above it, so the whole line can be asked for at once and built in parallel, ahead of every
+    // other chunk: the ground under the eye is fine within a few frames. Walked a level per frame as
+    // select() does for what it passes through, a coarse one stands over the eyes for seconds on a
+    // busy machine, and the camera rises over it (Game::render): an aerial view of where the walker
+    // stands. Only the levels the split would ask for are worked out: a chunk splits when the camera
+    // comes within eight of its radii, about six of a cell's edge, so above that height the chunk is
+    // drawn as it stands, however fine its children would be.
+    const int face = nadir_.face;
+    ChunkKey key{index, face, 0, 0, 0};
+    for (int level = 0; level < terrain.maxLevel(); ++level) {
+        const double edgeKm = 2.0 * terrain.radiusKm() / double(int64_t(1) << level);
+        if (altKm > 6.0 * edgeKm) break;
+        if (!chunks_.count(key)) request(key, true);
+        for (int n = 0; n < 4; ++n) {
+            const ChunkKey kid{index, face, level + 1, key.i * 2 + (n & 1), key.j * 2 + (n >> 1)};
+            if (!chunks_.count(kid)) request(kid, true);
+        }
+        const int64_t cells = int64_t(1) << (level + 1);
+        key = {index, face, level + 1, int(std::clamp(int64_t((nadir_.u + 1.0) * 0.5 * double(cells)), int64_t(0), cells - 1)),
+               int(std::clamp(int64_t((nadir_.v + 1.0) * 0.5 * double(cells)), int64_t(0), cells - 1))};
+    }
 }
 
 double PlanetRenderer::drawnAboveKm(int planet, const dvec3& posKm) const {
@@ -1340,6 +1371,13 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
     std::vector<const Chunk*> visible;
     nadir_.planet = index;
     nadir_.face = cubePlace(normalize(camRel), nadir_.u, nadir_.v);
+    // Near the ground the line of chunks under the eye goes to the front of the queue all at once, so
+    // the ground the eye stands on is fine within a few frames and the camera need not rise over a
+    // coarse one standing above it (see refineUnderCamera).
+    if (terrain.solid()) {
+        const double altKm = camR - terrain.radiusKm() - terrain.surfaceHeight(normalize(camRel));
+        if (altKm < 2.0) refineUnderCamera(index, terrain, altKm);
+    }
     for (int face = 0; face < 6; ++face) select({index, face, 0, 0, 0}, terrain, camRel, view, horizon, visible);
     // Near to far, so that the depth test rejects the hidden ground before it is shaded: near the
     // surface the hills and the skirts of the chunks would otherwise shade most pixels several times.

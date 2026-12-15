@@ -170,6 +170,7 @@ uniform float uTime;
 uniform float uHazeKm;
 uniform vec3 uLightsAfar, uRoofsAfar;
 uniform vec3 uGroundAfar;     // the mean of its streets, yards and gardens, as they are seen near by
+uniform vec3 uGroundGarden;   // the gardens among them: a little lighter and greener than the trodden earth
 uniform vec3 uCountry;        // the grass outside the city
 uniform float uAfar, uPixelM, uSteady;
 uniform mat3 uToPlan;        // from a pixel to the ground of the site: its place there over the radius of the city
@@ -203,6 +204,8 @@ vec3 lit(vec3 albedo, vec3 n) {
 }
 // Noise stretched to use the whole range from 0 to 1.
 float rich(vec3 p) { return clamp((texture(uNoise, p).r - 0.5) * 2.6 + 0.5, 0.0, 1.0); }
+// 1 where a pattern of that size is still larger than a pixel, 0 where it would only shimmer.
+float visible(float size, float coord) { return 1.0 - smoothstep(0.25, 0.7, fwidth(coord) / size); }
 // The colour that the roofs, the streets and the gardens of the city have together round a place of its
 // plan (over its radius), where a pixel spans `px` metres: from the map of its roofs, so that the close
 // blocks of its middle, its towers and its thinning outskirts stay apart from each other.
@@ -245,9 +248,17 @@ vec3 groundMass(vec2 plan, float px) {
         within = smoothstep(-0.16, 0.16, about / (about + 0.022) * 1.9 - 0.16 - torn);
     }
     // Its own mottle of yards and gardens, each in its own share of trodden earth and green, so that the
-    // gaps read as ground between the houses and not as one wash of their roofs' colour.
-    float yards = rich(vec3(plan * uCityKm * 2.4, 0.61)) * 0.7 + rich(vec3(plan * uCityKm * 7.0, 0.29)) * 0.3;
-    vec3 ground = mix(uGroundAfar * vec3(0.78, 0.76, 0.70), mix(uGroundAfar, uCountry * 1.15, 0.45), smoothstep(0.35, 0.75, yards));
+    // gaps read as ground between the houses and not as one wash of their roofs' colour. The mottle is of
+    // the size of its blocks and lanes, not of the city: at the size of the city the whole town would
+    // take one value and read as one wash again.
+    vec2 metres = plan * uCityKm * 1000.0;
+    float yards = rich(vec3(metres / 46.0, 0.61)) * 0.6 + rich(vec3(metres / 140.0, 0.29)) * 0.4;
+    vec3 ground = mix(uGroundAfar * vec3(0.66, 0.62, 0.52), uGroundGarden, smoothstep(0.30, 0.70, yards));
+    // The lanes between the blocks, as darker trodden ground while they are wider than a pixel.
+    vec2 block = abs(fract(metres / 64.0) - 0.5) * 64.0;
+    float lane = 1.0 - smoothstep(3.0, 8.0, min(block.x, block.y));
+    lane *= visible(0.16, metres.x / 64.0) * visible(0.16, metres.y / 64.0);
+    ground = mix(ground, uGroundAfar * vec3(0.45, 0.42, 0.36), lane);
     return mix(uCountry, ground * (1.0 - 0.5 * shade), within);
 }
 // What lies outside the city's blocks keeps its own colour there: 1 for a fragment of open country.
@@ -271,7 +282,9 @@ vec3 haze(vec3 col, float distKm) {
     float together = mix(max(smoothstep(mix(2.2, 5.0, uSteady), mix(13.0, 22.0, uSteady), px), smoothstep(mix(4.0, 7.0, uSteady), mix(14.0, 22.0, uSteady), stretched)), uAfar, uNight) * (1.0 - openCountry);
     if (together > 0.0 || uAfar > 0.0) {
         vec3 at = uToPlan * vec3(gl_FragCoord.xy, 1.0);
-        vec2 plan = at.xy / at.z;
+        // At a grazing angle the ground passes through the projection of the eye and at.z goes to zero:
+        // there the plan is not a place of the site but a wash of noise, and no mass of it may be read.
+        vec2 plan = at.xy / (abs(at.z) < 1e-5 ? (at.z < 0.0 ? -1e-5 : 1e-5) : at.z);
         float quarter = textureLod(uNoise, vec3(plan * 0.9, 0.37), 0.0).r * 0.6 + textureLod(uNoise, vec3(plan * 2.6, 0.71), 0.0).r * 0.4;
         vec3 mass = cityGround > 0.5 ? groundMass(plan, px) : cityMass(plan, px, quarter);
         col = mix(col, lit(mass, uAxesUp), 0.94 * together);
@@ -313,9 +326,6 @@ float line(float d, float halfWidth) {
     float w = fwidth(d) + 1e-5;
     return 1.0 - smoothstep(halfWidth, halfWidth + w, abs(d));
 }
-// 1 where a pattern of that size is still larger than a pixel, 0 where it would only shimmer.
-float visible(float size, float coord) { return 1.0 - smoothstep(0.25, 0.7, fwidth(coord) / size); }
-
 )";
 // The shadows of a city, for any shader that knows where its fragment is in the site's metres: the
 // site's own programs, and the ship.
@@ -398,6 +408,13 @@ void instancedMesh(const std::vector<Vertex>& mesh, GLuint& vao, GLuint& meshVbo
     }
 }
 
+// 1 on the lawn of a snow world, 0 on a green or a sandy one: the town's own ground is trodden and
+// dirty under the snow of the country, and not the white of it (see uGroundAfar and uGroundGarden).
+inline double siteSnowLawn(const float* lawn) {
+    const dvec3 c(lawn[0], lawn[1], lawn[2]);
+    return smoothstep(0.42, 0.60, dot(c, dvec3(0.30, 0.59, 0.11))) * smoothstep(-0.03, 0.05, c.z - c.x);
+}
+
 // Selects a site program and sets the uniforms the placement and lighting code need.
 inline void setSiteCommon(GLuint prog, const SiteView& view, GLuint noise) {
     glUseProgram(prog);
@@ -433,7 +450,12 @@ inline void setSiteCommon(GLuint prog, const SiteView& view, GLuint noise) {
     static const dvec3 kGround[5] = {{0.30, 0.27, 0.20}, {0.30, 0.25, 0.17}, {0.27, 0.26, 0.20}, {0.25, 0.245, 0.235}, {0.24, 0.25, 0.28}};
     const dvec3 lawn(view.lawn[0], view.lawn[1], view.lawn[2]);
     const double green = view.era <= 2 ? 0.40 : view.era == 3 ? 0.25 : 0.30;
-    setVec3(prog, "uGroundAfar", kGround[std::clamp(view.era, 0, 4)] * (1.0 - green) + lawn * (1.3 * green));
+    // On a snow world the country is the white of the snow; the town's own ground is trodden under it,
+    // a grey of beaten snow and earth, and its gardens a little lighter than that, never the white.
+    const double snow = siteSnowLawn(view.lawn);
+    const dvec3 worn = kGround[std::clamp(view.era, 0, 4)] * (1.0 - green) + lawn * (1.3 * green);
+    setVec3(prog, "uGroundAfar", worn * (1.0 - snow) + dvec3(0.34, 0.35, 0.38) * snow);
+    setVec3(prog, "uGroundGarden", (worn * 0.55 + lawn * 1.15 * 0.45) * (1.0 - snow) + dvec3(0.50, 0.51, 0.54) * snow);
     setFloat(prog, "uAfar", view.afar);
     setFloat(prog, "uPixelM", view.pixelM);
     setFloat(prog, "uSteady", view.steady);

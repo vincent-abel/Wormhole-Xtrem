@@ -528,6 +528,28 @@ void main() {
             rough = mix(rough, 0.9, worn);
             metal *= 1.0 - worn;
         }
+        // Where its lanes and its lots are narrower than a pixel, their pictures average to one colour
+        // and the ground between the houses reads as a single wash: there the ground keeps the pattern
+        // of its blocks and lanes as a mass, trodden earth along the lanes and gardens and yards
+        // between them, in the measure of the far ground of site_common.h, so that the gaps part the
+        // houses as they do near by.
+        float farPix = smoothstep(6.0, 14.0, footprintM);
+        if (farPix > 0.0) {
+            float pitch = max(uBlock, 20.0);
+            vec2 cell = vSite / pitch;
+            vec2 edge = abs(fract(cell) - 0.5) * pitch;
+            float lane = 1.0 - smoothstep(3.0, 8.0, min(edge.x, edge.y));
+            lane *= visible(0.16, cell.x) * visible(0.16, cell.y);
+            // The lots between the lanes, as long as a lot is still wider than a pixel; from a kilometre
+            // and more the wards of the town read instead, at the scale that is still wider than one.
+            float lot = step(0.42, hash(floor(cell) + 0.5)) * visible(0.30, cell.x) * visible(0.30, cell.y);
+            vec3 mass = mix(vec3(0.42, 0.34, 0.24), uLawn * 1.8 * (0.8 + 0.4 * stain), lot);
+            mass = mix(mass, vec3(0.56, 0.52, 0.44) * (0.85 + 0.3 * stain), lane);
+            float ward = rich(vec3(vSite / 260.0, 0.77)) * 0.65
+                       + rich(vec3(vSite / 90.0, 0.41)) * 0.35 * visible(0.30, vSite.x / 90.0) * visible(0.30, vSite.y / 90.0);
+            mass = mix(mass, mix(uGroundAfar * vec3(0.85, 0.95, 0.75), uLawn * 1.6 * (0.8 + 0.4 * stain), smoothstep(0.35, 0.75, ward)), 0.55);
+            albedo = mix(albedo, mass, farPix);
+        }
         if (ruins) {
             float moss = smoothstep(0.46, 0.74, stain);
             vec4 grass = builtColour(8.0, vSite / 5.5);
@@ -1019,7 +1041,7 @@ void main() {
                     vec3 reflGlass = mirrored(reflect(V, gn), seed);
                     if (uEra == 4) reflGlass *= vec3(0.62, 0.84, 1.08);
                     vec3 nearGlass = mix(seen * gTint, reflGlass, fres);
-                    vec3 distGlass = mix(vec3(0.10, 0.21, 0.30) * (0.6 + 0.4 * max(dot(N, uSunSite), 0.0)) + lamp * on * 0.28, reflGlass, clamp(fres + 0.25, 0.0, 1.0) * (1.0 - 0.7 * smoothstep(900.0, 3500.0, dist)));
+                    vec3 distGlass = mix(vec3(0.10, 0.21, 0.30) * (0.6 + 0.4 * max(dot(N, uSunSite), 0.0)) + lamp * on * 0.28, reflGlass, clamp(fres + 0.25, 0.0, 1.0) * (1.0 - 0.7 * smoothstep(650.0, 950.0, dist)));
                     col = mix(nearGlass, distGlass, farSmooth * 0.72);
                     col += pbrLight(vec3(0.0), 0.0, 0.04, gn, toEye, uSunSite, uSunColor * cityShadow(p) * sunShare);
                     done = true;
@@ -1033,7 +1055,7 @@ void main() {
                 albedo = builtAlbedo(layer, c, vTint.rgb) * (0.78 + 0.36 * stain);
                 // Kilometres away its bright walls take the pale sky over the whole face; there they take
                 // a deeper blue of their own, as the medieval town keeps its red at the same distance.
-                if (uEra == 4 && style != 3) albedo = min(albedo * mix(vec3(1.28), vec3(0.58, 0.64, 0.78), smoothstep(900.0, 3500.0, dist)), vec3(0.92));
+                if (uEra == 4 && style != 3) albedo = min(albedo * mix(vec3(1.28), vec3(0.58, 0.64, 0.78), smoothstep(650.0, 950.0, dist)), vec3(0.92));
                 if (glass && ruins) albedo = vec3(0.08, 0.09, 0.09);
 
                 // Medieval half-timber dark oak beams
@@ -1073,16 +1095,18 @@ void main() {
             if (facadeSmear > 0.0) {
                 // The mean: the plain wall, lit as a whole, and the glass of its share of the bay as seen from afar.
                 vec4 c = builtColour(layer, q / tile + seed * 7.0);
-                vec3 wallAlbedo = builtAlbedo(layer, c, vTint.rgb) * (0.78 + 0.36 * stain);
-                if (uEra == 4 && style != 3) wallAlbedo = min(wallAlbedo * mix(vec3(1.28), vec3(0.58, 0.64, 0.78), smoothstep(900.0, 3500.0, dist)), vec3(0.92));
+                // Of another people, the mean of its shells and their tints, not of a built material: its
+                // far domes would take the cool mean of the built walls and lose their own colours.
+                vec3 wallAlbedo = uPeople > 0 ? albedo : builtAlbedo(layer, c, vTint.rgb) * (0.78 + 0.36 * stain);
+                if (uEra == 4 && style != 3) wallAlbedo = min(wallAlbedo * mix(vec3(1.28), vec3(0.58, 0.64, 0.78), smoothstep(650.0, 950.0, dist)), vec3(0.92));
                 float wallMetal = (uEra == 4 && (style == 1 || style == 3)) ? 0.58 : 0.04;
                 float occluded = cityOcclusion(vLocal + N * 6.0);
                 // Kilometres away the lower floors between the towers lie in their shade, which keeps the
                 // far quarters apart instead of one pale wall.
-                occluded *= mix(0.78 + 0.22 * smoothstep(0.0, 25.0, vLocal.y), occluded * (0.55 + 0.45 * smoothstep(0.0, 45.0, vLocal.y)), smoothstep(900.0, 3500.0, dist));
+                occluded *= mix(0.78 + 0.22 * smoothstep(0.0, 25.0, vLocal.y), occluded * (0.55 + 0.45 * smoothstep(0.0, 45.0, vLocal.y)), smoothstep(650.0, 950.0, dist));
                 vec3 wall = siteLight(wallAlbedo, wallMetal, builtRough(layer, c, (uEra == 4) ? 0.42 : 0.78), N, toEye, 0.85 * occluded, cityShadow(p));
                 float share = solid ? 0.0 : clamp((hi.x - lo.x) * (hi.y - lo.y) / (bw * floorH), 0.0, 1.0);
-                if (!ruins && share > 0.0) {
+                if (!ruins && share > 0.0 && uPeople == 0) {
                     float fres = 0.14 + 0.86 * pow(1.0 - max(dot(toEye, N), 0.0), 3.6);
                     if (uEra == 4) fres = mix(0.38, 1.0, fres);
                     vec3 refl = mirrored(reflect(V, N), seed);
@@ -1090,7 +1114,7 @@ void main() {
                     vec3 lamps = (uEra == 4 ? vec3(0.92, 0.88, 0.80) : vec3(1.0, 0.66, 0.32)) * 0.75 * (0.10 + (uEra == 2 ? 0.35 : 0.48) * nightLit);
                     // Kilometres away the coated panes would mirror the pale sky over whole faces and
                     // wash the far quarters out: there they mirror less, and the sunlit faces stand out.
-                    float farPanes = smoothstep(900.0, 3500.0, dist);
+                    float farPanes = smoothstep(650.0, 950.0, dist);
                     vec3 pane = mix(vec3(0.10, 0.21, 0.30) * (0.6 + 0.4 * max(dot(N, uSunSite), 0.0)) + lamps * 0.28, refl, clamp(fres + 0.25, 0.0, 1.0) * (1.0 - 0.7 * farPanes));
                     wall = mix(wall, pane, share);
                 } else if (ruins && share > 0.0) {
@@ -1488,7 +1512,11 @@ void SiteRenderer::draw(const SiteView& given, CrowdRenderer* people) {
     setFloat(groundProgram_, "uPlanetR", view.planetRadiusM);
     setFloat(groundProgram_, "uOpen", view.gateOpen);
     glUniform2f(glGetUniformLocation(groundProgram_, "uLobes"), site_.lobeA, site_.lobeB);
-    glUniform3f(glGetUniformLocation(groundProgram_, "uLawn"), view.lawn[0], view.lawn[1], view.lawn[2]);
+    // On a snow world the town's planted lots are trodden under the snow of the country: a grey of
+    // beaten snow and earth, darker than the white field round it (site_common.h, siteSnowLawn).
+    const double troddenSnow = siteSnowLawn(view.lawn) * 0.85;
+    const dvec3 trodden = dvec3(view.lawn[0], view.lawn[1], view.lawn[2]) * (1.0 - troddenSnow) + dvec3(0.30, 0.29, 0.28) * troddenSnow;
+    glUniform3f(glGetUniformLocation(groundProgram_, "uLawn"), float(trodden.x), float(trodden.y), float(trodden.z));
     glUniform4f(glGetUniformLocation(groundProgram_, "uShip"), float(view.shipM.x), float(view.shipM.z),
                 float(view.shipDir.x), float(view.shipDir.z));
     setFloat(groundProgram_, "uShipShadow", view.shipShadow);

@@ -355,6 +355,7 @@ bool Game::dialUiClick() {
 }
 
 void Game::drawHud() {
+    if (opt_.noHud) return;       // for scripted checks: the place is seen clean, without the reticle over it
     TextRenderer& t = *text_;
     ui::Canvas& ui = *ui_;
     using ui::Align;

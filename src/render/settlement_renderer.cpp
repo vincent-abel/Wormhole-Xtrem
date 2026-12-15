@@ -294,7 +294,7 @@ void main() {
         roof = k2 < 0.45 ? mix(vec3(0.16, 0.34, 0.58), vec3(0.24, 0.46, 0.70), k) : k2 < 0.7 ? vec3(0.20, 0.30, 0.13) : mix(vec3(0.38, 0.41, 0.46), vec3(0.58, 0.61, 0.66), k);
         // Kilometres away its pale walls would wash into the sky; there they take a deeper blue of
         // their own, as the medieval town keeps its red at the same distance.
-        wall *= mix(vec3(1.0), vec3(0.55, 0.62, 0.78), smoothstep(900.0, 3500.0, length(vRel) * 1000.0));
+        wall *= mix(vec3(1.0), vec3(0.55, 0.62, 0.78), smoothstep(650.0, 950.0, length(vRel) * 1000.0));
     }
     // The models of houses, which the place's own renderer draws there, are darker than its plain ones.
     if (vSeed >= 1.0 && uEra == 2) {

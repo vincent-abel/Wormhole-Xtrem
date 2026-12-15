@@ -134,6 +134,8 @@ void usage() {
         "                      the same picture: the world steps a sixtieth of a second a frame;\n"
         "                      in the capture scene, 1.25 s into the five-second fall into the hole)\n"
         "  --hidden            do not show the window (with --screenshot)\n"
+        "  --no-hud            for scripted checks: draw no HUD, so that a place is seen without its\n"
+        "                      reticle and instruments over it (with --screenshot)\n"
         "  --precompile        make the textures and shaders kept in the cache directory, then quit\n"
         "  --mouse X,Y         pretend the cursor is at this pixel (with --screenshot)\n"
         "  --server HOST[:PORT]  connect to a persistent multiplayer server (default port 7777)\n"
@@ -166,6 +168,7 @@ int main(int argc, char** argv) {
         else if (a == "--look") { if (std::sscanf(value().c_str(), "%lf,%lf", &opt.lookYaw, &opt.lookPitch) != 2) { usage(); return 2; } }
         else if (a == "--mute") opt.mute = true;
         else if (a == "--hidden") opt.hidden = true;
+        else if (a == "--no-hud") opt.noHud = true;
         else if (a == "--precompile") { opt.precompile = opt.hidden = opt.mute = true; if (opt.scene.empty()) opt.scene = "city"; }
         else if (a == "--no-shadows") opt.noShadows = true;
         else if (a == "--no-ssao") opt.noAmbientOcclusion = true;

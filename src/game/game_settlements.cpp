@@ -514,10 +514,8 @@ std::optional<SettlementView> Game::settlementView(const FrameView& view) const 
     float rgb[3];
     temperatureToRgb(system_.star.temp, rgb);
     for (int i = 0; i < 3; ++i) v.sunColor[i] = 0.6f + 0.4f * rgb[i];
-    const float air[3] = {p.type == PlanetType::Desert ? 0.85f : 0.35f, p.type == PlanetType::Desert ? 0.62f : 0.55f, p.type == PlanetType::Desert ? 0.45f : 1.0f};
     const dvec3 up = normalize(view.camKm - p.posKm);
-    const double day = smoothstep(-0.15, 0.25, dot(up, v.sunDir));
-    for (int i = 0; i < 3; ++i) v.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
+    airHazeColor(p.type, p.atmosphere, dot(up, v.sunDir), v.skyColor);
     v.atmosphere = p.atmosphere;
     v.time = view.time;
     v.cloudSeed = p.seed;
@@ -565,11 +563,9 @@ SiteView Game::townView(const Town& town, const FrameView& view) const {
     float rgb[3];
     temperatureToRgb(system_.star.temp, rgb);
     for (int i = 0; i < 3; ++i) sv.sunColor[i] = 0.6f + 0.4f * rgb[i];
-    const float air[3] = {p.type == PlanetType::Desert ? 0.85f : 0.35f, p.type == PlanetType::Desert ? 0.62f : 0.55f, p.type == PlanetType::Desert ? 0.45f : 1.0f};
-    const double day = smoothstep(-0.15, 0.25, dot(f.up, sv.sunDir));
-    for (int i = 0; i < 3; ++i) sv.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
+    airHazeColor(p.type, p.atmosphere, dot(f.up, sv.sunDir), sv.skyColor);
     // The open country is veiled as the terrain round it is, much less than the streets of a great city.
-    sv.hazeKm = float(p.radiusKm * 0.014 / 0.22);
+    sv.hazeKm = float(p.radiusKm * 0.014 * 0.12);
     sv.fade = town.shown;
     sv.lampPeople = int(town.site.people);
     sv.time = time_;
@@ -594,7 +590,7 @@ SiteView Game::townView(const Town& town, const FrameView& view) const {
         const Basis hull = basisFromQuat(onFoot_ ? parked_.rot : rot_);
         sv.shipM = toTown(at);
         sv.shipDir = {dot(hull.fwd, f.east), 0.0, dot(hull.fwd, f.north)};
-        sv.shipShadow = day * (1.0 - smoothstep(4.0, 60.0, sv.shipM.y));
+        sv.shipShadow = smoothstep(-0.15, 0.25, dot(f.up, sv.sunDir)) * (1.0 - smoothstep(4.0, 60.0, sv.shipM.y));
         sv.shipHere = true;
     }
     sv.cameraM = toTown(view.camKm);

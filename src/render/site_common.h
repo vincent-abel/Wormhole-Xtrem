@@ -133,6 +133,25 @@ struct SiteView {
     std::vector<PilotFigure> pilots;
 };
 
+// The colour of the air, for the haze and the shadows of what stands on the ground: pale and light by
+// day, warm where the sun is low or just below the horizon, a faint cool light at night. `sunUp` is the
+// cosine of the sun's height at the place. It mirrors the sky of the planet renderer's shaders.
+inline void airHazeColor(PlanetType type, bool atmosphere, double sunUp, float out[3]) {
+    if (!atmosphere) {
+        out[0] = out[1] = out[2] = 0.03f;
+        return;
+    }
+    const float air[3] = {type == PlanetType::Desert ? 0.85f : 0.35f, type == PlanetType::Desert ? 0.62f : 0.55f,
+                          type == PlanetType::Desert ? 0.45f : 1.0f};
+    const float pale[3] = {0.60f, 0.74f, 0.95f};
+    const float warm[3] = {0.95f, 0.40f, 0.16f};
+    const float glow[3] = {0.018f, 0.028f, 0.050f};
+    const double day = smoothstep(-0.10, 0.35, sunUp);
+    const double tw = smoothstep(-0.45, -0.12, sunUp) * (1.0 - smoothstep(0.02, 0.28, sunUp));
+    const double night = 1.0 - smoothstep(-0.35, -0.10, sunUp);
+    for (int i = 0; i < 3; ++i) out[i] = float((air[i] * 0.58 + pale[i] * 0.42) * day + warm[i] * tw * 0.28 + glow[i] * night);
+}
+
 // Half the side of the square of ground that the map of the city's heights covers, in metres.
 constexpr double kCityMapHalfM = 3900.0;   // room for the largest city (site.h)
 
@@ -203,9 +222,14 @@ uniform float uCityMap;        // 1 when the map holds a city, 0 otherwise
 uniform float uCityTop = 330.0;   // metres: nothing on the map of the roofs is higher
 float cityHeightAt(vec2 xz, float lod) { return textureLod(uCityHeight, xz / 7800.0 + 0.5, lod).r; }
 // Sunlight, and the light of the sky and of the ground round it, so that walls in the shade keep their
-// own colour.
+// own colour. The sun is warm and dim while it is low and gone a little below the horizon; at night the
+// moon opposite it keeps the shapes readable.
 vec3 lit(vec3 albedo, vec3 n) {
-    return albedo * (max(dot(n, uSunDir), 0.0) * uSunColor + skyAmbient(n, 1.0) + 0.02);
+    float sunUp = dot(uAxesUp, uSunDir);
+    float lowSun = smoothstep(-0.02, 0.30, sunUp);
+    vec3 sun = uSunColor * mix(vec3(1.0, 0.45, 0.20), vec3(1.0), lowSun) * smoothstep(-0.055, 0.02, sunUp) * mix(0.40, 1.0, lowSun);
+    vec3 moon = uNight * vec3(0.022, 0.032, 0.055) * (0.35 + 0.65 * max(dot(n, -uSunDir), 0.0));
+    return albedo * (max(dot(n, uSunDir), 0.0) * sun + skyAmbient(n, 1.0) + moon + 0.02);
 }
 // Noise stretched to use the whole range from 0 to 1.
 float rich(vec3 p) { return clamp((texture(uNoise, p).r - 0.5) * 2.6 + 0.5, 0.0, 1.0); }

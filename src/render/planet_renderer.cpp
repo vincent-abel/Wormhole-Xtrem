@@ -39,6 +39,7 @@ const char* kAtmosphereGlsl = R"(
 uniform vec3 uPlanetUp;      // unit vector from the planet centre to the camera
 uniform vec3 uSunDir;
 uniform vec3 uAtmColor;
+uniform vec3 uSunTint;       // the colour of the star, for the halo round it
 uniform float uCamR, uCAtm, uCGround, uAlt, uPlanetR, uShell, uAtmStrength;
 // Returns the distances at which a ray enters and leaves the atmosphere shell, or x > y if it misses.
 vec2 shellRange(float mu) {
@@ -58,11 +59,49 @@ float airWeight(float mu) {
     if (mu < 0.0) h = max(uCamR * sqrt(max(1.0 - mu * mu, 0.0)) - uPlanetR, 0.0);
     return exp(-min(h, uAlt) * 3.0 / uShell);
 }
+// The sky in the direction of `point`, seen from the ground: pale and light at the horizon, deep at
+// the zenith, a halo round the sun, a warm band low in the sky while the sun is at or below the
+// horizon, and at night a faint cool light of its own. The haze of the ground takes its colour here.
 vec3 skyColor(vec3 point) {
-    float sun = dot(normalize(point), uSunDir);
-    float day = smoothstep(-0.25, 0.3, sun);
-    vec3 dusk = mix(vec3(1.0, 0.45, 0.2), uAtmColor, smoothstep(-0.05, 0.4, sun));
-    return dusk * day;
+    vec3 d = normalize(point);
+    float up = dot(d, uPlanetUp);                       // 1 at the zenith, 0 at the horizon
+    float sun = dot(d, uSunDir);                        // the sun's height in that direction
+    float sunUp = dot(uPlanetUp, uSunDir);              // its height at the eye
+    float day = smoothstep(-0.10, 0.35, sunUp);
+    float tw = smoothstep(-0.45, -0.12, sunUp) * (1.0 - smoothstep(0.02, 0.28, sunUp));
+    float night = 1.0 - smoothstep(-0.35, -0.10, sunUp);
+    // The air is thicker towards the horizon: the sky there is pale and light, the zenith deep.
+    float thick = exp(-max(up, 0.0) * 2.2);
+    vec3 zenith = uAtmColor * 0.35;
+    vec3 horizon = mix(uAtmColor, vec3(0.60, 0.74, 0.95), 0.30);
+    vec3 col = mix(zenith, horizon, thick) * day;
+    // The dusk: what light is left of the sun is warm, low in the sky, and most of it towards where
+    // the sun went down; the whole sky keeps a little of it, violet above the warm band, so that the
+    // dusk lasts instead of falling to black the moment the sun is under.
+    vec3 flatSun = uSunDir - uPlanetUp * sunUp;
+    float fs = length(flatSun);
+    vec3 fd = d - uPlanetUp * up;
+    float fl = length(fd);
+    float hc = fs > 1e-4 && fl > 1e-4 ? dot(fd / fl, flatSun / fs) : 1.0;
+    col += vec3(1.0, 0.40, 0.13) * tw * exp(-max(up, 0.0) * 3.5) * (0.18 + 0.82 * max(hc, 0.0)) * 0.90;
+    col += vec3(0.13, 0.09, 0.22) * tw * (0.30 + 0.70 * smoothstep(0.0, 0.5, up)) * 0.45;
+    // The halo round the sun: wide and tight, brightest while the sun is up.
+    float s = max(sun, 0.0);
+    col += uSunTint * (pow(s, 6.0) * 0.12 + pow(s, 80.0) * 1.6) * (0.30 + 0.70 * day);
+    // Night: a faint cool light of its own, a little brighter towards the horizon.
+    col += vec3(0.018, 0.028, 0.050) * night * (0.6 + 0.4 * thick);
+    return col;
+}
+// The mean of the sky over the hemisphere round a point, for the light it throws on the ground.
+vec3 skyMean(vec3 point) {
+    float sunUp = dot(uPlanetUp, uSunDir);
+    float day = smoothstep(-0.10, 0.35, sunUp);
+    float tw = smoothstep(-0.45, -0.12, sunUp) * (1.0 - smoothstep(0.02, 0.28, sunUp));
+    float night = 1.0 - smoothstep(-0.35, -0.10, sunUp);
+    vec3 col = mix(uAtmColor * 0.45, mix(uAtmColor, vec3(0.60, 0.74, 0.95), 0.42), 0.55) * day;
+    col += vec3(1.0, 0.40, 0.13) * tw * 0.30;
+    col += vec3(0.018, 0.028, 0.050) * night;
+    return col;
 }
 )";
 
@@ -199,6 +238,9 @@ vec3 ambientLight(vec3 point, vec3 n, vec3 dir) {
         float open = 0.65 + 0.35 * max(dot(n, dir), 0.0);
         ambient += mix(below, above, 0.5 + 0.5 * dot(n, normalize(point))) * uAtmStrength * 0.30 * open;
     }
+    // Night: the moon opposite the sun, cool, so that the shapes stay readable and not near black.
+    float night = 1.0 - smoothstep(-0.22, -0.02, dot(normalize(point), uSunDir));
+    ambient += night * vec3(0.030, 0.045, 0.075) * (0.30 + 0.70 * max(dot(n, -uSunDir), 0.0));
     return ambient;
 }
 // The ground: its colour and materials, then the sun with the sheen each ground has (dull for grass and
@@ -433,14 +475,18 @@ void main() {
     vec3 point = uPlanetUp * uCamR + vRel;          // relative to the planet centre
     vec3 dir = normalize(point);
 
+    // The sun: warm and dim while it is low in the sky, and gone a little below the horizon, where
+    // the light of the sky takes over. This is what makes the evening and the morning.
+    float sunUp = dot(dir, uSunDir);
+    float lowSun = smoothstep(-0.02, 0.30, sunUp);
+    vec3 sunTinted = uSunColor * mix(vec3(1.0, 0.45, 0.20), vec3(1.0), lowSun) * smoothstep(-0.055, 0.02, sunUp) * mix(0.40, 1.0, lowSun);
     // Near the camera, the shadows of what stands on the ground (buildings, trees, the ship).
     float sunFade;
     float sunShare = sunShadowAt(uSpin * (vRel + vNormal * 0.0002), sunFade);
-    vec3 sunColor = uSunColor * (sunShare < 0.0 ? 1.0 : mix(sunShare, 1.0, sunFade)) * ringShadow(point);
+    vec3 sunColor = sunTinted * (sunShare < 0.0 ? 1.0 : mix(sunShare, 1.0, sunFade)) * ringShadow(point);
     // The clouds, a layer some kilometres up, and their shadows on the ground: what tells them from snow.
     vec3 cloudQ = dir * 2.3 + uSeed + vec3(uTime * 0.0006, 0.0, 0.0);
     if (uClouds > 0.0 && uGiant == 0) {
-        float sunUp = dot(dir, uSunDir);
         vec3 toCloud = (uSunDir - dir * sunUp) * (8.0 / (uPlanetR * max(sunUp, 0.15)));
         float shade = smoothstep(0.03, 0.16, cloudField(cloudQ + toCloud * 2.3)) * uClouds;
         sunColor *= 1.0 - 0.55 * shade;
@@ -496,11 +542,13 @@ void main() {
     if (uAtmStrength > 0.0) {
         vec2 range = shellRange(dot(view, uPlanetUp));
         float path = max(min(range.y, dist) - range.x, 0.0);
-        float weight = max(exp(-uAlt * 3.0 / uShell), 0.06);
+        float weight = max(exp(-uAlt * 3.0 / uShell), 0.012);
         // Most of the haze lies in the first kilometres of air: the heights stand out of it.
         float ground = max(length(point) - uPlanetR, 0.0);
         weight *= 0.45 + 0.55 * exp(-ground / 1.5);
-        float fog = 1.0 - exp(-path * weight * uAtmStrength * 0.22 / uShell);
+        // Per kilometre of air near the ground: enough that a range three kilometres off takes a
+        // quarter of the sky's colour and one at ten takes most of it, so the depth reads.
+        float fog = 1.0 - exp(-path * weight * uAtmStrength * 0.10);
         col = mix(col, skyColor(point), fog);
     }
     oCol = vec4(col, 1.0);
@@ -538,7 +586,8 @@ void main() {
     vec3 point = uPlanetUp * uCamR + dir * (range.x + range.y) * 0.5;
     vec3 col = skyColor(point);
     float lit = max(max(col.r, col.g), col.b);
-    alpha *= smoothstep(0.0, 0.25, lit);
+    // The air is there at night as well: its own faint light shows, and the stars keep their share.
+    alpha *= mix(0.45, 1.0, smoothstep(0.0, 0.2, lit));
     if (uClouds > 0.0 && uAlt < kCloudAlt && mu > -0.02) {
         // Clouds, seen from under their layer: the same field the terrain shows from above, with finer
         // detail, drifting with the wind. Thick parts are grey underneath; all of it fades into the haze
@@ -1393,6 +1442,7 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
         setVec3(prog, "uPlanetUp", up);
         setVec3(prog, "uSunDir", sunDir);
         glUniform3f(glGetUniformLocation(prog, "uAtmColor"), atm.color[0], atm.color[1], atm.color[2]);
+        glUniform3f(glGetUniformLocation(prog, "uSunTint"), 0.6f + 0.4f * sunRgb[0], 0.6f + 0.4f * sunRgb[1], 0.6f + 0.4f * sunRgb[2]);
         setFloat(prog, "uCamR", camR);
         setFloat(prog, "uCAtm", (camR - atmR) * (camR + atmR));
         setFloat(prog, "uCGround", std::max((camR - ground) * (camR + ground), 1e-6));

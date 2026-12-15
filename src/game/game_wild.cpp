@@ -147,7 +147,7 @@ void Game::prepareWild(const dvec3& camKm, const Mat4& viewProj) {
     SiteView v = wildView(nearPlanet_, groundKm, camKm, viewProj);
     // The open country is veiled as the terrain round it is (as a settlement's is), so that the far
     // forest and the flocks keep the colours of the hills and the sky they stand against.
-    const float countryHazeKm = float(p.radiusKm * 0.014 / 0.22);
+    const float countryHazeKm = float(p.radiusKm * 0.014 * 0.12);
     v.hazeKm = countryHazeKm;
     if (!wildLife_) wildLife_ = std::make_unique<WildLifeRenderer>();
     const FloraLook look = floraLook(p.seed, p.type);

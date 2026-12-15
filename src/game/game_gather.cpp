@@ -125,13 +125,8 @@ SiteView Game::wildView(int planet, const dvec3& groundKm, const dvec3& camKm, c
     // The light of the star and of the air, as for the site and the parcels.
     float rgb[3];
     temperatureToRgb(system_.star.temp, rgb);
-    const bool dusty = p.type == PlanetType::Desert;
-    const float air[3] = {dusty ? 0.85f : 0.35f, dusty ? 0.62f : 0.55f, dusty ? 0.45f : 1.0f};
-    const double day = smoothstep(-0.15, 0.25, dot(v.up, v.sunDir));
-    for (int i = 0; i < 3; ++i) {
-        v.sunColor[i] = 0.6f + 0.4f * rgb[i];
-        v.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
-    }
+    for (int i = 0; i < 3; ++i) v.sunColor[i] = 0.6f + 0.4f * rgb[i];
+    airHazeColor(p.type, p.atmosphere, dot(v.up, v.sunDir), v.skyColor);
     v.time = time_;
     v.planetRadiusM = length(groundKm) * 1000.0;
     v.cameraM = dvec3(dot(v.originKm, v.east), dot(v.originKm, v.up), dot(v.originKm, v.north)) * -1000.0;

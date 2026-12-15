@@ -37,13 +37,18 @@ float cloudCover(vec3 dir) {
 }
 vec3 farLit(vec3 albedo, vec3 n, vec3 up) {
     vec3 ambient = vec3(0.015) + uSky * uAir * 0.20 * (0.65 + 0.35 * max(dot(n, up), 0.0));
-    return albedo * (max(dot(n, uSunDir), 0.0) * uSunColor + ambient);
+    // The sun warm and dim while low, gone a little below the horizon; the moon at night, cool.
+    float sunUp = dot(up, uSunDir);
+    float lowSun = smoothstep(-0.02, 0.30, sunUp);
+    vec3 sun = uSunColor * mix(vec3(1.0, 0.45, 0.20), vec3(1.0), lowSun) * smoothstep(-0.055, 0.02, sunUp) * mix(0.40, 1.0, lowSun);
+    ambient += (1.0 - smoothstep(-0.22, -0.02, sunUp)) * vec3(0.030, 0.045, 0.075) * (0.30 + 0.70 * max(dot(n, -uSunDir), 0.0));
+    return albedo * (max(dot(n, uSunDir), 0.0) * sun + ambient);
 }
 // `sinDown`: sine of the angle the view makes with the ground.
 vec3 farVeil(vec3 col, float distKm, float sinDown) {
     float path = min(distKm, uShell / max(sinDown, 0.05));
-    float weight = max(exp(-uAlt * 3.0 / uShell), 0.06);
-    return mix(col, uSky, (1.0 - exp(-path * weight * 0.22 / uShell)) * min(uAir, 1.0));
+    float weight = max(exp(-uAlt * 3.0 / uShell), 0.012);
+    return mix(col, uSky, (1.0 - exp(-path * weight * 0.10)) * min(uAir, 1.0));
 }
 )";
 const char* kDissolveGlsl = R"(

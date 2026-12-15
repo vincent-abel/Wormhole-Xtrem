@@ -606,16 +606,13 @@ void Game::render() {
                 temperatureToRgb(system_.star.temp, rgb);
                 for (int i = 0; i < 3; ++i) sv.sunColor[i] = 0.6f + 0.4f * rgb[i];
                 // The colour of the air lights the shadows; none without an atmosphere.
-                const float air[3] = {p.type == PlanetType::Desert ? 0.85f : 0.35f, p.type == PlanetType::Desert ? 0.62f : 0.55f,
-                                      p.type == PlanetType::Desert ? 0.45f : 1.0f};
-                const double day = smoothstep(-0.15, 0.25, dot(f.up, sv.sunDir));
-                for (int i = 0; i < 3; ++i) sv.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
+                airHazeColor(p.type, p.atmosphere, dot(f.up, sv.sunDir), sv.skyColor);
                 // Its streets in a light haze near by; from the sky or far across the country no more than the land
                 // round it. Light enough that its far quarters keep their colours seen from its middle.
                 const CivilizationProfile civ = planetCivilization(sitePlanet_);
                 // A village of huts or a walled town has the clear air of the country round it.
                 const bool rural = civ.era == CivilizationEra::Prehistoric || civ.era == CivilizationEra::Medieval;
-                sv.hazeKm = float(lerp(14.0, p.radiusKm * 0.014 / 0.22, rural ? 1.0 : smoothstep(0.8, 5.0, length(origin))));
+                sv.hazeKm = float(lerp(8.0, p.radiusKm * 0.014 * 0.12, rural ? 1.0 : smoothstep(0.8, 5.0, length(origin))));
                 sv.afar = smoothstep(11.0, 36.0, length(origin));
                 sv.cityKm = double(site_.cityRadius) / 1000.0;
                 sv.pixelM = site_.city ? 1000.0 / pixelsPerRadian : 0.0;
@@ -675,7 +672,7 @@ void Game::render() {
                     const Basis hull = basisFromQuat(onFoot_ ? parked_.rot : rot_);
                     sv.shipM = toSiteM(at);
                     sv.shipDir = {dot(hull.fwd, f.east), 0.0, dot(hull.fwd, f.north)};
-                    sv.shipShadow = day * (1.0 - smoothstep(4.0, 60.0, sv.shipM.y));
+                    sv.shipShadow = smoothstep(-0.15, 0.25, dot(f.up, sv.sunDir)) * (1.0 - smoothstep(4.0, 60.0, sv.shipM.y));
                     sv.shipHere = true;
                 }
                 sv.cameraM = toSiteM(view.camKm);
@@ -710,10 +707,7 @@ void Game::render() {
                 float rgb[3];
                 temperatureToRgb(system_.star.temp, rgb);
                 for (int i = 0; i < 3; ++i) bv.sunColor[i] = 0.6f + 0.4f * rgb[i];
-                const float air[3] = {p.type == PlanetType::Desert ? 0.85f : 0.35f, p.type == PlanetType::Desert ? 0.62f : 0.55f,
-                                      p.type == PlanetType::Desert ? 0.45f : 1.0f};
-                const double day = smoothstep(-0.15, 0.25, dot(ap.frame.up, bv.sunDir));
-                for (int i = 0; i < 3; ++i) bv.skyColor[i] = p.atmosphere ? float(air[i] * (0.08 + 0.92 * day)) : 0.03f;
+                airHazeColor(p.type, p.atmosphere, dot(ap.frame.up, bv.sunDir), bv.skyColor);
                 bv.time = time_;
                 bv.cityHeightTex = 0;
                 parcelViews.emplace_back(idx, bv);
@@ -941,8 +935,8 @@ void Game::render() {
         nearGround = 1.0 - smoothstep(2.0, 6.0, altKm);
         lowAir = 1.0 - smoothstep(20.0, 120.0, altKm);
     }
-    double bloomGain = settings_.bloom && !opt_.noBloom ? lowAir * (0.05 + 0.13 * (1.0 - surfaceDay)) : 0.0;
-    double bloomThreshold = 1.4 + 1.6 * surfaceDay;
+    double bloomGain = settings_.bloom && !opt_.noBloom ? lowAir * (0.09 + 0.10 * (1.0 - surfaceDay)) : 0.0;
+    double bloomThreshold = 1.2 + 1.0 * surfaceDay;
     // The hot inner disc of a black hole glows into its surroundings.
     if (lensing && settings_.bloom && !opt_.noBloom) {
         bloomGain = std::max(bloomGain, 0.07);

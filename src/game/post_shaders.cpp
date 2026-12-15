@@ -75,7 +75,11 @@ vec3 filmic(vec3 c) {
     vec3 v = toAces * (c * uFilmExposure);
     v = (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.4329510) + 0.238081);
     v = clamp(fromAces * v, 0.0, 1.0);
+    // A light grade over the curve: the shadows a little cool and the highlights a little warm, so the
+    // picture has the colour of a photograph and not of a scan.
     float grey = dot(v, vec3(0.2126, 0.7152, 0.0722));
+    v = mix(v, v * vec3(0.94, 0.98, 1.10), (1.0 - grey) * (1.0 - grey) * 0.5);
+    v = mix(v, v * vec3(1.06, 1.00, 0.90), grey * grey * 0.4);
     return clamp(mix(vec3(grey), v, 1.08), 0.0, 1.0);
 }
 void main() {

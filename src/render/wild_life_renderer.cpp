@@ -652,7 +652,9 @@ void WildLifeRenderer::drawPlants(const SiteView& view, const std::vector<WildPl
             size *= smoothstep(reach, reach * 0.72, d);   // shrinks away towards the edge
             if (size < 0.05) continue;
         }
-        const int lod = d / std::max(radiusM, 0.5) < (cover ? 12.0 : 4.5) ? 0 : 1;
+        // A conifer keeps its fine, dense crown out further than the other trees (a sparse whorl reads
+        // as a thin crown once the tree is a few tens of metres off).
+        const int lod = d / std::max(radiusM, 0.5) < ((cover || p.species == Species::Conifer) ? 12.0 : 4.5) ? 0 : 1;
         if (d > kFarthestPlantM || p.shown <= 0.0f) continue;
         const float turned = farMesh_[s] && !sunShadowState().drawing ? float(smoothstep(kFarMeshM[0], kFarMeshM[1], length(siteRelativeKm(view, p.atM)) * 1000.0)) : 0.0f;
         const float q[8] = {float(p.atM.x), float(p.atM.y), float(p.atM.z), p.heading, float(size), p.seed, p.shown, turned};

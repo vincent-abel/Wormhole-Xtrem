@@ -155,7 +155,10 @@ Mesh conifer(int lod) {
          [](double t, double) { return std::array<float, 4>{kPlantBark, float(t), 0, swayOf(kUp * t, 0.02)}; });
     // From far off, fewer and broader whorls of drooping branches: two segments so that they bend, and
     // turned up a little so that they are seen from the side and not edge-on.
-    const int whorls = byLod(lod, 14, 7, 6), branches = byLod(lod, 7, 5, 3), segs = byLod(lod, 3, 2, 2);
+    // The whorls of a tree at the level the eye reads its crown at (a few tens of metres): as many as
+    // the fine level's, or the small and mid-size ones read spindly beside the large ones, which are
+    // nearer and so still at the fine level.
+    const int whorls = byLod(lod, 14, 10, 6), branches = byLod(lod, 7, 6, 3), segs = byLod(lod, 3, 2, 2);
     for (int w = 0; w < whorls; ++w) {
         const double f = double(w) / (whorls - 1), y = 0.10 + 0.86 * std::pow(f, 0.9);
         const double length = (0.36 * std::pow(1.0 - (y - 0.1) / 0.9, 0.85) + 0.05) * (lod == 0 ? 1.0 : lod == 1 ? 1.12 : 1.16);
@@ -165,7 +168,7 @@ Mesh conifer(int lod) {
             const double droop = rng.range(0.10, 0.22);
             const dvec3 root = kUp * y;
             const Path centre = [=](double t) { return root + dir * (0.01 + length * t) + kUp * (length * (0.06 * t - droop * t * t)); };
-            const double width = length * (lod == 0 ? 0.24 : lod == 1 ? 0.3 : 0.44);
+            const double width = length * (lod == 0 ? 0.24 : lod == 1 ? 0.32 : 0.44);
             auto data = [=](double t, double s) {
                 const dvec3 p = centre(t);
                 return std::array<float, 4>{kPlantNeedles, float(t), float(s), float(swayOf(p, 0.02) + 0.012 * t)};

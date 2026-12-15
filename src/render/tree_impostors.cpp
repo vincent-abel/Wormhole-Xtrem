@@ -170,6 +170,9 @@ void main() {
     float c = cos(vHeading), s = sin(vHeading);
     vec3 n = normalize(uAxes * vec3(nm.x * c + nm.z * s, nm.y, -nm.x * s + nm.z * c));
     vec3 view = normalize(-vRel);
+    // Lit on the side that is seen, as the mesh's shader turns it: its back faces and its leaves alike
+    // are turned towards the eye, so that a low sun lights the card as it lights the mesh.
+    if (dot(n, view) < 0.0) n = -n;
     // Where that leaf stands: before or behind the card, along the way to the eye. Read on the sun's
     // maps there, the crown shades itself as the mesh's does.
     vec3 inTree = vLocal + vToEye * (before * k * 2.0 - 1.0) * uRadius * vScale;

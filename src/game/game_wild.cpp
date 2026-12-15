@@ -16,6 +16,10 @@ namespace {
 constexpr double kWildAltitudeKm = 3.0;   // higher, they are too small to see
 constexpr int kWildBudget = 1500;         // places worked out in one frame
 constexpr int kFarTreeBudget = 250;       // places of the far forest worked out in one frame
+constexpr int kFarSettleBudget = 1 << 20; // and all of them on the frame the wild is born: the forest is
+                                          // complete as soon as the ground under it is shown, rather than
+                                          // filling in over the first seconds (once worked out, the rings
+                                          // stand still while the eye stays, so this costs nothing after)
 constexpr int kFarRefreshFrames = 12;     // the far forest is handed to the GPU again at most this often while it changes
 constexpr double kFarWorkedM = 40.0;      // within this of the point the list is fixed on, its changes are handed over as it settles
 // The trees of the groves and the large trees give way to the far forest, which stands for them, over
@@ -110,6 +114,9 @@ void Game::updateWild() {
     const Quat back = spin(nearPlanet_).conjugate();
     const dvec3 camera = back.rotate(sysKm_ + cameraOffsetKm_ - p.posKm);
     wild_->update(normalize(camera), kWildBudget);
+    // The first list of the far forest is worked out whole on the frame the wild is born, so that the
+    // forest stands complete from the first frame the ground is shown (the clock is still unset then).
+    if (wildClock_ < 0) wildFar_->update(normalize(camera), kFarSettleBudget);
     wildFar_->update(normalize(camera), kFarTreeBudget);
     if (altitudeKm_ < kSwardAltitudeKm) sward_->update(normalize(camera), kSwardBudget);
 

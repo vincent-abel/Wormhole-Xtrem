@@ -1215,8 +1215,9 @@ Terrain::SurfaceLayers Terrain::layers() const {
         case PlanetType::Terran:
         case PlanetType::Ocean:
             l.sea = true;
-            set(l.shallow, 0.06f, 0.30f, 0.45f);
-            set(l.deep, 0.02f, 0.07f, 0.22f);
+            // Turquoise over the sand of the shallows, blue of the deep water over it.
+            set(l.shallow, 0.09f, 0.40f, 0.38f);
+            set(l.deep, 0.015f, 0.06f, 0.18f);
             l.seaIceLatitude = 0.93f;
             l.shoreKm = 0.06f;
             set(l.shore, 0.76f, 0.70f, 0.50f);

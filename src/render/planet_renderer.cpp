@@ -202,8 +202,9 @@ vec3 ambientLight(vec3 point, vec3 n, vec3 dir) {
     return ambient;
 }
 // The ground: its colour and materials, then the sun with the sheen each ground has (dull for grass and
-// dust, brighter for snow and wet sand).
-vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, float above0, float inland, float fw, float lat, float fine, float blotch, vec3 sunColor) {
+// dust, brighter for snow and wet sand). aboveW is the height over the water with the wander of the
+// waterline on it: the sand holds the water a little above it, and glistens while it is wet.
+vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, float above0, float aboveW, float inland, float fw, float lat, float fine, float blotch, vec3 sunColor) {
     float slope = vSlope;
     vec3 albedo = vCol.rgb;
     // The shore is a band only so high: from far, a pixel spans much more and shows little of it.
@@ -229,6 +230,11 @@ vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, flo
     // The secondary ground where the region is dry, the rock where it is bare (Terrain::Cover).
     float flats = max(uFlats.y > 0.0 ? smoothstep(uFlats.x, uFlats.y, blotch + 0.5) : 0.0, smoothstep(0.2, 0.7, vCover.x + 0.3 * fine));
     float rock = max(max(rockSteep * uRockSlope.z, rockHigh), smoothstep(0.25, 0.75, vCover.y + 0.3 * fine)) * (1.0 - snow);
+    // The band the water leaves on the sand: dark, and smooth enough to glisten in the sun. Its width
+    // is measured along the ground, so a flat beach does not carry it a hundred metres inland.
+    float slopeL = max(fwidth(aboveW) / max(length(fwidth(vLocal)), 1e-9), 0.02);
+    float wet = (1.0 - smoothstep(0.0005, 0.003, aboveW / slopeL)) * (1.0 - snow) * (1.0 - rock);
+    albedo = mix(albedo, albedo * 0.5 + vec3(0.008), wet);
     float alt = max(uShoreMaterial == 1 ? shore : 0.0, flats) * (1.0 - snow) * (1.0 - rock);
     vec4 mat = vec4(max(1.0 - snow - rock - alt, 0.0), rock, alt, snow);
 
@@ -268,7 +274,9 @@ vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, flo
     // Roughness of the six grounds: grass, rock, sand, snow, regolith, basalt; the hollows are duller.
     const float kRough[6] = float[6](0.92, 0.74, 0.68, 0.50, 0.88, 0.58);
     float rough = clamp(mix(kRough[uLayers[first]], kRough[uLayers[second]], blend) + 0.25 * (0.5 - ground.a), 0.3, 1.0);
+    rough = mix(rough, 0.25, wet);
     vec3 lit = pbrLight(albedo, 0.0, rough, n, -view, uSunDir, sunColor) + albedo * ambientLight(point, n, dir);
+    lit += skyColor(point) * wet * 0.05 * (1.0 - uEmissive);
     if (uEmissive > 0.0) {
         // Molten rock in the craters and flows of the volcanoes, under a broken, cooling crust.
         // The plates of crust are a few hundred metres wide from far off, some tens close by.
@@ -342,18 +350,37 @@ vec3 lampsOnWater(vec3 n, vec3 view, vec3 up, float unseen) {
     return sum * fres;
 }
 // The sea, flat with small moving waves; frozen near the poles of a cold enough world; lava glows on
-// its own, brighter where it churns.
-vec3 shadeSea(float dist, vec3 view, vec3 point, vec3 dir, float h, float above0, float inland, float fw, float lat, float fine, float blotch, vec3 sunColor) {
+// its own, brighter where it churns. aboveW is the height over the water with the wander of the
+// waterline on it, so the foam follows the same wandering line the water meets the sand on.
+vec3 shadeSea(float dist, vec3 view, vec3 point, vec3 dir, float h, float above0, float aboveW, float inland, float fw, float lat, float fine, float blotch, vec3 sunColor) {
     vec3 p0 = vLocal / kTileKm.x + uTile0, p1 = vLocal / kTileKm.y + uTile1;
     vec3 drift = vec3(uTime * 0.06, uTime * 0.02, uTime * 0.045);
     vec3 wave = vec3(noise(p0 + drift), noise(p0.yzx * 2.0 - drift), noise(p0.zxy * 3.0 + drift.yzx));
     wave += vec3(noise(p1 * 4.0 + drift * 0.3), noise(p1.yzx * 5.0 - drift * 0.3), noise(p1.zxy * 6.0 + drift * 0.2));
+    // Swell under the ripples: three trains of long waves crossing, leaning the surface as they pass.
+    const vec3 kDir[3] = vec3[3](vec3(0.86, 0.0, 0.51), vec3(-0.42, 0.0, 0.91), vec3(0.24, 0.0, -0.97));
+    const float kWaveKm[3] = float[3](0.030, 0.013, 0.0055);
+    const float kTilt[3] = float[3](0.026, 0.018, 0.013);
+    vec3 swell = vec3(0.0);
+    for (int i = 0; i < 3; ++i) {
+        vec3 k = kDir[i] - dir * dot(kDir[i], dir);
+        k /= max(length(k), 1e-5);
+        float rate = 6.2831853 * 0.004 / kWaveKm[i];      // a wave of some metres a second
+        swell += k * cos(dot(vLocal, k) * (6.2831853 / kWaveKm[i]) + uTime * rate) * kTilt[i];
+    }
     // Waves smaller than a pixel would sparkle on their own in some pixels and not in the next: from
     // there on they only spread the light of the sun, wider and dimmer.
     vec3 span = fwidth(vLocal);
     float unseen = smoothstep(0.0015, 0.006, max(max(span.x, span.y), span.z));
-    vec3 n = normalize(dir + (wave - dir * dot(wave, dir)) * 0.22 * (1.0 - unseen));
-    float depth = uMottledSea == 1 ? clamp((fine + 0.5) * 0.8 + (blotch + 0.5) * 0.4, 0.0, 1.0) : clamp(-above0 / mix(uDeepKm, 0.045, inland), 0.0, 1.0);
+    vec3 n = normalize(dir + ((wave - dir * dot(wave, dir)) * 0.22 + swell) * (1.0 - unseen));
+    // The colour of the water goes from the turquoise of the shallows to the blue of the deep by the
+    // water over the ground: quickly at first, so a metre or two of sand under it reads as shallow.
+    float dn = max(-aboveW, 0.0);
+    // The depth is read with a little noise on it, so the bands of colour between the shallows and the
+    // deep wander over the ground instead of following the straight lines of the mesh's triangles.
+    float dnN = dn * (1.0 + 0.45 * noise(p0 * 1.3 + vec3(uTime * 0.004, 0.0, uTime * 0.002)));
+    float depth = uMottledSea == 1 ? clamp((fine + 0.5) * 0.8 + (blotch + 0.5) * 0.4, 0.0, 1.0)
+                                   : 1.0 - exp(-dnN / mix(min(uDeepKm, 0.06), 0.004, inland));
     // Lakes and rivers are darker and greener than the shallows of a sea.
     vec3 albedo = mix(mix(uShallow, uShallow * vec3(1.0, 0.62, 0.45), inland * (1.0 - uEmissive)), uDeep, sqrt(depth) * inland + depth * (1.0 - inland));
     if (uMottledSea == 1) {
@@ -368,11 +395,33 @@ vec3 shadeSea(float dist, vec3 view, vec3 point, vec3 dir, float h, float above0
     if (uSnowLine.z > 0.0) ice = max(ice, inland * smoothstep(-0.1, 0.1, h - (uSnowLine.x - lat * lat * uSnowLine.y)));
     albedo = mix(albedo, vec3(0.85, 0.90, 0.95), ice);
     vec3 col = albedo * max(dot(n, uSunDir), 0.0) * sunColor + albedo * ambientLight(point, n, dir);
+    // The sun in it: a narrow glint where the waves lean the right way, and a wide one under them so
+    // the path towards the sun sparkles rather than stays a plain.
     vec3 half_ = normalize(uSunDir - view);
-    col += sunColor * pow(max(dot(n, half_), 0.0), mix(120.0, 45.0, unseen)) * mix(1.2, 0.28, unseen) * (1.0 - uEmissive) * (1.0 - ice);
-    // The sky mirrored in it, more the lower one looks along it.
-    float mirror = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, -view), 0.0, 1.0), 5.0);
-    col = mix(col, skyColor(point) * 0.75, mirror * 0.8 * min(uAtmStrength, 1.0) * (1.0 - uEmissive) * (1.0 - ice));
+    float ndh = max(dot(n, half_), 0.0);
+    col += sunColor * (pow(ndh, mix(120.0, 45.0, unseen)) * mix(1.2, 0.28, unseen) + pow(ndh, 14.0) * 0.10 * (1.0 - unseen)) * (1.0 - uEmissive) * (1.0 - ice);
+    // The sky mirrored in it, more the lower one looks along it. The grazing angle is the water's own,
+    // not the wave's: the waves lean the glint and the light, but they do not stir the mirror into
+    // patches at a grazing view, where a little lean swings the whole of it.
+    float mirror = 0.03 + 0.97 * pow(1.0 - clamp(dot(dir, -view), 0.0, 1.0), 5.0);
+    col = mix(col, skyColor(point) * 0.85, mirror * 0.7 * min(uAtmStrength, 1.0) * (1.0 - uEmissive) * (1.0 - ice));
+    // Foam: the water breaking where it meets the sand, and a thin ragged line beside it, the edge
+    // wandering and breathing with the water. Far off it is thinner than a pixel: leave the water clean.
+    float foam = 0.0;
+    if (uMottledSea != 1 && ice < 1.0) {
+        // How far along the ground, rather than how deep, the water stands from the line it meets the
+        // sand on: the foam is a band beside that line, so a flat shallow keeps its clear colour.
+        float slope = max(fwidth(above0) / max(length(span), 1e-9), 0.02);
+        float hd = dn / slope;
+        float ragged = noise(p0 * 3.1 + vec3(uTime * 0.12, 0.0, uTime * 0.07));
+        float edge = 1.0 - smoothstep(0.0003, 0.0010, hd + 0.0004 * noise(p0 * 6.0 + vec3(uTime * 0.05, 0.0, uTime * 0.03)));
+        edge *= 0.25 + 0.75 * smoothstep(0.30, 0.75, noise(p0 * 7.0 + vec3(uTime * 0.06, 0.0, uTime * 0.04)) + 0.5);
+        float foamPatch = smoothstep(0.30, 0.60, noise(p0 * 5.0 + vec3(uTime * 0.03, 0.0, uTime * 0.02)) + 0.5) * (1.0 - smoothstep(0.0010, 0.0035, hd));
+        float swash = 0.55 + 0.45 * sin(uTime * 1.1 + noise(p1 * 2.0) * 6.0);
+        foam = swash * (edge * (0.45 + 0.55 * ragged) * 0.9 + foamPatch * 0.25) * (1.0 - unseen) * (1.0 - ice);
+        vec3 foamLight = sunColor * 0.75 * max(dot(n, uSunDir), 0.0) + ambientLight(point, n, dir) * 1.0 + skyColor(point) * 0.18;
+        col = mix(col, foamLight, clamp(foam, 0.0, 1.0) * 0.75);
+    }
     if (uLamps > 0) col += lampsOnWater(n, view, dir, unseen) * (1.0 - uEmissive) * (1.0 - ice);
     col += albedo * uEmissive * (1.3 + 1.2 * noise(p1 + vec3(uTime * 0.01)));
     return col;
@@ -411,10 +460,15 @@ void main() {
         float inland = uSea == 1 ? smoothstep(0.002, 0.01, vWater) : 0.0;
         float h = vHeight + heightDetail(dist) * mix(1.0, mix(0.03, 1.0, smoothstep(0.03, 0.3, abs(vHeight - vWater))), inland);
         float above0 = h - vWater;                      // the height over the water: the sea, a lake, a river
+        // The waterline wanders over the sand by the small relief of the shore, and breathes with the
+        // water: the line where water meets sand is never straight, and it is not the mesh's one.
+        float wf = 1.0 - smoothstep(0.002, 0.007, abs(above0));
+        float aboveW = above0 + (noise(vLocal / 0.0016 + vec3(uTime * 0.010, 0.0, uTime * 0.006))
+                               + 0.4 * noise(vLocal / 0.0006 - vec3(uTime * 0.008, 0.0, uTime * 0.012))) * 0.0002 * wf;
         float fw = max(fwidth(h), 1e-6);
         float lat = abs(dot(dir, uAxis));
         float fine = noise(dir * 75.0 + uSeed.yzx), blotch = noise(dir * 2.25 + uSeed);
-        float sea = uSea == 1 ? 1.0 - smoothstep(-fw * 0.5, fw * 0.5, above0) : 0.0;
+        float sea = uSea == 1 ? 1.0 - smoothstep(-fw * 0.5, fw * 0.5, aboveW) : 0.0;
         // From afar the relief is drawn a little steeper than it is, so that the ranges, their lit and
         // their shaded sides, and the valleys between them read from orbit as they would by eye.
         float relief = 1.0 + 1.4 * smoothstep(4.0, 80.0, dist) + 1.6 * smoothstep(800.0, 6000.0, dist);
@@ -431,8 +485,8 @@ void main() {
         float rocky = smoothstep(0.6 * uRockSlope.x, uRockSlope.y, vSlope) * (1.0 - smoothstep(40.0, 120.0, dist));
         if (rocky > 0.0 && above0 > 0.0) n = brokenRock(n, dist, rocky);
         col = vec3(0.0);
-        if (sea < 1.0) col = shadeLand(n, dist, view, point, dir, h, above0, inland, fw, lat, fine, blotch, sunColor);
-        if (sea > 0.0) col = mix(col, shadeSea(dist, view, point, dir, h, above0, inland, fw, lat, fine, blotch, sunColor), sea);
+        if (sea < 1.0) col = shadeLand(n, dist, view, point, dir, h, above0, aboveW, inland, fw, lat, fine, blotch, sunColor);
+        if (sea > 0.0) col = mix(col, shadeSea(dist, view, point, dir, h, above0, aboveW, inland, fw, lat, fine, blotch, sunColor), sea);
     }
     if (uClouds > 0.0) {
         // Clouds, seen from above them; they thin out as the ship goes down through their layer.

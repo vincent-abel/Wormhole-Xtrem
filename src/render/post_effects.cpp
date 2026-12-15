@@ -26,7 +26,7 @@ uniform vec3 uSun;
 uniform float uDay, uStrength;
 out vec2 oAo;
 const int kSamples = 12;
-const float kRadiusM = 3.0;
+const float kRadiusM = 3.6;
 ivec2 fullSize;
 // A point of the picture in the camera's frame, metres: x right, y up, z ahead.
 vec3 viewAt(ivec2 px) {
@@ -78,14 +78,15 @@ void main() {
     float ao = 1.0 - occluded / float(kSamples);
     ao = ao * ao * ao;
     // Most of the light on a sunlit face is the sun's, which corners do not hide: the factor is strong
-    // in the shade, light in the sun.
+    // in the shade, lighter in the sun -- but never gone, so that a tree, a rock or a ship still sits
+    // on the ground where it stands.
     vec3 world = uRight * p.x + uUp * p.y + uFwd * p.z;
     vec3 nw = uRight * n.x + uUp * n.y + uFwd * n.z;
     float fade;
     float shadow = sunShadowAt(world * 0.001 + nw * 0.0003, fade);
     shadow = shadow < 0.0 ? 1.0 : mix(shadow, 1.0, fade);
     float sunlit = shadow * smoothstep(0.0, 0.3, dot(nw, uSun)) * uDay;
-    float k = uStrength * mix(1.0, 0.6, sunlit) * (1.0 - smoothstep(300.0, 700.0, p.z));
+    float k = uStrength * mix(0.95, 0.55, sunlit) * (1.0 - smoothstep(300.0, 700.0, p.z));
     oAo = vec2(1.0 - k * (1.0 - ao), p.z);
 }
 )";

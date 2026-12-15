@@ -188,10 +188,17 @@ float ringShadow(vec3 p) {
     if (pn * sn >= 0.0 || abs(sn) < 1e-4 || u <= 0.0 || u >= 1.0) return 1.0;
     return exp(-tau / abs(sn));
 }
-// Light of the sky, which keeps the shadows from going black.
+// Light of the sky, which keeps the shadows from going black: cool from above and warm from the ground
+// below, the same look as the sites' own light (render/site_common.h skyAbove / skyBelow).
 vec3 ambientLight(vec3 point, vec3 n, vec3 dir) {
     vec3 ambient = vec3(0.015);
-    if (uAtmStrength > 0.0 && uGiant == 0) ambient += skyColor(point) * uAtmStrength * 0.20 * (0.65 + 0.35 * max(dot(n, dir), 0.0));
+    if (uAtmStrength > 0.0 && uGiant == 0) {
+        vec3 sky = skyColor(point);
+        vec3 above = sky * 0.62 + 0.008;
+        vec3 below = vec3(0.34, 0.24, 0.15) * (dot(sky, vec3(0.3, 0.5, 0.2)) * 1.05 + 0.02);
+        float open = 0.65 + 0.35 * max(dot(n, dir), 0.0);
+        ambient += mix(below, above, 0.5 + 0.5 * dot(n, normalize(point))) * uAtmStrength * 0.30 * open;
+    }
     return ambient;
 }
 // The ground: its colour and materials, then the sun with the sheen each ground has (dull for grass and

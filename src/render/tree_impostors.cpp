@@ -180,7 +180,7 @@ void main() {
     albedo *= mix(vec3(1.0), uFoliage, leaf);
     float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
     float upward = 0.5 + 0.5 * dot(n, uAxesUp);
-    vec3 ambient = (mix(vec3(grey), uSky, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward)) * open;
+    vec3 ambient = skyAmbient(n, open);
     float facing = dot(n, uSunDir);
     // Where the maps hold no shadow of the trees, and the mesh is long gone, the crown shades itself the
     // more towards its foot and its inside, by how open it is there.

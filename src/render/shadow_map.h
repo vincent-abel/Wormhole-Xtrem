@@ -24,6 +24,7 @@ struct SunShadowState {
                               // may not be given no texture, nor one of colours)
     Mat4 lookup[kSunCascades];      // km relative to the camera -> texture coordinates and depth
     float reachKm[kSunCascades] = {0, 0, 0};   // far edge of each cascade, distance from the camera
+    float texelM[kSunCascades] = {1, 1, 1};    // metres one texel of each cascade covers, for the soft edge
 };
 inline SunShadowState& sunShadowState() {
     static SunShadowState state;
@@ -37,13 +38,22 @@ uniform mat4 uSunShadowMat[3];
 uniform vec4 uSunShadowReach;    // xyz: far edge of each cascade, km from the camera; w: 1 when the maps are in use
 uniform vec3 uShadowOrigin;      // the frame the program's own metres are given in: origin (km, from the camera)
 uniform mat3 uShadowAxes;        // and axes (columns: east, up, north)
-float sunShadowCascade(int i, vec3 rel) {
+uniform float uShadowTexelM[3];   // metres one texel of each cascade covers
+// A 4 x 4 box of bilinear comparisons, turned a little from one pixel to the next and spread over as
+// many texels as the distance of the point asks: a shadow near is crisp, one far is soft as its
+// penumbra, and no edge stands in steps of whole texels.
+float sunShadowCascade(int i, vec3 rel, float distM) {
     vec3 s = (uSunShadowMat[i] * vec4(rel, 1.0)).xyz;
     vec2 texel = 1.0 / vec2(textureSize(uSunShadow, 0).xy);
-    // A 4 x 4 box of bilinear comparisons: an edge two to three texels soft, without steps.
+    float spread = clamp((0.12 + 0.007 * distM) / max(uShadowTexelM[i], 1e-4), 1.0, 9.0);
+    float turn = float(i) * 1.7 + fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 4375.5453) * 6.28318;
+    vec2 ax = vec2(cos(turn), sin(turn)), ay = vec2(-ax.y, ax.x);
     float sum = 0.0;
     for (int y = 0; y < 4; ++y)
-        for (int x = 0; x < 4; ++x) sum += texture(uSunShadow, vec4(s.xy + (vec2(x, y) - 1.5) * texel, float(i), s.z));
+        for (int x = 0; x < 4; ++x) {
+            vec2 o = (vec2(x, y) - 1.5) * (spread / 1.5);
+            sum += texture(uSunShadow, vec4(s.xy + (ax * o.x + ay * o.y) * texel, float(i), s.z));
+        }
     return sum * (1.0 / 16.0);
 }
 // The share of sunlight at a point given in km relative to the camera, or -1 beyond the maps.
@@ -56,8 +66,9 @@ float sunShadowAt(vec3 rel, out float fade) {
     int i = d < uSunShadowReach.x ? 0 : (d < uSunShadowReach.y ? 1 : 2);
     float edge = i == 0 ? uSunShadowReach.x : (i == 1 ? uSunShadowReach.y : uSunShadowReach.z);
     float blend = smoothstep(0.82 * edge, edge, d);
-    float s = sunShadowCascade(i, rel);
-    if (i < 2 && blend > 0.0) s = mix(s, sunShadowCascade(i + 1, rel), blend);
+    float distM = d * 1000.0;
+    float s = sunShadowCascade(i, rel, distM);
+    if (i < 2 && blend > 0.0) s = mix(s, sunShadowCascade(i + 1, rel, distM), blend);
     fade = i == 2 ? blend : 0.0;
     return s;
 }
@@ -102,6 +113,7 @@ private:
     Mat4 caster_[kSunCascades];
     Mat4 lookup_[kSunCascades];
     float reachKm_[kSunCascades] = {0, 0, 0};
+    float texelM_[kSunCascades] = {1, 1, 1};
 };
 
 }  // namespace wx

@@ -269,18 +269,21 @@ void main() {
         if (a < 0.30 + 0.40 * dither) discard;
     }
     if (uCast > 0.5) { oCol = vec4(0.0, 0.0, 0.0, uShadowLight); return; }
+    // The models read from files hold their windings the wrong way round for the glass: a face seen
+    // from outside is a back face there, and flipping on that would light its inside. The stored normal
+    // is the one that faces out, so a trunk or a rock keeps it; a leaf is lit on the side that is seen.
     vec3 n = normalize(vNormal);
-    if (!gl_FrontFacing) n = -n;
     vec3 view = normalize(-vRel);
-    if (uLeaf > 0.5 && dot(n, view) < 0.0) n = -n;     // a leaf is lit on the side that is seen
+    if (uLeaf > 0.5) {
+        if (!gl_FrontFacing) n = -n;
+        if (dot(n, view) < 0.0) n = -n;
+    }
     float sun = cityShadow(vLocal);
     vec3 albedo = tex.rgb;
     if (uLeaf > 0.5) albedo *= uFoliage;
-    float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
-    float upward = 0.5 + 0.5 * dot(n, uAxesUp);
     // The inside of a crown and the foot of a trunk see less of the sky.
-    float open = uKind < 0.5 ? mix(0.45, 1.0, vUp) : (uKind < 1.5 ? mix(0.55, 1.0, vUp) : 1.0);
-    vec3 ambient = (mix(vec3(grey), uSky, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward)) * open;
+    float open = uKind < 0.5 ? mix(0.70, 1.0, vUp) : (uKind < 1.5 ? mix(0.55, 1.0, vUp) : 1.0);
+    vec3 ambient = skyAmbient(n, open);
     float facing = dot(n, uSunDir);
     vec3 direct = uSunColor * sun * (uLeaf > 0.5 ? max(facing * 0.75 + 0.25, 0.0) : max(facing, 0.0));
     vec3 col = albedo * (direct + ambient + 0.02);

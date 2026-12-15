@@ -561,9 +561,17 @@ void Game::render() {
             const bool dusty = world.type == PlanetType::Desert || world.type == PlanetType::Lava;
             const float sky[3] = {dusty ? 0.85f : 0.35f, dusty ? 0.62f : 0.55f, dusty ? 0.45f : 1.0f};
             ship.skyUp = up;
+            // The same light as the ground round it (render/site_common.h skyAbove / skyBelow): cool from
+            // the sky above, warm from the ground below; away from air the dim glow of space stays.
+            const float kDay = 0.08 + 0.92 * day;
+            const float bounce[3] = {0.34f, 0.24f, 0.15f};
+            const float skyAir[3] = {float(world.atmosphere ? sky[0] * kDay * air : 0.03),
+                                     float(world.atmosphere ? sky[1] * kDay * air : 0.03),
+                                     float(world.atmosphere ? sky[2] * kDay * air : 0.03)};
+            const float luma = skyAir[0] * 0.3 + skyAir[1] * 0.5 + skyAir[2] * 0.2;
             for (int i = 0; i < 3; ++i) {
-                ship.skyAbove[i] = float(0.02 + 0.42 * (0.45 * 0.6 + 0.55 * sky[i]) * day * air);
-                ship.skyBelow[i] = float(0.02 + (0.16 * air + 0.10 * (1.0 - air)) * day * close * ship.sunColor[i]);
+                ship.skyAbove[i] = float(skyAir[i] * 0.62 + 0.008 + 0.014 * day * (1.0 - air));
+                ship.skyBelow[i] = float(bounce[i] * (luma * 1.05 + 0.02) * close + 0.02 * day);
             }
         }
         ship.cockpitOpen = !chaseView_ && !parkedInSight;

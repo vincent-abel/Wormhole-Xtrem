@@ -459,7 +459,7 @@ void main() {
     float direct = max(mix(sun, sun * 0.5 + 0.5, wrap), 0.0);
     float grey2 = dot(uSky, vec3(0.3, 0.5, 0.2));
     float upward = 0.5 + 0.5 * dot(n, uAxesUp);
-    vec3 ambient = mix(vec3(grey2), uSky, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey2 * (1.0 - upward);
+    vec3 ambient = skyAmbient(n, 1.0);
     float open = vExtra.x;
     vec3 h = normalize(uSunDir + view);
     float fresnel = pow(1.0 - max(dot(n, view), 0.0), 4.0);

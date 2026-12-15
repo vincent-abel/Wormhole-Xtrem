@@ -70,8 +70,6 @@ uniform float uTiles[9];
 
 out vec4 oCol;
 
-vec3 skyAbove() { return mix(vec3(dot(uSky, vec3(0.3, 0.5, 0.2))), uSky, 0.5) * 0.48 + 0.006; }
-vec3 skyBelow() { return vec3(0.24, 0.22, 0.19) * (dot(uSky, vec3(0.3, 0.5, 0.2)) * 0.85 + 0.012); }
 
 void main() {
     vec3 N = normalize(vN);

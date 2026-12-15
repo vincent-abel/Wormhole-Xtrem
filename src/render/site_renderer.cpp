@@ -52,8 +52,6 @@ vec3 balancedTex(vec3 texRgb, vec3 tint) {
 }
 // The colour of a built material under a tint: photographed ones keep their contrast.
 vec3 builtAlbedo(float layer, vec4 c, vec3 tint) { return builtPhoto(layer) ? builtPhotoAlbedo(layer, c.rgb, tint) : balancedTex(c.rgb, tint); }
-vec3 skyAbove() { return mix(vec3(dot(uSky, vec3(0.3, 0.5, 0.2))), uSky, 0.5) * 0.46 + 0.006; }
-vec3 skyBelow() { return vec3(0.24, 0.22, 0.19) * (dot(uSky, vec3(0.3, 0.5, 0.2)) * 0.85 + 0.012); }
 vec3 siteLight(vec3 albedo, float metal, float rough, vec3 n, vec3 toEye, float ao, float sun) {
     return pbrLight(albedo, metal, rough, n, toEye, uSunSite, uSunColor * sun)
          + pbrAmbient(albedo, metal, rough, n, toEye, ao, vec3(0.0, 1.0, 0.0), skyAbove(), skyBelow());

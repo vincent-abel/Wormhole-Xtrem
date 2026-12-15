@@ -111,8 +111,6 @@ uniform float uTiles[9];
 uniform int uGhost;             // 0: the model; 1 or 2: a piece being placed, where it can or cannot stand
 out vec4 oCol;
 
-vec3 skyAbove() { return mix(vec3(dot(uSky, vec3(0.3, 0.5, 0.2))), uSky, 0.5) * 0.46 + 0.006; }
-vec3 skyBelow() { return vec3(0.24, 0.22, 0.19) * (dot(uSky, vec3(0.3, 0.5, 0.2)) * 0.85 + 0.012); }
 vec3 modelLight(vec3 albedo, float metal, float rough, vec3 n, vec3 toEye, float ao, vec3 sun) {
     return pbrLight(albedo, metal, rough, n, toEye, uSunSite, sun)
          + pbrAmbient(albedo, metal, rough, n, toEye, ao, vec3(0.0, 1.0, 0.0), skyAbove(), skyBelow());

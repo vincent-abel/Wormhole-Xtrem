@@ -188,19 +188,24 @@ vec3 lightMapAt(vec2 m, float lod) {
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec3(0.0);
     return lod < 0.0 ? texture(uLightMap, uv).rgb : textureLod(uLightMap, uv, lod).rgb;
 }
+// The light of the air round a surface, one look everywhere near the ground: cool from the sky above
+// and warm from the ground that bounces it back below, so that a shaded side and a shadowed floor read
+// as open air and not as grey. `uSky` is the colour of the air at the hour.
+vec3 skyAbove() { return uSky * 0.62 + 0.008; }
+vec3 skyBelow() { return vec3(0.34, 0.24, 0.15) * (dot(uSky, vec3(0.3, 0.5, 0.2)) * 1.05 + 0.02); }
+// The light of the air on a face of normal n, `open` the share of the sky it sees (less inside a crown
+// or at the foot of a trunk).
+vec3 skyAmbient(vec3 n, float open) { return mix(skyBelow(), skyAbove(), 0.5 + 0.5 * dot(n, uAxesUp)) * open; }
 #define CITY_HEIGHTS
 // The city's buildings as a map of roof heights over the ground (metres).
 uniform sampler2D uCityHeight;
 uniform float uCityMap;        // 1 when the map holds a city, 0 otherwise
 uniform float uCityTop = 330.0;   // metres: nothing on the map of the roofs is higher
 float cityHeightAt(vec2 xz, float lod) { return textureLod(uCityHeight, xz / 7800.0 + 0.5, lod).r; }
-// Sunlight, the light of the sky (stronger on what faces up) and a little warm light thrown back by
-// the ground, so that walls in the shade keep their own colour.
+// Sunlight, and the light of the sky and of the ground round it, so that walls in the shade keep their
+// own colour.
 vec3 lit(vec3 albedo, vec3 n) {
-    float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
-    float upward = 0.5 + 0.5 * dot(n, uAxesUp);
-    vec3 ambient = mix(vec3(grey), uSky, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward);
-    return albedo * (max(dot(n, uSunDir), 0.0) * uSunColor + ambient + 0.02);
+    return albedo * (max(dot(n, uSunDir), 0.0) * uSunColor + skyAmbient(n, 1.0) + 0.02);
 }
 // Noise stretched to use the whole range from 0 to 1.
 float rich(vec3 p) { return clamp((texture(uNoise, p).r - 0.5) * 2.6 + 0.5, 0.0, 1.0); }

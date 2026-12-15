@@ -200,7 +200,7 @@ void main() {
     float sun = cityShadow(vLocal);
     float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
     float upward = 0.5 + 0.5 * dot(n, uAxesUp);
-    vec3 ambient = (mix(vec3(grey), uSky, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward)) * open;
+    vec3 ambient = skyAmbient(n, open);
     float facing = dot(n, uSunDir);
     vec3 direct = uSunColor * sun * (sheet ? max(facing * 0.75 + 0.25, 0.0) : max(facing, 0.0));
     vec3 col = albedo * (direct + ambient + 0.02);
@@ -320,7 +320,7 @@ void main() {
     float sun = cityShadow(vLocal);
     float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
     float upward = 0.5 + 0.5 * dot(n, uAxesUp);
-    vec3 ambient = mix(vec3(grey), uSky, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward);
+    vec3 ambient = skyAmbient(n, 1.0);
     vec3 col = coat * (uSunColor * sun * max(dot(n, uSunDir), 0.0) + ambient + 0.02);
     col += uSunColor * sun * pow(max(dot(n, normalize(uSunDir + view)), 0.0), 40.0) * gloss;
     float alpha = 1.0;
@@ -433,7 +433,7 @@ float hash(float x) { return fract(sin(x) * 43758.5453); }
 vec3 lightOn(vec3 n, float sun) {
     float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
     float upward = 0.5 + 0.5 * dot(n, uAxesUp);
-    vec3 ambient = mix(vec3(grey), uSky, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward);
+    vec3 ambient = skyAmbient(n, 1.0);
     return uSunColor * sun * max(dot(n, uSunDir) * 0.85 + 0.15, 0.0) + ambient + 0.02;
 }
 void main() {

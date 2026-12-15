@@ -39,6 +39,7 @@ void bindSunShadows(GLuint program, const dvec3& originKm, const dvec3& east, co
     const float axes[9] = {float(east.x), float(east.y), float(east.z), float(up.x),    float(up.y),
                            float(up.z),   float(north.x), float(north.y), float(north.z)};
     glUniformMatrix3fv(glGetUniformLocation(program, "uShadowAxes"), 1, GL_FALSE, axes);
+    glUniform1fv(glGetUniformLocation(program, "uShadowTexelM"), kSunCascades, s.texelM);
 }
 
 SunShadowMaps::SunShadowMaps(int size) : size_(size) {
@@ -113,6 +114,7 @@ bool SunShadowMaps::fit(const Fit& f) {
         const double c = std::min(fa, 0.5 * (n + fa) * (1.0 + k2));
         const double r = std::ceil(std::sqrt((fa - c) * (fa - c) + fa * fa * k2));
         const double texel = 2.0 * r / size_;
+        texelM_[i] = float(texel);
         // Its centre moves on the ground by whole texels, so that the edges of shadows stand still.
         const dvec3 centre = cam + fwd * c;
         const double u = std::floor(dot3(centre, lx) / texel) * texel, v = std::floor(dot3(centre, ly) / texel) * texel;
@@ -166,6 +168,7 @@ void SunShadowMaps::end() {
     for (int i = 0; i < kSunCascades; ++i) {
         s.lookup[i] = lookup_[i];
         s.reachKm[i] = reachKm_[i];
+        s.texelM[i] = texelM_[i];
     }
 }
 

@@ -629,8 +629,10 @@ private:
         uint64_t farRevision = ~0ull;
         int farAge = 0;                     // frames since it was handed over
         const void* farRenderers = nullptr; // the renderers it was handed to
+        size_t farParcelCount = 0;          // active parcels when far forest was gathered
     };
     WildFrame wildFrame_;
+    bool insideClaimedParcel(const dvec3& bodyPosKm, double bufferM = 14.0) const;
     void prepareWild(const dvec3& camKm, const Mat4& viewProj);
     void keepFarForest(const dvec3& groundKm, const dvec3& camKm, const Mat4& viewProj);
     bool wildCastsShadows() const;

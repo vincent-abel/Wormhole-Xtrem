@@ -131,6 +131,17 @@ void Game::updateWild() {
     fauna_->update(camera, time_, dt, threats);
 }
 
+bool Game::insideClaimedParcel(const dvec3& bodyPosKm, double bufferM) const {
+    if (!wildTerrain_ || builder_.parcels().empty()) return false;
+    const double radKm = wildTerrain_->radiusKm();
+    for (const ActiveParcel& ap : builder_.parcels()) {
+        const dvec3 anchorKm = ap.record.anchorDir * (radKm + ap.record.anchorHeightKm);
+        const double clearM = double(ap.record.radiusM) + bufferM;
+        if (length(bodyPosKm - anchorKm) * 1000.0 <= clearM) return true;
+    }
+    return false;
+}
+
 void Game::prepareWild(const dvec3& camKm, const Mat4& viewProj) {
     WX_TRACE("wild-prepare");
     WildFrame& f = wildFrame_;
@@ -193,6 +204,7 @@ void Game::prepareWild(const dvec3& camKm, const Mat4& viewProj) {
         return w;
     };
     wild_->visit([&](const WildThing& t) {
+        if (t.kind != WildKind::Cover && insideClaimedParcel(t.posKm)) return;
         if (t.kind == WildKind::Rock || speciesFromFiles(t.species)) {
             WildProp w = prop(t);
             if (t.kind == WildKind::Tree && (t.tier == 1 || t.tier == 3)) {
@@ -300,7 +312,8 @@ void Game::keepFarForest(const dvec3& groundKm, const dvec3& camKm, const Mat4& 
     const double fromAnchor = length(groundKm - f.farAnchorKm) * 1000.0;
     const bool moved = fromAnchor > kWildFarAnchorM;
     const bool changed = wildFar_->revision() != f.farRevision && f.farAge >= kFarRefreshFrames && fromAnchor < kFarWorkedM;
-    const bool reborn = !f.far || moved || f.farRenderers != renderers;
+    const bool parcelsChanged = builder_.parcels().size() != f.farParcelCount;
+    const bool reborn = !f.far || moved || f.farRenderers != renderers || parcelsChanged;
     if (reborn || changed) {
         WX_TRACE("wild-far-forest");
         f.far = true;
@@ -312,6 +325,7 @@ void Game::keepFarForest(const dvec3& groundKm, const dvec3& camKm, const Mat4& 
         f.farRevision = wildFar_->revision();
         f.farAge = 0;
         f.farRenderers = renderers;
+        f.farParcelCount = builder_.parcels().size();
         const Quat turned = spin(nearPlanet_);
         const SiteView anchor = wildView(nearPlanet_, fixedKm, camKm, viewProj);
         std::vector<WildFarProp> trees;
@@ -319,6 +333,7 @@ void Game::keepFarForest(const dvec3& groundKm, const dvec3& camKm, const Mat4& 
         {
             WX_TRACE("wild-far-gather");
             wildFar_->visit([&](const WildThing& t) {
+                if (insideClaimedParcel(t.posKm)) return;
                 const dvec3 rel = turned.rotate(t.posKm - fixedKm) * 1000.0;
                 const dvec3 atM(dot(rel, anchor.east), dot(rel, anchor.up), dot(rel, anchor.north));
                 if (speciesFromFiles(t.species)) {

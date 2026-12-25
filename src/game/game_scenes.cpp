@@ -642,8 +642,9 @@ void Game::placeScene(const std::string& scene) {
         rot_ = quatLookAt(center - gal_, dvec3(0, 1, 0));
         return;
     }
-    if (scene == "outpost" || scene == "outpost-night") {
+    if (scene == "outpost" || scene == "outpost-night" || scene == "outpost-closeup") {
         const bool nightScene = scene == "outpost-night";
+        const bool closeupScene = scene == "outpost-closeup";
         StarHit hit{};
         int planetIndex = 0;
         bool haveHit = false;
@@ -778,9 +779,16 @@ void Game::placeScene(const std::string& scene) {
                    quatLookAt(normalize(f.north * 0.6 - f.east * 0.8), f.up)};
         rampDown_ = 1.0;
         onFoot_ = true;
-        sysKm_ = p.posKm + build::parcelToWorldKm(f, {-8.0, kEyeM, -45.0});
-        footHeading_ = normalize(f.north * 49.0 + f.east * 14.0);
-        footPitch_ = 0.06;
+        if (closeupScene) {
+            // Close-up hero shot showcasing SignBoard, ParkPlanter, BeaconPylon, HabitatPod & structural pavilion
+            sysKm_ = p.posKm + build::parcelToWorldKm(f, {-8.2, kEyeM + 1.3, -29.5});
+            footHeading_ = normalize(f.north * 25.0 + f.east * 5.2);
+            footPitch_ = 0.03;
+        } else {
+            sysKm_ = p.posKm + build::parcelToWorldKm(f, {-8.0, kEyeM, -45.0});
+            footHeading_ = normalize(f.north * 49.0 + f.east * 14.0);
+            footPitch_ = 0.06;
+        }
         gal_ = system_.starPos + sysKm_ / kLyKm;
         altitudeKm_ = kEyeM / 1000.0;
         return;
@@ -799,7 +807,7 @@ void Game::placeScene(const std::string& scene) {
     if (waterScene && opt_.planetType.empty()) opt_.planetType = "terran";
     if ((footScene || scene == "tour" || scene == "settlement") && opt_.planetType.empty()) opt_.planetType = "city";
     if (scene != "system" && scene != "orbit" && scene != "surface" && scene != "tour" && scene != "settlement" && !footScene && !waterScene)
-        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, star, orbit, surface, tour, city, gate, gatetour, ship, portrait, settlement, lake, river, sea, outpost, outpost-night, resource, resource-ore, resource-debris, nebula, blackhole, stellarhole, activehole, capture, intergalactic or model)");
+        throw std::runtime_error("unknown scene '" + scene + "' (expected far, disk, system, star, orbit, surface, tour, city, gate, gatetour, ship, portrait, settlement, lake, river, sea, outpost, outpost-night, outpost-closeup, resource, resource-ore, resource-debris, nebula, blackhole, stellarhole, activehole, capture, intergalactic or model)");
     StarHit hit;
     int planetIndex = 0;
     if (!findDemoSystem(hit, planetIndex)) throw std::runtime_error("no suitable planet found near the starting point for this seed");

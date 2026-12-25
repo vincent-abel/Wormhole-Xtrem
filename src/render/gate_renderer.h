@@ -39,7 +39,7 @@ private:
         float metallic = 0.0f, roughness = 0.7f, normalScale = 1.0f;
         float emissive[3] = {0.0f, 0.0f, 0.0f};
         float emissiveStrength = 0.0f;
-        int role = 0;  // 0=basalt, 1=steps, 2=console_stone, 3=titanium, 4=gold_vein, 5=gold_node, 6=lamp
+        int role = 0;  // 0=basalt, 1=steps, 2=console_stone, 3=titanium, 4=gold_vein, 5=gold_node, 6=lamp, 7=bronze_trim
     };
 
     void loadArchGlb(const std::string& assetsDirectory);

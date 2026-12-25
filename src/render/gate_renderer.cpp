@@ -894,16 +894,36 @@ void main() {
     vec3 view = normalize(uCameraM - vPos);
     if (dot(N, view) < 0.0 && (uRole <= 2)) N = -N;
 
-    // Tangent-space normal mapping
+    // Tangent-space normal mapping (2K CC0 photographic normal map)
     vec3 T = vTangent.xyz - N * dot(N, vTangent.xyz);
     float tLen = length(T);
     vec3 n = N;
+    vec3 B = vec3(0.0, 1.0, 0.0);
     if (tLen > 1e-4) {
         T /= tLen;
-        vec3 B = cross(N, T) * (vTangent.w < 0.0 ? -1.0 : 1.0);
+        B = cross(N, T) * (vTangent.w < 0.0 ? -1.0 : 1.0);
         vec3 nMap = texture(uNormalTex, vUv).xyz * 2.0 - 1.0;
         nMap.xy *= uNormalScale;
-        n = normalize(T * nMap.x + B * nMap.y + N * max(nMap.z, 0.1));
+        n = normalize(T * nMap.x + B * nMap.y + N * max(nMap.z, 0.12));
+    }
+
+    // Close-up micro-detail volcanic stone normal & grain blending (fades smoothly with distance)
+    float camDist = length(vRel);
+    float microFade = smoothstep(36.0, 5.5, camDist);
+    float microGrain = 0.0;
+    if ((uRole == 0 || uRole == 1) && microFade > 0.01) {
+        vec3 pHi = vPos * 14.0;
+        float e = 0.018;
+        float c0 = rich(pHi) * 0.65 + rich(vPos * 36.0) * 0.35;
+        float cx = rich(pHi + vec3(e, 0.0, 0.0));
+        float cy = rich(pHi + vec3(0.0, e, 0.0));
+        float cz = rich(pHi + vec3(0.0, 0.0, e));
+        vec3 grad = vec3(cx - c0, cy - c0, cz - c0) / e;
+        // Project gradient onto tangent plane of n
+        vec3 bump = grad - n * dot(grad, n);
+        float strength = (uRole == 0 ? 0.055 : 0.032) * microFade;
+        n = normalize(n - bump * strength);
+        microGrain = (c0 - 0.5) * microFade;
     }
 
     vec4 baseSample = texture(uBaseTex, vUv);
@@ -911,17 +931,28 @@ void main() {
     vec3 albedo = baseSample.rgb * uBaseColor.rgb;
     float rough = clamp(mrSample.g * uRoughness, 0.12, 0.96);
     float metal = clamp(mrSample.b * uMetallic, 0.0, 1.0);
-    float ao = clamp(vCol.g, 0.35, 1.0);
+    float ao = clamp(vCol.g, 0.24, 1.0);
+    float edgeWear = clamp(vCol.r, 0.0, 1.0);
 
-    // Sculpted basalt / steps / veined console stone: apply bevel edge-wear & subtle per-slab variation
+    // Sculpted basalt / stepped stone blocks / honed veined black marble
     if (uRole == 0 || uRole == 1 || uRole == 2) {
-        float edgeWear = clamp(vCol.r, 0.0, 1.0);
-        float slabTone = 0.86 + 0.28 * vCol.b;
-        albedo *= slabTone;
-        // Lighter weathered mineral wear along sunlit bevels and chamfers
-        vec3 wornCol = albedo * 1.60 + vec3(0.055, 0.053, 0.050);
-        albedo = mix(albedo, wornCol, edgeWear * (uRole == 0 ? 0.68 : 0.48));
-        rough = clamp(rough - edgeWear * 0.14, 0.34, 0.94);
+        float slabTone = 0.84 + 0.32 * vCol.b;
+        albedo *= slabTone * (1.0 + microGrain * (uRole == 0 ? 0.18 : 0.10));
+        if (uRole == 0 || uRole == 1) {
+            // Chiseled weathered pale-ash mineral wear along sunlit bevels & sculpted rock ridges
+            vec3 wornCol = albedo * 1.65 + vec3(0.058, 0.056, 0.052);
+            albedo = mix(albedo, wornCol, edgeWear * (uRole == 0 ? 0.72 : 0.54));
+            rough = clamp(rough - edgeWear * (uRole == 0 ? 0.16 : 0.14), 0.28, 0.94);
+        } else {
+            // Honed black-and-white veined marble console: crisp polished edge catch
+            rough = clamp(rough - edgeWear * 0.06, 0.14, 0.38);
+        }
+    } else if (uRole == 3 || uRole == 7) {
+        // Machined dark titanium (3) & brushed dark bronze channel housings (7):
+        // crisp metallic edge glints on beveled corners
+        vec3 brightMetal = albedo * 1.45 + vec3(0.04);
+        albedo = mix(albedo, brightMetal, edgeWear * 0.42);
+        rough = clamp(rough - edgeWear * 0.10, 0.16, 0.48);
     }
 
     if (uRole != 1) albedo *= mix(0.75, 1.0, uPower);
@@ -933,16 +964,14 @@ void main() {
     float nv = max(dot(n, view), 1e-3);
     float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
     float upward = 0.5 + 0.5 * n.y;
-    vec3 around = mix(vec3(grey), uSky, 0.45) * (0.28 + 0.36 * upward)
-                + vec3(0.14, 0.13, 0.115) * (grey + 0.35 * max(vSun.y, 0.0)) * (1.0 - upward) + 0.025;
+    vec3 around = mix(vec3(grey), uSky, 0.45) * (0.26 + 0.38 * upward)
+                + vec3(0.14, 0.13, 0.115) * (grey + 0.35 * max(vSun.y, 0.0)) * (1.0 - upward) + 0.022;
     vec3 f0 = mix(vec3(0.04), albedo, metal);
     vec3 fa = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0);
     col += (albedo * (1.0 - metal) * around + surroundings(reflect(-view, n), rough) * fa) * ao;
 
-    // Warm golden-amber local area illumination cast by the open portal onto the inner beveled
-    // basalt walls, threshold sill, and dark hexagonal steps.
-    if (uRole <= 1 && (uOpen > 0.001 || uDial > 0.001)) {
-        // Clamp target point to the hexagonal portal plane (z = 0)
+    // Warm golden-amber local area illumination + floor specular sheen from the open portal
+    if ((uRole <= 1 || uRole == 7) && (uOpen > 0.001 || uDial > 0.001)) {
         float py = clamp(vPos.y, 1.32, 8.45);
         float halfW = py < 3.65 ? mix(2.05, 3.05, (py - 1.32) / (3.65 - 1.32))
                                 : mix(3.05, 1.55, (py - 3.65) / (8.45 - 3.65));
@@ -950,12 +979,35 @@ void main() {
         vec3 toP = portalPt - vPos;
         float dist = length(toP);
         vec3 lp = toP / max(dist, 0.05);
-        float stepBoost = (uRole == 1) ? 1.55 : 1.0;
-        float atten = 1.0 / (dist * dist * 0.22 + 0.40) * smoothstep(13.0, 1.2, dist);
-        float shimmer = 0.94 + 0.06 * sin(uTime * 2.6 + vPos.y * 1.3);
-        float portalPow = (0.18 * uDial + 2.15 * uOpen) * uPower * shimmer * stepBoost;
-        vec3 portalRad = vec3(2.25, 1.38, 0.42) * portalPow * atten;
-        col += ggxLight(albedo, metal, rough, n, view, lp, portalRad, 0.42);
+        float stepBoost = (uRole == 1) ? 1.85 : (uRole == 7 ? 1.35 : 1.15);
+        float atten = 1.0 / (dist * dist * 0.20 + 0.36) * smoothstep(14.5, 1.0, dist);
+        float shimmer = 0.93 + 0.07 * sin(uTime * 2.6 + vPos.y * 1.3 + vPos.x * 0.6);
+        float portalPow = (0.20 * uDial + 2.40 * uOpen) * uPower * shimmer * stepBoost;
+        vec3 portalRad = vec3(2.35, 1.44, 0.44) * portalPow * atten;
+        col += ggxLight(albedo, metal, rough, n, view, lp, portalRad, 0.44);
+
+        // Warm golden specular reflection sheen across the honed dark hexagonal step treads
+        if (uRole == 1 && n.y > 0.55) {
+            vec3 refl = reflect(-view, n);
+            if (abs(refl.z) > 0.04) {
+                float tHit = -vPos.z / refl.z;
+                if (tHit > 0.0 && tHit < 18.0) {
+                    vec3 hitP = vPos + refl * tHit;
+                    float inX = exp(-pow(max(abs(hitP.x) - 2.4, 0.0) * 0.75, 2.0));
+                    float inY = smoothstep(0.6, 2.2, hitP.y) * smoothstep(9.2, 6.0, hitP.y);
+                    float fresStep = 0.06 + 0.94 * pow(1.0 - nv, 4.0);
+                    float sheenRough = mix(0.22, 0.52, rough);
+                    float sheen = inX * inY * fresStep * (1.15 - sheenRough) * exp(-dist * 0.14);
+                    col += vec3(2.15, 1.35, 0.45) * sheen * (0.15 * uDial + 1.35 * uOpen) * uPower;
+                }
+            }
+        }
+    }
+
+    // Subtle warm golden glow spill onto the brushed-bronze vein channel housings
+    if (uRole == 7) {
+        float veinGlow = (0.25 + 0.30 * uDial + 0.75 * uOpen + 0.45 * uLockFlash) * uPower;
+        col += vec3(0.14, 0.08, 0.02) * veinGlow * (0.40 + 0.60 * edgeWear);
     }
 
     // Animated emissive inlays (golden veins, harmonic lock nodes, step lamps)
@@ -1033,21 +1085,25 @@ void main() {
                       * step(0.095, uv.x) * step(uv.x, 0.122);
         float rightPill = rowThin * step(0.78, uv.x) * step(uv.x, 0.885);
 
-        // Subtle glass scanlines & cyan tint
+        // Subtle glass scanlines, cyan tint & crisp optical glass specular reflection sheen
         float scan = 0.94 + 0.06 * sin(uv.y * 190.0);
-        vec3 glassTint = vec3(0.08, 0.36, 0.48) * (0.55 + 0.65 * fres) * scan;
+        vec3 hSun = normalize(vSun + view);
+        float specGlass = pow(max(dot(n, hSun), 0.0), 96.0) * 1.45;
+        float diagSheen = exp(-pow((uv.x * 0.72 + uv.y * 0.58 - 0.82) / 0.14, 2.0)) * (0.28 + 0.45 * fres);
+        vec3 skyRefl = mix(vec3(0.45, 0.72, 0.92), uSky * 1.35 + vec3(0.18), 0.55) * (fres * 0.65 + diagSheen * 0.48);
+        vec3 glassTint = vec3(0.07, 0.34, 0.46) * (0.52 + 0.62 * fres) * scan + skyRefl + uSunColor * specGlass;
         vec3 uiCyan = vec3(0.55, 1.65, 2.05);
-        vec3 uiWhite = vec3(1.55, 2.15, 2.35);
+        vec3 uiWhite = vec3(1.65, 2.25, 2.45);
         vec3 uiGreen = vec3(0.35, 1.85, 1.25);
 
-        float uiStrength = (0.85 + 0.25 * uOpen) * uPower;
+        float uiStrength = (0.88 + 0.25 * uOpen) * uPower;
         col = glassTint
-            + uiCyan * (headerBand * 0.28 + divider * 0.85 + leftBar * 0.65 + rowSep * 0.18 + rim * 1.15) * uiStrength
-            + uiWhite * (glyphMask * 0.95 + leftDot * 0.75) * uiStrength
-            + uiGreen * (rightPill * 0.80) * uiStrength;
+            + uiCyan * (headerBand * 0.28 + divider * 0.85 + leftBar * 0.65 + rowSep * 0.18 + rim * 1.25) * uiStrength
+            + uiWhite * (glyphMask * 1.00 + leftDot * 0.78) * uiStrength
+            + uiGreen * (rightPill * 0.82) * uiStrength;
 
-        float uiAlpha = clamp(glyphMask * 0.60 + leftBar * 0.45 + rightPill * 0.50 + divider * 0.45 + rim * 0.65, 0.0, 0.65);
-        alpha = clamp(0.34 + 0.28 * fres + uiAlpha, 0.28, 0.88);
+        float uiAlpha = clamp(glyphMask * 0.62 + leftBar * 0.46 + rightPill * 0.52 + divider * 0.46 + rim * 0.68 + diagSheen * 0.18, 0.0, 0.70);
+        alpha = clamp(0.34 + 0.30 * fres + uiAlpha, 0.28, 0.90);
     } else if (kind == 22) {
         // Crisp glowing cyan rim around the glass tablet.
         col = vec3(0.45, 1.65, 2.15) * (0.95 + 0.30 * uOpen) * uPower;
@@ -1090,11 +1146,25 @@ float smoothNoise(vec3 p) {
                mix(mix(cornerValue(i + ivec3(0, 0, 1)), cornerValue(i + ivec3(1, 0, 1)), f.x), mix(cornerValue(i + ivec3(0, 1, 1)), cornerValue(i + ivec3(1, 1, 1)), f.x), f.y),
                f.z);
 }
+float prismaticFbm(vec3 p) {
+    float v = 0.0, a = 0.52;
+    for (int i = 0; i < 4; ++i) {
+        v += a * smoothNoise(p);
+        p = p * 2.07 + vec3(13.7, -7.3, 5.1);
+        a *= 0.50;
+    }
+    return v;
+}
 float prismaticThreads(vec2 p, float t) {
-    float n1 = smoothNoise(vec3(p.x * 2.4, p.y * 0.55 - t * 0.45, t * 0.22));
-    float n2 = smoothNoise(vec3(p.x * 6.5 + n1 * 1.4, p.y * 0.9 - t * 0.75, t * 0.35 + 3.1));
-    float wisp = pow(0.5 + 0.5 * sin(p.x * 14.0 + n1 * 4.2), 3.0) * 0.50 + pow(n2, 2.0) * 0.55;
-    return clamp(wisp, 0.0, 1.2);
+    // Domain-warped organic swirling mist tendrils
+    float wx = prismaticFbm(vec3(p.x * 0.85, p.y * 0.45 - t * 0.32, t * 0.14)) - 0.5;
+    float wy = prismaticFbm(vec3(p.x * 0.85 + 5.2, p.y * 0.45 - t * 0.38, t * 0.16 + 2.7)) - 0.5;
+    vec2 q = p + vec2(wx * 1.35, wy * 0.85);
+    float n1 = prismaticFbm(vec3(q.x * 1.75, q.y * 0.55 - t * 0.48, t * 0.20));
+    float n2 = prismaticFbm(vec3(q.x * 3.6 + n1 * 1.5, q.y * 0.95 - t * 0.72, t * 0.28 + 4.3));
+    float ridge = 1.0 - abs(n1 * 2.0 - 1.0);
+    float wisp = pow(clamp(ridge, 0.0, 1.0), 2.1) * 0.62 + pow(clamp(n2, 0.0, 1.0), 1.8) * 0.58;
+    return clamp(wisp, 0.0, 1.35);
 }
 )";
 
@@ -1154,58 +1224,73 @@ void main() {
     float smoothOpen = openT * openT * (3.0 - 2.0 * openT) * (1.0 - clamp(uClosing, 0.0, 1.0));
     if (smoothOpen < 0.005) discard;
 
-    // Multi-scale upward-drifting silky prismatic light filaments.
+    // Multi-octave curled & domain-warped volumetric golden-white light veils rising organically
+    // from the threshold steps and curling inward from both hexagonal jambs.
     float t = uTime;
-    float macroWobble = (smoothNoise(vec3(x * 0.72, y * 0.38 - t * 0.30, t * 0.14)) - 0.5) * 0.48;
-    float fineThreads = prismaticThreads(vec2(x * 1.15, y * 0.48), t * 0.85);
-    float ultraFine = pow(0.5 + 0.5 * sin(x * 24.0 + macroWobble * 10.0 + smoothNoise(vec3(x * 3.2, y * 0.85 - t * 0.55, t * 0.25)) * 5.0), 3.5);
-    float mist = smoothNoise(vec3(x * 1.25, y * 0.58 - t * 0.36, t * 0.16 + 7.2));
-    float filament = clamp(0.45 * fineThreads + 0.35 * ultraFine + 0.38 * mist, 0.0, 1.30);
+    float curlX = (prismaticFbm(vec3(x * 0.55, y * 0.36 - t * 0.26, t * 0.12)) - 0.5) * 1.10;
+    float curlY = (prismaticFbm(vec3(x * 0.62 + 4.1, y * 0.42 - t * 0.34, t * 0.15 + 1.9)) - 0.5) * 0.75;
+    vec2 warped = vec2(x + curlX * 0.52, y + curlY * 0.42);
 
-    // Clear central cleft (~0.95 m wide) where the city and sky shine through cleanly,
-    // framed by two broader billowing golden-white light mist columns on left & right.
-    float cleftHalf = mix(0.05, 0.46, smoothOpen) + macroWobble * 0.42;
-    float ax = abs(x);
+    float billow = prismaticFbm(vec3(warped.x * 1.15, warped.y * 0.52 - t * 0.36, t * 0.16 + 7.2));
+    float fineThreads = prismaticThreads(vec2(warped.x * 1.05, warped.y * 0.48), t * 0.80);
+    float secondaryCurl = prismaticFbm(vec3(warped.x * 2.6 + billow * 1.4, warped.y * 0.85 - t * 0.58, t * 0.24 + 3.4));
+    float ridgeWisp = pow(clamp(1.0 - abs(secondaryCurl * 2.0 - 1.0), 0.0, 1.0), 2.4);
+    float filament = clamp(0.42 * fineThreads + 0.38 * billow + 0.42 * ridgeWisp, 0.0, 1.38);
+
+    // Organic sinuous central cleft (~0.85-1.15 m wide) meandering gently between two billowing,
+    // swirling mist columns that flare at the sill & curl inward along the hexagonal jambs.
+    float midMask = smoothstep(0.0, 0.22, yNorm) * smoothstep(1.0, 0.76, yNorm);
+    float cleftSway = 0.16 * sin(y * 0.62 - t * 0.36) * midMask + curlX * 0.28;
+    float pinch = 0.86 + 0.30 * sin(y * 0.92 + t * 0.28 + billow * 2.2) * midMask;
+    // Slightly narrower cleft right at the sill and crown where mist pools & curls together
+    float endFlare = 1.0 - 0.26 * exp(-(y - 1.22) * 1.4) - 0.20 * exp(-(yTop - y) * 1.4);
+    float cleftHalf = mix(0.05, 0.44, smoothOpen) * pinch * endFlare + (billow - 0.5) * 0.22;
+
+    float xRel = x - cleftSway;
+    float ax = abs(xRel);
     float fromCleft = ax - cleftHalf;
-    // Inner luminous billowing crest of each column just outside the clear center cleft
-    float innerFold = exp(-pow((fromCleft - 0.38) / 0.44, 2.0));
-    // Broader wispy rising mist column fading smoothly toward the outer jambs
-    float colEnvelope = smoothstep(-0.14, 0.36, fromCleft) * exp(-max(fromCleft - 0.55, 0.0) * 0.78);
-    // Slightly stronger luminous density near the threshold sill and inner side flanks
-    float sillBoost = exp(-(y - 1.22) * 1.25) * smoothstep(-0.08, 0.35, fromCleft) * 0.62;
-    float outerVeil = exp(-dSide * 1.35) * 0.34 * (0.55 + 0.55 * filament);
 
-    // Crisp warm golden-amber rim hugging the inner hexagonal opening.
-    float rimGlow = exp(-edgeDist * 5.8) * 0.85 + exp(-edgeDist * 18.0) * 1.55;
-    float sillGlow = exp(-(y - 1.22) * 5.2) * 0.70 * (0.45 + 0.55 * smoothstep(-0.1, 0.4, fromCleft));
+    // Asymmetric undulating billowing crest (soft organic wave, not a straight bar!)
+    float crestPos = 0.42 + 0.22 * sin(y * 0.78 - t * 0.42 + sign(xRel) * 1.2) + curlX * 0.20;
+    float crestWidth = 0.48 + 0.22 * billow;
+    float innerFold = exp(-pow((fromCleft - crestPos) / crestWidth, 2.0)) * (0.58 + 0.62 * filament);
+    // Broad organic mist body tapering smoothly toward the outer hexagonal jambs
+    float colEnvelope = smoothstep(-0.22, 0.44, fromCleft) * exp(-max(fromCleft - 0.62, 0.0) * 0.68);
+    // Wispy golden tendrils curling inward from both angled hexagonal jambs
+    float jambCurl = exp(-dSide * (1.05 - 0.42 * billow)) * (0.28 + 0.68 * ridgeWisp) * smoothstep(-0.10, 0.35, fromCleft);
+    // Rich luminous mist pooling at the bottom sill & soft golden wash at the crown
+    float sillPool = exp(-(y - 1.22) * 1.15) * (0.45 + 0.55 * smoothstep(-0.18, 0.30, fromCleft)) * (0.65 + 0.55 * billow) * 0.72;
+    float crownCurl = exp(-(yTop - y) * 1.35) * smoothstep(-0.12, 0.35, fromCleft) * (0.45 + 0.55 * ridgeWisp) * 0.38;
 
-    // Ethereal golden-white -> warm amber prismatic palette
-    vec3 warmAmber = vec3(1.65, 0.98, 0.28);
-    vec3 brightGold = vec3(2.15, 1.58, 0.72);
-    vec3 ivoryCore = vec3(2.45, 2.22, 1.68);
+    // Crisp warm golden-amber rim bloom hugging the inner hexagonal opening.
+    float rimGlow = exp(-edgeDist * 5.2) * 0.92 + exp(-edgeDist * 16.5) * 1.65;
+    float sillGlow = exp(-(y - 1.22) * 4.8) * 0.78 * (0.45 + 0.55 * smoothstep(-0.15, 0.35, fromCleft));
 
-    float colMist = (colEnvelope * (0.42 + 0.68 * filament) + innerFold * (0.40 + 0.55 * fineThreads) + sillBoost) * (0.85 + 0.22 * (1.0 - yNorm));
-    vec3 mistCol = mix(warmAmber, brightGold, clamp(0.30 + 0.55 * filament, 0.0, 1.0));
-    mistCol = mix(mistCol, ivoryCore, clamp(innerFold * 0.72 + ultraFine * 0.35 * colEnvelope, 0.0, 1.0));
+    // Rich golden-ivory -> warm sunlit amber prismatic palette (matching concept art warmth)
+    vec3 warmAmber = vec3(1.92, 1.08, 0.24);
+    vec3 brightGold = vec3(2.35, 1.68, 0.68);
+    vec3 ivoryCore = vec3(2.58, 2.28, 1.56);
 
-    // Keep the center cleft nearly transparent (~0.04..0.09 alpha) so the city skyline & sky
-    // are crystal clear through the middle, and keep even the mist columns translucent (~0.35..0.64).
-    float veilAlpha = clamp(colMist * 0.52 + outerVeil * 0.55 + (rimGlow * 0.38 + sillGlow * 0.32), 0.0, 0.84) * smoothOpen;
-    // Faint warm golden shimmer in the center cleft so it feels alive without obscuring the view
-    float cleftShimmer = (1.0 - smoothstep(0.0, 0.35, fromCleft)) * (0.04 + 0.05 * ultraFine);
+    float colMist = (colEnvelope * (0.34 + 0.76 * filament) + innerFold * 0.78 + sillPool + crownCurl) * (0.86 + 0.22 * (1.0 - yNorm));
+    vec3 mistCol = mix(warmAmber, brightGold, clamp(0.24 + 0.56 * filament, 0.0, 1.0));
+    mistCol = mix(mistCol, ivoryCore, clamp(innerFold * 0.68 + ridgeWisp * 0.32 * colEnvelope, 0.0, 1.0));
+
+    // Keep the central cleft translucent (~0.04..0.10 alpha) so the horizon/sky/buildings stay sharp,
+    // while the swirling billowing columns glow richly (~0.34..0.68 alpha).
+    float veilAlpha = clamp(colMist * 0.50 + jambCurl * 0.54 + (rimGlow * 0.40 + sillGlow * 0.34), 0.0, 0.86) * smoothOpen;
+    float cleftShimmer = (1.0 - smoothstep(0.0, 0.38, fromCleft)) * (0.04 + 0.055 * ridgeWisp);
     veilAlpha = max(veilAlpha, cleftShimmer * smoothOpen);
 
-    // Subtle refraction tint from the scene behind only in the denser wisps
+    // Subtle organic heat-shimmer refraction from the scene behind
     vec2 uv = gl_FragCoord.xy / uViewport;
-    vec2 bend = vec2((fineThreads - 0.5) * 0.0045 * colEnvelope, 0.002 * sin(y * 3.0 - t));
+    vec2 bend = vec2((fineThreads - 0.5) * 0.0052 * colEnvelope, (billow - 0.5) * 0.0035 * colEnvelope);
     vec2 bent = clamp(uv + bend, vec2(0.001), vec2(0.999));
     if (texture(uSceneDepth, bent).r > gl_FragCoord.z) bent = uv;
     vec3 behind = texture(uScene, bent).rgb;
 
-    vec3 glowCol = mistCol * (colMist * 0.92 + outerVeil * 0.75 + cleftShimmer * 0.65)
-                 + vec3(2.25, 1.38, 0.38) * (rimGlow * 0.72 + sillGlow * 0.60);
-    // Blend gently with a warm-tinted refracted background so the veil glows over the city
-    vec3 finalCol = mix(behind * vec3(1.06, 0.99, 0.86) + glowCol * 0.55, glowCol, clamp(veilAlpha * 0.85, 0.0, 0.78));
+    vec3 glowCol = mistCol * (colMist * 0.94 + jambCurl * 0.82 + cleftShimmer * 0.65)
+                 + vec3(2.35, 1.44, 0.40) * (rimGlow * 0.76 + sillGlow * 0.64);
+    vec3 finalCol = mix(behind * vec3(1.07, 1.00, 0.86) + glowCol * 0.58, glowCol, clamp(veilAlpha * 0.84, 0.0, 0.78));
     oCol = vec4(haze(finalCol, length(vRel)), clamp(veilAlpha, 0.0, 0.90));
 })";
 
@@ -1419,6 +1504,7 @@ int materialRoleFromName(const std::string& name) {
     if (name.find("gold_vein") != std::string::npos) return 4;
     if (name.find("gold_node") != std::string::npos) return 5;
     if (name.find("lamp") != std::string::npos) return 6;
+    if (name.find("bronze_trim") != std::string::npos) return 7;
     return 0;
 }
 

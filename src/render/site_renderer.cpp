@@ -1152,7 +1152,7 @@ void bindInstanceAttribsAtOffset(GLuint instanceVbo, GLsizei baseInstance) {
 
 SiteRenderer::SiteRenderer(const std::string& assetsDirectory, const std::shared_ptr<ModelGpu>& models, bool withGate, bool withCrowd) {
     if (withCrowd) crowd_ = std::make_unique<CrowdRenderer>(assetsDirectory);
-    if (withGate) gate_ = std::make_unique<GateRenderer>();
+    if (withGate) gate_ = std::make_unique<GateRenderer>(assetsDirectory);
     if (models) models_ = std::make_unique<ModelRenderer>(models);
     const std::string groundFs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kSiteMaterialGlsl + kGroundLayoutGlsl + kGroundFs;
     std::string buildingFs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kSiteMaterialGlsl + kBuildingFs;

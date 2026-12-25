@@ -48,6 +48,7 @@ uniform float uFall;                     // the camera's inward speed past an ob
 uniform float uWhiteout;
 uniform float uSkySize;
 uniform float uForegroundKm, uNearKm;
+uniform float uCityWormhole;
 out vec4 oCol;
 
 const float kPi = 3.14159265;
@@ -563,6 +564,90 @@ void main() {
     float depth = texture(uDepth, uv).r;
     bool front = depth > 0.0 && uNearKm / depth / max(dot(look, uFwd), 1e-3) < uForegroundKm;
 
+    if (uCityWormhole > 0.5) {
+        if (front) { oCol = vec4(scene, 1.0); return; }
+        vec3 toCenter = normalize(-uCam);
+        float fwdDot = dot(look, toCenter);
+        if (fwdDot <= 0.0) { oCol = vec4(scene, 1.0); return; }
+        vec3 perp = look - toCenter * fwdDot;
+        float sinAng = length(perp);
+        float lapse = max(lapseAtCam, 0.2);
+        float rho = (r0 * sinAng / lapse) / kCritical;
+        if (rho > 2.6) { oCol = vec4(scene, 1.0); return; }
+
+        vec3 refUp = abs(dot(toCenter, uDiskN)) < 0.92 ? uDiskN : uDiskA;
+        vec3 eA = normalize(cross(refUp, toCenter));
+        vec3 eB = cross(toCenter, eA);
+        vec2 q = vec2(dot(perp, eA), dot(perp, eB)) * (r0 / (lapse * kCritical));
+        float ang = atan(q.y, q.x);
+        float pxRho = max(uPixel * r0 / (lapse * kCritical), 1e-4);
+
+        // Interior: deep-space gravitational lensing aperture with starry galaxy band and bright star glint.
+        float rClamped = min(rho, 0.999);
+        float zSph = sqrt(max(1.0 - rClamped * rClamped, 0.0));
+        vec2 gq = vec2(q.x * 0.848 + q.y * 0.530, -q.x * 0.530 + q.y * 0.848);
+        vec2 warpQ = gq * (1.0 + 0.55 * rClamped * rClamped);
+        float bandNoise = noiseAt(vec3(warpQ * 1.6, 0.15 + uDiscTime * 0.002), 0.0);
+        float band = exp(-warpQ.y * warpQ.y * 14.0) * (0.45 + 0.55 * bandNoise);
+        float neb = noiseAt(vec3(warpQ * 2.8 + 3.1, 0.4), 0.0);
+        vec3 galaxyBand = mix(vec3(0.06, 0.14, 0.34), vec3(0.24, 0.48, 0.88), neb) * band * 0.90;
+
+        vec3 lensedDir = normalize(toCenter * zSph + (eA * q.x + eB * q.y) * (1.5 + 1.8 * rClamped * rClamped));
+        vec3 skyTap = textureLod(uSky, lensedDir, 0.5).rgb * 1.2;
+
+        // Crisp procedural distant stars visible inside the dark aperture even in bright daylight.
+        vec3 procStars = vec3(0.0);
+        for (int layer = 0; layer < 2; ++layer) {
+            float scale = layer == 0 ? 22.0 : 38.0;
+            vec2 sp = warpQ * scale + vec2(float(layer) * 13.7, float(layer) * 7.3);
+            vec2 cell = floor(sp);
+            vec2 f = fract(sp) - 0.5;
+            float h = hash12(cell + float(layer) * 41.0);
+            if (h > 0.72) {
+                vec2 off = vec2(hash12(cell + 17.3) - 0.5, hash12(cell + 53.1) - 0.5) * 0.65;
+                float d2 = dot(f - off, f - off);
+                float mag = pow((h - 0.72) / 0.28, 2.2);
+                vec3 sCol = mix(vec3(0.75, 0.88, 1.0), vec3(1.0, 0.92, 0.76), hash12(cell + 91.7));
+                procStars += sCol * (exp(-d2 * 52.0) * mag * 1.8);
+            }
+        }
+        vec2 glintPos = vec2(0.56, 0.30);
+        float gd = length(q - glintPos);
+        vec3 starGlint = vec3(0.92, 0.97, 1.0) * (exp(-gd * gd * 380.0) * 3.2 + exp(-gd * 15.0) * 0.24);
+        float innerRim = pow(smoothstep(0.58, 0.99, rClamped), 2.6);
+        vec3 innerGlow = vec3(0.20, 0.56, 1.32) * innerRim * 0.95;
+        vec3 interior = vec3(0.010, 0.020, 0.048) + galaxyBand + skyTap * 0.55 + procStars + starGlint + innerGlow;
+
+        // Luminous blue-gold photon ring and swirling outer gravitational plasma tendrils.
+        float dr = rho - 1.0;
+        float coreW = max(0.020, 1.35 * pxRho);
+        float photonCore = exp(-(dr * dr) / (2.0 * coreW * coreW));
+        float ringMid = exp(-(dr * dr) / (2.0 * 0.072 * 0.072));
+
+        float swirl1 = ang - log(max(rho, 0.25)) * 3.2 - uDiscTime * 0.08;
+        float swirl2 = ang + log(max(rho, 0.25)) * 2.1 - uDiscTime * 0.05;
+        float n1 = noiseAt(vec3(cos(swirl1) * 0.75, sin(swirl1) * 0.75, rho * 1.4 - uDiscTime * 0.03), 0.0);
+        float n2 = noiseAt(vec3(cos(swirl2) * 1.3 + 2.7, sin(swirl2) * 1.3 + 1.1, rho * 2.6 + 0.5), 0.0);
+        float wisps = smoothstep(0.28, 0.82, 0.62 * n1 + 0.38 * n2);
+        float outerEnv = smoothstep(0.86, 1.02, rho) * exp(-max(rho - 1.0, 0.0) * 3.0) * (1.0 - smoothstep(1.9, 2.5, rho));
+
+        float goldArc1 = pow(0.5 + 0.5 * cos(ang + 2.35), 2.0);
+        float goldArc2 = pow(0.5 + 0.5 * cos(ang - 0.55), 2.4);
+        float goldWeight = clamp(0.95 * goldArc1 + 0.80 * goldArc2, 0.0, 1.0);
+
+        vec3 coreCol = mix(vec3(0.42, 0.82, 1.55), vec3(1.85, 1.04, 0.24), goldWeight * 0.88);
+        vec3 midCol = mix(vec3(0.18, 0.60, 1.48), vec3(1.55, 0.82, 0.16), goldWeight * 0.85);
+        vec3 wispCol = mix(vec3(0.32, 0.74, 1.38), vec3(1.32, 0.88, 0.36), goldWeight * 0.62);
+        vec3 ringLight = coreCol * (photonCore * 2.1) + midCol * (ringMid * (0.72 + 0.50 * n1)) +
+                         wispCol * (outerEnv * (0.24 + 0.85 * wisps));
+
+        float edgeW = max(0.025, 1.2 * pxRho);
+        float sphereMask = 1.0 - smoothstep(1.0 - edgeW, 1.0 + edgeW, rho);
+        vec3 col = mix(scene, interior + scene * 0.05, sphereMask) + ringLight;
+        oCol = vec4(col, 1.0);
+        return;
+    }
+
     float camShift;
     vec3 rd = aberrate(look, camShift);
     float strongReach = max(uDiscOut * 1.1, 40.0);
@@ -991,6 +1076,7 @@ void BlackHoleRenderer::apply(GLuint sceneTexture, GLuint sceneDepth, const Blac
     setFloat(program_, "uSkySize", skySize_);
     setFloat(program_, "uForegroundKm", view.foregroundKm);
     setFloat(program_, "uNearKm", view.nearKm);
+    setFloat(program_, "uCityWormhole", view.cityWormhole ? 1.0 : 0.0);
     glBindVertexArray(vao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);

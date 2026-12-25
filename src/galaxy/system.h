@@ -101,6 +101,6 @@ bool nearRingRocks(const Planet& planet, const RingPlace& place);
 // Gives a generated giant its tilt and, for some, rings. Draws from its own hash of the planet's seed,
 // so the rest of the system comes out as it did before rings existed.
 void assignAxisAndRings(Planet& p);
-StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& star);
+StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& star, bool withWormhole = true);
 
 }  // namespace wx

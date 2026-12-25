@@ -29,6 +29,7 @@ struct BlackHoleView {
     double whiteout;        // 0..1, the flash at the end of a fall
     double foregroundKm;    // scene pixels nearer than this, along their ray, are in front of the hole and kept
     double nearKm;          // near plane of the reversed depth of the scene
+    bool cityWormhole = false;  // stabilized low-orbit city wormhole: luminous blue-gold photon-ringed lensing sphere
 };
 
 class BlackHoleRenderer {

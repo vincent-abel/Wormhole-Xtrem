@@ -65,9 +65,15 @@ const char* planetTypeName(PlanetType t) {
     return "Unknown";
 }
 
-StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& star) {
+StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& star, bool withWormhole) {
     StarSystem sys;
-    if (galaxy.params().isMilkyWay && buildRealSystem(galaxy, id, star, sys)) return sys;
+    if (galaxy.params().isMilkyWay && buildRealSystem(galaxy, id, star, sys)) {
+        if (withWormhole) {
+            sys.wormhole = orbitalWormholeOf(galaxy, id, star);
+            if (!sys.wormhole) sys.wormhole = cityOrbitalWormholeOf(galaxy, id, sys.planets);
+        }
+        return sys;
+    }
     sys.id = id;
     sys.name = galaxy.starName(id);
     sys.star = galaxy.describe(id, star);
@@ -161,7 +167,10 @@ StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& st
             capObliquity(*best, kGateWorldMaxTiltRad);
         }
     }
-    sys.wormhole = orbitalWormholeOf(galaxy, id, star);
+    if (withWormhole) {
+        sys.wormhole = orbitalWormholeOf(galaxy, id, star);
+        if (!sys.wormhole) sys.wormhole = cityOrbitalWormholeOf(galaxy, id, sys.planets);
+    }
     return sys;
 }
 

@@ -186,11 +186,118 @@ void testOrbitalWormholes() {
     CHECK(wormholeCount < checkedSystems / 10);   // rare
 }
 
+void testCityOrbitalWormholes() {
+    const Universe universe(42);
+    const Galaxy galaxy(universe.home().params);
+
+    // 1. Earth/Sol hub hosts a deterministic stabilized low-orbit City Wormhole.
+    const std::vector<Star> solStars = galaxy.generateCell(kSolStarId.cell);
+    CHECK(!solStars.empty());
+    const StarSystem sol1 = generateSystem(galaxy, kSolStarId, solStars[0]);
+    const StarSystem sol2 = generateSystem(galaxy, kSolStarId, solStars[0]);
+    CHECK(sol1.wormhole.has_value());
+    CHECK(sol2.wormhole.has_value());
+    if (sol1.wormhole && sol2.wormhole) {
+        const OrbitalWormhole& wh = *sol1.wormhole;
+        const Planet& earth = sol1.planets[2];
+        CHECK(wh.cityOrbital);
+        CHECK(wh.hostPlanet == 2);
+        CHECK(wh.destPlanet >= 0);
+        CHECK(!(wh.destStar == kSolStarId));
+        CHECK(!wh.destName.empty());
+        CHECK(wh.radiusKm >= 900.0);
+        // Cleanly above the atmosphere & ground, yet visible high in the city sky.
+        const double radialKm = length(wh.localOffsetKm);
+        CHECK(radialKm > earth.radiusKm * 1.5);
+        CHECK(radialKm < earth.radiusKm * 5.0);
+        // Deterministic across repeated generation.
+        CHECK(length(wh.posKm - sol2.wormhole->posKm) < 1e-9);
+        CHECK(length(wh.localOffsetKm - sol2.wormhole->localOffsetKm) < 1e-9);
+        CHECK(wh.destStar == sol2.wormhole->destStar);
+        CHECK(wh.destPlanet == sol2.wormhole->destPlanet);
+
+        // Bijective pairing back to Earth/Sol, and destination is also SciFi + Metropolis.
+        const std::vector<Star> destStars = galaxy.generateCell(wh.destStar.cell);
+        CHECK(wh.destStar.index < destStars.size());
+        const StarSystem destSys = generateSystem(galaxy, wh.destStar, destStars[wh.destStar.index]);
+        CHECK(destSys.wormhole.has_value());
+        CHECK(destSys.wormhole->cityOrbital);
+        CHECK(destSys.wormhole->destStar == kSolStarId);
+        CHECK(destSys.wormhole->destPlanet == 2);
+        CHECK(wh.destPlanet < int(destSys.planets.size()));
+        const CivilizationProfile destCiv = classifyPlanet(destSys.planets[size_t(wh.destPlanet)], false);
+        CHECK(destCiv.era == CivilizationEra::SciFi);
+        CHECK(destCiv.state == SettlementState::Metropolis);
+
+        // Probe detection for Sol's city orbital wormhole.
+        const std::vector<Signature> sigs = systemSignatures(sol1, {}, kEarthPlanetKey);
+        bool foundWhSig = false;
+        for (const Signature& s : sigs) {
+            if (s.category == SignatureCategory::Wormhole) {
+                foundWhSig = true;
+                CHECK(s.kind == SignatureKind::Wormhole);
+                CHECK(s.band == SignalBand::Gravitic);
+                CHECK(s.place == wh.destName);
+            }
+        }
+        CHECK(foundWhSig);
+    }
+
+    // 2. Scan nearby galaxy cells: verify subset of SciFi Metropolises host bijective city wormholes,
+    // and Prehistoric / Medieval / Industrial / Wild / Ruins / Outpost worlds never do.
+    int cityWhCount = 0;
+    int nonEligibleChecked = 0;
+    for (int dz = -10; dz <= 10; ++dz) {
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -10; dx <= 10; ++dx) {
+                const CellKey cell{1, kSolStarId.cell.x + dx, kSolStarId.cell.y + dy, kSolStarId.cell.z + dz};
+                if (!galaxy.cellInsideGalaxy(cell)) continue;
+                const std::vector<Star> stars = galaxy.generateCell(cell);
+                if (stars.empty()) continue;
+                const StarId id{cell, 0};
+                if (id == kSolStarId) continue;
+                const StarSystem sys = generateSystem(galaxy, id, stars[0]);
+                bool hasSciFiMetro = false;
+                for (const Planet& p : sys.planets) {
+                    const CivilizationProfile prof = classifyPlanet(p, false);
+                    if (p.city && prof.era == CivilizationEra::SciFi && prof.state == SettlementState::Metropolis) {
+                        hasSciFiMetro = true;
+                    }
+                }
+                if (!hasSciFiMetro) {
+                    ++nonEligibleChecked;
+                    CHECK(!sys.wormhole.has_value() || !sys.wormhole->cityOrbital);
+                } else if (sys.wormhole && sys.wormhole->cityOrbital) {
+                    ++cityWhCount;
+                    const OrbitalWormhole& wh = *sys.wormhole;
+                    CHECK(wh.hostPlanet >= 0 && wh.hostPlanet < int(sys.planets.size()));
+                    const Planet& host = sys.planets[size_t(wh.hostPlanet)];
+                    const CivilizationProfile hostProf = classifyPlanet(host, false);
+                    CHECK(hostProf.era == CivilizationEra::SciFi && hostProf.state == SettlementState::Metropolis);
+                    CHECK(length(wh.localOffsetKm) > host.radiusKm * 1.5);
+
+                    const std::vector<Star> dStars = galaxy.generateCell(wh.destStar.cell);
+                    CHECK(wh.destStar.index < dStars.size());
+                    const StarSystem dSys = generateSystem(galaxy, wh.destStar, dStars[wh.destStar.index]);
+                    CHECK(dSys.wormhole.has_value() && dSys.wormhole->cityOrbital);
+                    CHECK(dSys.wormhole->destStar == id);
+                    CHECK(dSys.wormhole->destPlanet == wh.hostPlanet);
+                }
+            }
+        }
+    }
+    std::printf("city orbital wormholes: %d natural pairs found, %d non-SciFi-Metropolis systems verified absent\n",
+                cityWhCount, nonEligibleChecked);
+    CHECK(cityWhCount >= 2);
+    CHECK(nonEligibleChecked >= 50);
+}
+
 }  // namespace
 
 int main() {
     testContractsAndEconomy();
     testOrbitalWormholes();
+    testCityOrbitalWormholes();
     if (failures == 0) std::printf("OK\n");
     return failures == 0 ? 0 : 1;
 }

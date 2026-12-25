@@ -44,12 +44,22 @@ void Game::updateBlackHole(double dt) {
     }
 }
 
+dvec3 Game::wormholePosKm() const {
+    if (!inSystem_ || !system_.wormhole) return {};
+    const OrbitalWormhole& wh = *system_.wormhole;
+    if (wh.cityOrbital && wh.hostPlanet >= 0 && wh.hostPlanet < int(system_.planets.size())) {
+        const Planet& p = system_.planets[size_t(wh.hostPlanet)];
+        return p.posKm + spin(wh.hostPlanet).rotate(wh.localOffsetKm);
+    }
+    return wh.posKm;
+}
+
 void Game::updateWormhole(double dt) {
     wormholeCooldown_ = std::max(0.0, wormholeCooldown_ - dt);
     if (!inSystem_ || !system_.wormhole || onFoot_ || hyperdrive_.phase() != Drive::Normal || hole_.falling()) return;
     if (wormholeCooldown_ > 0.0) return;
     const OrbitalWormhole& wh = *system_.wormhole;
-    if (length(sysKm_ - wh.posKm) < wh.radiusKm) {
+    if (length(sysKm_ - wormholePosKm()) < wh.radiusKm) {
         wormholeCooldown_ = 8.0;
         const dvec3 destArrivalKm = wh.destPosKm + normalize(dvec3(1.0, 0.3, 0.5)) * (4.0 * wh.radiusKm);
         const dvec3 destGalLy = wh.destStarPos + destArrivalKm / kLyKm;

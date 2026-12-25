@@ -112,6 +112,19 @@ bool Progress::save(std::string& error, uint64_t now) {
                 writeKey(out, c.to);
                 out << ' ' << c.distanceLy << ' ' << c.reward << ' ' << oneLine(c.fromName) << " | " << oneLine(c.toName) << " | " << oneLine(c.cargo) << "\n";
             }
+            if (u.findEarth.active) {
+                const FindEarthQuest& q = u.findEarth;
+                out << "quest_earth " << (q.active ? 1 : 0) << ' ' << (q.earthFound ? 1 : 0) << ' '
+                    << q.startPos.x << ' ' << q.startPos.y << ' ' << q.startPos.z << ' '
+                    << q.jumpsTaken << ' ' << q.gatesRelit << ' ' << q.completedAt << "\n";
+                for (const EarthClue& cl : q.clues) {
+                    out << "quest_clue";
+                    writeKey(out, cl.source);
+                    out << ' ' << cl.starPos.x << ' ' << cl.starPos.y << ' ' << cl.starPos.z
+                        << ' ' << cl.distanceToSolLy << ' ' << cl.bearingDir.x << ' ' << cl.bearingDir.y << ' ' << cl.bearingDir.z
+                        << ' ' << cl.coneHalfAngleDeg << ' ' << oneLine(cl.sourceName) << "\n";
+                }
+            }
             std::vector<GateRecord> gates = u.world.gates();
             std::sort(gates.begin(), gates.end(), [](const GateRecord& a, const GateRecord& b) { return earlier(a.gate, b.gate); });
             for (const GateRecord& g : gates) {
@@ -288,6 +301,26 @@ void Progress::read() {
             if (!std::isfinite(s.x + s.y + s.z + s.yaw + s.scale)) continue;
             s.material = uint8_t(material);
             u->bases[key].structures.push_back(s);
+        } else if (word == "quest_earth") {
+            int active = 0, found = 0;
+            FindEarthQuest q;
+            if (!(f >> active >> found >> q.startPos.x >> q.startPos.y >> q.startPos.z >> q.jumpsTaken >> q.gatesRelit >> q.completedAt)) continue;
+            if (!std::isfinite(q.startPos.x + q.startPos.y + q.startPos.z) || q.jumpsTaken < 0 || q.gatesRelit < 0) continue;
+            q.active = active != 0;
+            q.earthFound = found != 0;
+            q.clues = std::move(u->findEarth.clues);
+            u->findEarth = std::move(q);
+        } else if (word == "quest_clue") {
+            EarthClue cl;
+            if (!readKey(f, cl.source)) continue;
+            if (!(f >> cl.starPos.x >> cl.starPos.y >> cl.starPos.z >> cl.distanceToSolLy >> cl.bearingDir.x >> cl.bearingDir.y >> cl.bearingDir.z >> cl.coneHalfAngleDeg)) continue;
+            if (!std::isfinite(cl.starPos.x + cl.starPos.y + cl.starPos.z + cl.distanceToSolLy + cl.bearingDir.x + cl.bearingDir.y + cl.bearingDir.z + cl.coneHalfAngleDeg)) continue;
+            if (cl.distanceToSolLy < 0.0 || cl.coneHalfAngleDeg < 0.0) continue;
+            cl.sourceName = restOf(f);
+            bool dup = false;
+            for (const EarthClue& ex : u->findEarth.clues)
+                if (ex.source == cl.source) { dup = true; break; }
+            if (!dup) u->findEarth.clues.push_back(std::move(cl));
         }
     }
 }

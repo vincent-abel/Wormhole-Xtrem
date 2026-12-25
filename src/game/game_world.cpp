@@ -45,6 +45,7 @@ void Game::enterSystem(const StarHit& hit) {
     carrier_.forget();
     settleParked(nullptr);      // a ship left here earlier stands where its planet has taken it since
     bookmarks_.enteredSystem(bookmarkSituation());   // a bookmarked planet of it may become the target
+    checkFindEarthCompletion();
 }
 
 void Game::useSite(Site site, model::SiteDressing dressing, bool trees) {
@@ -203,6 +204,18 @@ void Game::startInSolarSystem() {
         referenceDistanceLy(&nearPlanet_, &altitudeKm_);
         syncCurrentPlanetState();
     }
+}
+
+void Game::startLostEarthMode() {
+    FindEarthQuest& q = findEarth();
+    if (!q.active) {
+        startLostEarthQuest(q, universe_.seed());
+        keepProgress();
+    }
+    gal_ = q.startPos;
+    rot_ = quatLookAt(normalize(-gal_), dvec3(0, 1, 0));
+    lastRot_ = rot_;
+    notify("Find Earth: stranded on the outer arm  -  scan worlds or relight gates for clues");
 }
 
 PlanetKey Game::currentPlanetKey() const {

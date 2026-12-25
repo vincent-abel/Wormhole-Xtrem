@@ -21,6 +21,7 @@ struct Options {
     double gateViewEast = 0, gateViewNorth = -27, gateViewYaw = 0, gateViewPitch = 0;   // direction looked at, in degrees
     double shipViewEast = 26.0, shipViewNorth = 24.0;   // where the "ship" scene stands, in metres from the ship
     bool load = false;            // start from the saved position (and its seed)
+    bool lostEarth = false;       // start the "Find Earth" quest stranded on the Milky Way outer arm
     std::string saveFile;         // file positions are saved in and loaded from; empty: the user's data directory
     double saveAt = -1;           // for scripted checks: save the position after this many seconds
     double walkMS = 0;            // for scripted checks: on foot, walk straight ahead at this speed, in metres per second

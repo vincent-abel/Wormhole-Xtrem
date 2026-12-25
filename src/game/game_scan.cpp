@@ -6,7 +6,9 @@ namespace wx {
 // ---- What the pilot knows ----------------------------------------------------------------------
 
 bool Game::placeKnown(const GalaxyCell& galaxy, const StarId& star, int planet) const {
-    if (galaxy == GalaxyCell{0, 0, 0} && star == kSolStarId) return true;
+    if (galaxy == GalaxyCell{0, 0, 0} && star == kSolStarId) {
+        if (!findEarth().active || findEarth().earthFound) return true;
+    }
     const uint64_t seed = universe_.seed();
     if (planet < 0 ? known_.knowsSystem(seed, galaxy, star) : known_.knowsPlanet(seed, galaxy, star, planet)) return true;
     // A bookmark was taken there, or shared: its place is known.
@@ -32,6 +34,7 @@ void Game::noteVisits() {
         (onFoot_ || altitudeKm_ < 2.0 * system_.planets[size_t(nearPlanet_)].radiusKm) && !planetKnown(nearPlanet_))
         markKnown(frame_.cell, system_.id, nearPlanet_);
     if ((sceneKnowsSites_ || tour_ != Tour::Off) && sitePlanet_ >= 0 && !planetKnown(sitePlanet_)) markKnown(frame_.cell, system_.id, sitePlanet_);
+    checkFindEarthCompletion();
 }
 
 // ---- The scanner -------------------------------------------------------------------------------
@@ -64,6 +67,20 @@ bool Game::ScanLink::learn(const PlanetKey& place) { return game_.markKnown(plac
 void Game::ScanLink::discovered(const PlanetKey& place) {
     game_.net_.publishScan(place);
     game_.naming_.propose(place);
+    if (game_.findEarth().active && !game_.findEarth().earthFound && place.galaxy == GalaxyCell{0, 0, 0} && game_.galaxy_) {
+        const std::vector<Star> stars = game_.galaxy_->generateCell(place.star.cell);
+        if (place.star.index < stars.size()) {
+            const Star& s = stars[place.star.index];
+            const StarSystem sys = generateSystem(*game_.galaxy_, place.star, s);
+            if (place.planet >= 0 && place.planet < int(sys.planets.size())) {
+                const Planet& p = sys.planets[size_t(place.planet)];
+                const CivilizationProfile civ = classifyPlanet(p, place == game_.hubPlanetKey());
+                if (isClueEligibleWorld(civ, p.gate)) {
+                    game_.recordEarthClue(place, Galaxy::starPosition(place.star.cell, s), sys.name);
+                }
+            }
+        }
+    }
 }
 
 const std::vector<ScanLock>& Game::ScanLink::locks(ScanScale scale) const { return game_.progress_.here().locks[size_t(scale)]; }

@@ -22,7 +22,8 @@ void Game::buildAddressBook() {
             found.push_back({length(sys.starPos - system_.starPos), {a, (given ? given->customName : world.name) + (world.city ? "  city" : ""), world.city, gateLit({frame_.cell, star, planet}), world, Terrain(world).siteDir()}});
         };
         const PlanetKey hub = hubPlanetKey();
-        if (hub.planet >= 0 && hub.galaxy == frame_.cell) consider(hub.star, hub.planet);
+        const bool hideHub = findEarth().active && !findEarth().earthFound;
+        if (!hideHub && hub.planet >= 0 && hub.galaxy == frame_.cell) consider(hub.star, hub.planet);
         for (const KnownPlace& k : known_.places())
             if (k.seed == universe_.seed() && k.galaxy == frame_.cell && k.planet >= 0 && !(hub == PlanetKey{k.galaxy, k.star, k.planet})) consider(k.star, k.planet);
         std::sort(found.begin(), found.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
@@ -170,6 +171,14 @@ void Game::coreInstalled(const GateRecord& gate, bool mine) {
     wakeAge_ = 0;
     dialUi_ = false;            // the ring is what there is to see
     notify(mine ? "The gate wakes: you lit it" : "The gate wakes: lit by " + gate.litBy);
+    if (mine && findEarth().active && !findEarth().earthFound) {
+        ++findEarth().gatesRelit;
+        progress_.touch();
+        if (frame_.cell == GalaxyCell{0, 0, 0}) {
+            recordEarthClue(gate.gate, system_.starPos, system_.name);
+        }
+        keepProgress();
+    }
 }
 
 // The lamps of the ring come on one after the other, each with the sound of a lock.

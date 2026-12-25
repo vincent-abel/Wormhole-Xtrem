@@ -161,4 +161,28 @@ float Game::drawHold(float x, float y) {
     return box.y + box.h;
 }
 
+void Game::recordEarthClue(const PlanetKey& source, const dvec3& starPos, const std::string& sourceName) {
+    FindEarthQuest& q = findEarth();
+    if (!recordClue(q, universe_.seed(), source, starPos, sourceName)) return;
+    keepProgress();
+    const EarthTriangulation tri = triangulateEarth(q, gal_);
+    if (tri.valid) {
+        notify(fmt("Earth clue #%zu recorded (%s)  -  %s", q.clues.size(), sourceName.c_str(), tri.sectorHint.c_str()));
+    } else {
+        notify(fmt("Earth clue #%zu recorded (%s)  -  %zu / %zu for triangulation",
+                   q.clues.size(), sourceName.c_str(), q.clues.size(), kTriangulationMinClues));
+    }
+}
+
+void Game::checkFindEarthCompletion() {
+    FindEarthQuest& q = findEarth();
+    if (!q.active || q.earthFound) return;
+    if (!checkEarthFound(q, frame_.cell, inSystem_ ? system_.id : StarId{}, nearPlanet_, inSystem_, gal_, unixNow())) return;
+    progress_.here().credits += kFindEarthCreditBonus;
+    keepProgress();
+    questCompleteBannerTime_ = time_;
+    if (synth_) synth_->trigger(Sound::GateOpen);
+    notify(fmt("EARTH FOUND! Welcome home (+%lld credits)", static_cast<long long>(kFindEarthCreditBonus)));
+}
+
 }  // namespace wx

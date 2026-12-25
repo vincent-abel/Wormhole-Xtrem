@@ -64,6 +64,7 @@ void usage() {
         "                      (default: its own, a half to nine tenths for the Milky Way's)\n"
         "  --ship-view E,N     where the ship scene stands, in metres east and north of the ship\n"
         "  --load              start from the saved position, in the universe of its seed\n"
+        "  --lost-earth        start the 'Find Earth' quest stranded on the Milky Way outer arm\n"
         "  --save-file PATH    file where F5 saves the position and F9 or --load reads it\n"
         "                      (default: wormhole-xtrem/position.txt in your data directory)\n"
         "  --save-at S         for scripted checks: save the position S seconds after the start\n"
@@ -203,6 +204,7 @@ int main(int argc, char** argv) {
         else if (a == "--bh-radii") opt.bhRadii = std::atof(value().c_str());
         else if (a == "--bh-spin") opt.bhSpin = std::clamp(std::atof(value().c_str()), 0.0, 0.998);
         else if (a == "--load") opt.load = true;
+        else if (a == "--lost-earth") opt.lostEarth = true;
         else if (a == "--save-file") opt.saveFile = value();
         else if (a == "--save-at") opt.saveAt = std::atof(value().c_str());
         else if (a == "--from-height") opt.fromHeightKm = std::atof(value().c_str());

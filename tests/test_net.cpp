@@ -855,6 +855,174 @@ void testLoopbackServerAndClients() {
     server.stop();
 }
 
+void testPlanetCacheCap() {
+    WorldStore store;
+    std::string err;
+    CHECK(store.open(":memory:", kOfficialSeed, err));
+    CHECK(WorldStore::kMaxPlanetCacheEntries == 16384);
+    CHECK(store.planetCacheSize() == 0);
+
+    store.setMaxPlanetCacheEntries(4);
+    const PlanetKey hub = store.hub();
+    const PlanetGeometry hubGeom = store.resolvePlanet(hub);
+    CHECK(hubGeom.valid && store.planetCacheSize() == 1);
+
+    // Resolve more distinct planet keys than the cap; cache size must stay bounded at 4.
+    for (int i = 0; i < 10; ++i) {
+        const PlanetKey key{hub.galaxy, {{1, hub.star.cell.x + i + 1, 0, 0}, 0}, i % 3};
+        (void)store.resolvePlanet(key);
+        CHECK(store.planetCacheSize() <= 4);
+    }
+    CHECK(store.planetCacheSize() == 4);
+
+    // Re-resolving hub after eviction still returns the exact same geometry and stays at cap.
+    const PlanetGeometry hubAgain = store.resolvePlanet(hub);
+    CHECK(hubAgain.valid == hubGeom.valid && hubAgain.landable == hubGeom.landable && hubAgain.radiusKm == hubGeom.radiusKm);
+    CHECK(store.planetCacheSize() == 4);
+
+    // Lowering cap immediately evicts excess entries; close() clears the cache.
+    store.setMaxPlanetCacheEntries(2);
+    CHECK(store.planetCacheSize() == 2);
+    store.close();
+    CHECK(store.planetCacheSize() == 0);
+}
+
+void testIndexedBroadcastsAndCleanup() {
+    GameServer server;
+    std::string err;
+    CHECK(server.start({"127.0.0.1", 0, kOfficialSeed, ":memory:"}, err));
+    const uint16_t port = server.localPort();
+    CHECK(port != 0);
+    CHECK(server.indexedZoneCount() == 0 && server.indexedPlanetCount() == 0);
+
+    NetClient alice, bob, charlie;
+    CHECK(alice.connect("127.0.0.1", port, "Alice", 0, err));
+    CHECK(bob.connect("127.0.0.1", port, "Bob", 1, err));
+    CHECK(charlie.connect("127.0.0.1", port, "Charlie", 2, err));
+
+    auto pump = [&](auto&& cond, int maxIters = 300) {
+        for (int i = 0; i < maxIters && !cond(); ++i) {
+            server.step(2);
+            alice.poll(0.01);
+            bob.poll(0.01);
+            charlie.poll(0.01);
+        }
+        return cond();
+    };
+
+    CHECK(pump([&] {
+        return alice.state() == ConnectionState::Connected && bob.state() == ConnectionState::Connected &&
+               charlie.state() == ConnectionState::Connected;
+    }));
+    CHECK(server.indexedZoneCount() == 0 && server.indexedPlanetCount() == 0);
+
+    const PlanetKey hub = server.hubPlanet();
+    const PlanetKey otherPlanet{hub.galaxy, hub.star, hub.planet == 0 ? 1 : 0};
+    const ZoneKey sysAOnPlanet{hub.galaxy, true, hub.star, hub.planet};
+    const ZoneKey sysAInSpace{hub.galaxy, true, hub.star, -1};
+    const ZoneKey sysB{hub.galaxy, true, {{1, hub.star.cell.x + 2, 0, 0}, 0}, 0};
+
+    // Alice (on planet in sysA) and Bob (in space in sysA) must share the same system index,
+    // while Charlie in sysB is isolated.
+    RemotePlayerState stAlice{}, stBob{}, stCharlie{};
+    stAlice.zone = sysAOnPlanet;
+    stAlice.posKm = {10.0, 0.0, 0.0};
+    stBob.zone = sysAInSpace;
+    stBob.posKm = {20.0, 0.0, 0.0};
+    stCharlie.zone = sysB;
+    stCharlie.posKm = {30.0, 0.0, 0.0};
+
+    CHECK(pump([&] {
+        alice.sendPlayerState(stAlice);
+        bob.sendPlayerState(stBob);
+        charlie.sendPlayerState(stCharlie);
+        return server.indexedZoneCount() == 2 && server.zonePeerCount(sysAOnPlanet) == 2 && server.zonePeerCount(sysB) == 1 &&
+               bob.remotePlayers().size() == 1 && alice.remotePlayers().size() == 1;
+    }));
+    CHECK(bob.remotePlayers()[0].id == alice.localPlayerId());
+    CHECK(alice.remotePlayers()[0].id == bob.localPlayerId());
+    CHECK(charlie.remotePlayers().empty());
+
+    // Moving Alice from sysA to sysB updates zone index, notifies Bob (PlayerLeft), and delivers state to Charlie.
+    stAlice.zone = sysB;
+    CHECK(pump([&] {
+        alice.sendPlayerState(stAlice);
+        return server.zonePeerCount(sysAOnPlanet) == 1 && server.zonePeerCount(sysB) == 2 &&
+               bob.remotePlayers().empty() && charlie.remotePlayers().size() == 1 &&
+               charlie.remotePlayers()[0].id == alice.localPlayerId();
+    }));
+
+    // Bob leaves sysA to interstellar space -> sysA bucket is pruned from zonePeers_.
+    stBob.zone.inSystem = false;
+    bob.sendPlayerState(stBob);
+    CHECK(pump([&] { return server.zonePeerCount(sysAOnPlanet) == 0 && server.indexedZoneCount() == 1; }));
+
+    // Planet-indexed deltas: Alice & Bob on hub, Charlie on otherPlanet.
+    CHECK(alice.subscribePlanet(hub));
+    CHECK(bob.subscribePlanet(hub));
+    CHECK(charlie.subscribePlanet(otherPlanet));
+    CHECK(pump([&] {
+        return server.indexedPlanetCount() == 2 && server.planetPeerCount(hub) == 2 && server.planetPeerCount(otherPlanet) == 1;
+    }));
+    (void)alice.drainSnapshots();
+    (void)bob.drainSnapshots();
+    (void)charlie.drainSnapshots();
+
+    const PlanetGeometry hubGeom = server.store().resolvePlanet(hub);
+    const dvec3 safeDir = orthogonalUnit(hubGeom.gateSiteDir);
+    const uint32_t claimReq = alice.claimParcel(hub, "Index Plaza", safeDir, 0.25, 128.0f, kParcelPublicVisit);
+    CHECK(claimReq != 0);
+    std::vector<ActionResultMsg> aRes;
+    std::vector<DeltaBroadcastMsg> bDeltas, cDeltas;
+    CHECK(pump([&] {
+        for (auto& r : alice.drainActionResults()) aRes.push_back(std::move(r));
+        for (auto& d : bob.drainDeltas()) bDeltas.push_back(std::move(d));
+        for (auto& d : charlie.drainDeltas()) cDeltas.push_back(std::move(d));
+        return !aRes.empty() && !bDeltas.empty();
+    }));
+    CHECK(aRes.back().error == ActionError::Ok);
+    CHECK(bDeltas.back().kind == DeltaKind::ParcelAdded && bDeltas.back().planet == hub);
+    CHECK(cDeltas.empty());  // Charlie subscribed to otherPlanet, not hub
+    const ParcelId parcelId = aRes.back().createdId;
+
+    // Re-subscribing Bob to otherPlanet removes him from hub's planetPeers_ bucket.
+    CHECK(bob.subscribePlanet(otherPlanet));
+    CHECK(pump([&] { return server.planetPeerCount(hub) == 1 && server.planetPeerCount(otherPlanet) == 2; }));
+    (void)alice.drainDeltas();
+    (void)bob.drainDeltas();
+
+    StructureRecord st{};
+    st.parcelId = parcelId;
+    st.prefabId = 4;
+    st.x = 3.0f;
+    st.z = 3.0f;
+    st.material = 1;
+    CHECK(alice.placeStructure(hub, st) != 0);
+    aRes.clear();
+    std::vector<DeltaBroadcastMsg> aDeltas;
+    bDeltas.clear();
+    CHECK(pump([&] {
+        for (auto& r : alice.drainActionResults()) aRes.push_back(std::move(r));
+        for (auto& d : alice.drainDeltas()) aDeltas.push_back(std::move(d));
+        for (auto& d : bob.drainDeltas()) bDeltas.push_back(std::move(d));
+        return !aRes.empty() && !aDeltas.empty();
+    }));
+    CHECK(aRes.back().error == ActionError::Ok && aDeltas.back().kind == DeltaKind::StructureAdded);
+    CHECK(bDeltas.empty());  // Bob switched away from hub
+
+    // Disconnect cleans both zonePeers_ and planetPeers_ and notifies remaining peers in sysB.
+    alice.disconnect();
+    CHECK(pump([&] {
+        return server.zonePeerCount(sysB) == 1 && server.planetPeerCount(hub) == 0 &&
+               server.indexedPlanetCount() == 1 && charlie.remotePlayers().empty();
+    }));
+
+    bob.disconnect();
+    charlie.disconnect();
+    CHECK(pump([&] { return server.indexedZoneCount() == 0 && server.indexedPlanetCount() == 0; }));
+    server.stop();
+}
+
 }  // namespace
 
 int main() {
@@ -863,7 +1031,9 @@ int main() {
     testWorldStore();
     testWorldStoreFile();
     testWorldStoreLedger();
+    testPlanetCacheCap();
     testLoopbackServerAndClients();
+    testIndexedBroadcastsAndCleanup();
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;

@@ -196,6 +196,7 @@ struct LeaderboardResponseMsg {
 
 // Frame codec: 8-byte header [magic:u16][type:u16][len:u32] + payload.
 std::vector<uint8_t> encodeFrame(MsgType type, const std::vector<uint8_t>& payload);
+void encodeFrameInto(MsgType type, const uint8_t* payload, size_t payloadLen, std::vector<uint8_t>& out);
 FrameStatus tryDecodeFrame(const uint8_t* data, size_t len, MsgType& outType, std::vector<uint8_t>& outPayload, size_t& consumed);
 
 // Message encoders and decoders (return false if malformed or out-of-bounds).
@@ -206,6 +207,7 @@ std::vector<uint8_t> encodeWelcome(const WelcomeMsg& m);
 bool decodeWelcome(const uint8_t* data, size_t len, WelcomeMsg& out);
 
 std::vector<uint8_t> encodePlayerState(const RemotePlayerState& m);
+void encodePlayerStateInto(const RemotePlayerState& m, std::vector<uint8_t>& out);
 bool decodePlayerState(const uint8_t* data, size_t len, RemotePlayerState& out);
 
 std::vector<uint8_t> encodePlayerLeft(const PlayerLeftMsg& m);

@@ -2,6 +2,7 @@
 // and for the gates lit and the resources taken, whose rules are those of a WorldLedger (world/gate_state.h).
 #pragma once
 #include <cstdint>
+#include <list>
 #include <memory>
 #include <optional>
 #include <string>
@@ -38,10 +39,14 @@ public:
     bool open(const std::string& dbPath, uint64_t seed, std::string& error);
     void close();
 
+    static constexpr size_t kMaxPlanetCacheEntries = 16384;
+
     uint64_t seed() const { return seed_; }
     const PlanetKey& hub() const { return hub_; }      // findHubPlanet() of its seed
     static PlanetKey findHubPlanet(uint64_t seed);
     PlanetGeometry resolvePlanet(const PlanetKey& planet);
+    size_t planetCacheSize() const { return planetCache_.size(); }
+    void setMaxPlanetCacheEntries(size_t maxEntries);
 
     // The name of a world and who gave it, when someone did. False, with `error`, when it cannot be read.
     bool findDiscovery(const PlanetKey& planet, std::optional<DiscoveryRecord>& out, std::string& error);
@@ -91,7 +96,9 @@ private:
     sqlite3* db_ = nullptr;
     uint64_t seed_ = kOfficialSeed;
     std::unique_ptr<Universe> universe_;
-    std::unordered_map<PlanetKey, PlanetGeometry, PlanetKeyHash> planetCache_;
+    size_t maxPlanetCacheEntries_ = kMaxPlanetCacheEntries;
+    std::list<PlanetKey> planetCacheLru_;
+    std::unordered_map<PlanetKey, std::pair<PlanetGeometry, std::list<PlanetKey>::iterator>, PlanetKeyHash> planetCache_;
     // What lies in a system, under its key with planet -1: the planet and the id of each resource.
     std::unordered_map<PlanetKey, std::vector<std::pair<int, uint32_t>>, PlanetKeyHash> resourceCache_;
     PlanetKey hub_;

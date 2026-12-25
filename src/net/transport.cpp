@@ -121,10 +121,28 @@ void TcpSocket::checkConnectComplete() {
 bool TcpSocket::queueFrame(MsgType type, const std::vector<uint8_t>& payload) {
     if (fd_ < 0 || state_ != SocketState::Connected) return false;
     if (payload.size() > kMaxFrameBytes) return false;
-    const std::vector<uint8_t> frame = encodeFrame(type, payload);
+    const size_t total = kFrameHeaderBytes + payload.size();
     const size_t pending = sendBuf_.size() - sendOffset_;
-    if (pending + frame.size() > kMaxSendBufferBytes) return false;
-    sendBuf_.insert(sendBuf_.end(), frame.begin(), frame.end());
+    if (pending + total > kMaxSendBufferBytes) return false;
+    const uint16_t rawType = uint16_t(type);
+    const uint32_t len = uint32_t(payload.size());
+    const uint8_t hdr[kFrameHeaderBytes] = {
+        uint8_t(kFrameMagic & 0xFFu),         uint8_t((kFrameMagic >> 8) & 0xFFu),
+        uint8_t(rawType & 0xFFu),             uint8_t((rawType >> 8) & 0xFFu),
+        uint8_t(len & 0xFFu),                 uint8_t((len >> 8) & 0xFFu),
+        uint8_t((len >> 16) & 0xFFu),         uint8_t((len >> 24) & 0xFFu),
+    };
+    sendBuf_.insert(sendBuf_.end(), hdr, hdr + kFrameHeaderBytes);
+    sendBuf_.insert(sendBuf_.end(), payload.begin(), payload.end());
+    return true;
+}
+
+bool TcpSocket::queueRawFrame(const uint8_t* frameData, size_t frameLen) {
+    if (fd_ < 0 || state_ != SocketState::Connected) return false;
+    if (frameLen == 0 || frameLen > kFrameHeaderBytes + kMaxFrameBytes) return false;
+    const size_t pending = sendBuf_.size() - sendOffset_;
+    if (pending + frameLen > kMaxSendBufferBytes) return false;
+    sendBuf_.insert(sendBuf_.end(), frameData, frameData + frameLen);
     return true;
 }
 

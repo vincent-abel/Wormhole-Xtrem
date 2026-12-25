@@ -30,6 +30,7 @@ public:
 
     void checkConnectComplete();
     bool queueFrame(MsgType type, const std::vector<uint8_t>& payload);
+    bool queueRawFrame(const uint8_t* frameData, size_t frameLen);
     bool flushSend();
     bool pumpRecv(std::vector<Frame>& outFrames);
     void close();

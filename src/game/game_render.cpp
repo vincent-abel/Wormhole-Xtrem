@@ -622,6 +622,9 @@ void Game::render() {
                 sv.pixelM = site_.city ? 1000.0 / pixelsPerRadian : 0.0;
                 sv.steady = temporal ? 1.0 : 0.0;
                 sv.era = int(civ.era);
+                sv.gateStyle = opt_.gateStyle == "relay" ? GateStyle::WormholeRelay
+                             : opt_.gateStyle == "arch"  ? GateStyle::PrismaticArch
+                                                         : siteGateStyle(site_);
                 sv.lampEra = civ.state == SettlementState::Ruins || civ.state == SettlementState::Wild ? 0 : int(civ.era);
                 sv.lampPeople = int(civ.people);
                 sv.time = time_;

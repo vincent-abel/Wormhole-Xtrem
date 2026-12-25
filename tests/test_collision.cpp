@@ -226,6 +226,23 @@ int main() {
     const dvec3 free = lonely.pushWalkerOut({200.0, 0.0, 300.0}, radius);
     CHECK(free.x == 200.0 && free.z == 300.0);
 
+    // A Wormhole Relay site (SciFi Metropolis with relay seed): its 3 oblique pylons stop a walker
+    // and a ball while the central focal volume stays completely clear.
+    Site relaySite = site;
+    relaySite.era = CivilizationEra::SciFi;
+    relaySite.state = SettlementState::Metropolis;
+    relaySite.seed = 0x5EEFull;
+    CHECK(siteGateStyle(relaySite) == GateStyle::WormholeRelay);
+    const SiteCollision relaySolid(relaySite);
+    const dvec3 relayCentre = relaySolid.pushWalkerOut({0.0, 1.2, 0.0}, radius);
+    CHECK(relayCentre.x == 0.0 && relayCentre.z == 0.0);
+    const dvec3 relayPylon = relaySolid.pushWalkerOut({0.0, 1.2, 5.8}, radius);
+    CHECK(std::hypot(relayPylon.x, relayPylon.z - 5.8) >= 1.15 + radius - eps);
+    dvec3 relayBall{0.0, 5.25, 0.0};
+    CHECK(!relaySolid.pushBallOut(relayBall, 1.0));
+    dvec3 hitPylon{0.0, 5.5, 4.2};
+    CHECK(relaySolid.pushBallOut(hitPylon, 1.0));
+
     testRaisedBoxes();
 
     if (failures == 0) std::printf("collision: all checks passed\n");

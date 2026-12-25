@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "build/placement.h"
+#include "build/prefabs.h"
 #include "core/math.h"
 #include "render/arch_meshes.h"
 #include "render/model_renderer.h"
@@ -31,12 +32,17 @@ class BuildRenderer {
 public:
     // `models`: the models on the card, or null. A piece that one of them dresses (model/build_dress.h)
     // is drawn from it; outpost prefabs (0..11) use their PBR .glb assets when present in
-    // `assetsDirectory`, with automatic fallback to procedural boxes.
+    // `assetsDirectory` (styled `outpost_<style>_<name>.glb`, falling back to `outpost_<name>.glb`,
+    // then procedural boxes).
     explicit BuildRenderer(const std::shared_ptr<ModelGpu>& models = nullptr,
-                           const std::string& assetsDirectory = {});
+                           const std::string& assetsDirectory = {},
+                           OutpostStyle initialStyle = OutpostStyle::Orbital);
     ~BuildRenderer();
     BuildRenderer(const BuildRenderer&) = delete;
     BuildRenderer& operator=(const BuildRenderer&) = delete;
+
+    void setStyle(OutpostStyle style);
+    OutpostStyle style() const { return activeStyle_; }
 
     void setStructures(const std::vector<StructureRecord>& structures);
     void draw(const BuildView& view, const PlacementPreview* ghost = nullptr);
@@ -58,7 +64,7 @@ private:
         float normalScale = 1.0f;
         float emissive[3] = {0, 0, 0};
         float emissiveStrength = 1.0f;
-        int role = 0;  // 0 pbr, 1 glass, 2 cyan emissive, 3 amber emissive, 4 ceramic (tintable), 5 holo, 6 foliage, 7 crystal
+        int role = 0;  // 0 pbr, 1 glass, 2 cyan seam, 3 amber seam, 4 ceramic (tintable), 5 holo, 6 foliage, 7 crystal, 8 gold seam
     };
     struct HeroInstance {
         uint16_t prefabId = 0;
@@ -68,8 +74,13 @@ private:
         float tint[4] = {1, 1, 1, 1};
     };
 
-    void loadHeroGlb(uint16_t prefabId, const std::string& path, const char* label);
+    bool loadHeroGlb(const std::string& path, const char* label, std::vector<HeroGlbBatch>& outBatches);
+    void ensureStyleLoaded(OutpostStyle style);
+    const std::vector<HeroGlbBatch>* findHeroBatches(uint16_t prefabId) const;
+    void rebuildStructures();
 
+    std::string assetsDirectory_;
+    OutpostStyle activeStyle_ = OutpostStyle::Orbital;
     GLuint program_ = 0;
     GLuint glbProgram_ = 0;
     GLuint noise_ = 0;
@@ -78,11 +89,14 @@ private:
     ArchMeshLibrary meshes_;
     std::array<GLuint, kArchShapeCount> vaos_{};
     GLuint instanceVbo_ = 0;
+    std::vector<StructureRecord> structures_;
     std::vector<float> staticData_;
     std::array<GLsizei, kArchShapeCount> staticOffsets_{};
     std::array<GLsizei, kArchShapeCount> staticCounts_{};
     GLsizei staticTotal_ = 0;
-    std::unordered_map<uint16_t, std::vector<HeroGlbBatch>> heroGlbs_;
+    std::array<std::unordered_map<uint16_t, std::vector<HeroGlbBatch>>, kOutpostStyleCount> styledGlbs_;
+    std::array<bool, kOutpostStyleCount> styleLoaded_{};
+    std::unordered_map<uint16_t, std::vector<HeroGlbBatch>> legacyGlbs_;
     std::vector<GLuint> glbTextures_;
     std::vector<HeroInstance> heroInstances_;
     std::shared_ptr<ModelGpu> gpu_;

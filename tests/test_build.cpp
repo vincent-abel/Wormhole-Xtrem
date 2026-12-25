@@ -178,6 +178,16 @@ void testPrefabsAndValidation() {
     }
     CHECK(getPrefab(kPrefabCount) == nullptr);
 
+    CHECK(std::strcmp(outpostStyleSlug(OutpostStyle::Orbital), "orbital") == 0);
+    CHECK(std::strcmp(outpostStyleSlug(OutpostStyle::Frontier), "frontier") == 0);
+    CHECK(std::strcmp(outpostStyleSlug(OutpostStyle::Monolith), "monolith") == 0);
+    OutpostStyle parsed = OutpostStyle::Orbital;
+    CHECK(parseOutpostStyle("orbital", parsed) && parsed == OutpostStyle::Orbital);
+    CHECK(parseOutpostStyle("frontier", parsed) && parsed == OutpostStyle::Frontier);
+    CHECK(parseOutpostStyle("monolith", parsed) && parsed == OutpostStyle::Monolith);
+    CHECK(!parseOutpostStyle("invalid", parsed));
+    CHECK(!parseOutpostStyle(nullptr, parsed));
+
     Planet gatePlanet;
     gatePlanet.type = PlanetType::Terran;
     gatePlanet.seed = 77;

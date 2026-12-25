@@ -99,6 +99,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     menu_.keepSettingsIn(settingsPath);
     shipDesign_ = settings_.ship;
     if (!opt_.ship.empty()) parseShipDesign(opt_.ship, shipDesign_);      // for this run only: the settings keep theirs
+    if (!opt_.outpostStyle.empty()) build::parseOutpostStyle(opt_.outpostStyle.c_str(), outpostStyle_);
     if (!settingsPath.empty() && wantedSamples() != samples_) createTargets(fbW_, fbH_);
     bookmarks_.useFile(!opt_.bookmarksFile.empty() ? opt_.bookmarksFile : (opt_.hidden ? std::string() : defaultBookmarksPath()));
     knownPath_ = !opt_.knownFile.empty() ? opt_.knownFile : (opt_.hidden ? std::string() : defaultKnownPath());
@@ -216,7 +217,7 @@ void Game::startWorld() {
     townCrowd_ = std::make_unique<CrowdRenderer>(findAssetsDirectory(opt_.assetsDir));
     farSettlements_ = std::make_unique<SettlementRenderer>();
     bridgeRenderer_ = std::make_unique<BridgeRenderer>();
-    buildRenderer_ = std::make_unique<build::BuildRenderer>(modelGpu_, findAssetsDirectory(opt_.assetsDir));
+    buildRenderer_ = std::make_unique<build::BuildRenderer>(modelGpu_, findAssetsDirectory(opt_.assetsDir), outpostStyle_);
     resourceRenderer_ = std::make_unique<ResourceRenderer>();
     environment_ = std::make_unique<Environment>(findAssetsDirectory(opt_.assetsDir));
     warmUpSite();

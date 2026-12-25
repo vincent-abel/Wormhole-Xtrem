@@ -106,13 +106,19 @@ void main() {
     }
 
     if (isGlass) {
-        float fres = 0.12 + 0.88 * pow(1.0 - max(dot(toEye, N), 0.0), 3.6);
-        vec3 refl = pbrSky(reflect(V, N), vec3(0.0, 1.0, 0.0), skyAbove() * 1.45, skyBelow(), 0.06);
-        vec3 tintGlass = mix(vec3(0.14, 0.34, 0.52), vTint.rgb * 0.55, 0.45);
-        vec3 glassCol = mix(tintGlass * (0.35 + 0.65 * max(dot(N, uSunSite), 0.0)), refl, fres);
-        float warmGlow = uNight * (0.55 + 0.45 * sin(vLocal.x * 1.7 + vLocal.y * 2.3));
-        glassCol += vec3(0.95, 0.72, 0.36) * warmGlow * 0.45;
-        glassCol += pbrLight(vec3(0.0), 0.0, 0.06, N, toEye, uSunSite, uSunColor * cityShadow(vLocal + N * 0.5));
+        float ndv = max(dot(toEye, N), 0.0);
+        float fres = 0.10 + 0.90 * pow(1.0 - ndv, 3.8);
+        vec3 R = reflect(-toEye, N);
+        vec3 daySky = pbrSky(R, vec3(0.0, 1.0, 0.0), skyAbove() * 1.60, skyBelow() * 0.65, 0.03);
+        vec3 horizonGlow = mix(uSky * 1.25 + vec3(0.14, 0.16, 0.20), vec3(0.06, 0.09, 0.15), uNight) * exp(-abs(R.y) * 9.0) * 0.65;
+        vec3 nightSky = mix(vec3(0.025, 0.035, 0.055), vec3(0.08, 0.13, 0.22), smoothstep(-0.15, 0.65, R.y));
+        vec3 refl = mix(daySky, max(daySky, nightSky), uNight) + horizonGlow;
+        vec3 tintGlass = mix(vec3(0.015, 0.030, 0.048), vTint.rgb * 0.16, 0.35);
+        vec3 glassCol = mix(tintGlass, refl, fres);
+        float warmGlow = uNight * (0.55 + 0.45 * sin(vLocal.x * 1.7 + vLocal.y * 2.3)) * (1.0 - 0.55 * fres);
+        glassCol += vec3(0.98, 0.72, 0.36) * warmGlow * 0.50;
+        float sunVis = cityShadow(vLocal + N * 0.5);
+        glassCol += pbrLight(vec3(0.0), 0.0, 0.035, N, toEye, uSunSite, uSunColor * sunVis * 1.7);
         oCol = vec4(haze(glassCol, length(vRel)), 1.0);
         return;
     }
@@ -172,8 +178,12 @@ void main() {
     float rough = builtRough(float(matIdx), tex, (matIdx == 0 || matIdx == 6) ? 0.34 : 0.62);
     float sun = cityShadow(vLocal + N * 0.8);
     float ao = cityOcclusion(vLocal + N * 0.4);
+    vec3 ambAbove = mix(skyAbove(), max(skyAbove(), vec3(0.075, 0.115, 0.185)), uNight);
+    vec3 ambBelow = mix(skyBelow(), max(skyBelow(), vec3(0.042, 0.048, 0.062)), uNight);
+    vec3 moonDir = normalize(vec3(-uSunSite.x * 0.6 + 0.35, 0.62, -uSunSite.z * 0.6 - 0.45));
     vec3 col = pbrLight(albedo, metal, rough, n, toEye, uSunSite, uSunColor * sun)
-             + pbrAmbient(albedo, metal, rough, n, toEye, ao, vec3(0.0, 1.0, 0.0), skyAbove(), skyBelow());
+             + pbrLight(albedo, metal, rough, n, toEye, moonDir, vec3(0.14, 0.19, 0.29) * uNight)
+             + pbrAmbient(albedo, metal, rough, n, toEye, ao, vec3(0.0, 1.0, 0.0), ambAbove, ambBelow);
     oCol = vec4(haze(col, length(vRel)), 1.0);
 }
 )";
@@ -240,27 +250,36 @@ void main() {
     vec3 V = normalize(vRel * uAxesF);
     vec3 toEye = -V;
 
-    // Role 2: cyan micro-emissive; Role 3: amber micro-emissive (refined, never blinding)
-    if (uRole == 2 || uRole == 3) {
-        float pulse = 0.92 + 0.08 * sin(uTime * 2.6 + vLocal.x * 0.25 + vLocal.z * 0.25);
-        vec3 baseEmis = length(uEmissive) > 0.01 ? uEmissive : uBaseColor.rgb;
-        float strength = min(max(uEmissiveStrength, 0.8), 1.6);
-        vec3 glow = baseEmis * strength * mix(0.85, 1.32, uNight) * pulse;
+    // Role 2: cyan seam; Role 3: amber seam; Role 8: gold seam (crisp, tasteful by day, clean glow at night)
+    if (uRole == 2 || uRole == 3 || uRole == 8) {
+        float ndv = max(dot(toEye, N), 0.0);
+        float pulse = 0.94 + 0.06 * sin(uTime * 2.4 + vLocal.x * 0.25 + vLocal.z * 0.25);
+        vec3 fallbackCol = uRole == 2 ? vec3(0.18, 0.82, 0.98)
+                         : (uRole == 3 ? vec3(1.00, 0.58, 0.16) : vec3(0.98, 0.78, 0.30));
+        vec3 baseEmis = length(uEmissive) > 0.02 ? uEmissive : (length(uBaseColor.rgb) > 0.05 ? uBaseColor.rgb : fallbackCol);
+        float strength = clamp(uEmissiveStrength, 0.85, 1.55);
+        float edgeSheen = 0.88 + 0.18 * (1.0 - ndv);
+        vec3 glow = baseEmis * strength * mix(0.76, 1.32, uNight) * edgeSheen * pulse;
         oCol = vec4(haze(glow, length(vRel)), 1.0);
         return;
     }
 
-    // Role 7: sculpted crystalline/translucent subspace energy core (Fresnel rim + harmonic bands)
+    // Role 7: luminous faceted energy core (cyan / cyan-gold) with strong inner Fresnel core glow & pulse
     if (uRole == 7) {
         float ndv = max(dot(toEye, N), 0.0);
-        float fres = pow(1.0 - ndv, 2.2);
-        float band = 0.5 + 0.5 * sin(vLocal.y * 9.0 - uTime * 2.4);
-        float fine = 0.5 + 0.5 * sin(vLocal.y * 28.0 + vLocal.x * 8.0);
-        vec3 deepCore = vec3(0.06, 0.34, 0.48);
-        vec3 rimGlow = vec3(0.32, 0.88, 1.00);
-        vec3 col = mix(deepCore, rimGlow, clamp(0.28 + 0.62 * fres + 0.16 * band, 0.0, 1.0));
-        col *= mix(0.95, 1.35, uNight) * (0.88 + 0.12 * fine);
-        col += pbrLight(vec3(0.0), 0.0, 0.08, N, toEye, uSunSite, uSunColor * 0.45);
+        float fres = pow(1.0 - ndv, 2.0);
+        float band = 0.5 + 0.5 * sin(vLocal.y * 8.5 - uTime * 2.2);
+        float fine = 0.5 + 0.5 * sin(vLocal.y * 26.0 + vLocal.x * 7.5 + vLocal.z * 7.5);
+        float pulse = 0.92 + 0.08 * sin(uTime * 3.1 + vLocal.x * 0.4);
+        vec3 crystalTint = length(uEmissive) > 0.05
+            ? normalize(uEmissive)
+            : (length(uBaseColor.rgb) > 0.05 ? normalize(uBaseColor.rgb) : vec3(0.24, 0.84, 1.00));
+        vec3 deepCore = crystalTint * 0.26 + vec3(0.02, 0.09, 0.14);
+        vec3 rimGlow = mix(crystalTint * 1.15, vec3(0.72, 0.96, 1.00), 0.35);
+        vec3 col = mix(deepCore, rimGlow, clamp(0.26 + 0.66 * fres + 0.18 * band, 0.0, 1.0));
+        col *= mix(1.02, 1.52, uNight) * (0.88 + 0.12 * fine) * pulse;
+        float sunVis = cityShadow(vLocal + N * 0.4);
+        col += pbrLight(vec3(0.0), 0.0, 0.06, N, toEye, uSunSite, uSunColor * sunVis * 0.85);
         oCol = vec4(haze(col, length(vRel)), 1.0);
         return;
     }
@@ -297,21 +316,48 @@ void main() {
         return;
     }
 
-    // Role 1: panoramic architectural glass with sky reflection & tasteful warm low-glare interior glow
+    // Role 1: dark-tinted architectural glass with crisp sky/horizon Fresnel reflection & sun specular
     if (uRole == 1) {
-        float fres = 0.16 + 0.84 * pow(1.0 - max(dot(toEye, N), 0.0), 3.4);
-        vec3 refl = pbrSky(reflect(V, N), vec3(0.0, 1.0, 0.0), skyAbove() * 1.40, skyBelow(), 0.06);
-        vec3 tintGlass = mix(vec3(0.09, 0.22, 0.36), uBaseColor.rgb * 0.55, 0.45);
-        vec3 glassCol = mix(tintGlass * (0.28 + 0.72 * max(dot(N, uSunSite), 0.0)), refl, fres);
-        float interiorGrad = 0.65 + 0.35 * sin(vLocal.y * 2.4 + vLocal.x * 0.7);
-        float warmGlow = uNight * interiorGrad * (1.0 - 0.45 * fres);
-        glassCol += vec3(0.96, 0.72, 0.38) * warmGlow * 0.42;
-        glassCol += pbrLight(vec3(0.0), 0.0, 0.06, N, toEye, uSunSite, uSunColor * cityShadow(vLocal + N * 0.5));
+        // Subtle architectural glass-pane micro-tilt so large glazed bays catch realistic sky shimmer
+        vec3 Tg = normalize(vT.xyz - N * dot(vT.xyz, N));
+        vec3 Bg = cross(N, Tg) * (vT.w < 0.0 ? -1.0 : 1.0);
+        vec3 nmapG = texture(uNormalTex, vUv).rgb * 2.0 - 1.0;
+        vec3 nG = normalize(N + (Tg * nmapG.x + Bg * nmapG.y) * (uNormalScale * 0.35)
+                            + Tg * (sin(vLocal.x * 1.9 + vLocal.z * 1.3) * 0.012));
+
+        float ndv = max(dot(toEye, nG), 0.0);
+        float fres = 0.16 + 0.84 * pow(1.0 - ndv, 3.0);
+        vec3 R = reflect(-toEye, nG);
+
+        // Crisp sky/horizon reflection: deep zenith blue, luminous horizon band, dark ground bounce
+        vec3 envRefl = pbrSky(R, vec3(0.0, 1.0, 0.0), skyAbove() * 1.90, skyBelow() * 0.55, 0.02);
+        vec3 zenithCol = mix(uSky * 0.85 + vec3(0.08, 0.22, 0.44), vec3(0.04, 0.08, 0.16), uNight);
+        vec3 horizCol = mix(uSky * 1.35 + vec3(0.36, 0.38, 0.42), vec3(0.08, 0.12, 0.20), uNight);
+        vec3 groundCol = mix(vec3(0.04, 0.045, 0.05), vec3(0.015, 0.02, 0.03), uNight);
+        vec3 synthSky = mix(groundCol, zenithCol, smoothstep(-0.08, 0.52, R.y));
+        synthSky += horizCol * exp(-abs(R.y) * 8.5) * mix(0.85, 0.35, uNight);
+        vec3 refl = mix(envRefl, synthSky, 0.52) + horizCol * exp(-abs(R.y) * 13.0) * (1.0 - uNight) * 0.36;
+
+        // Deep dark-tinted architectural glass body (never matte grey-blue)
+        vec3 tintGlass = mix(vec3(0.014, 0.028, 0.046), uBaseColor.rgb * 0.16, 0.32);
+        vec3 glassCol = mix(tintGlass, refl, fres);
+
+        // Warm interior architectural floor-band glow at night
+        float interiorGrad = 0.55 + 0.45 * smoothstep(-0.25, 0.65, sin(vLocal.y * 2.5 + vLocal.x * 0.45 + vLocal.z * 0.35));
+        float warmGlow = uNight * interiorGrad * (1.0 - 0.52 * fres);
+        glassCol += vec3(1.00, 0.73, 0.36) * warmGlow * 0.54;
+
+        // Sharp dual-lobe GGX sun specular glint + subtle moon specular at night
+        float sunVis = cityShadow(vLocal + nG * 0.5);
+        glassCol += pbrLight(vec3(0.0), 0.0, 0.032, nG, toEye, uSunSite, uSunColor * sunVis * 2.0);
+        glassCol += pbrLight(vec3(0.0), 0.0, 0.11, nG, toEye, uSunSite, uSunColor * sunVis * 0.55);
+        vec3 moonDir = normalize(vec3(-uSunSite.x * 0.6 + 0.35, 0.62, -uSunSite.z * 0.6 - 0.45));
+        glassCol += pbrLight(vec3(0.0), 0.0, 0.06, nG, toEye, moonDir, vec3(0.28, 0.38, 0.56) * uNight);
         oCol = vec4(haze(glassCol, length(vRel)), 1.0);
         return;
     }
 
-    // Role 6: sculpted botanical foliage with wrap lighting & COLOR_0 canopy AO
+    // Role 6: double-sided rich botanical foliage with wrap lighting, backlit SSS & COLOR_0 canopy AO
     if (uRole == 6) {
         vec3 Nf = gl_FrontFacing ? N : -N;
         vec4 baseSample = texture(uBaseTex, vUv);
@@ -323,9 +369,17 @@ void main() {
         float sun = cityShadow(vLocal + Nf * 0.5);
         float ao = cityOcclusion(vLocal + Nf * 0.4) * mix(0.60, 1.0, cavAo);
         float wrap = clamp((dot(Nf, uSunSite) + 0.45) / 1.45, 0.0, 1.0);
-        float backTrans = pow(clamp(dot(-uSunSite, toEye), 0.0, 1.0), 3.0) * 0.25 * sun;
-        vec3 col = leafCol * (uSunColor * sun * (wrap * 1.12 + backTrans))
-                 + pbrAmbient(leafCol, 0.0, 0.82, Nf, toEye, ao, vec3(0.0, 1.0, 0.0), skyAbove(), skyBelow());
+        // Backlit chlorophyll subsurface translucency
+        float backView = pow(clamp(dot(-uSunSite, toEye), 0.0, 1.0), 2.5);
+        float backFace = 0.45 + 0.55 * clamp(dot(-Nf, uSunSite), 0.0, 1.0);
+        vec3 sss = leafCol * vec3(1.18, 1.28, 0.62) * (uSunColor * sun * backView * backFace * 0.55);
+        vec3 ambAbove = mix(skyAbove(), max(skyAbove(), vec3(0.065, 0.100, 0.155)), uNight);
+        vec3 ambBelow = mix(skyBelow(), max(skyBelow(), vec3(0.032, 0.042, 0.048)), uNight);
+        vec3 moonDir = normalize(vec3(-uSunSite.x * 0.6 + 0.35, 0.62, -uSunSite.z * 0.6 - 0.45));
+        float moonWrap = clamp((dot(Nf, moonDir) + 0.35) / 1.35, 0.0, 1.0);
+        vec3 col = leafCol * (uSunColor * sun * wrap * 1.12 + vec3(0.08, 0.12, 0.18) * moonWrap * uNight)
+                 + sss
+                 + pbrAmbient(leafCol, 0.0, 0.80, Nf, toEye, ao, vec3(0.0, 1.0, 0.0), ambAbove, ambBelow);
         oCol = vec4(haze(col, length(vRel)), 1.0);
         return;
     }
@@ -356,8 +410,20 @@ void main() {
 
     float sun = cityShadow(vLocal + N * 0.7);
     float ao = cityOcclusion(vLocal + N * 0.4) * mix(0.65, 1.0, cavAo);
+
+    // Night architectural readability: starry sky/moon hemisphere + silvery 3/4 moonlight + warm/cool self-bounce
+    vec3 ambAbove = mix(skyAbove(), max(skyAbove(), vec3(0.080, 0.122, 0.195)), uNight);
+    vec3 ambBelow = mix(skyBelow(), max(skyBelow(), vec3(0.046, 0.052, 0.068)), uNight);
+    vec3 moonDir = normalize(vec3(-uSunSite.x * 0.6 + 0.35, 0.62, -uSunSite.z * 0.6 - 0.45));
+    float lowerBand = exp(-max(vLocal.y - 1.5, 0.0) * 0.14);
+    vec3 archBounce = albedo * (1.0 - metal * 0.45)
+                    * mix(vec3(0.032, 0.058, 0.088), vec3(0.072, 0.052, 0.030), lowerBand * 0.65)
+                    * ao * uNight;
+
     vec3 col = pbrLight(albedo, metal, rough, n, toEye, uSunSite, uSunColor * sun)
-             + pbrAmbient(albedo, metal, rough, n, toEye, ao, vec3(0.0, 1.0, 0.0), skyAbove(), skyBelow());
+             + pbrLight(albedo, metal, rough, n, toEye, moonDir, vec3(0.16, 0.22, 0.34) * uNight)
+             + pbrAmbient(albedo, metal, rough, n, toEye, ao, vec3(0.0, 1.0, 0.0), ambAbove, ambBelow)
+             + archBounce;
     oCol = vec4(haze(col, length(vRel)), 1.0);
 }
 )";
@@ -397,13 +463,34 @@ GLuint uploadGlbTexture(const Image& img, bool srgb) {
 
 int heroRoleFromName(const std::string& name) {
     if (name.find("outpost_glass") != std::string::npos) return 1;
-    if (name.find("outpost_cyan") != std::string::npos) return 2;
-    if (name.find("outpost_amber") != std::string::npos) return 3;
+    if (name.find("outpost_seam_cyan") != std::string::npos || name.find("outpost_cyan") != std::string::npos) return 2;
+    if (name.find("outpost_seam_amber") != std::string::npos || name.find("outpost_amber") != std::string::npos) return 3;
     if (name.find("outpost_ceramic") != std::string::npos) return 4;
     if (name.find("outpost_holo") != std::string::npos) return 5;
     if (name.find("outpost_foliage") != std::string::npos) return 6;
     if (name.find("outpost_crystal") != std::string::npos) return 7;
+    if (name.find("outpost_seam_gold") != std::string::npos) return 8;
     return 0;
+}
+
+constexpr std::pair<uint16_t, const char*> kOutpostPrefabNames[] = {
+    {0, "foundation"},
+    {1, "wall"},
+    {2, "wall_window"},
+    {3, "pillar"},
+    {4, "roof"},
+    {5, "ramp"},
+    {6, "habitat"},
+    {7, "watchtower"},
+    {8, "landingpad"},
+    {9, "beacon"},
+    {10, "signboard"},
+    {11, "planter"},
+};
+
+size_t styleIndex(OutpostStyle style) {
+    const size_t idx = size_t(style);
+    return idx < kOutpostStyleCount ? idx : 0;
 }
 
 constexpr GLsizei kFloatsPerInstance = 16;
@@ -421,7 +508,10 @@ void bindInstanceAttribsAtOffset(GLuint instanceVbo, GLsizei baseInstance) {
 
 }  // namespace
 
-BuildRenderer::BuildRenderer(const std::shared_ptr<ModelGpu>& models, const std::string& assetsDirectory) : gpu_(models) {
+BuildRenderer::BuildRenderer(const std::shared_ptr<ModelGpu>& models,
+                             const std::string& assetsDirectory,
+                             OutpostStyle initialStyle)
+    : assetsDirectory_(assetsDirectory), activeStyle_(initialStyle), gpu_(models) {
     if (gpu_) {
         models_ = std::make_unique<ModelRenderer>(gpu_);
         ghostModel_ = std::make_unique<ModelRenderer>(gpu_);
@@ -445,35 +535,21 @@ BuildRenderer::BuildRenderer(const std::shared_ptr<ModelGpu>& models, const std:
     }
     glBindVertexArray(0);
 
-    if (!assetsDirectory.empty()) {
-        static constexpr std::pair<uint16_t, const char*> kOutpostGlbs[] = {
-            {0, "outpost_foundation.glb"},
-            {1, "outpost_wall.glb"},
-            {2, "outpost_wall_window.glb"},
-            {3, "outpost_pillar.glb"},
-            {4, "outpost_roof.glb"},
-            {5, "outpost_ramp.glb"},
-            {6, "outpost_habitat.glb"},
-            {7, "outpost_watchtower.glb"},
-            {8, "outpost_landingpad.glb"},
-            {9, "outpost_beacon.glb"},
-            {10, "outpost_signboard.glb"},
-            {11, "outpost_planter.glb"},
-        };
-        for (const auto& [id, fname] : kOutpostGlbs) {
-            loadHeroGlb(id, assetsDirectory + "/models/" + fname, fname);
-        }
-    }
+    ensureStyleLoaded(activeStyle_);
 }
 
 BuildRenderer::~BuildRenderer() {
-    for (const auto& [id, batches] : heroGlbs_) {
-        for (const HeroGlbBatch& b : batches) {
-            glDeleteBuffers(1, &b.vbo);
-            glDeleteBuffers(1, &b.ibo);
-            glDeleteVertexArrays(1, &b.vao);
+    auto destroyMap = [](std::unordered_map<uint16_t, std::vector<HeroGlbBatch>>& m) {
+        for (const auto& [id, batches] : m) {
+            for (const HeroGlbBatch& b : batches) {
+                glDeleteBuffers(1, &b.vbo);
+                glDeleteBuffers(1, &b.ibo);
+                glDeleteVertexArrays(1, &b.vao);
+            }
         }
-    }
+    };
+    for (auto& m : styledGlbs_) destroyMap(m);
+    destroyMap(legacyGlbs_);
     for (GLuint t : glbTextures_) glDeleteTextures(1, &t);
     if (instanceVbo_) glDeleteBuffers(1, &instanceVbo_);
     glDeleteVertexArrays(kArchShapeCount, vaos_.data());
@@ -485,11 +561,51 @@ BuildRenderer::~BuildRenderer() {
     if (flatNormalTex_) glDeleteTextures(1, &flatNormalTex_);
 }
 
-void BuildRenderer::loadHeroGlb(uint16_t prefabId, const std::string& path, const char* label) {
+void BuildRenderer::setStyle(OutpostStyle style) {
+    const size_t idx = styleIndex(style);
+    if (activeStyle_ == style && styleLoaded_[idx]) return;
+    activeStyle_ = style;
+    ensureStyleLoaded(activeStyle_);
+    if (!structures_.empty()) rebuildStructures();
+}
+
+void BuildRenderer::ensureStyleLoaded(OutpostStyle style) {
+    const size_t idx = styleIndex(style);
+    if (styleLoaded_[idx]) return;
+    styleLoaded_[idx] = true;
+    if (assetsDirectory_.empty()) return;
+
+    const std::string slug = outpostStyleSlug(style);
+    const std::string baseDir = assetsDirectory_ + "/models/";
+    for (const auto& [id, name] : kOutpostPrefabNames) {
+        const std::string styledFile = "outpost_" + slug + "_" + name + ".glb";
+        std::vector<HeroGlbBatch> batches;
+        if (loadHeroGlb(baseDir + styledFile, styledFile.c_str(), batches)) {
+            styledGlbs_[idx][id] = std::move(batches);
+            continue;
+        }
+        if (legacyGlbs_.find(id) == legacyGlbs_.end()) {
+            const std::string legacyFile = std::string("outpost_") + name + ".glb";
+            std::vector<HeroGlbBatch> legacyBatches;
+            if (loadHeroGlb(baseDir + legacyFile, legacyFile.c_str(), legacyBatches)) {
+                legacyGlbs_[id] = std::move(legacyBatches);
+            }
+        }
+    }
+}
+
+const std::vector<BuildRenderer::HeroGlbBatch>* BuildRenderer::findHeroBatches(uint16_t prefabId) const {
+    const auto& styled = styledGlbs_[styleIndex(activeStyle_)];
+    if (const auto it = styled.find(prefabId); it != styled.end()) return &it->second;
+    if (const auto it = legacyGlbs_.find(prefabId); it != legacyGlbs_.end()) return &it->second;
+    return nullptr;
+}
+
+bool BuildRenderer::loadHeroGlb(const std::string& path, const char* label, std::vector<HeroGlbBatch>& outBatches) {
     model::GltfFile file;
     std::string error;
     std::vector<std::string> warnings;
-    if (!model::readGltf(path, file, error, warnings)) return;
+    if (!model::readGltf(path, file, error, warnings)) return false;
 
     std::unordered_map<int, GLuint> uploaded;
     auto getTex = [&](int imgIdx, bool srgb, GLuint fallback) -> GLuint {
@@ -583,10 +699,10 @@ void BuildRenderer::loadHeroGlb(uint16_t prefabId, const std::string& path, cons
         }
     }
     glBindVertexArray(0);
-    if (!batches.empty()) {
-        std::fprintf(stderr, "build: loaded %s (%zu batches)\n", label, batches.size());
-        heroGlbs_[prefabId] = std::move(batches);
-    }
+    if (batches.empty()) return false;
+    std::fprintf(stderr, "build: loaded %s (%zu batches)\n", label, batches.size());
+    outBatches = std::move(batches);
+    return true;
 }
 
 void BuildRenderer::packBuckets(const std::array<std::vector<WorldBox>, kArchShapeCount>& buckets,
@@ -616,16 +732,21 @@ void BuildRenderer::packBuckets(const std::array<std::vector<WorldBox>, kArchSha
 }
 
 void BuildRenderer::setStructures(const std::vector<StructureRecord>& structures) {
+    structures_ = structures;
+    rebuildStructures();
+}
+
+void BuildRenderer::rebuildStructures() {
     std::array<std::vector<WorldBox>, kArchShapeCount> buckets;
     staticTotal_ = 0;
     heroInstances_.clear();
     std::vector<model::ModelInstance> dressed;
-    for (const StructureRecord& s : structures) {
+    for (const StructureRecord& s : structures_) {
         if (model::ModelInstance instance; gpu_ && model::dressStructure(gpu_->catalog(), s, instance)) {
             dressed.push_back(std::move(instance));
             continue;
         }
-        if (heroGlbs_.find(s.prefabId) != heroGlbs_.end()) {
+        if (findHeroBatches(s.prefabId) != nullptr) {
             HeroInstance hi;
             hi.prefabId = s.prefabId;
             hi.x = s.x;
@@ -713,17 +834,17 @@ void BuildRenderer::draw(const BuildView& view, const PlacementPreview* ghost) {
                 glDepthMask(GL_TRUE);
             }
             for (const HeroInstance& hi : heroInstances_) {
-                const auto it = heroGlbs_.find(hi.prefabId);
-                if (it == heroGlbs_.end()) continue;
+                const std::vector<HeroGlbBatch>* batches = findHeroBatches(hi.prefabId);
+                if (!batches) continue;
                 bool hasMatch = false;
-                for (const HeroGlbBatch& b : it->second) {
+                for (const HeroGlbBatch& b : *batches) {
                     if ((b.role == 5) == translucentPass) { hasMatch = true; break; }
                 }
                 if (!hasMatch) continue;
                 glUniform4f(locPos, hi.x, hi.y, hi.z, hi.scale);
                 glUniform2f(locRot, hi.cosYaw, hi.sinYaw);
                 glUniform4fv(locTint, 1, hi.tint);
-                for (const HeroGlbBatch& b : it->second) {
+                for (const HeroGlbBatch& b : *batches) {
                     if ((b.role == 5) != translucentPass) continue;
                     if (!translucentPass && b.role == 6) glDisable(GL_CULL_FACE);
                     glUniform4fv(locBaseCol, 1, b.baseColor);

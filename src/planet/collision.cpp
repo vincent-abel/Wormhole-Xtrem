@@ -11,7 +11,12 @@ namespace {
 
 constexpr double kLotM = 64.0;                 // one building per lot of this size, centred on its multiples
 constexpr double kFoundationM = -4.0;          // buildings go this far under the ground
-constexpr double kRingMinorM = 0.62;           // half thickness of the ring, a little more than the mesh
+// Prismatic arch pillars and lintel bounds (opening x in [-2.8, 2.8], y in [1.2, 8.4] stays free).
+constexpr double kArchPillarX = 3.8;
+constexpr double kArchPillarHalfW = 1.0;
+constexpr double kArchHalfD = 1.05;
+constexpr double kArchLintelBottomY = 8.4;
+constexpr double kArchTopY = 10.2;
 // The platform's three round steps, as gatePlatformHeightM lays them: radius and height of each.
 constexpr double kSteps[3][2] = {{9.0, 0.4}, {7.5, 0.8}, {6.0, 1.2}};
 
@@ -157,12 +162,10 @@ dvec3 SiteCollision::pushWalkerOut(dvec3 pos, double radius, const ShipFootprint
                 moved = true;
             }
         });
-        // The two sides of the ring, where it comes down to the platform; its opening stays free.
-        if (gate_ && pos.y < kGateCentreHeightM + kGateRadiusM) {
-            // (They are as deep as the stone blocks that hold the ring's foot.)
-            const double inner = kGateBoreM - 1.4, outer = kGateRadiusM + kRingMinorM;
+        // The two monolithic pillars of the prismatic arch; its opening stays free.
+        if (gate_ && pos.y < kArchTopY) {
             for (double side : {-1.0, 1.0})
-                moved = pushCircleOutOfRect(pos.x, pos.z, radius, side * 0.5 * (inner + outer), 0.0, 0.5 * (outer - inner), 0.9) || moved;
+                moved = pushCircleOutOfRect(pos.x, pos.z, radius, side * kArchPillarX, 0.0, kArchPillarHalfW, kArchHalfD) || moved;
         }
         // Fountains, trees and flag poles.
         for (const Post& post : posts_) {
@@ -208,13 +211,12 @@ bool SiteCollision::pushBallOut(dvec3& c, double radius, dvec3* normal) const {
         if (normal) *normal = n;
         touched = true;
     };
-    // Buildings: the nearest point of each box, or the nearest face when the centre is inside.
-    forBoxesNear(c.x, c.z, radius, [&](const SolidBox& box) {
+    // Helper to push a ball out of a SolidBox (buildings or arch monoliths).
+    auto pushFromBox = [&](const SolidBox& box) {
         const bool raised = box.bottom > 0;
         if (c.y - radius >= box.top || (raised && c.y + radius <= box.bottom)) return;
         dvec3 rel(0.0, c.y, 0.0);
         box.local(c.x, c.z, rel.x, rel.z);
-        // Pushes are worked out in the box's own axes, then turned back.
         auto boxPush = [&](const dvec3& n, double depth) {
             dvec3 w(0.0, n.y, 0.0);
             box.outward(n.x, n.z, w.x, w.z);
@@ -234,7 +236,9 @@ bool SiteCollision::pushBallOut(dvec3& c, double radius, dvec3* normal) const {
         else if (toTop <= toX && toTop <= toZ) boxPush({0, 1, 0}, toTop + radius);
         else if (toX < toZ) boxPush({rel.x < 0 ? -1.0 : 1.0, 0, 0}, toX + radius);
         else boxPush({0, 0, rel.z < 0 ? -1.0 : 1.0}, toZ + radius);
-    });
+    };
+    // Buildings: the nearest point of each box, or the nearest face when the centre is inside.
+    forBoxesNear(c.x, c.z, radius, pushFromBox);
     // The platform: a ball over it is lifted onto it; one that comes at a step from the side is lifted
     // or kept off, whichever is the shorter way.
     const double under = gate_ ? gatePlatformHeightM(c.x, c.z) : 0.0;
@@ -256,16 +260,12 @@ bool SiteCollision::pushBallOut(dvec3& c, double radius, dvec3* normal) const {
         else if (d > 1e-9) push({dx / d, 0, dz / d}, side);
         else push({1, 0, 0}, side);
     }
-    // The ring: a torus standing in the plane z = 0.
+    // The prismatic arch: two monolithic pillars and the lintel above, leaving the opening free.
     if (gate_) {
-        const double dy = c.y - kGateCentreHeightM;
-        const double fromAxis = std::hypot(c.x, dy);
-        const double inPlane = fromAxis - kGateRadiusM;
-        const double dist = std::hypot(inPlane, c.z);
-        if (dist < kRingMinorM + radius && fromAxis > 1e-9) {
-            dvec3 n = dist > 1e-9 ? dvec3(c.x / fromAxis * inPlane, dy / fromAxis * inPlane, c.z) / dist : dvec3(0, 0, 1);
-            push(n, kRingMinorM + radius - dist);
+        for (double side : {-1.0, 1.0}) {
+            pushFromBox({side * kArchPillarX, 0.0, kArchPillarHalfW, kArchHalfD, kArchTopY, 0.0});
         }
+        pushFromBox({0.0, 0.0, kArchPillarX + kArchPillarHalfW, kArchHalfD, kArchTopY, kArchLintelBottomY});
     }
     return touched;
 }

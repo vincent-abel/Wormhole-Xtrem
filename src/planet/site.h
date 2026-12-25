@@ -30,6 +30,8 @@ struct GateAddress {
 char gateSymbolChar(int symbol);
 int gateSymbolFromChar(char c);   // -1 when the character is not a symbol
 std::string gateAddressText(const GateAddress& a);
+// Readable grouped alphanumeric code (e.g. "K49-X2M-7").
+std::string gateCodeFormatted(const GateAddress& a);
 
 // Address of a level-1 cell; false when the cell is too far from the centre to have one.
 bool encodeGateAddress(const CellKey& cell, GateAddress& out);

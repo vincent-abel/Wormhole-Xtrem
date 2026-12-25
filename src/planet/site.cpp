@@ -57,6 +57,12 @@ std::string gateAddressText(const GateAddress& a) {
     return s;
 }
 
+std::string gateCodeFormatted(const GateAddress& a) {
+    const std::string raw = gateAddressText(a);
+    if (raw.size() != 7) return raw;
+    return raw.substr(0, 3) + "-" + raw.substr(3, 3) + "-" + raw.substr(6, 1);
+}
+
 bool encodeGateAddress(const CellKey& cell, GateAddress& out) {
     if (cell.level != 1) return false;
     const int coords[3] = {cell.x + kAxisOffset, cell.y + kAxisOffset, cell.z + kAxisOffset};

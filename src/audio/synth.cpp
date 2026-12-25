@@ -203,36 +203,39 @@ float Synth::oneShot(Voice& v, bool& alive) {
             alive = t < 0.7;
             return sine(140) * decay(0.08) * 0.3f + noise() * decay(0.25) * 0.08f;
         case Sound::GateLock: {
-            // A lock closing: the short whine of the jaws, the thud of the bolt, and the ring of the metal.
-            alive = t < 1.6;
-            const float whine = float(std::sin(kTau * (180.0 + 260.0 * t) * t)) * float(saturate(t * 30.0)) * float(saturate((0.16 - t) * 20.0)) * 0.10f;
-            const double hit = std::max(t - 0.15, 0.0);
-            const float struck = t > 0.15 ? 1.0f : 0.0f;
-            const float thud = float(std::sin(kTau * (72.0 * hit - 38.0 * hit * hit))) * float(std::exp(-hit / 0.14)) * 0.55f;
-            const float clack = noise() * float(std::exp(-hit / 0.014)) * 0.42f;
-            const float ring = float(std::sin(kTau * 523.3 * hit) + 0.6 * std::sin(kTau * 784.9 * hit) + 0.35 * std::sin(kTau * 1318.5 * hit)) * float(std::exp(-hit / 0.55)) * 0.045f;
-            return whine + (thud + clack + ring) * struck;
+            // A crystalline/mineral chime impulse: bright quartz harmonic partials with a fast strike
+            // and pure mineral ring.
+            alive = t < 1.4;
+            const float strike = float(saturate(t * 240.0));
+            const float body = float(std::sin(kTau * 880.0 * t) * 0.48 + std::sin(kTau * 1320.0 * t + 0.4) * 0.34 +
+                                     std::sin(kTau * 2112.0 * t + 1.1) * 0.22 + std::sin(kTau * 3168.0 * t + 2.0) * 0.14) *
+                               float(std::exp(-t / 0.36)) * 0.16f;
+            const float mineral = float(std::sin(kTau * 264.0 * t)) * float(std::exp(-t / 0.18)) * 0.22f;
+            const float click = noise() * float(std::exp(-t / 0.008)) * 0.14f;
+            return strike * (body + mineral + click);
         }
         case Sound::GateOpen: {
-            // The surface closes in with a hiss, bursts out with a roar and a deep boom, then falls
-            // back into a watery shimmer.
-            alive = t < 4.4;
-            const float hiss = noise() * float(saturate(t / 0.25)) * float(std::exp(-std::pow((t - 0.22) / 0.16, 2.0))) * 0.22f;
-            const float roar = noise() * float(std::exp(-std::pow((t - 0.50) / 0.24, 2.0))) * 0.55f;
-            const float boom = float(std::sin(kTau * (46.0 * t - 3.0 * t * t))) * float(std::exp(-std::pow((t - 0.55) / 0.42, 2.0))) * 0.55f;
-            const float fall = noise() * float(t > 0.6 ? std::exp(-(t - 0.6) / 0.65) : 0.0) * float(0.6 + 0.4 * std::sin(kTau * 9.0 * t)) * 0.24f;
-            const float shimmer = float(std::sin(kTau * 587.3 * t) + 0.7 * std::sin(kTau * 880.0 * t + 1.0) + 0.5 * std::sin(kTau * 1174.7 * t + 2.0)) *
-                                  float(saturate((t - 0.8) / 0.8)) * float(std::exp(-std::max(t - 1.6, 0.0) / 0.9)) * float(0.5 + 0.5 * std::sin(kTau * 3.3 * t)) * 0.035f;
-            return hiss + roar + boom + fall + shimmer;
+            // Rising luminous veins followed by a sustained mineral/glass harmonic chord as the
+            // prismatic light curtain parts.
+            alive = t < 4.2;
+            const float rise = float(saturate(t / 0.45)) * float(std::exp(-std::max(t - 0.75, 0.0) / 0.95));
+            const float sweep = float(std::sin(kTau * (220.0 + 330.0 * saturate(t / 0.9)) * t)) * rise * 0.16f;
+            const float chordEnv = float(saturate((t - 0.35) / 0.55)) * float(std::exp(-std::max(t - 1.2, 0.0) / 1.35));
+            const float chord = float(std::sin(kTau * 220.0 * t) * 0.40 + std::sin(kTau * 330.0 * t) * 0.34 +
+                                      std::sin(kTau * 495.0 * t + 0.5) * 0.26 + std::sin(kTau * 660.0 * t + 1.2) * 0.22 +
+                                      std::sin(kTau * 990.0 * t + 2.1) * 0.15 + std::sin(kTau * 1485.0 * t + 0.9) * 0.08) *
+                                chordEnv * float(0.75 + 0.25 * std::sin(kTau * 2.4 * t)) * 0.18f;
+            const float shimmer = noise() * float(std::exp(-std::pow((t - 0.65) / 0.32, 2.0))) * 0.09f;
+            return sweep + chord + shimmer;
         }
         case Sound::GateClose: {
-            // The surface is drawn back into the ring: a falling tone, a rush of air, a soft thump.
-            alive = t < 1.7;
-            const float drawn = float(std::sin(kTau * (330.0 * t - 105.0 * t * t))) * float(saturate(t * 8.0)) * float(saturate((1.2 - t) * 2.0)) * 0.16f;
-            const float air = noise() * float(std::exp(-std::pow((t - 0.95) / 0.28, 2.0))) * 0.30f;
-            const double hit = std::max(t - 1.2, 0.0);
-            const float thump = t > 1.2 ? float(std::sin(kTau * (58.0 * hit - 30.0 * hit * hit))) * float(std::exp(-hit / 0.12)) * 0.45f : 0.0f;
-            return drawn + air + thump;
+            // The prismatic curtain narrows back to the center slit: descending mineral resonance.
+            alive = t < 1.6;
+            const float env = float(saturate(t * 14.0)) * float(std::exp(-t / 0.48));
+            const float tone = float(std::sin(kTau * (660.0 * t - 160.0 * t * t)) * 0.55 +
+                                     std::sin(kTau * (990.0 * t - 240.0 * t * t) + 0.7) * 0.35) * env * 0.16f;
+            const float hush = noise() * float(std::exp(-std::pow((t - 0.5) / 0.25, 2.0))) * 0.08f;
+            return tone + hush;
         }
         case Sound::Ping: {
             // The probes' ping: a clear sonar note, then its fainter echo coming back.

@@ -13,8 +13,8 @@ double gateJetLengthM(double /*age*/) { return 0.0; }
 namespace {
 
 // Vertex material/part kinds for the solid shader.
-constexpr float kSteps = 8, kStone = 9, kAlloy = 10, kKey = 11, kDome = 12, kGlass = 13, kLamp = 14, kVein = 15, kNode = 16, kCodeSlot = 17;
-constexpr double kConsoleTilt = 0.36;    // radians: gentle lectern slope of the flat stone/glass console
+constexpr float kSteps = 8, kStone = 9, kAlloy = 10, kKey = 11, kDome = 12, kGlass = 13, kLamp = 14, kVein = 15, kNode = 16, kCodeSlot = 17,
+                kHoloScreen = 18, kRelaySteps = 19, kCeramic = 20, kTitanium = 21, kCoil = 22;
 
 struct GateVertex {
     float px, py, pz, nx, ny, nz, u, v, kind, aux;
@@ -43,8 +43,8 @@ public:
         if (length(n) < 1e-12) return;
         n = normalize(n);
         if (dot(n, (a + b + c) / 3.0 - inside) < 0) n = -n;
-        const dvec3 zero;
-        const dvec3* t = uv ? uv : &zero;
+        const dvec3 zero[3] = {};
+        const dvec3* t = uv ? uv : zero;
         push(a, n, t[0].x, t[0].y, kind, aux);
         push(b, n, t[1].x, t[1].y, kind, aux);
         push(c, n, t[2].x, t[2].y, kind, aux);
@@ -107,7 +107,7 @@ public:
             if (!faceUv) { tri(a, b, c, f.o, kind, aux); return; }
             dvec3 uv[3];
             const dvec3* p[3] = {&a, &b, &c};
-            for (int i = 0; i < 3; ++i) uv[i] = {0.5 + 0.5 * dot(*p[i] - f.o, f.x) / half.x, 0.5 + 0.5 * dot(*p[i] - f.o, f.z) / half.z, 0};
+            for (int i = 0; i < 3; ++i) uv[i] = {0.5 + 0.5 * dot(*p[i] - f.o, f.x) / half.x, 0.5 + 0.5 * dot(*p[i] - f.o, f.y) / half.y, 0};
             tri(a, b, c, f.o, kind, aux, uv);
         };
         for (int a = 0; a < 3; ++a) {
@@ -135,6 +135,7 @@ public:
     }
 };
 
+// Extrudes a convex 2D polygon along f.z with a top bevel.
 void extrude(Builder& b, const Frame& f, std::vector<dvec3> outline, double bottom, double top, double bevel, float kind, float aux, double apex = 0.0) {
     const size_t n = outline.size();
     double area = 0;
@@ -160,151 +161,381 @@ void extrude(Builder& b, const Frame& f, std::vector<dvec3> outline, double bott
     }
 }
 
-void buildPlatform(Builder& b, const dvec3& east, const dvec3& up, const dvec3& north) {
-    const Frame ground{{0, 0, 0}, east, north, up};
-    b.revolve(ground,
-              {{9.0, -1.0}, {9.0, 0.36}, {8.985, 0.39, true}, {8.955, 0.40}, {7.5, 0.40}, {7.5, 0.76}, {7.485, 0.79, true}, {7.455, 0.80},
-               {6.0, 0.80}, {6.0, 1.16}, {5.985, 1.19, true}, {5.955, 1.20}, {0.0, 1.20}},
-              256, kSteps, 0, 1, 1);
-    for (double r : {9.0, 7.5, 6.0}) {
-        const double h = r > 8 ? 0.40 : r > 7 ? 0.80 : 1.20;
-        b.revolve(ground, {{r + 0.012, h - 0.09}, {r + 0.012, h - 0.012, true}, {r, h + 0.008, true}, {r - 0.03, h + 0.012}, {r - 0.13, h + 0.012}, {r - 0.14, h}},
-                  256, kAlloy, 0, 24, 2);
+// Extrudes a convex 2D polygon in the XY plane along Z in [-halfZ, +halfZ] with crisp 45-degree
+// architectural bevels on both the front (+Z) and back (-Z) faces.
+void extrudeBeveledXY(Builder& b, std::vector<dvec3> poly, double zCenter, double halfZ, double bevelZ, double bevelXY, float kind, float aux) {
+    const size_t n = poly.size();
+    double area = 0;
+    for (size_t i = 0; i < n; ++i) area += poly[i].x * poly[(i + 1) % n].y - poly[(i + 1) % n].x * poly[i].y;
+    if (area < 0) std::reverse(poly.begin(), poly.end());
+    std::vector<dvec3> inset(n);
+    dvec3 centre;
+    for (size_t i = 0; i < n; ++i) {
+        const dvec3 &prev = poly[(i + n - 1) % n], &here = poly[i], &next = poly[(i + 1) % n];
+        const dvec3 d0 = normalize(here - prev), d1 = normalize(next - here);
+        const dvec3 n0(-d0.y, d0.x, 0), n1(-d1.y, d1.x, 0);
+        const double denom = std::max(0.35, 1.0 + dot(n0, n1));
+        inset[i] = here + (n0 + n1) * (bevelXY / denom);
+        centre += here / double(n);
     }
-    for (int i = 0; i < 28; ++i) {
-        const double a = 2 * kPi * (i + 0.5) / 28;
-        const dvec3 radial(std::sin(a), 0, std::cos(a)), tangent(std::cos(a), 0, -std::sin(a));
-        b.chamferBox({radial * 6.01 + up * 1.0, tangent, up, radial}, {0.16, 0.022, 0.02}, 0.008, kLamp, 0);
+    const double z0 = zCenter - halfZ, z1 = zCenter + halfZ;
+    const double zb0 = z0 + bevelZ, zb1 = z1 - bevelZ;
+    const dvec3 inside(centre.x, centre.y, zCenter);
+    auto pt = [](const dvec3& p, double z) { return dvec3(p.x, p.y, z); };
+    for (size_t i = 0; i < n; ++i) {
+        const size_t j = (i + 1) % n;
+        b.quad(pt(poly[i], zb0), pt(poly[j], zb0), pt(poly[j], zb1), pt(poly[i], zb1), inside, kind, aux);
+        b.quad(pt(poly[i], zb1), pt(poly[j], zb1), pt(inset[j], z1), pt(inset[i], z1), inside, kind, aux);
+        b.quad(pt(inset[i], z0), pt(inset[j], z0), pt(poly[j], zb0), pt(poly[i], zb0), inside, kind, aux);
+        b.tri(pt(centre, z1), pt(inset[i], z1), pt(inset[j], z1), inside, kind, aux);
+        b.tri(pt(centre, z0), pt(inset[j], z0), pt(inset[i], z0), inside, kind, aux);
+    }
+}
+
+// Emits a crisp razor-thin bar along segment a -> b in the XY plane (for golden inlay veins).
+void addSegmentXY(Builder& b, const dvec3& a, const dvec3& c, double zCenter, double halfW, double halfZ, float kind, float aux) {
+    const dvec3 diff = c - a;
+    const double len = length(diff);
+    if (len < 1e-6) return;
+    const dvec3 dir = diff / len;
+    const dvec3 perp(-dir.y, dir.x, 0.0);
+    const dvec3 mid = (a + c) * 0.5 + dvec3(0, 0, zCenter);
+    const Frame f{mid, dir, perp, dvec3(0, 0, 1)};
+    b.chamferBox(f, {len * 0.5 + halfW * 0.85, halfW, halfZ}, std::min(halfW, halfZ) * 0.35, kind, aux);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sleek angled dark-stone & cyan-glass holographic console (shared by Arch & Relay).
+
+void buildConsole(Builder& b, const dvec3& east, const dvec3& up, const dvec3& north, bool relayStyle) {
+    const double z = -kConsoleDistanceM;
+
+    // Slim dark basalt base plate.
+    b.chamferBox({{0, 0.032, z}, east, up, north}, {0.46, 0.032, 0.30}, 0.014, relayStyle ? kTitanium : kStone, 0);
+
+    // Slender angled pedestal leaning gently backward (~11 deg).
+    const double pedTilt = 0.19;
+    const dvec3 pedUp(0, std::cos(pedTilt), std::sin(pedTilt));
+    const dvec3 pedFwd(0, -std::sin(pedTilt), std::cos(pedTilt));
+    const dvec3 pedCenter(0, 0.48, z + 0.03);
+    // Dark stone central monolith core.
+    b.chamferBox({pedCenter, east, pedUp, pedFwd}, {0.26, 0.46, 0.13}, 0.025, relayStyle ? kTitanium : kStone, 0);
+    // Flanking brushed titanium side rails.
+    for (double s : {-1.0, 1.0}) {
+        b.chamferBox({pedCenter + east * (s * 0.285), east, pedUp, pedFwd}, {0.042, 0.48, 0.155}, 0.012, kTitanium, 0);
+    }
+
+    // Tilted glowing cyan-glass holographic tablet screen rising from the pedestal.
+    const double screenTilt = 0.44;  // ~25 deg from vertical, facing south toward the user
+    const dvec3 scrUp(0, std::cos(screenTilt), std::sin(screenTilt));
+    const dvec3 scrNormal(0, std::sin(screenTilt), -std::cos(screenTilt));
+    const dvec3 scrCenter(0, 1.24, z + 0.02);
+    const Frame scrFrame{scrCenter, east, scrUp, scrNormal};
+
+    // Thin dark metallic collar holding the bottom of the tablet.
+    b.chamferBox({scrCenter - scrUp * 0.41, east, scrUp, scrNormal}, {0.36, 0.055, 0.038}, 0.010, kTitanium, 0);
+    // Sleek glowing cyan holographic display pane (faceUv = true so shader draws crisp UI lines).
+    b.chamferBox(scrFrame, {0.37, 0.44, 0.014}, 0.005, kHoloScreen, 0, true);
+    // Thin glowing rim frame around the holographic tablet.
+    for (double s : {-1.0, 1.0}) {
+        b.chamferBox({scrCenter + east * (s * 0.372), east, scrUp, scrNormal}, {0.009, 0.44, 0.018}, 0.003, kCoil, 0);
+        b.chamferBox({scrCenter + scrUp * (s * 0.442), east, scrUp, scrNormal}, {0.375, 0.009, 0.018}, 0.003, kCoil, 0);
+    }
+
+    // 7 illuminated code-display slots along the top header of the tablet (grouped 3 - 3 - 1).
+    const double slotX[7] = {-0.26, -0.19, -0.12, -0.02, 0.05, 0.12, 0.22};
+    for (int i = 0; i < kGateLength; ++i) {
+        b.chamferBox({scrCenter + east * slotX[i] + scrUp * 0.33 + scrNormal * 0.016, east, scrUp, scrNormal}, {0.026, 0.030, 0.005}, 0.002, kCodeSlot,
+                     float(i));
+    }
+
+    // 36 compact holographic touch-keys in a 9 x 4 grid on the lower half of the tablet.
+    for (int symbol = 0; symbol < kGateSymbols; ++symbol) {
+        const int col = symbol % 9, row = symbol / 9;
+        const double kx = (col - 4.0) * 0.072;
+        const double ky = -0.04 - row * 0.056;
+        b.chamferBox({scrCenter + east * kx + scrUp * ky + scrNormal * 0.016, east, scrUp, scrNormal}, {0.026, 0.018, 0.004}, 0.002, kKey, float(symbol),
+                     true);
+    }
+
+    // Sleek activation bar near the bottom of the tablet.
+    b.chamferBox({scrCenter - scrUp * 0.31 + scrNormal * 0.017, east, scrUp, scrNormal}, {0.18, 0.018, 0.006}, 0.003, kDome, 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Option 2: Prismatic Arch (asymmetric hexagonal basalt monolith + crisp golden inlay veins +
+// dark hexagonal stepped platform).
+
+void buildHexPlatform(Builder& b, const dvec3& east, const dvec3& up, const dvec3& north) {
+    const Frame ground{{0, 0, 0}, east, north, up};
+    // 5 crisp dark basalt hexagonal steps (flat front/back edges facing south & north).
+    const double radii[5] = {9.4, 8.6, 7.8, 7.0, 6.2};
+    for (int s = 0; s < 5; ++s) {
+        const double r = radii[s];
+        const double bottom = (s == 0) ? -1.0 : s * 0.24;
+        const double top = (s + 1) * 0.24;
+        std::vector<dvec3> hex;
+        hex.reserve(6);
+        for (int k = 0; k < 6; ++k) {
+            const double a = kPi * k / 3.0;  // 0, 60, 120, 180, 240, 300 deg -> flat south/north edges
+            hex.push_back({std::cos(a) * r, std::sin(a) * r, 0.0});
+        }
+        extrude(b, ground, hex, bottom, top, 0.028, kSteps, 0);
+    }
+    // Subtle recessed warm amber step marker lamps on the top hexagonal riser.
+    for (int k = 0; k < 6; ++k) {
+        const double a0 = kPi * k / 3.0, a1 = kPi * ((k + 1) % 6) / 3.0;
+        const dvec3 p0(std::cos(a0) * 6.22, 0, std::sin(a0) * 6.22);
+        const dvec3 p1(std::cos(a1) * 6.22, 0, std::sin(a1) * 6.22);
+        const dvec3 edge = normalize(p1 - p0);
+        const dvec3 out = normalize(cross(up, edge));
+        for (double t : {0.25, 0.50, 0.75}) {
+            const dvec3 p = p0 + (p1 - p0) * t + up * 1.08;
+            b.chamferBox({p, edge, up, out}, {0.16, 0.016, 0.018}, 0.005, kLamp, 0);
+        }
     }
 }
 
 void buildPrismaticArch(Builder& b, const dvec3& east, const dvec3& up, const dvec3& north) {
-    // Threshold sill bridging the walkable opening (x in [-2.8, 2.8]).
-    b.chamferBox({{0, 1.24, 0}, east, up, north}, {2.85, 0.055, 0.78}, 0.02, kStone, 0);
-    b.chamferBox({{0, 1.298, 0}, east, up, north}, {2.80, 0.015, 0.14}, 0.006, kVein, 0.05f);
-    for (double s : {-1.0, 1.0}) {
-        b.chamferBox({{0, 1.295, s * 0.56}, east, up, north}, {2.80, 0.014, 0.045}, 0.005, kAlloy, 0);
-    }
+    // Threshold sill flush with the hexagonal opening base.
+    b.chamferBox({{0, 1.22, 0}, east, up, north}, {2.30, 0.035, 0.92}, 0.015, kStone, 0);
+    b.chamferBox({{0, 1.258, 0}, east, up, north}, {2.18, 0.012, 0.08}, 0.004, kVein, 0.05f);
 
-    // Two monolithic hexagonal pillars + asymmetric outer monolith buttresses.
-    for (double side : {-1.0, 1.0}) {
-        const Frame plinth{{side * 3.80, 1.20, 0}, east, north, up};
-        // Stepped dark stone base plinth with bronze trim.
-        b.chamferBox({{side * 3.80, 1.52, 0}, east, up, north}, {1.06, 0.34, 1.05}, 0.06, kStone, 0);
-        b.chamferBox({{side * 3.80, 1.88, 0}, east, up, north}, {1.02, 0.035, 1.01}, 0.012, kAlloy, 0);
+    // Inner hexagonal opening vertices (CCW from bottom-left):
+    // Narrower at bottom & top, widest at mid-height (y = 3.65), gently asymmetric pitched top.
+    const dvec3 I0(-2.15, 1.22, 0.0);
+    const dvec3 I1(-3.25, 3.65, 0.0);
+    const dvec3 I2(-1.65, 8.75, 0.0);
+    const dvec3 I2b(0.00, 8.52, 0.0);
+    const dvec3 I3(1.65, 8.30, 0.0);
+    const dvec3 I4(3.25, 3.65, 0.0);
+    const dvec3 I5(2.15, 1.22, 0.0);
 
-        // Main hexagonal monolith pillar shaft (y = 1.88 .. 8.85).
-        const std::vector<dvec3> hexPillar = {
-            {-0.96, -0.58, 0}, {0.96, -0.58, 0}, {1.00, 0.0, 0}, {0.96, 0.58, 0},
-            {-0.96, 0.58, 0},  {-1.00, 0.0, 0},
-        };
-        extrude(b, plinth, hexPillar, 0.68, 7.65, 0.07, kStone, 0);
+    // Outer asymmetric monolithic hexagonal silhouette vertices:
+    // Left crown rises sharply higher and steps down at the center seam onto the right crown.
+    const dvec3 O0(-3.75, 1.20, 0.0);
+    const dvec3 O1(-5.35, 3.70, 0.0);
+    const dvec3 O2(-3.00, 11.15, 0.0);
+    const dvec3 O2bL(-0.08, 10.35, 0.0);
+    const dvec3 O2bR(-0.08, 10.02, 0.0);
+    const dvec3 O3(3.05, 9.40, 0.0);
+    const dvec3 O4(5.25, 3.55, 0.0);
+    const dvec3 O5(3.75, 1.20, 0.0);
 
-        // Inner hexagonal shoulder bevel (y = 7.45 .. 8.75) angling into the lintel.
-        const dvec3 shoulderBase(side * 2.85, 7.95, 0);
-        const dvec3 shoulderDir = normalize(dvec3(-side * 0.85, 1.0, 0));
-        const dvec3 shoulderPerp = normalize(cross(north, shoulderDir));
-        b.chamferBox({shoulderBase, shoulderPerp, shoulderDir, north}, {0.58, 0.92, 0.90}, 0.05, kStone, 0);
+    const double halfZ = 1.08;
+    const double bevelZ = 0.20;
+    const double bevelXY = 0.14;
 
-        // Asymmetric outer monolith buttress: taller on the left (-x), lower stepped fin on the right (+x).
-        const double finTop = side < 0 ? 6.95 : 5.15;
-        const double finX = side * 4.88;
-        b.chamferBox({{finX, 1.20 + (finTop - 1.20) * 0.5, 0}, east, up, north}, {0.42, (finTop - 1.20) * 0.5, 0.68}, 0.06, kStone, 0);
-        b.chamferBox({{finX, finTop + 0.04, 0}, east, up, north}, {0.38, 0.04, 0.62}, 0.015, kAlloy, 0);
+    // 6 sculpted, beveled monolithic basalt slabs forming the asymmetric hexagonal arch.
+    extrudeBeveledXY(b, {I0, O0, O1, I1}, 0.0, halfZ, bevelZ, bevelXY, kStone, 0);
+    extrudeBeveledXY(b, {I1, O1, O2, I2}, 0.0, halfZ, bevelZ, bevelXY, kStone, 0);
+    extrudeBeveledXY(b, {I2, O2, O2bL, I2b}, 0.0, halfZ + 0.06, bevelZ, bevelXY, kStone, 0);
+    extrudeBeveledXY(b, {I2b, O2bR, O3, I3}, 0.0, halfZ - 0.04, bevelZ, bevelXY, kStone, 0);
+    extrudeBeveledXY(b, {I3, O3, O4, I4}, 0.0, halfZ, bevelZ, bevelXY, kStone, 0);
+    extrudeBeveledXY(b, {I4, O4, O5, I5}, 0.0, halfZ, bevelZ, bevelXY, kStone, 0);
 
-        // Rising luminous veins along both faces (south & north) and inner jamb of each pillar.
-        for (double face : {-1.0, 1.0}) {
-            b.chamferBox({{side * 3.55, 5.15, face * 0.62}, east, up, north}, {0.045, 3.35, 0.035}, 0.008, kVein, 0);
-            b.chamferBox({{side * 4.05, 4.85, face * 0.62}, east, up, north}, {0.032, 3.05, 0.030}, 0.008, kVein, 0);
-            // Diagonal metallic bronze inlay strips flanking the veins.
-            b.chamferBox({{side * 3.30, 5.15, face * 0.61}, east, up, north}, {0.025, 3.30, 0.025}, 0.006, kAlloy, 0);
-        }
-        // Inner jamb luminous vein facing the opening.
-        b.chamferBox({{side * 2.79, 4.75, 0}, east, up, north}, {0.035, 3.05, 0.055}, 0.008, kVein, 0);
+    // Recessed secondary outer flank armor plates (left & right side architectural facets).
+    const dvec3 L_lo = O1 + (O2 - O1) * 0.14;
+    const dvec3 L_hi = O1 + (O2 - O1) * 0.62;
+    const dvec3 L_out = normalize(dvec3(-(O2.y - O1.y), O2.x - O1.x, 0.0));  // outward-left
+    extrudeBeveledXY(b, {L_lo, L_lo + L_out * 0.34, L_hi + L_out * 0.24, L_hi}, 0.0, 0.72, 0.14, 0.08, kStone, 0);
 
-        // Three harmonic crystal nodes embedded flush on each pillar (nodes 0..2 left, 3..5 right).
-        for (int i = 0; i < 3; ++i) {
-            const int nodeId = (side < 0 ? i : 3 + i);
-            const double ny = 3.15 + i * 1.95;
-            for (double face : {-1.0, 1.0}) {
-                b.chamferBox({{side * 3.55, ny, face * 0.66}, east, up, north}, {0.13, 0.24, 0.045}, 0.025, kNode, float(nodeId));
-                b.chamferBox({{side * 3.55, ny, face * 0.63}, east, up, north}, {0.18, 0.30, 0.025}, 0.01, kAlloy, 0);
-            }
-        }
-    }
+    const dvec3 R_lo = O4 + (O3 - O4) * 0.12;
+    const dvec3 R_hi = O4 + (O3 - O4) * 0.56;
+    const dvec3 R_out = normalize(dvec3(O3.y - O4.y, -(O3.x - O4.x), 0.0));  // outward-right
+    extrudeBeveledXY(b, {R_lo, R_hi, R_hi + R_out * 0.24, R_lo + R_out * 0.32}, 0.0, 0.72, 0.14, 0.08, kStone, 0);
 
-    // Hexagonal monolithic crown / lintel spanning the top (y = 8.45 .. 10.15) with subtle asymmetry.
-    b.chamferBox({{0, 9.08, 0}, east, up, north}, {4.82, 0.68, 0.94}, 0.08, kStone, 0);
-    // Asymmetric faceted crown cap peaking slightly off-center at x = -0.35.
-    const Frame crownFrame{{-0.30, 9.55, 0}, east, north, up};
-    extrude(b, crownFrame, {{-4.15, -0.78, 0}, {3.85, -0.78, 0}, {4.25, 0.0, 0}, {3.85, 0.78, 0}, {-4.15, 0.78, 0}, {-4.55, 0.0, 0}}, 0.0, 0.62, 0.14, kStone, 0,
-            0.35);
-    // Taller left monolith spire accent for unmistakable asymmetric silhouette.
-    b.chamferBox({{-3.85, 9.95, 0}, east, up, north}, {0.58, 0.62, 0.64}, 0.07, kStone, 0);
-    b.chamferBox({{-3.85, 10.56, 0}, east, up, north}, {0.52, 0.04, 0.58}, 0.015, kAlloy, 0);
+    // Razor-thin continuous golden recessed inlay lines tracing the inner & mid-frame hexagon.
+    const dvec3 innerRing[6] = {I0, I1, I2, I3, I4, I5};
+    const dvec3 midRing[6] = {
+        I0 + (O0 - I0) * 0.42,
+        I1 + (O1 - I1) * 0.42,
+        I2 + (O2 - I2) * 0.40,
+        I3 + (O3 - I3) * 0.40,
+        I4 + (O4 - I4) * 0.42,
+        I5 + (O5 - I5) * 0.42,
+    };
 
-    // Crown veins converging toward the apex keystone crystal (node 6).
+    const dvec3 midCrown = midRing[2] + (midRing[3] - midRing[2]) * 0.48;
     for (double face : {-1.0, 1.0}) {
-        b.chamferBox({{0, 8.95, face * 0.95}, east, up, north}, {3.45, 0.045, 0.035}, 0.008, kVein, 0);
-        b.chamferBox({{0, 9.38, face * 0.94}, east, up, north}, {2.65, 0.032, 0.028}, 0.008, kAlloy, 0);
-        // Apex keystone crystal (node 6).
-        b.chamferBox({{0, 8.95, face * 0.99}, east, up, north}, {0.26, 0.34, 0.065}, 0.045, kNode, 6.0f);
-        b.chamferBox({{0, 8.95, face * 0.95}, east, up, north}, {0.34, 0.42, 0.035}, 0.015, kAlloy, 0);
+        const double zFace = face * (halfZ + 0.008);
+        const double zCrownL = face * (halfZ + 0.068);
+        const double zInner = face * (halfZ - 0.18);
+        // Continuous mid-frame hexagonal golden vein (stepping cleanly over the thicker left crown slab).
+        addSegmentXY(b, midRing[0], midRing[1], zFace, 0.032, 0.024, kVein, 0);
+        addSegmentXY(b, midRing[1], midRing[2], zFace, 0.032, 0.024, kVein, 0);
+        addSegmentXY(b, midRing[2], midCrown, zCrownL, 0.032, 0.024, kVein, 0);
+        addSegmentXY(b, midCrown, midRing[3], zFace, 0.032, 0.024, kVein, 0);
+        addSegmentXY(b, midRing[3], midRing[4], zFace, 0.032, 0.024, kVein, 0);
+        addSegmentXY(b, midRing[4], midRing[5], zFace, 0.032, 0.024, kVein, 0);
+        // Iconic upper-left diagonal crown golden seam rising to the asymmetric peak.
+        addSegmentXY(b, midRing[2], O2 + (I2 - O2) * 0.12, zCrownL, 0.028, 0.022, kVein, 0);
+
+        // Continuous inner-rim golden glowing frame hugging the hexagonal opening.
+        for (int i = 0; i < 5; ++i) {
+            addSegmentXY(b, innerRing[i], innerRing[i + 1], zInner, 0.034, 0.028, kVein, 0);
+        }
+        // Bottom inner threshold golden line.
+        addSegmentXY(b, I0, I5, zInner, 0.028, 0.024, kVein, 0);
     }
-    // Underside lintel vein above the opening.
-    b.chamferBox({{0, 8.40, 0}, east, up, north}, {2.85, 0.035, 0.065}, 0.008, kVein, 0);
+
+    // Inner jamb luminous golden core strips facing directly into the opening.
+    for (int i = 0; i < 5; ++i) {
+        addSegmentXY(b, innerRing[i], innerRing[i + 1], 0.0, 0.028, 0.08, kVein, 0);
+    }
+
+    // 7 sleek flush golden harmonic lock bars along the mid-frame hexagonal vein (3 left, 3 right, 1 crown).
+    const dvec3 lockPts[7] = {
+        midRing[0] + (midRing[1] - midRing[0]) * 0.55,
+        midRing[1] + (midRing[2] - midRing[1]) * 0.30,
+        midRing[1] + (midRing[2] - midRing[1]) * 0.72,
+        midRing[4] + (midRing[5] - midRing[4]) * 0.45,
+        midRing[3] + (midRing[4] - midRing[3]) * 0.70,
+        midRing[3] + (midRing[4] - midRing[3]) * 0.28,
+        midRing[2] + (midRing[3] - midRing[2]) * 0.50,
+    };
+    const dvec3 lockDirs[7] = {
+        normalize(midRing[1] - midRing[0]),
+        normalize(midRing[2] - midRing[1]),
+        normalize(midRing[2] - midRing[1]),
+        normalize(midRing[5] - midRing[4]),
+        normalize(midRing[4] - midRing[3]),
+        normalize(midRing[4] - midRing[3]),
+        normalize(midRing[3] - midRing[2]),
+    };
+    for (int i = 0; i < 7; ++i) {
+        const dvec3 dir = lockDirs[i];
+        const dvec3 perp(-dir.y, dir.x, 0.0);
+        for (double face : {-1.0, 1.0}) {
+            const double zf = face * (halfZ + (i == 6 ? 0.055 : 0.022));
+            b.chamferBox({lockPts[i] + dvec3(0, 0, zf), dir, perp, north}, {0.22, 0.068, 0.028}, 0.012, kNode, float(i));
+        }
+    }
 }
 
-void buildConsole(Builder& b, const dvec3& east, const dvec3& up, const dvec3& north) {
-    const double z = -kConsoleDistanceM;
-    // Monolithic dark stone lectern plinth.
-    b.chamferBox({{0, 0.44, z}, east, up, north}, {0.56, 0.50, 0.38}, 0.06, kStone, 0);
-    b.chamferBox({{0, 0.08, z}, east, up, north}, {0.64, 0.14, 0.46}, 0.04, kStone, 0);
-    b.chamferBox({{0, 0.94, z}, east, up, north}, {0.58, 0.025, 0.40}, 0.01, kAlloy, 0);
-
-    // Flat tilted stone & dark-glass console desk.
-    const dvec3 slope(0, std::sin(kConsoleTilt), std::cos(kConsoleTilt));
-    const dvec3 normal(0, std::cos(kConsoleTilt), -std::sin(kConsoleTilt));
-    const dvec3 head(0, 1.04, z);
-    const Frame desk{head, east, slope, normal};
-
-    b.chamferBox(desk, {0.52, 0.34, 0.045}, 0.018, kAlloy, 0);
-    b.chamferBox({head + normal * 0.044, east, slope, normal}, {0.48, 0.30, 0.012}, 0.004, kGlass, 0);
-
-    // 7 illuminated code-display slots along the top of the glass console (grouped 3 - 3 - 1).
-    const double slotX[7] = {-0.34, -0.25, -0.16, -0.03, 0.06, 0.15, 0.28};
-    for (int i = 0; i < kGateLength; ++i) {
-        b.chamferBox({head + east * slotX[i] + slope * 0.21 + normal * 0.058, east, slope, normal}, {0.036, 0.042, 0.008}, 0.003, kCodeSlot, float(i));
-    }
-    // Two thin bronze separator ticks between 3-3-1.
-    for (double sepX : {-0.095, 0.215}) {
-        b.chamferBox({head + east * sepX + slope * 0.21 + normal * 0.058, east, slope, normal}, {0.012, 0.005, 0.006}, 0.002, kAlloy, 0);
-    }
-
-    // 36 alphanumeric touch-keys in a clean 9 x 4 grid on the flat console surface.
-    for (int symbol = 0; symbol < kGateSymbols; ++symbol) {
-        const int col = symbol % 9, row = symbol / 9;
-        const double kx = (col - 4.0) * 0.095;
-        const double ky = 0.09 - row * 0.068;
-        b.chamferBox({head + east * kx + slope * ky + normal * 0.058, east, slope, normal}, {0.038, 0.025, 0.008}, 0.003, kKey, float(symbol), true);
-    }
-
-    // Sleek amber activation crystal bar at the front edge of the console.
-    b.chamferBox({head - slope * 0.22 + normal * 0.060, east, slope, normal}, {0.22, 0.022, 0.014}, 0.006, kDome, 0);
-}
-
-std::vector<GateVertex> buildGate() {
+std::vector<GateVertex> buildArchGate() {
     Builder b;
     const dvec3 east(1, 0, 0), up(0, 1, 0), north(0, 0, 1);
-    buildPlatform(b, east, up, north);
+    buildHexPlatform(b, east, up, north);
     buildPrismaticArch(b, east, up, north);
-    buildConsole(b, east, up, north);
+    buildConsole(b, east, up, north, false);
     return b.verts;
 }
 
 // ---------------------------------------------------------------------------------------------
-// Solid shader: dark carved stone, brushed bronze/gold inlays, rising luminous veins, and
-// flat stone/glass console.
+// Option 1: Wormhole Relay (3 sleek oblique ceramic/titanium pylons at 120 deg with glowing
+// cyan electromagnetic coils + circular light architectural stepped platform).
+
+void buildCircularPlatform(Builder& b, const dvec3& east, const dvec3& up, const dvec3& north) {
+    const Frame ground{{0, 0, 0}, east, north, up};
+    // 5 crisp circular light-stone architectural steps rising to y = 1.20m.
+    b.revolve(ground,
+              {{8.8, -1.0}, {8.8, 0.22}, {8.78, 0.24, true}, {8.1, 0.24}, {8.1, 0.46}, {8.08, 0.48, true}, {7.4, 0.48}, {7.4, 0.70},
+               {7.38, 0.72, true}, {6.7, 0.72}, {6.7, 0.94}, {6.68, 0.96, true}, {6.0, 0.96}, {6.0, 1.18}, {5.98, 1.20, true}, {0.0, 1.20}},
+              128, kRelaySteps, 0, 1, 1);
+    // Flush metallic deck ring inlaid on the top platform.
+    b.revolve(ground, {{5.65, 1.20}, {5.65, 1.215}, {5.45, 1.215}, {5.45, 1.20}}, 128, kTitanium, 0, 16, 1);
+    b.revolve(ground, {{3.35, 1.20}, {3.35, 1.215}, {3.20, 1.215}, {3.20, 1.20}}, 128, kTitanium, 0, 16, 1);
+    // Warm-white recessed perimeter floor lights around the outer plaza ring.
+    for (int i = 0; i < 24; ++i) {
+        const double a = 2.0 * kPi * (i + 0.5) / 24.0;
+        const dvec3 radial(std::sin(a), 0, std::cos(a)), tangent(std::cos(a), 0, -std::sin(a));
+        b.chamferBox({radial * 8.95 + up * 0.018, tangent, up, radial}, {0.14, 0.015, 0.07}, 0.005, kLamp, 0);
+    }
+}
+
+void buildWormholeRelay(Builder& b, const dvec3& east, const dvec3& up, const dvec3& north) {
+    (void)east;
+    (void)north;
+    // 3 oblique pylons spaced at 120 deg: back (0 deg), front-right (+120 deg), front-left (+240 deg).
+    for (int k = 0; k < 3; ++k) {
+        const double a = 2.0 * kPi * k / 3.0;
+        const dvec3 outDir(std::sin(a), 0.0, std::cos(a));
+        const dvec3 right(std::cos(a), 0.0, -std::sin(a));
+
+        // 1. Heavy dark titanium anchor buttress foot straddling the outer steps (r = 5.5 .. 8.2m).
+        const dvec3 footBase = outDir * 6.65 + up * 0.95;
+        b.chamferBox({footBase, right, up, outDir}, {0.82, 0.95, 1.25}, 0.08, kTitanium, 0);
+        // Sloped outer stabilizer shoe reaching down to the ground at r = 8.4m.
+        const dvec3 shoeDir = normalize(outDir * 0.78 - up * 0.62);
+        const dvec3 shoePerp = normalize(cross(right, shoeDir));
+        b.chamferBox({outDir * 7.85 + up * 0.72, right, shoePerp, shoeDir}, {0.58, 0.34, 1.15}, 0.06, kTitanium, 0);
+        // Inner light-ceramic ankle guard plates flanking the foot.
+        for (double s : {-1.0, 1.0}) {
+            b.chamferBox({outDir * 5.85 + up * 1.45 + right * (s * 0.52), right, up, outDir}, {0.22, 0.42, 0.56}, 0.04, kCeramic, 0);
+        }
+
+        // 2. Circular mechanical hinge hub at r = 5.65, y = 2.25.
+        const Frame hubFrame{outDir * 5.65 + up * 2.25, outDir, up, right};
+        b.revolve(hubFrame,
+                  {{0.0, -0.82}, {0.62, -0.82}, {0.68, -0.74}, {0.68, 0.74}, {0.62, 0.82}, {0.0, 0.82}},
+                  24, kCeramic, 0, 1, 1);
+        b.revolve(hubFrame,
+                  {{0.0, -0.90}, {0.36, -0.90}, {0.40, -0.84}, {0.40, 0.84}, {0.36, 0.90}, {0.0, 0.90}},
+                  24, kTitanium, 0, 1, 1);
+
+        // 3. Main oblique leaning arm from (r = 5.55, y = 2.15) leaning inward to (r = 2.55, y = 9.95).
+        const dvec3 pBase = outDir * 5.55 + up * 2.15;
+        const dvec3 pTip = outDir * 2.55 + up * 9.95;
+        const dvec3 armAxis = normalize(pTip - pBase);
+        const double armLen = length(pTip - pBase);
+        const dvec3 armOut = normalize(cross(right, armAxis));  // points outward-up perpendicular to arm
+
+        // Dual hydraulic piston struts connecting outer foot to lower arm.
+        for (double s : {-1.0, 1.0}) {
+            const dvec3 h0 = outDir * 7.55 + up * 1.10 + right * (s * 0.46);
+            const dvec3 h1 = pBase + armAxis * 2.2 + armOut * 0.55 + right * (s * 0.46);
+            const dvec3 hDir = normalize(h1 - h0);
+            const dvec3 hPerp = normalize(cross(right, hDir));
+            b.chamferBox({(h0 + h1) * 0.5, right, hPerp, hDir}, {0.085, 0.085, length(h1 - h0) * 0.5}, 0.025, kAlloy, 0);
+        }
+
+        // Core dark titanium structural spine running the full length of the oblique arm.
+        b.chamferBox({pBase + armAxis * (armLen * 0.50), right, armAxis, armOut}, {0.46, armLen * 0.50, 0.56}, 0.07, kTitanium, 0);
+
+        // Sleek light-ceramic aerospace armor cladding along the lower-mid outer shell (t = 0.06 .. 0.68).
+        const dvec3 cladMid = pBase + armAxis * (armLen * 0.37) + armOut * 0.28;
+        b.chamferBox({cladMid, right, armAxis, armOut}, {0.62, armLen * 0.31, 0.46}, 0.08, kCeramic, 0);
+        // Mid-section stepped ceramic side cowlings.
+        for (double s : {-1.0, 1.0}) {
+            b.chamferBox({pBase + armAxis * (armLen * 0.42) + right * (s * 0.56) + armOut * 0.06, right, armAxis, armOut}, {0.14, armLen * 0.24, 0.52},
+                         0.04, kCeramic, 0);
+        }
+
+        // Upper tapered dark-titanium crown housing (t = 0.66 .. 1.00).
+        const dvec3 tipMid = pBase + armAxis * (armLen * 0.83) + armOut * 0.08;
+        b.chamferBox({tipMid, right, armAxis, armOut}, {0.42, armLen * 0.17, 0.48}, 0.07, kTitanium, 0);
+        // Subtle glowing cyan emitter slit near the inner tip.
+        b.chamferBox({pBase + armAxis * (armLen * 0.86) - armOut * 0.42, right, armAxis, armOut}, {0.08, 0.52, 0.05}, 0.015, kCoil, float(k));
+
+        // 11 stacked glowing electric-cyan electromagnetic coil fins recessed along the inner face
+        // (facing directly toward the central focal point (0, 5.25, 0)).
+        for (int c = 0; c < 11; ++c) {
+            const double t = 0.24 + (double(c) / 10.0) * 0.42;
+            const dvec3 coilPos = pBase + armAxis * (armLen * t) - armOut * 0.62;
+            b.chamferBox({coilPos, right, armAxis, armOut}, {0.36, 0.072, 0.16}, 0.018, kCoil, float(c));
+        }
+        // Dark titanium protective rail ribs flanking the electromagnetic coils.
+        for (double s : {-1.0, 1.0}) {
+            b.chamferBox({pBase + armAxis * (armLen * 0.45) - armOut * 0.48 + right * (s * 0.36), right, armAxis, armOut}, {0.065, armLen * 0.24, 0.18},
+                         0.02, kTitanium, 0);
+        }
+    }
+}
+
+std::vector<GateVertex> buildRelayGate() {
+    Builder b;
+    const dvec3 east(1, 0, 0), up(0, 1, 0), north(0, 0, 1);
+    buildCircularPlatform(b, east, up, north);
+    buildWormholeRelay(b, east, up, north);
+    buildConsole(b, east, up, north, true);
+    return b.verts;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Solid shader: clean matte carved dark basalt stone + crisp golden veins (Prismatic Arch),
+// aerospace ceramic + dark titanium + cyan electromagnetic coils (Wormhole Relay), and sleek
+// glowing cyan-glass holographic console.
 
 const char* kSolidVs = R"(
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal; layout(location=2) in vec2 aUv; layout(location=3) in vec2 aKind;
@@ -318,7 +549,7 @@ void main() {
     if (kind == 11) {
         int symbol = int(aKind.y + 0.5);
         for (int i = 0; i < 7; ++i)
-            if (uKeys[i] == symbol) p -= vec3(0.0, 0.9359, -0.3523) * 0.006;
+            if (uKeys[i] == symbol) p -= vec3(0.0, 0.4258, -0.9048) * 0.004;
     }
     vRel = placed(p);
     vPos = p;
@@ -371,7 +602,7 @@ void triplanar(vec3 p, vec3 n, float layer, float tile, out Surface s) {
     s.ao = m.a;
     vec2 tx = nx.xy * 2.0 - 1.0, ty = ny.xy * 2.0 - 1.0, tz = nz.xy * 2.0 - 1.0;
     vec3 bump = w.x * vec3(0.0, tx.y, tx.x) + w.y * vec3(ty.x, 0.0, ty.y) + w.z * vec3(tz.x, tz.y, 0.0);
-    s.n = normalize(n + bump * 1.3);
+    s.n = normalize(n + bump * 0.75);
 }
 
 vec3 shade(Surface s, vec3 view) {
@@ -399,126 +630,147 @@ void main() {
     int kind = int(vKind + 0.5);
     vec3 n = normalize(vNormal);
     vec3 view = normalize(uCameraM - vPos);
-    if (dot(n, view) < 0.0 && (kind == 8 || kind == 9)) n = -n;
-    float patches = rich(vRest * 0.13) * 0.6 + rich(vRest * 0.41 + 0.3) * 0.4;
-    float streaks = rich(vec3(vRest.x * 2.3, vRest.y * 0.12, vRest.z * 2.3 + 0.7));
+    if (dot(n, view) < 0.0 && (kind == 8 || kind == 9 || kind == 19)) n = -n;
+    float patches = rich(vRest * 0.18) * 0.6 + rich(vRest * 0.55 + 0.3) * 0.4;
     float pixel = length(fwidth(vRest)) + 1e-4;
 
-    // Height along the monolith pillars (0 at platform, 1 at crown).
-    float hNorm = clamp((vRest.y - 1.25) / 7.9, 0.0, 1.0);
-    // Rising luminous vein progress: climbs with locks during dialling, surges to 1 on open.
+    float hNorm = clamp((vRest.y - 1.20) / 9.2, 0.0, 1.0);
     float dialReach = float(uLocks) / 7.0;
-    float openSurge = uOpen > 0.001 ? clamp(uAge / 0.75, 0.0, 1.0) : 0.0;
+    float openSurge = uOpen > 0.001 ? clamp(uAge / 0.65, 0.0, 1.0) : 0.0;
     float veinReach = max(dialReach, openSurge);
-    float veinActive = 1.0 - smoothstep(veinReach - 0.06, veinReach + 0.02, hNorm);
+    float veinActive = 1.0 - smoothstep(veinReach - 0.08, veinReach + 0.02, hNorm);
 
     Surface s;
     vec3 glow = vec3(0.0);
-    if (kind == 8 || kind == 9) {
-        triplanar(vRest, n, 1.0, 2.3, s);
+    if (kind == 8) {
+        // Dark carved basalt hexagonal stepped platform.
+        triplanar(vRest, n, 1.0, 2.4, s);
+        s.albedo = vec3(0.085, 0.088, 0.096) * (0.80 + 0.35 * patches);
+        s.metal = 0.04;
+        s.rough = clamp(0.68 + 0.18 * patches, 0.55, 0.90);
+        // Subtle architectural slab joints on the horizontal treads.
+        float gridX = abs(fract(vRest.x * 0.55) - 0.5);
+        float gridZ = abs(fract(vRest.z * 0.55) - 0.5);
+        float seam = (1.0 - smoothstep(0.008, 0.008 + pixel, min(gridX, gridZ) / 0.55)) * step(0.6, n.y);
+        s.albedo *= 1.0 - 0.45 * seam;
+        s.ao *= 1.0 - 0.35 * seam;
+    } else if (kind == 19) {
+        // Clean light architectural concrete/stone circular stepped platform (Wormhole Relay).
+        triplanar(vRest, n, 1.0, 2.6, s);
+        s.albedo = vec3(0.46, 0.47, 0.48) * (0.88 + 0.20 * patches);
+        s.metal = 0.02;
+        s.rough = clamp(0.62 + 0.18 * patches, 0.48, 0.85);
         float away = length(vRest.xz);
-        if (kind == 8) {
-            s.albedo *= (0.48 + 0.38 * patches);
-            float count = away < 3.0 ? 12.0 : away < 6.0 ? 24.0 : away < 7.5 ? 32.0 : 40.0;
-            float slice = atan(vRest.z, vRest.x) / 6.2831853 * count + (away < 3.0 ? 0.5 : 0.0);
-            float across = min(fract(slice), 1.0 - fract(slice)) * 6.2831853 * max(away, 0.5) / count;
-            float joint = (1.0 - smoothstep(0.011, 0.011 + pixel, across)) * clamp(0.03 / pixel, 0.0, 1.0);
-            joint = max(joint, (1.0 - smoothstep(0.011, 0.011 + pixel, abs(away - 3.0))) * clamp(0.03 / pixel, 0.0, 1.0) * step(0.5, n.y));
-            s.albedo *= 0.86 + 0.28 * hash(vec2(floor(slice), count + floor(vRest.y * 2.6)));
-            s.albedo *= 1.0 - 0.7 * joint;
-            s.ao *= 1.0 - 0.6 * joint;
-            s.ao *= 0.62 + 0.38 * smoothstep(0.0, 0.25, min(min(abs(away - 6.0), abs(away - 7.5)), abs(away - 9.0)) + (1.0 - n.y) * 0.3);
-            if (vRest.y > 1.19 && n.y > 0.7) {
-                float band = smoothstep(0.02, 0.0, abs(away - 5.25) - 0.22);
-                s.albedo = mix(s.albedo, vec3(0.06, 0.06, 0.07), band * 0.85);
-                s.rough = mix(s.rough, 0.30, band);
-                float inlay = line(away - 5.25, 0.032);
-                s.albedo = mix(s.albedo, vec3(0.58, 0.44, 0.22), inlay);
-                s.metal = mix(s.metal, 1.0, inlay);
-                s.rough = mix(s.rough, 0.26, inlay);
-            }
-        } else {
-            // Dark carved basalt/slate monolith stone with subtle carved mineral veins.
-            s.albedo *= vec3(0.24, 0.23, 0.26) * (0.72 + 0.50 * patches) * (0.82 + 0.25 * streaks);
-            s.rough = clamp(s.rough * 0.92, 0.45, 0.92);
-            // Fine procedural mineral gold flecks along carved cracks.
-            float crack = 1.0 - smoothstep(0.0, 0.025, abs(rich(vRest * 1.4 + vec3(0.0, 0.3, 0.0)) - 0.5));
-            s.albedo = mix(s.albedo, vec3(0.45, 0.33, 0.16), crack * 0.35);
-            s.metal = mix(s.metal, 0.6, crack * 0.35);
-            glow += vec3(1.8, 1.05, 0.25) * crack * veinActive * (0.18 + 0.65 * uOpen + 0.35 * uDial) * uPower;
-        }
+        float count = away < 3.4 ? 12.0 : 24.0;
+        float slice = atan(vRest.z, vRest.x) / 6.2831853 * count;
+        float across = min(fract(slice), 1.0 - fract(slice)) * 6.2831853 * max(away, 0.5) / count;
+        float joint = (1.0 - smoothstep(0.009, 0.009 + pixel, across)) * step(0.6, n.y);
+        s.albedo *= 1.0 - 0.32 * joint;
+        s.ao *= 1.0 - 0.25 * joint;
+    } else if (kind == 9) {
+        // Clean matte carved dark basalt/slate monolith stone (NO speckled yellow noise).
+        triplanar(vRest, n, 1.0, 2.8, s);
+        s.albedo = vec3(0.072, 0.074, 0.080) * (0.82 + 0.34 * patches);
+        s.metal = 0.06;
+        s.rough = clamp(0.66 + 0.22 * patches, 0.52, 0.90);
+        // Subtle architectural panel seam darkening along horizontal block courses.
+        float seamY = abs(fract(vRest.y * 0.38) - 0.5) / 0.38;
+        float seam = 1.0 - smoothstep(0.008, 0.008 + pixel * 1.4, seamY);
+        s.albedo *= 1.0 - 0.32 * seam;
+        s.ao *= 1.0 - 0.28 * seam;
+    } else if (kind == 20) {
+        // Aerospace matte off-white / light-grey ceramic composite armor (Wormhole Relay).
+        triplanar(vRest, n, 0.0, 1.8, s);
+        s.albedo = vec3(0.56, 0.57, 0.58) * (0.92 + 0.14 * patches);
+        s.metal = 0.10;
+        s.rough = clamp(0.36 + 0.14 * patches, 0.28, 0.55);
+        s.n = normalize(mix(n, s.n, 0.35));
+    } else if (kind == 21) {
+        // Dark brushed gunmetal/titanium structural frame (Wormhole Relay & console rails).
+        triplanar(vRest, n, 0.0, 1.1, s);
+        s.albedo = vec3(0.11, 0.12, 0.135) * (0.85 + 0.25 * patches);
+        s.metal = 0.82;
+        s.rough = clamp(0.34 + 0.16 * patches, 0.24, 0.52);
+        s.n = normalize(mix(n, s.n, 0.45));
     } else if (kind == 10) {
-        // Brushed bronze / warm gold metallic inlays.
+        // Brushed warm metallic alloy / hydraulic pistons.
         triplanar(vRest, n, 0.0, 0.8, s);
-        s.albedo = mix(s.albedo, vec3(0.68, 0.51, 0.24), 0.72) * (0.78 + 0.40 * patches);
+        s.albedo = vec3(0.54, 0.48, 0.38) * (0.85 + 0.25 * patches);
         s.metal = 0.92;
-        s.rough = clamp(s.rough * 0.55 + 0.12, 0.16, 0.55);
+        s.rough = clamp(0.24 + 0.14 * patches, 0.16, 0.42);
     } else if (kind == 15) {
-        // Rising luminous veins embedded in the pillars and lintel.
-        triplanar(vRest, n, 0.0, 0.6, s);
-        s.albedo = vec3(0.55, 0.38, 0.15);
-        s.metal = 0.85;
-        s.rough = 0.22;
-        float pulse = 0.82 + 0.18 * sin(uTime * 4.5 - hNorm * 10.0);
-        float intensity = veinActive * (0.35 * uDial + 1.85 * uOpen + 1.2 * uLockFlash) + 0.05 * uPower;
-        glow += vec3(2.8, 1.65, 0.42) * intensity * pulse;
+        // Razor-thin continuous golden recessed inlay veins.
+        s.albedo = vec3(0.82, 0.62, 0.24);
+        s.metal = 0.90;
+        s.rough = 0.20;
+        s.ao = 1.0;
+        s.n = n;
+        float pulse = 0.90 + 0.10 * sin(uTime * 3.5 - hNorm * 8.0);
+        float intensity = 0.55 + veinActive * (0.55 * uDial + 2.15 * uOpen + 1.2 * uLockFlash);
+        glow += vec3(2.8, 1.85, 0.55) * intensity * pulse;
     } else if (kind == 16) {
-        // Harmonic crystal nodes (6 on pillars + 1 apex keystone).
+        // Architectural golden lock bars along the hexagonal inlay.
         int nodeId = int(vAux + 0.5);
         bool on = nodeId < uLocks || uOpen > 0.05;
         float flash = (nodeId == uLocks - 1 || (nodeId == 6 && uLocks > 0)) ? uLockFlash : 0.0;
-        s.albedo = vec3(0.22, 0.12, 0.03);
-        s.metal = 0.1; s.rough = 0.08; s.ao = 1.0; s.n = n;
-        float core = pow(max(dot(n, view), 0.0), 1.4);
-        glow += (on ? vec3(3.4, 1.85, 0.40) * (0.65 + 0.65 * core) * (0.9 + 0.1 * sin(uTime * 5.0 + float(nodeId)))
-                    : vec3(0.14, 0.06, 0.015) * core) + vec3(4.5, 2.8, 1.1) * flash;
+        s.albedo = vec3(0.45, 0.32, 0.12);
+        s.metal = 0.85; s.rough = 0.18; s.ao = 1.0; s.n = n;
+        glow += (on ? vec3(3.2, 2.05, 0.60) * (0.85 + 0.15 * sin(uTime * 4.0 + float(nodeId)))
+                    : vec3(0.22, 0.14, 0.04)) + vec3(4.2, 2.9, 1.2) * flash;
+    } else if (kind == 22) {
+        // Glowing electric cyan-blue electromagnetic coils (Wormhole Relay).
+        s.albedo = vec3(0.08, 0.24, 0.36);
+        s.metal = 0.3; s.rough = 0.15; s.ao = 1.0; s.n = n;
+        float pulse = 0.85 + 0.15 * sin(uTime * 5.0 - vAux * 0.6);
+        float coilGlow = 0.45 + 0.65 * uDial + 1.95 * uOpen + 1.1 * uLockFlash;
+        glow += vec3(0.35, 1.75, 3.20) * coilGlow * pulse;
+    } else if (kind == 18) {
+        // Sleek glowing cyan-glass holographic tablet display on the console.
+        s.albedo = vec3(0.04, 0.12, 0.16);
+        s.metal = 0.15; s.rough = 0.10; s.ao = 1.0; s.n = n;
+        // Crisp procedural holographic UI header & data rows.
+        float header = smoothstep(0.82, 0.84, vUv.y) * (1.0 - smoothstep(0.95, 0.97, vUv.y));
+        float rowLine = smoothstep(0.75, 0.95, sin(vUv.y * 58.0)) * step(vUv.y, 0.78) * step(0.18, vUv.y);
+        float barMask = step(0.10, vUv.x) * step(vUv.x, 0.90);
+        float border = max(smoothstep(0.45, 0.50, abs(vUv.x - 0.5)), smoothstep(0.45, 0.50, abs(vUv.y - 0.5)));
+        float ui = header * barMask * 0.55 + rowLine * barMask * 0.30 + border * 0.75 + 0.22;
+        glow += vec3(0.28, 1.15, 1.55) * ui * (0.85 + 0.35 * uOpen);
     } else if (kind == 14) {
-        // Warm amber step riser lamps.
-        s.albedo = vec3(0.05); s.metal = 0.0; s.rough = 0.2; s.ao = 1.0; s.n = n;
-        float run = fract(atan(vRest.x, vRest.z) / 6.2831853 * 3.0 - uTime * 0.45);
-        glow += vec3(1.6, 1.05, 0.45) * 0.14 * (0.4 + 0.6 * uNight) * (1.0 - uOpen)
-              + vec3(2.6, 1.55, 0.40) * (uDial * pow(run, 6.0) * 1.8 + uOpen * 1.25);
+        // Warm perimeter step riser lamps.
+        s.albedo = vec3(0.08); s.metal = 0.0; s.rough = 0.2; s.ao = 1.0; s.n = n;
+        glow += vec3(1.8, 1.45, 0.95) * (0.35 + 0.55 * uNight + 0.85 * uOpen);
     } else if (kind == 13) {
-        // Dark polished stone/glass console surface.
-        triplanar(vRest, n, 1.0, 0.8, s);
-        s.albedo = vec3(0.035, 0.038, 0.045);
-        s.metal = 0.15;
-        s.rough = 0.14;
+        s.albedo = vec3(0.04, 0.05, 0.06); s.metal = 0.2; s.rough = 0.12; s.ao = 1.0; s.n = n;
     } else if (kind == 17) {
-        // The 7 illuminated code slots on the flat console.
+        // 7 illuminated code slots on the holographic tablet header.
         int slot = int(vAux + 0.5);
         bool filled = uKeys[slot] >= 0 || slot < uLocks;
-        s.albedo = vec3(0.04, 0.05, 0.06);
-        s.metal = 0.1; s.rough = 0.12; s.ao = 1.0; s.n = n;
-        glow += filled ? vec3(2.4, 1.45, 0.38) * 1.1 : vec3(0.10, 0.08, 0.05);
+        s.albedo = vec3(0.05, 0.12, 0.16); s.metal = 0.1; s.rough = 0.12; s.ao = 1.0; s.n = n;
+        glow += filled ? vec3(1.9, 2.5, 2.8) * 1.15 : vec3(0.22, 0.68, 0.85) * 0.55;
     } else if (kind == 11) {
-        // Alphanumeric touch-keys on the flat console.
-        triplanar(vRest, n, 0.0, 0.7, s);
-        s.albedo = vec3(0.14, 0.13, 0.12);
-        s.metal = 0.75;
-        s.rough = 0.28;
+        // Holographic touch-keys.
+        s.albedo = vec3(0.06, 0.14, 0.18); s.metal = 0.2; s.rough = 0.2; s.ao = 1.0; s.n = n;
         int symbol = int(vAux + 0.5);
         bool pressed = false;
         for (int i = 0; i < 7; ++i) pressed = pressed || uKeys[i] == symbol;
-        glow += pressed ? vec3(2.8, 1.55, 0.35) * 0.9 : vec3(0.35, 0.24, 0.10) * (0.25 + 0.35 * uNight);
+        glow += pressed ? vec3(2.4, 2.0, 0.9) * 1.1 : vec3(0.24, 0.72, 0.92) * 0.42;
     } else if (kind == 12) {
-        // Amber activation crystal bar on the console.
-        s.albedo = vec3(0.30, 0.12, 0.02);
-        s.metal = 0.0; s.rough = 0.08; s.ao = 1.0; s.n = n;
-        float core = pow(max(dot(n, view), 0.0), 1.8);
-        float pulse = 0.75 + 0.25 * sin(uTime * (2.0 + 5.0 * uDial));
-        glow += vec3(2.8, 1.35, 0.28) * (0.08 + uDome * pulse) * (0.25 + 0.75 * core);
+        // Activation bar on the console.
+        s.albedo = vec3(0.08, 0.18, 0.22); s.metal = 0.0; s.rough = 0.08; s.ao = 1.0; s.n = n;
+        float pulse = 0.80 + 0.20 * sin(uTime * (2.0 + 4.0 * uDial));
+        glow += vec3(0.55, 1.85, 2.40) * (0.40 + uDome * pulse);
     } else {
         triplanar(vRest, n, 0.0, 1.0, s);
     }
 
-    if (kind != 8) s.albedo *= mix(0.68, 1.0, uPower);
+    if (kind != 8 && kind != 19) s.albedo *= mix(0.70, 1.0, uPower);
     vec3 col = shade(s, view) + glow * uPower;
     oCol = vec4(haze(col, length(vRel)), 1.0);
 })";
 
 // ---------------------------------------------------------------------------------------------
-// Open arch: vertical golden/amber prismatic light curtain parting smoothly from the center.
+// Open Prismatic Arch: hexagonal golden-amber prismatic light curtain with twin translucent
+// vertical light pillars parting from the center and glowing hexagonal rim.
 
 const char* kPrismaticGlsl = R"(
 uint pcg(uint v) {
@@ -536,10 +788,10 @@ float smoothNoise(vec3 p) {
                f.z);
 }
 float prismaticThreads(vec2 p, float t) {
-    float a = sin(p.x * 11.0 + smoothNoise(vec3(p * 1.4, t * 0.4)) * 3.5);
-    float b = sin(p.x * 23.0 - p.y * 2.5 + t * 1.8);
-    float c = smoothNoise(vec3(p.x * 3.2, p.y * 1.2 - t * 0.7, t * 0.25));
-    return pow(0.5 + 0.5 * a, 3.0) * 0.55 + pow(0.5 + 0.5 * b, 4.0) * 0.35 + c * 0.45;
+    float n1 = smoothNoise(vec3(p.x * 2.4, p.y * 0.55 - t * 0.45, t * 0.22));
+    float n2 = smoothNoise(vec3(p.x * 6.5 + n1 * 1.4, p.y * 0.9 - t * 0.75, t * 0.35 + 3.1));
+    float wisp = pow(0.5 + 0.5 * sin(p.x * 14.0 + n1 * 4.2), 3.0) * 0.50 + pow(n2, 2.0) * 0.55;
+    return clamp(wisp, 0.0, 1.2);
 }
 )";
 
@@ -549,17 +801,17 @@ uniform float uTime, uRippleAge;
 uniform vec2 uRippleAt;
 out vec3 vRel; out vec3 vPos; out vec3 vN; out vec2 vLocal;
 void main() {
-    // aGrid.x in [-1, 1] across opening, aGrid.y in [0, 1] from sill (1.28) to crown (8.85).
-    float x = aGrid.x * 2.82;
-    float y = mix(1.28, 8.85, aGrid.y);
+    // aGrid.x in [-1, 1] across widest opening (-3.30..3.30), aGrid.y in [0, 1] from sill (1.22) to crown (8.80).
+    float x = aGrid.x * 3.30;
+    float y = mix(1.22, 8.80, aGrid.y);
     float ripple = 0.0;
     if (uRippleAge < 4.0) {
-        float d = length(vec2(x, y - 5.25) - uRippleAt) - uRippleAge * 2.6;
+        float d = length(vec2(x, y - 5.0) - uRippleAt) - uRippleAge * 2.6;
         ripple = 0.04 * exp(-uRippleAge * 1.4) * sin(d * 8.0) * exp(-d * d * 1.1);
     }
-    float z = 0.015 * sin(x * 2.4 + uTime * 1.5) * sin(aGrid.y * 3.14159) + ripple;
+    float z = 0.014 * sin(x * 2.2 + uTime * 1.3) * sin(aGrid.y * 3.14159) + ripple;
     vPos = vec3(x, y, z);
-    vN = normalize(vec3(-0.04 * cos(x * 2.4 + uTime * 1.5), 0.0, -1.0));
+    vN = normalize(vec3(-0.03 * cos(x * 2.2 + uTime * 1.3), 0.0, -1.0));
     vLocal = vec2(aGrid.x, aGrid.y);
     vRel = placed(vPos);
     gl_Position = uViewProj * vec4(vRel, 1.0);
@@ -573,54 +825,138 @@ uniform vec3 uCameraM, uCamRight, uCamUp, uSunL;
 uniform float uAge, uClosing;
 out vec4 oCol;
 void main() {
-    // Clip cleanly to the hexagonal inner arch opening (beveled top corners above y = 7.45).
-    float absX = abs(vPos.x);
-    float maxHalfW = vPos.y > 7.45 ? mix(2.82, 1.68, clamp((vPos.y - 7.45) / 1.40, 0.0, 1.0)) : 2.82;
-    if (absX > maxHalfW) discard;
+    // Clip cleanly to the exact asymmetric inner hexagonal opening:
+    // I0(-2.15, 1.22) -> I1(-3.25, 3.65) -> I2(-1.65, 8.75) -> I3(+1.65, 8.30) -> I4(+3.25, 3.65) -> I5(+2.15, 1.22).
+    float x = vPos.x;
+    float y = vPos.y;
+    float yTop = mix(8.75, 8.30, clamp((x + 1.65) / 3.30, 0.0, 1.0));
+    if (y < 1.22 || y > yTop) discard;
 
-    // Vertical golden/amber prismatic light curtain parting smoothly from the center.
-    float partT = clamp((uAge - 0.50) / 2.10, 0.0, 1.0);
-    float smoothPart = partT * partT * (3.0 - 2.0 * partT);
-    float closeShrink = 1.0 - clamp(uClosing, 0.0, 1.0);
-    float curtainHalf = mix(0.03, 1.02, smoothPart) * closeShrink;
-    float normX = absX / max(maxHalfW, 0.01);
-    if (normX > curtainHalf) discard;
+    float leftEdge = (y < 3.65)
+        ? mix(-2.15, -3.25, (y - 1.22) / (3.65 - 1.22))
+        : mix(-3.25, -1.65, (y - 3.65) / (8.75 - 3.65));
+    float rightEdge = (y < 3.65)
+        ? mix(2.15, 3.25, (y - 1.22) / (3.65 - 1.22))
+        : mix(3.25, 1.65, (y - 3.65) / (8.30 - 3.65));
+    if (x < leftEdge || x > rightEdge) discard;
 
-    // Bright luminous parting edge where the vertical slit widens.
-    float edgeDist = curtainHalf - normX;
-    float partingEdge = exp(-edgeDist * edgeDist * 180.0) * (1.0 - 0.6 * smoothPart * closeShrink);
+    // Distance inside the hexagonal opening boundary (metres).
+    float dSide = min(x - leftEdge, rightEdge - x);
+    float dVert = min(y - 1.22, yTop - y);
+    float edgeDist = min(dSide, dVert);
 
-    vec3 view = normalize(uCameraM - vPos);
-    vec3 n = normalize(vN);
-    if (dot(n, view) < 0.0) n = -n;
-    float facing = max(dot(n, view), 0.0);
-    float fresnel = 0.04 + 0.96 * pow(1.0 - facing, 4.0);
+    float openT = clamp(uAge / 1.6, 0.0, 1.0);
+    float smoothOpen = openT * openT * (3.0 - 2.0 * openT) * (1.0 - clamp(uClosing, 0.0, 1.0));
+    if (smoothOpen < 0.005) discard;
 
     vec2 uv = gl_FragCoord.xy / uViewport;
-    float threads = prismaticThreads(vPos.xy * 0.65, uTime);
-    vec2 bend = vec2(dot(n, uCamRight), dot(n, uCamUp)) * 0.035 + vec2((threads - 0.5) * 0.006, 0.0);
+    float threads = prismaticThreads(vec2(x * 0.72, y * 0.55), uTime);
+    float wobble = (smoothNoise(vec3(x * 1.1, y * 0.55 - uTime * 0.4, uTime * 0.18)) - 0.5) * 0.24;
+
+    // Twin vertical luminous golden-ivory light pillars parting softly from the center cleft.
+    float cleftHalf = mix(0.02, 0.42, smoothOpen) + wobble * 0.55;
+    float fromCleft = abs(x) - cleftHalf;
+    float pillarCore = smoothstep(-0.18, 0.35, fromCleft) * exp(-max(fromCleft - 0.48, 0.0) * 1.25);
+    float cleftRim = exp(-pow((abs(x) - cleftHalf - 0.18) / 0.24, 2.0));
+
+    // Subtle refraction of the city skyline behind the golden veil.
+    vec2 bend = vec2((threads - 0.45) * 0.008 + sign(x) * cleftRim * 0.006, 0.003 * sin(y * 3.0 - uTime));
     vec2 bent = clamp(uv + bend, vec2(0.001), vec2(0.999));
     if (texture(uSceneDepth, bent).r > gl_FragCoord.z) bent = uv;
     vec3 behind = texture(uScene, bent).rgb;
 
-    // Prismatic golden/amber spectrum & vertical interference bands.
-    float prismShift = sin(vPos.x * 4.5 + uTime * 0.9 + threads * 2.0);
-    vec3 amberDeep = vec3(0.75, 0.34, 0.04);
-    vec3 goldBright = vec3(1.55, 1.05, 0.28);
-    vec3 ivoryPrism = vec3(1.85, 1.45, 0.78);
-    vec3 spectrum = mix(amberDeep, goldBright, 0.5 + 0.5 * prismShift);
-    spectrum = mix(spectrum, ivoryPrism, clamp(threads * 0.55, 0.0, 0.75));
+    // Warm golden-amber hexagonal rim glow + translucent ivory-gold vertical light curtains.
+    float rimGlow = exp(-edgeDist * 4.2) * 1.45 + exp(-edgeDist * 14.0) * 1.85;
+    vec3 amberGold = vec3(1.45, 0.88, 0.22);
+    vec3 ivoryLight = vec3(2.10, 1.75, 1.15);
 
-    // Vertical shimmer bands and subtle warm border along the stone jambs.
-    float centerGlow = exp(-normX * normX * 4.5) * 0.35;
-    float jambGlow = smoothstep(0.82, 1.0, normX) * 0.75;
-    vec3 light = spectrum * (0.65 + 0.70 * threads + centerGlow + jambGlow);
-    light += vec3(2.8, 2.0, 0.95) * partingEdge * 1.45;
-    light += vec3(1.4, 0.95, 0.35) * pow(1.0 - facing, 2.5) * 0.65;
+    float veilDensity = clamp((0.32 + 0.52 * pillarCore + 0.40 * cleftRim) * (0.55 + 0.65 * threads), 0.0, 0.92);
+    vec3 veilColor = mix(amberGold, ivoryLight, clamp(0.35 + 0.50 * threads + 0.35 * cleftRim, 0.0, 1.0));
+    vec3 light = veilColor * veilDensity + vec3(1.95, 1.22, 0.34) * rimGlow;
 
-    float through = 0.22 * (1.0 - fresnel);
-    vec3 col = behind * through * vec3(1.0, 0.88, 0.62) + light * (1.0 - through * 0.7);
+    // Keep the central cleft more transparent so the background buildings gleam through.
+    float transmit = mix(0.68, 0.24, clamp(veilDensity * 0.95 + rimGlow * 0.35, 0.0, 1.0));
+    vec3 col = behind * transmit * mix(vec3(1.0), vec3(1.05, 0.95, 0.78), 1.0 - transmit) + light * smoothOpen;
     oCol = vec4(haze(col, length(vRel)), 1.0);
+})";
+
+// ---------------------------------------------------------------------------------------------
+// Open Wormhole Relay: suspended 3D gravitational lensing orb + glowing cyan-gold Einstein halo.
+
+const char* kRelaySurfaceVs = R"(
+layout(location=0) in vec3 aUnit;
+uniform float uAge, uClosing, uCentreY;
+out vec3 vRel; out vec3 vPos; out vec3 vN; out vec3 vUnit;
+void main() {
+    float openT = clamp(uAge / 1.1, 0.0, 1.0);
+    float s = openT * openT * (3.0 - 2.0 * openT) * (1.0 - clamp(uClosing, 0.0, 1.0));
+    float radius = 2.65 * max(s, 0.01);
+    vPos = vec3(0.0, uCentreY, 0.0) + aUnit * radius;
+    vN = aUnit;
+    vUnit = aUnit;
+    vRel = placed(vPos);
+    gl_Position = uViewProj * vec4(vRel, 1.0);
+})";
+
+const char* kRelaySurfaceFs = R"(
+in vec3 vRel; in vec3 vPos; in vec3 vN; in vec3 vUnit;
+uniform sampler2D uScene, uSceneDepth;
+uniform vec2 uViewport;
+uniform vec3 uCameraM, uCamRight, uCamUp;
+uniform float uAge, uClosing;
+out vec4 oCol;
+void main() {
+    float openT = clamp(uAge / 1.1, 0.0, 1.0);
+    float smoothOpen = openT * openT * (3.0 - 2.0 * openT) * (1.0 - clamp(uClosing, 0.0, 1.0));
+    if (smoothOpen < 0.005) discard;
+
+    vec3 view = normalize(uCameraM - vPos);
+    vec3 n = normalize(vN);
+    float facing = max(dot(n, view), 0.0);
+    // Screen-projected normalized radius rho in [0, 1]: 0 at sphere center, 1 at outer halo edge.
+    float rho = sqrt(max(0.0, 1.0 - facing * facing));
+
+    vec2 uv = gl_FragCoord.xy / uViewport;
+    vec2 radial2 = vec2(dot(n, uCamRight), dot(n, uCamUp));
+    float rLen = length(radial2);
+    vec2 radialDir = rLen > 1e-4 ? radial2 / rLen : vec2(0.0, 1.0);
+
+    float angle = atan(radialDir.y, radialDir.x);
+    float swirl = smoothNoise(vec3(cos(angle) * 2.5, sin(angle) * 2.5, uTime * 0.45));
+
+    // Inner gravitational lensing orb (rho < 0.78) + outer luminous Einstein photon halo (0.78..1.0).
+    float orbMask = 1.0 - smoothstep(0.75, 0.79, rho);
+    float orbR = clamp(rho / 0.78, 0.0, 1.0);
+
+    // Smooth gravitational lensing distortion (zero at center to avoid pinch, strong near the limb).
+    float deflect = (0.095 * pow(orbR, 1.85)) * orbMask;
+    vec2 bent = clamp(uv - radialDir * deflect, vec2(0.002), vec2(0.998));
+    // Subtle chromatic dispersion on the refracted limb.
+    vec2 bentR = clamp(uv - radialDir * (deflect * 1.06), vec2(0.002), vec2(0.998));
+    vec2 bentB = clamp(uv - radialDir * (deflect * 0.94), vec2(0.002), vec2(0.998));
+    vec3 lensed = vec3(texture(uScene, bentR).r, texture(uScene, bent).g, texture(uScene, bentB).b);
+
+    // Subtle glassy specular & cyan-white Fresnel rim on the lensing orb.
+    float fresnel = pow(orbR, 4.2);
+    vec3 orbCol = lensed * (0.94 + 0.16 * (1.0 - orbR)) + vec3(0.45, 0.85, 1.15) * fresnel * 0.75;
+    // Crisp bright inner limb ring at rho ~ 0.77.
+    float innerRing = exp(-pow((rho - 0.765) / 0.022, 2.0));
+    // Luminous blue-cyan / pale-gold outer Einstein photon ring at rho ~ 0.84.
+    float outerRing = exp(-pow((rho - 0.835) / 0.048, 2.0)) * (0.82 + 0.32 * swirl);
+    float outerMist = exp(-pow((rho - 0.82) / 0.11, 2.0)) * 0.38;
+
+    vec3 haloColor = mix(vec3(0.45, 1.55, 2.65), vec3(1.85, 2.20, 2.55), innerRing * 0.75 + 0.25 * swirl)
+                   + vec3(0.65, 0.45, 0.18) * outerRing * 0.35;
+    vec3 haloLight = haloColor * (innerRing * 1.35 + outerRing * 1.25 + outerMist);
+
+    if (orbMask > 0.01) {
+        vec3 col = mix(haloLight, orbCol + haloLight * 0.85, orbMask);
+        oCol = vec4(haze(col, length(vRel)), clamp(orbMask + (innerRing + outerRing + outerMist) * 0.95, 0.0, 1.0) * smoothOpen);
+    } else {
+        float alpha = clamp((outerRing * 0.85 + outerMist * 0.65) * (1.0 - smoothstep(0.93, 1.0, rho)), 0.0, 1.0) * smoothOpen;
+        if (alpha < 0.004) discard;
+        oCol = vec4(haze(haloLight, length(vRel)), alpha);
+    }
 })";
 
 const char* kLightVs = R"(#version 450 core
@@ -632,7 +968,7 @@ void main() {
 const char* kLightFs = R"(
 uniform sampler2D uScene, uSceneDepth;
 uniform vec2 uViewport, uProj;
-uniform vec3 uCameraM, uCamRight, uCamUp, uCamFwd;
+uniform vec3 uCameraM, uCamRight, uCamUp, uCamFwd, uLightColor;
 uniform float uNearM, uGlow, uCentreY, uTime;
 out vec4 oCol;
 void main() {
@@ -643,21 +979,62 @@ void main() {
     if (ahead > 260.0) discard;
     vec2 ndc = uv * 2.0 - 1.0;
     vec3 pos = uCameraM + uCamRight * (ndc.x * ahead / uProj.x) + uCamUp * (ndc.y * ahead / uProj.y) + uCamFwd * ahead;
-    vec3 source = vec3(clamp(pos.x, -2.2, 2.2), clamp(pos.y, 1.6, 8.2), 0.0);
+    vec3 source = vec3(clamp(pos.x, -2.0, 2.0), clamp(pos.y, 1.8, 8.0), 0.0);
     vec3 to = source - pos;
     float d2 = dot(to, to);
     vec3 n = normalize(cross(dFdx(pos), dFdy(pos)));
     if (dot(n, uCameraM - pos) < 0.0) n = -n;
     float facing = clamp(dot(n, normalize(to)) * 0.75 + 0.25, 0.0, 1.0);
-    float power = uGlow * 48.0 / (d2 + 10.0) * (1.0 - smoothstep(50.0, 95.0, sqrt(d2)));
-    float shimmer = 0.7 + 0.4 * prismaticThreads(pos.xz * 0.45, uTime);
+    float power = uGlow * 44.0 / (d2 + 10.0) * (1.0 - smoothstep(50.0, 95.0, sqrt(d2)));
+    float shimmer = 0.75 + 0.35 * prismaticThreads(pos.xz * 0.45, uTime);
     vec3 scene = texture(uScene, uv).rgb;
     float luma = dot(scene, vec3(0.3, 0.5, 0.2));
     vec3 albedo = clamp(scene / (luma + 0.06) * 0.26, 0.03, 0.7);
-    oCol = vec4(albedo * vec3(1.0, 0.66, 0.22) * power * facing * shimmer, 1.0);
+    oCol = vec4(albedo * uLightColor * power * facing * shimmer, 1.0);
 })";
 
 constexpr int kCurtainCols = 64, kCurtainRows = 64;
+
+void uploadSolidMesh(const std::vector<GateVertex>& verts, GLuint& vao, GLuint& vbo, GLsizei& count) {
+    count = GLsizei(verts.size());
+    glGenVertexArrays(1, &vao);
+    glGenBuffers(1, &vbo);
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(verts.size() * sizeof(GateVertex)), verts.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(GateVertex), reinterpret_cast<void*>(offsetof(GateVertex, px)));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(GateVertex), reinterpret_cast<void*>(offsetof(GateVertex, nx)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GateVertex), reinterpret_cast<void*>(offsetof(GateVertex, u)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(GateVertex), reinterpret_cast<void*>(offsetof(GateVertex, kind)));
+}
+
+std::vector<float> buildUnitSphere(int slices, int stacks) {
+    std::vector<float> out;
+    out.reserve(size_t(slices) * stacks * 18);
+    auto pt = [&](int i, int j, float v[3]) {
+        const double phi = kPi * double(j) / stacks;
+        const double theta = 2.0 * kPi * double(i) / slices;
+        v[0] = float(std::sin(phi) * std::cos(theta));
+        v[1] = float(std::cos(phi));
+        v[2] = float(std::sin(phi) * std::sin(theta));
+    };
+    for (int j = 0; j < stacks; ++j) {
+        for (int i = 0; i < slices; ++i) {
+            float a[3], b[3], c[3], d[3];
+            pt(i, j, a);
+            pt(i + 1, j, b);
+            pt(i + 1, j + 1, c);
+            pt(i, j + 1, d);
+            out.insert(out.end(), {a[0], a[1], a[2], c[0], c[1], c[2], b[0], b[1], b[2],
+                                   a[0], a[1], a[2], d[0], d[1], d[2], c[0], c[1], c[2]});
+        }
+    }
+    return out;
+}
 
 struct CameraAxes {
     dvec3 right, up, fwd;
@@ -677,25 +1054,14 @@ GateRenderer::GateRenderer() {
     solidProgram_ = siteProgram("gate", kSolidVs, kSolidFs);
     surfaceProgram_ = makeProgram("gate surface", (version + kSitePlacementGlsl + kSurfaceVs).c_str(),
                                   (version + kSiteLightingGlsl + kPrismaticGlsl + kSurfaceFs).c_str());
+    relaySurfaceProgram_ = makeProgram("relay surface", (version + kSitePlacementGlsl + kRelaySurfaceVs).c_str(),
+                                       (version + kSiteLightingGlsl + kPrismaticGlsl + kRelaySurfaceFs).c_str());
     lightProgram_ = makeProgram("gate light", kLightVs, (version + kPrismaticGlsl + kLightFs).c_str());
     noise_ = makeNoiseTexture3D();
     textures_ = makeGateTextures();
 
-    const std::vector<GateVertex> gate = buildGate();
-    solidCount_ = GLsizei(gate.size());
-    glGenVertexArrays(1, &solidVao_);
-    glGenBuffers(1, &solidVbo_);
-    glBindVertexArray(solidVao_);
-    glBindBuffer(GL_ARRAY_BUFFER, solidVbo_);
-    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(gate.size() * sizeof(GateVertex)), gate.data(), GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(GateVertex), reinterpret_cast<void*>(offsetof(GateVertex, px)));
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(GateVertex), reinterpret_cast<void*>(offsetof(GateVertex, nx)));
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GateVertex), reinterpret_cast<void*>(offsetof(GateVertex, u)));
-    glEnableVertexAttribArray(3);
-    glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(GateVertex), reinterpret_cast<void*>(offsetof(GateVertex, kind)));
+    uploadSolidMesh(buildArchGate(), archVao_, archVbo_, archCount_);
+    uploadSolidMesh(buildRelayGate(), relayVao_, relayVbo_, relayCount_);
 
     std::vector<float> curtain;
     curtain.reserve(size_t(kCurtainCols) * kCurtainRows * 12);
@@ -713,15 +1079,26 @@ GateRenderer::GateRenderer() {
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(curtain.size() * sizeof(float)), curtain.data(), GL_STATIC_DRAW);
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), nullptr);
+
+    const std::vector<float> sphere = buildUnitSphere(48, 32);
+    relaySurfaceCount_ = GLsizei(sphere.size() / 3);
+    glGenVertexArrays(1, &relaySurfaceVao_);
+    glGenBuffers(1, &relaySurfaceVbo_);
+    glBindVertexArray(relaySurfaceVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, relaySurfaceVbo_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(sphere.size() * sizeof(float)), sphere.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+
     glGenVertexArrays(1, &emptyVao_);
     glBindVertexArray(0);
     glGenFramebuffers(1, &copyFbo_);
 }
 
 GateRenderer::~GateRenderer() {
-    for (GLuint b : {solidVbo_, surfaceVbo_}) glDeleteBuffers(1, &b);
-    for (GLuint v : {solidVao_, surfaceVao_, emptyVao_}) glDeleteVertexArrays(1, &v);
-    for (GLuint p : {solidProgram_, surfaceProgram_, lightProgram_}) glDeleteProgram(p);
+    for (GLuint b : {archVbo_, relayVbo_, surfaceVbo_, relaySurfaceVbo_}) glDeleteBuffers(1, &b);
+    for (GLuint v : {archVao_, relayVao_, surfaceVao_, relaySurfaceVao_, emptyVao_}) glDeleteVertexArrays(1, &v);
+    for (GLuint p : {solidProgram_, surfaceProgram_, relaySurfaceProgram_, lightProgram_}) glDeleteProgram(p);
     for (GLuint t : {noise_, textures_.albedo, textures_.normal, textures_.signs, copyColor_, copyDepth_}) glDeleteTextures(1, &t);
     glDeleteFramebuffers(1, &copyFbo_);
 }
@@ -748,8 +1125,9 @@ void GateRenderer::draw(const SiteView& view) {
     glBindTexture(GL_TEXTURE_2D_ARRAY, textures_.signs);
     setInt(solidProgram_, "uSigns", 3);
     glActiveTexture(GL_TEXTURE0);
-    glBindVertexArray(solidVao_);
-    glDrawArrays(GL_TRIANGLES, 0, solidCount_);
+    const bool relay = view.gateStyle == GateStyle::WormholeRelay;
+    glBindVertexArray(relay ? relayVao_ : archVao_);
+    glDrawArrays(GL_TRIANGLES, 0, relay ? relayCount_ : archCount_);
     glBindVertexArray(0);
 }
 
@@ -791,8 +1169,9 @@ void GateRenderer::drawSurface(const SiteView& view) {
     const int width = viewport[2], height = viewport[3];
     const CameraAxes cam = cameraAxes(view);
     const double age = std::min(view.gateAge, 1000.0);
-    const double glow = view.gateOpen * (1.0 - view.gateClosing) * (1.0 + 1.8 * std::exp(-std::pow((age - 0.85) / 0.55, 2.0)));
+    const double glow = view.gateOpen * (1.0 - view.gateClosing) * (1.0 + 1.4 * std::exp(-std::pow((age - 0.85) / 0.55, 2.0)));
     const dvec3 sunL(dot(view.sunDir, view.east), dot(view.sunDir, view.up), dot(view.sunDir, view.north));
+    const bool relay = view.gateStyle == GateStyle::WormholeRelay;
     auto sceneTextures = [&](GLuint prog) {
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, copyColor_);
@@ -816,6 +1195,7 @@ void GateRenderer::drawSurface(const SiteView& view) {
     glUseProgram(lightProgram_);
     sceneTextures(lightProgram_);
     setVec3(lightProgram_, "uCamFwd", cam.fwd);
+    setVec3(lightProgram_, "uLightColor", relay ? dvec3(0.32, 0.72, 1.05) : dvec3(1.0, 0.68, 0.24));
     glUniform2f(glGetUniformLocation(lightProgram_, "uProj"), float(cam.scaleX), float(cam.scaleY));
     setFloat(lightProgram_, "uNearM", cam.nearM);
     setFloat(lightProgram_, "uGlow", glow);
@@ -827,16 +1207,33 @@ void GateRenderer::drawSurface(const SiteView& view) {
     copyScene(width, height);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_GREATER);
-    glDepthMask(GL_TRUE);
-    setSiteCommon(surfaceProgram_, view, noise_);
-    sceneTextures(surfaceProgram_);
-    setVec3(surfaceProgram_, "uSunL", sunL);
-    setFloat(surfaceProgram_, "uAge", age);
-    setFloat(surfaceProgram_, "uClosing", view.gateClosing);
-    setFloat(surfaceProgram_, "uRippleAge", std::min(view.rippleAge, 60.0));
-    glUniform2f(glGetUniformLocation(surfaceProgram_, "uRippleAt"), view.rippleAt[0], view.rippleAt[1]);
-    glBindVertexArray(surfaceVao_);
-    glDrawArrays(GL_TRIANGLES, 0, surfaceCount_);
+    if (relay) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_BACK);
+        setSiteCommon(relaySurfaceProgram_, view, noise_);
+        sceneTextures(relaySurfaceProgram_);
+        setFloat(relaySurfaceProgram_, "uAge", age);
+        setFloat(relaySurfaceProgram_, "uClosing", view.gateClosing);
+        glBindVertexArray(relaySurfaceVao_);
+        glDrawArrays(GL_TRIANGLES, 0, relaySurfaceCount_);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_BLEND);
+        glDepthMask(GL_TRUE);
+    } else {
+        glDepthMask(GL_TRUE);
+        setSiteCommon(surfaceProgram_, view, noise_);
+        sceneTextures(surfaceProgram_);
+        setVec3(surfaceProgram_, "uSunL", sunL);
+        setFloat(surfaceProgram_, "uAge", age);
+        setFloat(surfaceProgram_, "uClosing", view.gateClosing);
+        setFloat(surfaceProgram_, "uRippleAge", std::min(view.rippleAge, 60.0));
+        glUniform2f(glGetUniformLocation(surfaceProgram_, "uRippleAt"), view.rippleAt[0], view.rippleAt[1]);
+        glBindVertexArray(surfaceVao_);
+        glDrawArrays(GL_TRIANGLES, 0, surfaceCount_);
+    }
     glBindVertexArray(0);
 }
 

@@ -74,7 +74,8 @@ SiteCollision::SiteCollision(const std::vector<SolidBox>& boxes) : gate_(false) 
     for (const SolidBox& box : boxes) file(box);
 }
 
-SiteCollision::SiteCollision(const Site& site, bool trees, const model::SiteDressing* dressing) : city_(site.city), gate_(site.gate) {
+SiteCollision::SiteCollision(const Site& site, bool trees, const model::SiteDressing* dressing)
+    : city_(site.city), gate_(site.gate), gateStyle_(siteGateStyle(site)) {
     // What stands on the plaza of a city: a walker goes round the basin, the planter, the pole, the
     // channel or the bench; the ship meets the basin's rim, the tree's crown or the pole.
     if (hasFormalPlaza(site))
@@ -162,10 +163,26 @@ dvec3 SiteCollision::pushWalkerOut(dvec3 pos, double radius, const ShipFootprint
                 moved = true;
             }
         });
-        // The two monolithic pillars of the prismatic arch; its opening stays free.
+        // The portal structure: either the two monolithic pillars of the prismatic arch,
+        // or the three oblique pylons of the wormhole relay (leaving the central opening free).
         if (gate_ && pos.y < kArchTopY) {
-            for (double side : {-1.0, 1.0})
-                moved = pushCircleOutOfRect(pos.x, pos.z, radius, side * kArchPillarX, 0.0, kArchPillarHalfW, kArchHalfD) || moved;
+            if (gateStyle_ == GateStyle::WormholeRelay) {
+                const double t = clampd((pos.y - 1.2) / 8.6, 0.0, 1.0);
+                const double rPylon = 5.8 + (2.6 - 5.8) * t;
+                const double keep = 1.15 + radius;
+                for (int k = 0; k < 3; ++k) {
+                    const double a = 2.0 * kPi * k / 3.0;
+                    const double px = std::sin(a) * rPylon, pz = std::cos(a) * rPylon;
+                    const double dx = pos.x - px, dz = pos.z - pz, d = std::hypot(dx, dz);
+                    if (d >= keep) continue;
+                    if (d > 1e-9) { pos.x = px + dx / d * keep; pos.z = pz + dz / d * keep; }
+                    else pos.x = px + keep;
+                    moved = true;
+                }
+            } else {
+                for (double side : {-1.0, 1.0})
+                    moved = pushCircleOutOfRect(pos.x, pos.z, radius, side * kArchPillarX, 0.0, kArchPillarHalfW, kArchHalfD) || moved;
+            }
         }
         // Fountains, trees and flag poles.
         for (const Post& post : posts_) {
@@ -260,12 +277,30 @@ bool SiteCollision::pushBallOut(dvec3& c, double radius, dvec3* normal) const {
         else if (d > 1e-9) push({dx / d, 0, dz / d}, side);
         else push({1, 0, 0}, side);
     }
-    // The prismatic arch: two monolithic pillars and the lintel above, leaving the opening free.
+    // The portal structure: either two arch pillars + lintel, or three oblique relay pylons.
     if (gate_) {
-        for (double side : {-1.0, 1.0}) {
-            pushFromBox({side * kArchPillarX, 0.0, kArchPillarHalfW, kArchHalfD, kArchTopY, 0.0});
+        if (gateStyle_ == GateStyle::WormholeRelay) {
+            for (int k = 0; k < 3; ++k) {
+                const double a = 2.0 * kPi * k / 3.0;
+                const dvec3 foot(std::sin(a) * 5.8, 1.2, std::cos(a) * 5.8);
+                const dvec3 tip(std::sin(a) * 2.6, 9.8, std::cos(a) * 2.6);
+                const dvec3 ab = tip - foot;
+                const double t = clampd(dot(c - foot, ab) / dot(ab, ab), 0.0, 1.0);
+                const dvec3 nearest = foot + ab * t;
+                const dvec3 out = c - nearest;
+                const double dist = length(out);
+                const double keep = 1.05 + radius;
+                if (dist < keep) {
+                    if (dist > 1e-9) push(out / dist, keep - dist);
+                    else push({std::sin(a), 0.0, std::cos(a)}, keep);
+                }
+            }
+        } else {
+            for (double side : {-1.0, 1.0}) {
+                pushFromBox({side * kArchPillarX, 0.0, kArchPillarHalfW, kArchHalfD, kArchTopY, 0.0});
+            }
+            pushFromBox({0.0, 0.0, kArchPillarX + kArchPillarHalfW, kArchHalfD, kArchTopY, kArchLintelBottomY});
         }
-        pushFromBox({0.0, 0.0, kArchPillarX + kArchPillarHalfW, kArchHalfD, kArchTopY, kArchLintelBottomY});
     }
     return touched;
 }

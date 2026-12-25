@@ -171,6 +171,7 @@ private:
     std::unordered_map<uint64_t, std::vector<uint32_t>> lots_;   // boxes of each 64 m lot
     bool city_ = false;
     bool gate_ = true;    // the site has a gate on its platform (a settlement has none)
+    GateStyle gateStyle_ = GateStyle::PrismaticArch;
 };
 
 }  // namespace wx

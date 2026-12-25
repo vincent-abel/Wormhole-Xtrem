@@ -87,6 +87,7 @@ struct SiteView {
     // open country of a settlement, as the terrain round it is veiled.
     float hazeKm = 2.6f;
     double time;
+    GateStyle gateStyle = GateStyle::PrismaticArch;
     double gateOpen;          // 0 closed .. 1 open
     int locks;                // lamps lit on the ring, 0..7
     dvec3 cameraM;            // camera position in the site's own metres (x east, y up, z north)

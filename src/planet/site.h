@@ -173,6 +173,17 @@ constexpr double kConsoleDistanceM = 16.0;    // the dialling console stands thi
 constexpr double kGatePlatformM = 1.2;        // height of the platform's top step, on which the ring stands
 constexpr double kGateSettleSeconds = 3.2;    // after the surface forms, when it is at rest and can be crossed
 
+// Portal architecture style on a site: Prismatic Arch everywhere by default, with Wormhole Relay
+// (~50% of Sci-Fi metropolises, deterministically from site.seed) as an advanced futuristic variant.
+enum class GateStyle : uint8_t { PrismaticArch, WormholeRelay };
+inline GateStyle siteGateStyle(const Site& site) {
+    if (site.era == CivilizationEra::SciFi && site.state == SettlementState::Metropolis &&
+        ((site.seed ^ (site.seed >> 1) ^ (site.seed >> 7)) & 1ull)) {
+        return GateStyle::WormholeRelay;
+    }
+    return GateStyle::PrismaticArch;
+}
+
 // Height of what one walks on at a point of the site, above the levelled ground: the three round
 // steps of the gate's platform.
 double gatePlatformHeightM(double x, double z);

@@ -1658,8 +1658,7 @@ ChunkMesh buildChunk(const Terrain& terrain, int face, int level, int ci, int cj
 
     // Steepness of the ground of a height field at a vertex, 0 flat to 1 vertical.
     auto slopeOf = [&](const std::vector<double>& field, size_t i) {
-        if (field[i] < water[i]) return 0.0;
-        auto at = [&](size_t k) { return dirs[k] * (radius + std::max(field[k], water[k])); };
+        auto at = [&](size_t k) { return dirs[k] * (radius + field[k]); };
         const dvec3 n = normalize(cross(at(i + 1) - at(i - 1), at(i + size_t(g)) - at(i - size_t(g))));
         return 1.0 - saturate(std::fabs(dot(n, dirs[i])));
     };

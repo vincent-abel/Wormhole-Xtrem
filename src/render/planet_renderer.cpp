@@ -59,14 +59,14 @@ float airWeight(float mu) {
     if (mu < 0.0) h = max(uCamR * sqrt(max(1.0 - mu * mu, 0.0)) - uPlanetR, 0.0);
     return exp(-min(h, uAlt) * 3.0 / uShell);
 }
-// The sky in the direction of `point`, seen from the ground: pale and light at the horizon, deep at
+// The sky in the direction of `ray`, seen from the ground: pale and light at the horizon, deep at
 // the zenith, a halo round the sun, a warm band low in the sky while the sun is at or below the
-// horizon, and at night a faint cool light of its own. The haze of the ground takes its colour here.
-vec3 skyColor(vec3 point) {
-    vec3 d = normalize(point);
-    float up = dot(d, uPlanetUp);                       // 1 at the zenith, 0 at the horizon
-    float sun = dot(d, uSunDir);                        // the sun's height in that direction
-    float sunUp = dot(uPlanetUp, uSunDir);              // its height at the eye
+// horizon, and at night a faint cool light of its own. Seen from orbit, `point` gives the local
+// vertical and its warm limb at the terminator.
+vec3 skyRayColor(vec3 point, vec3 ray) {
+    float sunUp = dot(uPlanetUp, uSunDir);              // sun height at the camera
+    float up = dot(ray, uPlanetUp);                     // 1 at the zenith, 0 at the horizon
+    float sun = dot(ray, uSunDir);                      // the sun's height in that direction
     float day = smoothstep(-0.10, 0.35, sunUp);
     float tw = smoothstep(-0.45, -0.12, sunUp) * (1.0 - smoothstep(0.02, 0.28, sunUp));
     float night = 1.0 - smoothstep(-0.35, -0.10, sunUp);
@@ -74,27 +74,37 @@ vec3 skyColor(vec3 point) {
     float thick = exp(-max(up, 0.0) * 2.2);
     vec3 zenith = uAtmColor * 0.35;
     vec3 horizon = mix(uAtmColor, vec3(0.60, 0.74, 0.95), 0.30);
-    vec3 col = mix(zenith, horizon, thick) * day;
+    vec3 groundCol = mix(zenith, horizon, thick) * day;
     // The dusk: what light is left of the sun is warm, low in the sky, and most of it towards where
     // the sun went down; the whole sky keeps a little of it, violet above the warm band, so that the
     // dusk lasts instead of falling to black the moment the sun is under.
     vec3 flatSun = uSunDir - uPlanetUp * sunUp;
     float fs = length(flatSun);
-    vec3 fd = d - uPlanetUp * up;
+    vec3 fd = ray - uPlanetUp * up;
     float fl = length(fd);
     float hc = fs > 1e-4 && fl > 1e-4 ? dot(fd / fl, flatSun / fs) : 1.0;
-    col += vec3(1.0, 0.40, 0.13) * tw * exp(-max(up, 0.0) * 3.5) * (0.18 + 0.82 * max(hc, 0.0)) * 0.90;
-    col += vec3(0.13, 0.09, 0.22) * tw * (0.30 + 0.70 * smoothstep(0.0, 0.5, up)) * 0.45;
+    groundCol += vec3(1.0, 0.40, 0.13) * tw * exp(-max(up, 0.0) * 3.5) * (0.18 + 0.82 * max(hc, 0.0)) * 0.90;
+    groundCol += vec3(0.13, 0.09, 0.22) * tw * (0.30 + 0.70 * smoothstep(0.0, 0.5, up)) * 0.45;
     // The halo round the sun: wide and tight, brightest while the sun is up.
     float s = max(sun, 0.0);
-    col += uSunTint * (pow(s, 6.0) * 0.12 + pow(s, 80.0) * 1.6) * (0.30 + 0.70 * day);
+    groundCol += uSunTint * (pow(s, 6.0) * 0.12 + pow(s, 80.0) * 1.6) * (0.30 + 0.70 * day);
     // Night: a faint cool light of its own, a little brighter towards the horizon.
-    col += vec3(0.018, 0.028, 0.050) * night * (0.6 + 0.4 * thick);
-    return col;
+    groundCol += vec3(0.018, 0.028, 0.050) * night * (0.6 + 0.4 * thick);
+
+    // From orbit: each point on the limb takes the sun's height there, keeping the warm band at the
+    // terminator and on the grazing limb.
+    float ptSun = dot(normalize(point), uSunDir);
+    float ptDay = smoothstep(-0.25, 0.30, ptSun);
+    vec3 spaceCol = mix(vec3(1.0, 0.45, 0.20), uAtmColor, smoothstep(-0.05, 0.40, ptSun)) * ptDay;
+    spaceCol += vec3(0.018, 0.028, 0.050) * (1.0 - smoothstep(-0.35, -0.10, ptSun));
+
+    float fromSpace = smoothstep(uShell * 0.4, uShell * 1.6, uAlt);
+    return mix(groundCol, spaceCol, fromSpace);
 }
+vec3 skyColor(vec3 point) { return skyRayColor(point, normalize(point)); }
 // The mean of the sky over the hemisphere round a point, for the light it throws on the ground.
 vec3 skyMean(vec3 point) {
-    float sunUp = dot(uPlanetUp, uSunDir);
+    float sunUp = dot(normalize(point), uSunDir);
     float day = smoothstep(-0.10, 0.35, sunUp);
     float tw = smoothstep(-0.45, -0.12, sunUp) * (1.0 - smoothstep(0.02, 0.28, sunUp));
     float night = 1.0 - smoothstep(-0.35, -0.10, sunUp);
@@ -232,7 +242,7 @@ float ringShadow(vec3 p) {
 vec3 ambientLight(vec3 point, vec3 n, vec3 dir) {
     vec3 ambient = vec3(0.015);
     if (uAtmStrength > 0.0 && uGiant == 0) {
-        vec3 sky = skyColor(point);
+        vec3 sky = skyMean(point);
         vec3 above = sky * 0.62 + 0.008;
         vec3 below = vec3(0.34, 0.24, 0.15) * (dot(sky, vec3(0.3, 0.5, 0.2)) * 1.05 + 0.02);
         float open = 0.65 + 0.35 * max(dot(n, dir), 0.0);
@@ -446,14 +456,16 @@ vec3 shadeSea(float dist, vec3 view, vec3 point, vec3 dir, float h, float above0
     // not the wave's: the waves lean the glint and the light, but they do not stir the mirror into
     // patches at a grazing view, where a little lean swings the whole of it.
     float mirror = 0.03 + 0.97 * pow(1.0 - clamp(dot(dir, -view), 0.0, 1.0), 5.0);
-    col = mix(col, skyColor(point) * 0.85, mirror * 0.7 * min(uAtmStrength, 1.0) * (1.0 - uEmissive) * (1.0 - ice));
+    col = mix(col, skyRayColor(point, reflect(view, dir)) * 0.85, mirror * 0.7 * min(uAtmStrength, 1.0) * (1.0 - uEmissive) * (1.0 - ice));
     // Foam: the water breaking where it meets the sand, and a thin ragged line beside it, the edge
     // wandering and breathing with the water. Far off it is thinner than a pixel: leave the water clean.
     float foam = 0.0;
     if (uMottledSea != 1 && ice < 1.0) {
         // How far along the ground, rather than how deep, the water stands from the line it meets the
         // sand on: the foam is a band beside that line, so a flat shallow keeps its clear colour.
-        float slope = max(fwidth(above0) / max(length(span), 1e-9), 0.02);
+        // Use the smooth vertex-interpolated slope so foam never breaks along triangle edges.
+        float c = clamp(1.0 - vSlope, 0.05, 1.0);
+        float slope = max(sqrt(max(1.0 - c * c, 0.0)) / c, 0.04);
         float hd = dn / slope;
         float ragged = noise(p0 * 3.1 + vec3(uTime * 0.12, 0.0, uTime * 0.07));
         float edge = 1.0 - smoothstep(0.0003, 0.0010, hd + 0.0004 * noise(p0 * 6.0 + vec3(uTime * 0.05, 0.0, uTime * 0.03)));
@@ -461,7 +473,7 @@ vec3 shadeSea(float dist, vec3 view, vec3 point, vec3 dir, float h, float above0
         float foamPatch = smoothstep(0.30, 0.60, noise(p0 * 5.0 + vec3(uTime * 0.03, 0.0, uTime * 0.02)) + 0.5) * (1.0 - smoothstep(0.0010, 0.0035, hd));
         float swash = 0.55 + 0.45 * sin(uTime * 1.1 + noise(p1 * 2.0) * 6.0);
         foam = swash * (edge * (0.45 + 0.55 * ragged) * 0.9 + foamPatch * 0.25) * (1.0 - unseen) * (1.0 - ice);
-        vec3 foamLight = sunColor * 0.75 * max(dot(n, uSunDir), 0.0) + ambientLight(point, n, dir) * 1.0 + skyColor(point) * 0.18;
+        vec3 foamLight = sunColor * 0.75 * max(dot(n, uSunDir), 0.0) + ambientLight(point, n, dir) * 1.0 + skyMean(point) * 0.18;
         col = mix(col, foamLight, clamp(foam, 0.0, 1.0) * 0.75);
     }
     if (uLamps > 0) col += lampsOnWater(n, view, dir, unseen) * (1.0 - uEmissive) * (1.0 - ice);
@@ -504,7 +516,8 @@ void main() {
         // where it crosses the sea level within the pixel, the sea and the shore share it.
         // By a lake or a river, whose valley is level, that relief is slight.
         float inland = uSea == 1 ? smoothstep(0.002, 0.01, vWater) : 0.0;
-        float h = vHeight + heightDetail(dist) * mix(1.0, mix(0.03, 1.0, smoothstep(0.03, 0.3, abs(vHeight - vWater))), inland);
+        float detail = heightDetail(dist) * mix(1.0, mix(0.03, 1.0, smoothstep(0.03, 0.3, abs(vHeight - vWater))), inland);
+        float h = vHeight + detail * smoothstep(-0.002, 0.001, vHeight - vWater);
         float above0 = h - vWater;                      // the height over the water: the sea, a lake, a river
         // The waterline wanders over the sand by the small relief of the shore, and breathes with the
         // water: the line where water meets sand is never straight, and it is not the mesh's one.
@@ -549,7 +562,7 @@ void main() {
         // Per kilometre of air near the ground: enough that a range three kilometres off takes a
         // quarter of the sky's colour and one at ten takes most of it, so the depth reads.
         float fog = 1.0 - exp(-path * weight * uAtmStrength * 0.10);
-        col = mix(col, skyColor(point), fog);
+        col = mix(col, skyRayColor(point, view), fog);
     }
     oCol = vec4(col, 1.0);
 })";
@@ -584,10 +597,11 @@ void main() {
     float path = max(range.y - range.x, 0.0);
     float alpha = 1.0 - exp(-path * airWeight(mu) * uAtmStrength * 3.0 / uShell);
     vec3 point = uPlanetUp * uCamR + dir * (range.x + range.y) * 0.5;
-    vec3 col = skyColor(point);
+    vec3 col = skyRayColor(point, dir);
     float lit = max(max(col.r, col.g), col.b);
     // The air is there at night as well: its own faint light shows, and the stars keep their share.
-    alpha *= mix(0.45, 1.0, smoothstep(0.0, 0.2, lit));
+    float nightFloor = mix(0.45, 0.0, smoothstep(uShell * 0.4, uShell * 1.6, uAlt));
+    alpha *= mix(nightFloor, 1.0, smoothstep(0.0, 0.2, lit));
     if (uClouds > 0.0 && uAlt < kCloudAlt && mu > -0.02) {
         // Clouds, seen from under their layer: the same field the terrain shows from above, with finer
         // detail, drifting with the wind. Thick parts are grey underneath; all of it fades into the haze

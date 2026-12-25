@@ -47,7 +47,7 @@ std::vector<std::string> Game::starLines(const StarHit& hit) const {
         GateAddress address;
         if (known) {
             for (const Planet& p : sys.planets)
-                if (p.gate && encodeGateAddress(hit.id.cell, address)) lines.push_back("Gate address " + gateAddressText(address));
+                if (p.gate && encodeGateAddress(hit.id.cell, address)) lines.push_back("Gate code    " + gateCodeFormatted(address));
         } else {
             lines.push_back("Signals      unscanned, probe it to learn more");
         }
@@ -124,7 +124,7 @@ std::vector<std::string> Game::planetLines(const Planet& p, double distKm) const
         std::string gCode;
         encodeGateCode(system_.id.cell, gCode);
         if (encodeGateAddress(system_.id.cell, address)) {
-            lines.push_back("Gate         " + gateAddressText(address) + (gateLit(pk) ? "  lit" : "  dormant") + (gCode.empty() ? "" : "   [" + gCode + "]"));
+            lines.push_back("Gate         " + gateCodeFormatted(address) + (gateLit(pk) ? "  lit" : "  dormant") + (gCode.empty() ? "" : "   [" + gCode + "]"));
         }
         const Site previewSite = generateSite(p, &civ);
         if (previewSite.city && previewSite.population > 0) {
@@ -266,9 +266,9 @@ void Game::drawDialUi() {
     using ui::Type;
     const DialLayout l = dialLayout(ui, fbW_, fbH_, addressBook_.size());
     const float lh = ui.lineHeight(), lhSmall = ui.lineHeight(Type::Small);
-    ui.window(l.window, "Gate console", "dial seven symbols");
+    ui.window(l.window, "Prismatic Arch Console", "enter 7-character code");
 
-    // The seven slots of the address being dialled; the next one to fill breathes.
+    // The seven slots of the code being entered (3-3-1); the next one to fill breathes.
     const float slotW = l.slot - ui.px(6), slotH = ui.px(66), slotY = l.y - ui.px(88);
     for (int i = 0; i < kGateLength; ++i) {
         const float sx = l.x + float(i) * l.slot;
@@ -280,24 +280,23 @@ void Game::drawDialUi() {
               filled ? Rgba{0.05f, 0.17f, 0.25f, 0.92f} : Rgba{0.02f, 0.05f, 0.08f, 0.85f});
         t.boxOutline(sx, slotY, slotW, slotH, corners, 1.0f, ui.tone(Tone::Accent, filled ? 0.80f : 0.18f + pulse));
         if (filled) {
-            const float g = std::round(slotW * 0.56f);
-            drawGlyph(gate_.dialled()[size_t(i)], sx + std::round((slotW - g) / 2), slotY + ui.px(8), g, ui.tone(Tone::Text));
-            ui.text(sx + slotW / 2, slotY + slotH - lhSmall - ui.px(3), std::string(1, gateSymbolChar(gate_.dialled()[size_t(i)])), Type::Small,
-                    ui.tone(Tone::Accent), ui::Align::Centre);
+            ui.text(sx + slotW / 2, slotY + std::round((slotH - lh) / 2), std::string(1, gateSymbolChar(gate_.dialled()[size_t(i)])), Type::Body,
+                    ui.tone(Tone::Text), ui::Align::Centre);
         } else {
             ui.text(sx + slotW / 2, slotY + std::round((slotH - lhSmall) / 2), std::to_string(i + 1), Type::Small, ui.tone(Tone::Dim, 0.45f),
                     ui::Align::Centre);
         }
+        if (i == 2 || i == 5) {
+            ui.text(sx + slotW + ui.px(3), slotY + std::round((slotH - lh) / 2), "-", Type::Body, ui.tone(Tone::Dim, 0.7f), ui::Align::Centre);
+        }
     }
-    // The 36 symbols, each with the key that types it.
+    // The 36 alphanumeric keys (0-9, A-Z).
     for (int s = 0; s < kGateSymbols; ++s) {
         const ui::Rect key{l.x + float(s % 6) * l.cell, l.y + float(s / 6) * l.cell, l.key, l.key};
         const bool hot = key.contains(cursorX_, cursorY_);
         ui.button(key, "", "", hot);
-        const float g = std::round(l.key * 0.52f);
-        drawGlyph(s, key.x + std::round((l.key - g) / 2) - ui.px(3), key.y + ui.px(9), g, ui.tone(hot ? Tone::Text : Tone::Accent));
-        ui.text(key.x + l.key - ui.px(7), key.y + l.key - lhSmall - ui.px(2), std::string(1, gateSymbolChar(s)), Type::Small,
-                ui.tone(Tone::Dim, hot ? 1.0f : 0.85f), ui::Align::Right);
+        ui.text(key.x + l.key / 2, key.y + std::round((l.key - lh) / 2), std::string(1, gateSymbolChar(s)), Type::Body,
+                ui.tone(hot ? Tone::Text : Tone::Accent), ui::Align::Centre);
     }
     // Known addresses: click one to dial it.
     ui.text(l.bookX, l.bookY - ui.px(84), rulesHold() ? "Gates you have found" : "Gates nearby", Type::Label, ui.tone(Tone::Accent, 0.9f));
@@ -314,17 +313,14 @@ void Game::drawDialUi() {
         ui.text(row.x + ui.px(14), top, ui.fit(known.name, room, Type::Body), Type::Body, ui.tone(Tone::Text, hot ? 1.0f : 0.88f));
         ui.text(row.x + row.w - ui.px(14), top + std::round((lh - lhSmall) / 2), status, Type::Small, ui.tone(known.lit ? Tone::Accent : Tone::Dim), ui::Align::Right);
         const float ay = top + lh;
-        const std::string code = gateAddressText(addressBook_[i].address);
+        const std::string code = gateCodeFormatted(addressBook_[i].address);
         ui.text(row.x + ui.px(14), ay, code, Type::Small, ui.tone(Tone::Accent));
-        const float g = ui.px(13), gx = row.x + row.w - ui.px(14) - 7 * (g + ui.px(8)) + ui.px(8);
-        for (int k = 0; k < kGateLength; ++k)
-            drawGlyph(addressBook_[i].address.symbol[size_t(k)], gx + float(k) * (g + ui.px(8)), ay + std::round((lhSmall - g) / 2), g, ui.tone(Tone::Accent, 0.85f));
     }
     GateAddress own;
     if (encodeGateAddress(system_.id.cell, own)) {
         const float fy = l.y + 6 * l.cell + ui.px(10);
-        ui.text(l.x, fy + std::round(0.975f * (ui.style(Type::Body).size - ui.style(Type::Label).size)), "This gate", Type::Label, ui.tone(Tone::Dim));
-        ui.text(l.x + ui.textWidth("THIS GATE", Type::Label) + ui.px(12), fy, gateAddressText(own), Type::Body, ui.tone(Tone::Text));
+        ui.text(l.x, fy + std::round(0.975f * (ui.style(Type::Body).size - ui.style(Type::Label).size)), "This arch", Type::Label, ui.tone(Tone::Dim));
+        ui.text(l.x + ui.textWidth("THIS ARCH", Type::Label) + ui.px(12), fy, gateCodeFormatted(own), Type::Body, ui.tone(Tone::Text));
     }
 }
 
@@ -424,7 +420,7 @@ void Game::drawHud() {
         std::string where = "On foot  -  " + formatDisplayAddress(planetDisplayName(p), pCode) + "  -  " + planetTypeName(p.type);
         std::string second = frame_.name + " (" + frame_.classLabel + ")";
         GateAddress own;
-        if (p.gate && encodeGateAddress(system_.id.cell, own)) second += "   gate address " + gateAddressText(own);
+        if (p.gate && encodeGateAddress(system_.id.cell, own)) second += "   arch code " + gateCodeFormatted(own);
         second += "   local time " + hourText(nearPlanet_, sysKm_);
         const ui::Rect head = ui.headline(cx, ui.px(14), Icon::Walker, where, second);
         drawBookmarkHud(head.x + head.w, head.y + head.h, H * 0.40f - ui.px(8));

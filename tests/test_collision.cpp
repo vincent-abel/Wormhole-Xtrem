@@ -139,9 +139,9 @@ int main() {
     const dvec3 onRoof = solid.pushWalkerOut({wall.x, wall.top, wall.z}, radius);
     CHECK(onRoof.x == wall.x && onRoof.z == wall.z);
 
-    // The ring: its sides stop him, its opening lets him through.
-    const dvec3 side = solid.pushWalkerOut({kGateRadiusM - 0.4, 1.2, 0.0}, radius);
-    CHECK(std::fabs(side.z) >= 0.9 + radius - eps || std::fabs(side.x) < kGateBoreM - 1.4 - radius + eps || std::fabs(side.x) > kGateRadiusM + 0.6);
+    // The prismatic arch: its two pillars stop him, its opening lets him through.
+    const dvec3 side = solid.pushWalkerOut({3.6, 1.2, 0.0}, radius);
+    CHECK(std::fabs(side.z) >= 1.05 + radius - eps || std::fabs(side.x) <= 2.8 - radius + eps || std::fabs(side.x) >= 4.8 + radius - eps);
     const dvec3 through = solid.pushWalkerOut({0.0, 1.2, 0.0}, radius);
     CHECK(through.x == 0.0 && through.z == 0.0);
     // The console.
@@ -189,10 +189,12 @@ int main() {
     // Coming down on a roof, it rests on it.
     dvec3 ball{wall.x, wall.top + 1.0, wall.z};
     CHECK(solid.pushBallOut(ball, 3.5, &normal) && normal.y == 1.0 && std::fabs(ball.y - (wall.top + 3.5)) < 1e-6);
-    // And it cannot fly through the ring's metal, while a ball far from it is left alone.
-    dvec3 atRing{kGateRadiusM, kGateCentreHeightM, 0.3};
-    CHECK(solid.pushBallOut(atRing, 1.0));
-    CHECK(std::hypot(std::hypot(atRing.x, atRing.y - kGateCentreHeightM) - kGateRadiusM, atRing.z) >= 1.0 + 0.6);
+    // And it cannot fly through the arch pillars or lintel, while the opening and sky stay free.
+    dvec3 atPillar{3.8, kGateCentreHeightM, 0.3};
+    CHECK(solid.pushBallOut(atPillar, 1.0));
+    CHECK(std::fabs(atPillar.z) >= 1.05 + 1.0 - eps || std::fabs(atPillar.x) <= 2.8 - 1.0 + eps || std::fabs(atPillar.x) >= 4.8 + 1.0 - eps);
+    dvec3 inOpening{0.0, kGateCentreHeightM, 0.0};
+    CHECK(!solid.pushBallOut(inOpening, 1.0));
     dvec3 away{0.0, 60.0, 30.0};
     CHECK(!solid.pushBallOut(away, 3.5));
 

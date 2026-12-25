@@ -39,27 +39,31 @@ private:
         float metallic = 0.0f, roughness = 0.7f, normalScale = 1.0f;
         float emissive[3] = {0.0f, 0.0f, 0.0f};
         float emissiveStrength = 0.0f;
-        int role = 0;  // 0=basalt, 1=steps, 2=console_stone, 3=titanium, 4=gold_vein, 5=gold_node, 6=lamp, 7=bronze_trim
+        // 0=basalt, 1=steps, 2=console_stone, 3=titanium, 4=gold_vein, 5=gold_node, 6=lamp, 7=bronze_trim,
+        // 8=relay_ceramic, 9=relay_titanium, 10=relay_granite, 11=relay_chrome, 12=relay_coil, 13=relay_copper
+        int role = 0;
     };
 
-    void loadArchGlb(const std::string& assetsDirectory);
-    void drawArchGlb(const SiteView& view);
+    void loadGlbAsset(const std::string& path, const char* label, std::vector<GlbBatch>& outBatches);
+    void drawGlbBatches(const SiteView& view, const std::vector<GlbBatch>& batches);
     void drawHoloConsole(const SiteView& view);
     void copyScene(int width, int height);
 
     GateTextures textures_;
     GLuint solidProgram_ = 0, archGlbProgram_ = 0, holoProgram_ = 0;
-    GLuint surfaceProgram_ = 0, relaySurfaceProgram_ = 0, lightProgram_ = 0, noise_ = 0;
+    GLuint surfaceProgram_ = 0, relaySurfaceProgram_ = 0, relayArcProgram_ = 0, lightProgram_ = 0, noise_ = 0;
     GLuint whiteTex_ = 0, flatNormalTex_ = 0;
     GLuint archVao_ = 0, archVbo_ = 0;
     GLuint holoVao_ = 0, holoVbo_ = 0;
     GLuint relayVao_ = 0, relayVbo_ = 0;
     GLuint surfaceVao_ = 0, surfaceVbo_ = 0;
     GLuint relaySurfaceVao_ = 0, relaySurfaceVbo_ = 0;
+    GLuint relayArcVao_ = 0, relayArcVbo_ = 0;
     GLuint emptyVao_ = 0;
-    GLsizei archCount_ = 0, holoCount_ = 0, relayCount_ = 0, surfaceCount_ = 0, relaySurfaceCount_ = 0;
+    GLsizei archCount_ = 0, holoCount_ = 0, relayCount_ = 0, surfaceCount_ = 0, relaySurfaceCount_ = 0, relayArcCount_ = 0;
     std::vector<GlbBatch> archGlb_;
-    std::vector<GLuint> archGlbTextures_;
+    std::vector<GlbBatch> relayGlb_;
+    std::vector<GLuint> glbTextures_;
     // A copy of the scene behind the portal: its colour to refract, its depth to light it.
     GLuint copyFbo_ = 0, copyColor_ = 0, copyDepth_ = 0;
     int copyW_ = 0, copyH_ = 0;

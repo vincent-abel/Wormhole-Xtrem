@@ -892,7 +892,7 @@ vec3 ggxLight(vec3 albedo, float metal, float rough, vec3 n, vec3 view, vec3 lig
 void main() {
     vec3 N = normalize(vNormal);
     vec3 view = normalize(uCameraM - vPos);
-    if (dot(N, view) < 0.0 && (uRole <= 2)) N = -N;
+    if (dot(N, view) < 0.0 && (uRole <= 2 || uRole == 10)) N = -N;
 
     // Tangent-space normal mapping (2K CC0 photographic normal map)
     vec3 T = vTangent.xyz - N * dot(N, vTangent.xyz);
@@ -907,11 +907,11 @@ void main() {
         n = normalize(T * nMap.x + B * nMap.y + N * max(nMap.z, 0.12));
     }
 
-    // Close-up micro-detail volcanic stone normal & grain blending (fades smoothly with distance)
+    // Close-up micro-detail stone/granite normal & grain blending (fades smoothly with distance)
     float camDist = length(vRel);
     float microFade = smoothstep(36.0, 5.5, camDist);
     float microGrain = 0.0;
-    if ((uRole == 0 || uRole == 1) && microFade > 0.01) {
+    if ((uRole == 0 || uRole == 1 || uRole == 10) && microFade > 0.01) {
         vec3 pHi = vPos * 14.0;
         float e = 0.018;
         float c0 = rich(pHi) * 0.65 + rich(vPos * 36.0) * 0.35;
@@ -921,7 +921,7 @@ void main() {
         vec3 grad = vec3(cx - c0, cy - c0, cz - c0) / e;
         // Project gradient onto tangent plane of n
         vec3 bump = grad - n * dot(grad, n);
-        float strength = (uRole == 0 ? 0.055 : 0.032) * microFade;
+        float strength = (uRole == 0 ? 0.055 : (uRole == 10 ? 0.022 : 0.032)) * microFade;
         n = normalize(n - bump * strength);
         microGrain = (c0 - 0.5) * microFade;
     }
@@ -953,9 +953,28 @@ void main() {
         vec3 brightMetal = albedo * 1.45 + vec3(0.04);
         albedo = mix(albedo, brightMetal, edgeWear * 0.42);
         rough = clamp(rough - edgeWear * 0.10, 0.16, 0.48);
+    } else if (uRole == 8) {
+        // Wormhole Relay pearl ceramic composite armor: crisp satin-matte aerospace panels
+        float panelTone = 0.90 + 0.20 * vCol.b;
+        albedo *= panelTone;
+        vec3 bevelSheen = albedo * 1.12 + vec3(0.03);
+        albedo = mix(albedo, bevelSheen, edgeWear * 0.38);
+        rough = clamp(rough - edgeWear * 0.08, 0.22, 0.54);
+    } else if (uRole == 9 || uRole == 11 || uRole == 13) {
+        // Wormhole Relay dark brushed titanium (9), chrome hardware (11), copper heat-sinks (13)
+        vec3 brightMetal = albedo * 1.42 + vec3(0.035);
+        albedo = mix(albedo, brightMetal, edgeWear * 0.45);
+        rough = clamp(rough - edgeWear * 0.10, 0.14, 0.48);
+    } else if (uRole == 10) {
+        // Wormhole Relay light architectural honed granite pavers (sunlit pale warm-grey stone)
+        float paverTone = 0.90 + 0.20 * vCol.b;
+        albedo = mix(albedo, vec3(0.66, 0.665, 0.66), 0.42) * paverTone * (1.0 + microGrain * 0.08);
+        vec3 wornGranite = albedo * 1.14 + vec3(0.03);
+        albedo = mix(albedo, wornGranite, edgeWear * 0.40);
+        rough = clamp(rough - edgeWear * 0.10, 0.34, 0.80);
     }
 
-    if (uRole != 1) albedo *= mix(0.75, 1.0, uPower);
+    if (uRole != 1 && uRole != 10) albedo *= mix(0.75, 1.0, uPower);
 
     // Direct sun + city shadow
     vec3 col = ggxLight(albedo, metal, rough, n, view, vSun, uSunColor * cityShadow(vPos), 0.0);
@@ -970,7 +989,7 @@ void main() {
     vec3 fa = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0);
     col += (albedo * (1.0 - metal) * around + surroundings(reflect(-view, n), rough) * fa) * ao;
 
-    // Warm golden-amber local area illumination + floor specular sheen from the open portal
+    // Warm golden-amber local area illumination + floor specular sheen from the open Prismatic Arch
     if ((uRole <= 1 || uRole == 7) && (uOpen > 0.001 || uDial > 0.001)) {
         float py = clamp(vPos.y, 1.32, 8.45);
         float halfW = py < 3.65 ? mix(2.05, 3.05, (py - 1.32) / (3.65 - 1.32))
@@ -1004,13 +1023,42 @@ void main() {
         }
     }
 
+    // Cool cyan-blue local area illumination bouncing off the Wormhole Relay ceramic pylons,
+    // titanium chassis, copper heat-sinks, and circular granite platform!
+    if ((uRole >= 8 && uRole <= 13 && uRole != 12) && (uOpen > 0.001 || uDial > 0.001)) {
+        vec3 orbCenter = vec3(0.0, 5.25, 0.0);
+        vec3 toOrb = orbCenter - vPos;
+        float dist = length(toOrb);
+        vec3 lp = toOrb / max(dist, 0.05);
+        float atten = 1.0 / (dist * dist * 0.14 + 0.55) * smoothstep(16.5, 1.5, dist);
+        float shimmer = 0.94 + 0.06 * sin(uTime * 3.4 - dist * 0.8 + vPos.y * 0.9);
+        float roleBoost = (uRole == 10) ? 1.35 : (uRole == 8 ? 1.25 : 1.45);
+        float orbPow = (0.28 * uDial + 2.35 * uOpen + 0.85 * uLockFlash) * uPower * shimmer * roleBoost;
+        vec3 orbRad = vec3(0.42, 1.48, 2.55) * orbPow * atten;
+        col += ggxLight(albedo, metal, rough, n, view, lp, orbRad, 0.40);
+
+        // Cool cyan-blue Fresnel specular reflection sheen across the circular honed granite platform
+        if (uRole == 10 && n.y > 0.55) {
+            vec3 refl = reflect(-view, n);
+            float bProj = dot(orbCenter - vPos, refl);
+            if (bProj > 0.0 && bProj < 16.0) {
+                vec3 closest = vPos + refl * bProj;
+                float dOrb = length(closest - orbCenter);
+                float orbSpec = exp(-pow(dOrb / 2.65, 2.0));
+                float fresGranite = 0.05 + 0.95 * pow(1.0 - nv, 4.0);
+                float sheen = orbSpec * fresGranite * (1.05 - rough * 0.75) * exp(-dist * 0.12);
+                col += vec3(0.55, 1.65, 2.65) * sheen * (0.18 * uDial + 1.25 * uOpen) * uPower;
+            }
+        }
+    }
+
     // Subtle warm golden glow spill onto the brushed-bronze vein channel housings
     if (uRole == 7) {
         float veinGlow = (0.25 + 0.30 * uDial + 0.75 * uOpen + 0.45 * uLockFlash) * uPower;
         col += vec3(0.14, 0.08, 0.02) * veinGlow * (0.40 + 0.60 * edgeWear);
     }
 
-    // Animated emissive inlays (golden veins, harmonic lock nodes, step lamps)
+    // Animated emissive inlays (golden veins, harmonic lock nodes, step lamps, relay cyan coils)
     float hNorm = clamp((vPos.y - 1.20) / 9.2, 0.0, 1.0);
     float dialReach = float(uLocks) / 7.0;
     float openSurge = uOpen > 0.001 ? clamp(uAge / 0.65, 0.0, 1.0) : 0.0;
@@ -1028,6 +1076,10 @@ void main() {
                    : vec3(0.32, 0.20, 0.06)) + vec3(4.0, 2.8, 1.1) * uLockFlash;
     } else if (uRole == 6) {
         glow = vec3(1.85, 1.45, 0.92) * (0.40 + 0.55 * uNight + 0.85 * uOpen);
+    } else if (uRole == 12) {
+        float wave = 0.84 + 0.16 * sin(uTime * 5.2 - vPos.y * 2.4);
+        float coilPow = 0.65 + 0.75 * uDial + 2.45 * uOpen + 1.35 * uLockFlash;
+        glow = vec3(0.22, 1.72, 3.65) * coilPow * wave;
     }
     col += glow * uPower;
     oCol = vec4(haze(col, length(vRel)), 1.0);
@@ -1295,7 +1347,9 @@ void main() {
 })";
 
 // ---------------------------------------------------------------------------------------------
-// Open Wormhole Relay: suspended 3D gravitational lensing orb + glowing cyan-gold Einstein halo.
+// Open Wormhole Relay: suspended 3D cosmic gravitational lensing orb with swirling deep-space
+// stars, luminous blue-gold Einstein photon halo, and subtle electric energy arcs climbing from
+// the 3 inner pylon coils toward the focal orb.
 
 const char* kRelaySurfaceVs = R"(
 layout(location=0) in vec3 aUnit;
@@ -1304,7 +1358,7 @@ out vec3 vRel; out vec3 vPos; out vec3 vN; out vec3 vUnit;
 void main() {
     float openT = clamp(uAge / 1.1, 0.0, 1.0);
     float s = openT * openT * (3.0 - 2.0 * openT) * (1.0 - clamp(uClosing, 0.0, 1.0));
-    float radius = 2.65 * max(s, 0.01);
+    float radius = 2.68 * max(s, 0.01);
     vPos = vec3(0.0, uCentreY, 0.0) + aUnit * radius;
     vN = aUnit;
     vUnit = aUnit;
@@ -1316,9 +1370,24 @@ const char* kRelaySurfaceFs = R"(
 in vec3 vRel; in vec3 vPos; in vec3 vN; in vec3 vUnit;
 uniform sampler2D uScene, uSceneDepth;
 uniform vec2 uViewport;
-uniform vec3 uCameraM, uCamRight, uCamUp;
+uniform vec3 uCameraM, uCamRight, uCamUp, uSunL;
 uniform float uAge, uClosing;
 out vec4 oCol;
+
+float starLayer(vec3 d, float scale, float thresh) {
+    vec3 p = d * scale;
+    ivec3 cell = ivec3(floor(p));
+    vec3 f = fract(p) - 0.5;
+    float h = cornerValue(cell);
+    if (h < thresh) return 0.0;
+    vec3 jitter = vec3(cornerValue(cell + ivec3(17, 3, 9)),
+                       cornerValue(cell + ivec3(5, 29, 13)),
+                       cornerValue(cell + ivec3(23, 11, 31))) - 0.5;
+    float dist = length(f - jitter * 0.55);
+    float twinkle = 0.72 + 0.28 * sin(uTime * (2.5 + h * 6.0) + h * 40.0);
+    return smoothstep(0.16, 0.015, dist) * twinkle * ((h - thresh) / (1.0 - thresh));
+}
+
 void main() {
     float openT = clamp(uAge / 1.1, 0.0, 1.0);
     float smoothOpen = openT * openT * (3.0 - 2.0 * openT) * (1.0 - clamp(uClosing, 0.0, 1.0));
@@ -1336,41 +1405,107 @@ void main() {
     vec2 radialDir = rLen > 1e-4 ? radial2 / rLen : vec2(0.0, 1.0);
 
     float angle = atan(radialDir.y, radialDir.x);
-    float swirl = smoothNoise(vec3(cos(angle) * 2.5, sin(angle) * 2.5, uTime * 0.45));
+    float swirl = smoothNoise(vec3(cos(angle) * 2.6, sin(angle) * 2.6, uTime * 0.48));
+    float swirl2 = smoothNoise(vec3(cos(angle * 2.0 + uTime * 0.35) * 3.0, sin(angle * 2.0 - uTime * 0.30) * 3.0, uTime * 0.65));
 
-    // Inner gravitational lensing orb (rho < 0.78) + outer luminous Einstein photon halo (0.78..1.0).
-    float orbMask = 1.0 - smoothstep(0.75, 0.79, rho);
-    float orbR = clamp(rho / 0.78, 0.0, 1.0);
+    // Inner gravitational lensing orb (rho < 0.77) + outer luminous blue-gold Einstein photon halo (0.77..1.0).
+    float orbMask = 1.0 - smoothstep(0.745, 0.785, rho);
+    float orbR = clamp(rho / 0.77, 0.0, 1.0);
 
-    // Smooth gravitational lensing distortion (zero at center to avoid pinch, strong near the limb).
-    float deflect = (0.095 * pow(orbR, 1.85)) * orbMask;
+    // Smooth optical gravitational lensing distortion (strictly zero at center to avoid pinch,
+    // clean Einstein magnification & subtle chromatic dispersion toward the limb).
+    float deflect = (0.052 * pow(orbR, 2.5)) * orbMask;
     vec2 bent = clamp(uv - radialDir * deflect, vec2(0.002), vec2(0.998));
-    // Subtle chromatic dispersion on the refracted limb.
-    vec2 bentR = clamp(uv - radialDir * (deflect * 1.06), vec2(0.002), vec2(0.998));
-    vec2 bentB = clamp(uv - radialDir * (deflect * 0.94), vec2(0.002), vec2(0.998));
+    vec2 bentR = clamp(uv - radialDir * (deflect * 1.08), vec2(0.002), vec2(0.998));
+    vec2 bentB = clamp(uv - radialDir * (deflect * 0.92), vec2(0.002), vec2(0.998));
     vec3 lensed = vec3(texture(uScene, bentR).r, texture(uScene, bent).g, texture(uScene, bentB).b);
 
-    // Subtle glassy specular & cyan-white Fresnel rim on the lensing orb.
-    float fresnel = pow(orbR, 4.2);
-    vec3 orbCol = lensed * (0.94 + 0.16 * (1.0 - orbR)) + vec3(0.45, 0.85, 1.15) * fresnel * 0.75;
-    // Crisp bright inner limb ring at rho ~ 0.77.
-    float innerRing = exp(-pow((rho - 0.765) / 0.022, 2.0));
-    // Luminous blue-cyan / pale-gold outer Einstein photon ring at rho ~ 0.84.
-    float outerRing = exp(-pow((rho - 0.835) / 0.048, 2.0)) * (0.82 + 0.32 * swirl);
-    float outerMist = exp(-pow((rho - 0.82) / 0.11, 2.0)) * 0.38;
+    // Swirling deep-space cosmic core & crisp pinpoint stars visible inside the gravitational lens.
+    vec3 rDir = normalize(refract(-view, n, 0.84));
+    float spin = uTime * 0.14 + (1.0 - orbR) * 1.65;
+    float cs = cos(spin), sn = sin(spin);
+    vec3 cosmicDir = normalize(vec3(rDir.x * cs - rDir.z * sn, rDir.y, rDir.x * sn + rDir.z * cs));
+    float neb1 = prismaticFbm(cosmicDir * 3.4 + vec3(0.0, uTime * 0.10, 0.0));
+    float neb2 = prismaticFbm(cosmicDir * 6.8 - vec3(uTime * 0.12, 0.0, uTime * 0.08));
+    float stars = starLayer(cosmicDir, 18.0, 0.84) * 1.85 + starLayer(cosmicDir, 34.0, 0.88) * 1.25;
+    vec3 deepSpace = mix(vec3(0.012, 0.032, 0.090), vec3(0.07, 0.24, 0.52), smoothstep(0.25, 0.78, neb1))
+                   + vec3(0.14, 0.44, 0.78) * pow(clamp(neb2, 0.0, 1.0), 2.2) * 0.62
+                   + vec3(0.55, 0.38, 0.14) * smoothstep(0.58, 0.86, neb1 * neb2 * 2.1) * 0.55
+                   + vec3(1.85, 2.05, 2.45) * stars;
 
-    vec3 haloColor = mix(vec3(0.45, 1.55, 2.65), vec3(1.85, 2.20, 2.55), innerRing * 0.75 + 0.25 * swirl)
-                   + vec3(0.65, 0.45, 0.18) * outerRing * 0.35;
-    vec3 haloLight = haloColor * (innerRing * 1.35 + outerRing * 1.25 + outerMist);
+    // Blend lensed real-world glass refraction near the limb with the rich deep-space starfield core.
+    float coreDepth = (1.0 - smoothstep(0.16, 0.86, orbR)) * 0.68 + 0.16 * (1.0 - orbR);
+    vec3 orbCol = mix(lensed * (0.92 + 0.10 * (1.0 - orbR)), deepSpace, coreDepth);
+    // Crisp glassy Fresnel rim & sunlit upper-right optical specular glint on the lens sphere.
+    float fresnel = pow(orbR, 3.6);
+    vec3 hSun = normalize(normalize(uSunL) + view);
+    float sunSpec = pow(max(dot(n, hSun), 0.0), 120.0) * 1.85;
+    float softGlint = pow(max(dot(n, hSun), 0.0), 20.0) * 0.20;
+    orbCol += vec3(0.32, 0.86, 1.40) * fresnel * 0.88
+            + vec3(1.45, 1.55, 1.70) * (sunSpec + softGlint) * orbMask
+            + vec3(1.75, 2.00, 2.40) * stars * (1.0 - orbR * 0.45) * 0.60;
+
+    // Crisp bright cyan-white inner photon ring at rho ~ 0.765.
+    float innerRing = exp(-pow((rho - 0.765) / 0.017, 2.0));
+    // Luminous blue-cyan & warm pale-gold Einstein photon halo at rho ~ 0.835.
+    float outerRing = exp(-pow((rho - 0.835) / 0.042, 2.0)) * (0.82 + 0.32 * swirl);
+    float goldFilament = exp(-pow((rho - 0.815) / 0.028, 2.0)) * (0.40 + 0.60 * swirl2);
+    float outerMist = exp(-pow((rho - 0.825) / 0.11, 2.0)) * 0.34;
+
+    vec3 cyanHalo = vec3(0.24, 1.28, 2.55);
+    vec3 goldHalo = vec3(1.85, 1.24, 0.42);
+    vec3 innerHalo = vec3(1.15, 1.85, 2.45);
+    vec3 haloLight = innerHalo * (innerRing * 1.15)
+                   + mix(cyanHalo, goldHalo, clamp(goldFilament * 0.52, 0.0, 0.55)) * (outerRing * 1.12 + outerMist);
 
     if (orbMask > 0.01) {
         vec3 col = mix(haloLight, orbCol + haloLight * 0.85, orbMask);
         oCol = vec4(haze(col, length(vRel)), clamp(orbMask + (innerRing + outerRing + outerMist) * 0.95, 0.0, 1.0) * smoothOpen);
     } else {
-        float alpha = clamp((outerRing * 0.85 + outerMist * 0.65) * (1.0 - smoothstep(0.93, 1.0, rho)), 0.0, 1.0) * smoothOpen;
+        float alpha = clamp((outerRing * 0.88 + outerMist * 0.65) * (1.0 - smoothstep(0.935, 1.0, rho)), 0.0, 1.0) * smoothOpen;
         if (alpha < 0.004) discard;
         oCol = vec4(haze(haloLight, length(vRel)), alpha);
     }
+})";
+
+// Subtle electric energy arcs climbing from the 3 inner pylon coil bays toward the focal orb.
+const char* kRelayArcVs = R"(
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aSide;
+layout(location=2) in vec3 aParam;  // x = u along arc [0..1], y = v across [-1..1], z = arc seed
+uniform float uTime, uAge, uClosing;
+out vec3 vRel; out vec3 vParam; out float vOpen;
+void main() {
+    float openT = clamp(uAge / 1.1, 0.0, 1.0);
+    vOpen = openT * openT * (3.0 - 2.0 * openT) * (1.0 - clamp(uClosing, 0.0, 1.0));
+    float u = aParam.x;
+    float s = aParam.z;
+    float env = sin(u * 3.14159265);
+    float j1 = sin(u * 14.0 - uTime * 9.5 + s * 7.3) * 0.14;
+    float j2 = sin(u * 27.0 - uTime * 15.0 + s * 13.1) * 0.06;
+    float width = (0.042 + 0.022 * sin(u * 10.0 - uTime * 6.0 + s)) * (0.45 + 0.55 * env);
+    vec3 p = aPos + aSide * (aParam.y * width + (j1 + j2) * env) + vec3(0.0, cos(u * 11.0 - uTime * 7.5 + s * 5.0) * 0.09 * env, 0.0);
+    vRel = placed(p);
+    vParam = aParam;
+    gl_Position = uViewProj * vec4(vRel, 1.0);
+})";
+
+const char* kRelayArcFs = R"(
+in vec3 vRel; in vec3 vParam; in float vOpen;
+out vec4 oCol;
+void main() {
+    if (vOpen < 0.01) discard;
+    float u = vParam.x;
+    float v = abs(vParam.y);
+    float s = vParam.z;
+    float core = exp(-v * v * 11.0);
+    float glow = exp(-v * v * 2.6) * 0.45;
+    float pulse = 0.55 + 0.45 * sin(u * 9.0 - uTime * 11.0 + s * 5.7);
+    float flicker = 0.55 + 0.45 * sin(uTime * 13.0 + s * 19.3) * sin(uTime * 5.3 + s * 7.1);
+    float ends = smoothstep(0.0, 0.12, u) * smoothstep(1.0, 0.86, u);
+    float intensity = (core + glow) * pulse * flicker * ends * vOpen * 0.85;
+    vec3 col = mix(vec3(0.28, 1.25, 2.45), vec3(1.65, 2.15, 2.55), core * 0.82) * intensity;
+    oCol = vec4(haze(col, length(vRel)), 1.0);
 })";
 
 const char* kLightVs = R"(#version 450 core
@@ -1497,7 +1632,74 @@ GLuint uploadGlbTexture(const Image& img, bool srgb) {
     return t;
 }
 
+struct RelayArcVertex {
+    float px, py, pz;
+    float sx, sy, sz;
+    float u, v, seed;
+};
+
+std::vector<RelayArcVertex> buildRelayArcs() {
+    std::vector<RelayArcVertex> out;
+    const dvec3 up(0, 1, 0);
+    const dvec3 orbCenter(0.0, kGateCentreHeightM, 0.0);
+    // 3 pylons at 120 deg, 3 slender energy arcs per pylon climbing from the inner coil bay to the focal orb.
+    const double startFrac[3] = {0.28, 0.44, 0.60};
+    const double endYOff[3] = {-0.85, 0.10, 0.95};
+    constexpr int kSegs = 22;
+
+    for (int k = 0; k < 3; ++k) {
+        const double a = 2.0 * kPi * k / 3.0;
+        const dvec3 outDir(std::sin(a), 0.0, std::cos(a));
+        const dvec3 right(std::cos(a), 0.0, -std::sin(a));
+        const dvec3 pBase = outDir * 5.62 + up * 2.28;
+        const dvec3 pTip = outDir * 2.32 + up * 10.75;
+        const dvec3 armAxis = normalize(pTip - pBase);
+        const double armLen = length(pTip - pBase);
+        dvec3 armOut = normalize(cross(right, armAxis));
+        if (dot(armOut, outDir) < 0.0) armOut = -armOut;
+
+        for (int j = 0; j < 3; ++j) {
+            const float seed = float(k * 3 + j + 1);
+            const dvec3 p0 = pBase + armAxis * (armLen * startFrac[j]) - armOut * 0.68;
+            const dvec3 toCenter = normalize(orbCenter + up * endYOff[j] - p0);
+            const dvec3 p2 = orbCenter - toCenter * 2.08 + up * (endYOff[j] * 0.65);
+            const dvec3 mid = (p0 + p2) * 0.5 + up * (0.35 + 0.18 * (j - 1)) + right * (0.14 * (j - 1));
+            const dvec3 chord = normalize(p2 - p0);
+            const dvec3 sideA = normalize(cross(chord, up));
+            const dvec3 sideB = normalize(cross(chord, sideA));
+
+            // Emit 2 orthogonal ribbon planes per arc so it reads crisply from every viewing angle.
+            for (const dvec3& side : {sideA, sideB}) {
+                for (int s = 0; s < kSegs; ++s) {
+                    const double u0 = double(s) / kSegs, u1 = double(s + 1) / kSegs;
+                    auto bez = [&](double u) {
+                        const double iu = 1.0 - u;
+                        return p0 * (iu * iu) + mid * (2.0 * iu * u) + p2 * (u * u);
+                    };
+                    const dvec3 q0 = bez(u0), q1 = bez(u1);
+                    auto push = [&](const dvec3& p, double u, float v) {
+                        out.push_back({float(p.x), float(p.y), float(p.z), float(side.x), float(side.y), float(side.z), float(u), v, seed});
+                    };
+                    push(q0, u0, -1.0f);
+                    push(q1, u1, -1.0f);
+                    push(q1, u1, 1.0f);
+                    push(q0, u0, -1.0f);
+                    push(q1, u1, 1.0f);
+                    push(q0, u0, 1.0f);
+                }
+            }
+        }
+    }
+    return out;
+}
+
 int materialRoleFromName(const std::string& name) {
+    if (name.find("relay_ceramic") != std::string::npos) return 8;
+    if (name.find("relay_titanium") != std::string::npos) return 9;
+    if (name.find("relay_granite") != std::string::npos) return 10;
+    if (name.find("relay_chrome") != std::string::npos) return 11;
+    if (name.find("relay_coil") != std::string::npos) return 12;
+    if (name.find("relay_copper") != std::string::npos) return 13;
     if (name.find("steps") != std::string::npos) return 1;
     if (name.find("console_stone") != std::string::npos) return 2;
     if (name.find("titanium") != std::string::npos) return 3;
@@ -1519,6 +1721,8 @@ GateRenderer::GateRenderer(const std::string& assetsDirectory) {
                                   (version + kSiteLightingGlsl + kPrismaticGlsl + kSurfaceFs).c_str());
     relaySurfaceProgram_ = makeProgram("relay surface", (version + kSitePlacementGlsl + kRelaySurfaceVs).c_str(),
                                        (version + kSiteLightingGlsl + kPrismaticGlsl + kRelaySurfaceFs).c_str());
+    relayArcProgram_ = makeProgram("relay arcs", (version + kSitePlacementGlsl + kRelayArcVs).c_str(),
+                                   (version + kSiteLightingGlsl + kRelayArcFs).c_str());
     lightProgram_ = makeProgram("gate light", kLightVs, (version + kPrismaticGlsl + kLightFs).c_str());
     noise_ = makeNoiseTexture3D();
     textures_ = makeGateTextures();
@@ -1528,7 +1732,10 @@ GateRenderer::GateRenderer(const std::string& assetsDirectory) {
     uploadSolidMesh(buildArchGate(), archVao_, archVbo_, archCount_);
     uploadSolidMesh(buildHoloScreenMesh(), holoVao_, holoVbo_, holoCount_);
     uploadSolidMesh(buildRelayGate(), relayVao_, relayVbo_, relayCount_);
-    loadArchGlb(assetsDirectory);
+    if (!assetsDirectory.empty()) {
+        loadGlbAsset(assetsDirectory + "/models/prismatic_arch.glb", "prismatic_arch.glb", archGlb_);
+        loadGlbAsset(assetsDirectory + "/models/wormhole_relay.glb", "wormhole_relay.glb", relayGlb_);
+    }
 
     std::vector<float> curtain;
     curtain.reserve(size_t(kCurtainCols) * kCurtainRows * 12);
@@ -1557,34 +1764,51 @@ GateRenderer::GateRenderer(const std::string& assetsDirectory) {
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
 
+    const std::vector<RelayArcVertex> arcs = buildRelayArcs();
+    relayArcCount_ = GLsizei(arcs.size());
+    glGenVertexArrays(1, &relayArcVao_);
+    glGenBuffers(1, &relayArcVbo_);
+    glBindVertexArray(relayArcVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, relayArcVbo_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(arcs.size() * sizeof(RelayArcVertex)), arcs.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(RelayArcVertex), reinterpret_cast<void*>(offsetof(RelayArcVertex, px)));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(RelayArcVertex), reinterpret_cast<void*>(offsetof(RelayArcVertex, sx)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(RelayArcVertex), reinterpret_cast<void*>(offsetof(RelayArcVertex, u)));
+
     glGenVertexArrays(1, &emptyVao_);
     glBindVertexArray(0);
     glGenFramebuffers(1, &copyFbo_);
 }
 
 GateRenderer::~GateRenderer() {
-    for (const GlbBatch& b : archGlb_) {
-        glDeleteBuffers(1, &b.vbo);
-        glDeleteBuffers(1, &b.ibo);
-        glDeleteVertexArrays(1, &b.vao);
-    }
-    for (GLuint t : archGlbTextures_) glDeleteTextures(1, &t);
-    for (GLuint b : {archVbo_, holoVbo_, relayVbo_, surfaceVbo_, relaySurfaceVbo_}) glDeleteBuffers(1, &b);
-    for (GLuint v : {archVao_, holoVao_, relayVao_, surfaceVao_, relaySurfaceVao_, emptyVao_}) glDeleteVertexArrays(1, &v);
-    for (GLuint p : {solidProgram_, archGlbProgram_, holoProgram_, surfaceProgram_, relaySurfaceProgram_, lightProgram_}) glDeleteProgram(p);
+    auto freeBatches = [](const std::vector<GlbBatch>& batches) {
+        for (const GlbBatch& b : batches) {
+            glDeleteBuffers(1, &b.vbo);
+            glDeleteBuffers(1, &b.ibo);
+            glDeleteVertexArrays(1, &b.vao);
+        }
+    };
+    freeBatches(archGlb_);
+    freeBatches(relayGlb_);
+    for (GLuint t : glbTextures_) glDeleteTextures(1, &t);
+    for (GLuint b : {archVbo_, holoVbo_, relayVbo_, surfaceVbo_, relaySurfaceVbo_, relayArcVbo_}) glDeleteBuffers(1, &b);
+    for (GLuint v : {archVao_, holoVao_, relayVao_, surfaceVao_, relaySurfaceVao_, relayArcVao_, emptyVao_}) glDeleteVertexArrays(1, &v);
+    for (GLuint p : {solidProgram_, archGlbProgram_, holoProgram_, surfaceProgram_, relaySurfaceProgram_, relayArcProgram_, lightProgram_})
+        glDeleteProgram(p);
     for (GLuint t : {noise_, textures_.albedo, textures_.normal, textures_.signs, whiteTex_, flatNormalTex_, copyColor_, copyDepth_})
         glDeleteTextures(1, &t);
     glDeleteFramebuffers(1, &copyFbo_);
 }
 
-void GateRenderer::loadArchGlb(const std::string& assetsDirectory) {
-    if (assetsDirectory.empty()) return;
-    const std::string path = assetsDirectory + "/models/prismatic_arch.glb";
+void GateRenderer::loadGlbAsset(const std::string& path, const char* label, std::vector<GlbBatch>& outBatches) {
     model::GltfFile file;
     std::string error;
     std::vector<std::string> warnings;
     if (!model::readGltf(path, file, error, warnings)) {
-        std::fprintf(stderr, "gate: no %s (%s): using procedural arch\n", path.c_str(), error.c_str());
+        std::fprintf(stderr, "gate: no %s (%s): using procedural fallback\n", path.c_str(), error.c_str());
         return;
     }
 
@@ -1602,11 +1826,12 @@ void GateRenderer::loadArchGlb(const std::string& assetsDirectory) {
             return fallback;
         }
         const GLuint tex = uploadGlbTexture(decoded, srgb);
-        archGlbTextures_.push_back(tex);
+        glbTextures_.push_back(tex);
         uploaded[key] = tex;
         return tex;
     };
 
+    const size_t texBefore = glbTextures_.size();
     for (const model::GltfNode& node : file.nodes) {
         if (node.mesh < 0 || size_t(node.mesh) >= file.meshes.size()) continue;
         const auto& prims = file.meshes[size_t(node.mesh)];
@@ -1678,16 +1903,16 @@ void GateRenderer::loadArchGlb(const std::string& assetsDirectory) {
             glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(GlbVertex), reinterpret_cast<void*>(offsetof(GlbVertex, u)));
             glEnableVertexAttribArray(4);
             glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, sizeof(GlbVertex), reinterpret_cast<void*>(offsetof(GlbVertex, cr)));
-            archGlb_.push_back(batch);
+            outBatches.push_back(batch);
         }
     }
     glBindVertexArray(0);
-    if (!archGlb_.empty()) {
-        std::fprintf(stderr, "gate: loaded prismatic_arch.glb (%zu batches, %zu textures)\n", archGlb_.size(), archGlbTextures_.size());
+    if (!outBatches.empty()) {
+        std::fprintf(stderr, "gate: loaded %s (%zu batches, %zu textures)\n", label, outBatches.size(), glbTextures_.size() - texBefore);
     }
 }
 
-void GateRenderer::drawArchGlb(const SiteView& view) {
+void GateRenderer::drawGlbBatches(const SiteView& view, const std::vector<GlbBatch>& batches) {
     setSiteCommon(archGlbProgram_, view, noise_);
     setInt(archGlbProgram_, "uLocks", view.locks);
     setFloat(archGlbProgram_, "uOpen", view.gateOpen * (1.0 - view.gateClosing));
@@ -1702,7 +1927,7 @@ void GateRenderer::drawArchGlb(const SiteView& view) {
 
     const GLint locBaseCol = glGetUniformLocation(archGlbProgram_, "uBaseColor");
     const GLint locEmis = glGetUniformLocation(archGlbProgram_, "uEmissive");
-    for (const GlbBatch& b : archGlb_) {
+    for (const GlbBatch& b : batches) {
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, b.baseTex);
         glActiveTexture(GL_TEXTURE2);
@@ -1747,7 +1972,11 @@ void GateRenderer::drawHoloConsole(const SiteView& view) {
 void GateRenderer::draw(const SiteView& view) {
     const bool relay = view.gateStyle == GateStyle::WormholeRelay;
     if (!relay && !archGlb_.empty()) {
-        drawArchGlb(view);
+        drawGlbBatches(view, archGlb_);
+        return;
+    }
+    if (relay && !relayGlb_.empty()) {
+        drawGlbBatches(view, relayGlb_);
         return;
     }
     setSiteCommon(solidProgram_, view, noise_);
@@ -1861,11 +2090,20 @@ void GateRenderer::drawSurface(const SiteView& view) {
             glCullFace(GL_BACK);
             setSiteCommon(relaySurfaceProgram_, view, noise_);
             sceneTextures(relaySurfaceProgram_);
+            setVec3(relaySurfaceProgram_, "uSunL", sunL);
             setFloat(relaySurfaceProgram_, "uAge", age);
             setFloat(relaySurfaceProgram_, "uClosing", view.gateClosing);
             glBindVertexArray(relaySurfaceVao_);
             glDrawArrays(GL_TRIANGLES, 0, relaySurfaceCount_);
             glDisable(GL_CULL_FACE);
+
+            // Subtle additive electric energy arcs climbing from the 3 inner pylon coils to the focal orb.
+            glBlendFunc(GL_ONE, GL_ONE);
+            setSiteCommon(relayArcProgram_, view, noise_);
+            setFloat(relayArcProgram_, "uAge", age);
+            setFloat(relayArcProgram_, "uClosing", view.gateClosing);
+            glBindVertexArray(relayArcVao_);
+            glDrawArrays(GL_TRIANGLES, 0, relayArcCount_);
         } else {
             setSiteCommon(surfaceProgram_, view, noise_);
             sceneTextures(surfaceProgram_);
@@ -1882,8 +2120,8 @@ void GateRenderer::drawSurface(const SiteView& view) {
         glBindVertexArray(0);
     }
 
-    // Translucent cyan-glass holographic console panel for the Prismatic Arch.
-    if (!relay) drawHoloConsole(view);
+    // Translucent cyan-glass holographic console panel (Prismatic Arch & Ultra-HD Wormhole Relay).
+    if (!relay || !relayGlb_.empty()) drawHoloConsole(view);
 }
 
 }  // namespace wx

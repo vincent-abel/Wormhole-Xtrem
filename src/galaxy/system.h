@@ -1,9 +1,11 @@
 // Deterministic stellar system generation: one star and its planets.
 #pragma once
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "galaxy/galaxy.h"
+#include "world/wormholes.h"
 
 namespace wx {
 
@@ -58,6 +60,7 @@ struct StarSystem {
     StarInfo star;
     dvec3 starPos;             // galactic position, light-years
     std::vector<Planet> planets;
+    std::optional<OrbitalWormhole> wormhole;
 };
 
 inline bool isLandable(PlanetType t) { return t != PlanetType::GasGiant && t != PlanetType::IceGiant; }

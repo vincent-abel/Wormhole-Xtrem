@@ -168,7 +168,7 @@ inline const char* builtMaterialName(uint8_t m) {
 }
 
 struct Target {
-    enum class Kind { Star, Planet, Galaxy, Nebula };
+    enum class Kind { Star, Planet, Galaxy, Nebula, Wormhole };
     Kind kind = Kind::Star;
     StarHit star;            // Kind::Star
     int planetIndex = 0;     // Kind::Planet, of the current system
@@ -825,11 +825,13 @@ private:
     bool dialUiClick();
     static void onChar(GLFWwindow* w, unsigned int codepoint);
 
-    // Black hole capture.
+    // Black hole capture and orbital wormholes.
     BlackHoleFall hole_;
     double time_ = 0;
     bool holeSkyReady_ = false;         // the cube map of the sky round a black hole has all its faces
     double holeSkyTime_ = 0;            // when a face of it was last drawn
+    double wormholeCooldown_ = 0.0;
+    void updateWormhole(double dt);
 
     // Input
     bool looking_ = false, showHelp_ = false, showDetails_ = false;
@@ -1131,6 +1133,25 @@ private:
     // A line of text is being typed: the keys move nothing.
     bool typing() const { return net_.chatOpen() || naming_.typing(); }
     bool swallowNextChar_ = false;
+
+    // Courier contracts, credits economy, and settlement market (game_contracts.cpp).
+    bool contractUi_ = false;
+    std::vector<Contract> availableContracts_;
+    PlanetKey contractsOrigin_;
+    int64_t credits() const { return progress_.here().credits; }
+    const ShipUpgrades& upgrades() const { return progress_.here().upgrades; }
+    const std::optional<Contract>& activeContract() const { return progress_.here().activeContract; }
+    bool atLivingSettlement() const;
+    void refreshContracts();
+    void checkContractDelivery();
+    void toggleContractUi();
+    void drawContractUi();
+    bool contractUiKey(int key);
+    void acceptContract(int index);
+    void buyMaterials();
+    void buyCore();
+    void buyUpgrade(int which);
+    void targetActiveContract();
 };
 
 }  // namespace wx

@@ -454,6 +454,7 @@ void Game::drawHud() {
         }
         drawMultiplayerOverlay();
         if (dialUi_) drawDialUi();
+        else if (contractUi_) drawContractUi();
         else if (showHelp_) drawControls();
         t.flush(fbW_, fbH_);
         return;
@@ -473,6 +474,14 @@ void Game::drawHud() {
 
     // Target marker.
     if (target_) marker(targetOffsetLy(*target_) * kLyKm, target_->name, Tone::Text, 1.0f);
+
+    // Orbital wormhole marker when scanned or close enough to see.
+    if (inSystem_ && system_.wormhole) {
+        const dvec3 rel = system_.wormhole->posKm - sysKm_;
+        if (scanner_.located({frame_.cell, system_.id, -1}, SignatureCategory::Wormhole) || length(rel) < 0.08 * kAuKm) {
+            marker(rel, "Wormhole -> " + system_.wormhole->destName, Tone::Accent, 0.9f);
+        }
+    }
 
     // The city of a gate world, once known, from its planet's neighbourhood until one is in it.
     if (const std::optional<dvec3> city = citySiteKm()) {
@@ -749,6 +758,7 @@ void Game::drawHud() {
 
     // The chat and the beacons list, then the controls over them: F1 is asked for, it goes in front.
     drawMultiplayerOverlay();
+    if (contractUi_) drawContractUi();
     if (showHelp_) drawControls();
 
     // Centre messages: a notice fades in and out with its age, a state of the flight stays while it lasts.

@@ -65,7 +65,7 @@ double Game::BuildLink::materials() const { return game_.rulesHold() ? game_.hol
 
 void Game::BuildLink::useMaterials(double units) {
     if (!game_.rulesHold()) return;
-    game_.hold().materials = clampd(game_.hold().materials - units, 0.0, play::kMaterialsHeld);
+    game_.hold().materials = clampd(game_.hold().materials - units, 0.0, maxMaterialsCapacity(game_.upgrades()));
     game_.keepProgress();
 }
 

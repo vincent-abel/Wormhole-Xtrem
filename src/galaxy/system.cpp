@@ -161,6 +161,7 @@ StarSystem generateSystem(const Galaxy& galaxy, const StarId& id, const Star& st
             capObliquity(*best, kGateWorldMaxTiltRad);
         }
     }
+    sys.wormhole = orbitalWormholeOf(galaxy, id, star);
     return sys;
 }
 

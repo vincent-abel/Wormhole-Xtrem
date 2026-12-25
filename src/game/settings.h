@@ -17,6 +17,7 @@ enum class Action {
     Chat, Directory, ClaimParcel, BuildMode,
     DScan, Probes, ProbeScan, ProbeWider, ProbeTighter, ProbeNext, ProbeFormation,
     NameWorld,
+    Contracts,
     TutorialNext,
     Count
 };

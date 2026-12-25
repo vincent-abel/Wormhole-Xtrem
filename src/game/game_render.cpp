@@ -416,8 +416,12 @@ void Game::render() {
     // the stars that have come in and the eye that has adapted since) and the cost of a face, a
     // millisecond or two, is spread out instead of coming in a burst of six frames.
     const bool hole = inSystem_ && system_.star.cls == StarClass::BlackHole;
-    const double holeDistRs = hole ? length(sysKm_) / blackHoleRadiusKm() : 0.0;
-    const bool lensing = hole && (einsteinAngle(holeDistRs) * pixelsPerRadian > 0.4 || blackHole().discOuter / holeDistRs * pixelsPerRadian > 1.0);
+    const bool orbitalWh = !hole && inSystem_ && system_.wormhole.has_value();
+    const dvec3 lensPosKm = orbitalWh ? system_.wormhole->posKm : dvec3{};
+    const double lensRsKm = orbitalWh ? system_.wormhole->radiusKm * 0.15 : (hole ? blackHoleRadiusKm() : 1.0);
+    const double holeDistRs = (hole || orbitalWh) ? length(sysKm_ - lensPosKm) / lensRsKm : 0.0;
+    const double discOuterRs = orbitalWh ? 4.5 : (hole ? blackHole().discOuter : 0.0);
+    const bool lensing = (hole || orbitalWh) && (einsteinAngle(holeDistRs) * pixelsPerRadian > 0.4 || discOuterRs / std::max(holeDistRs, 1e-6) * pixelsPerRadian > 1.0);
     if (lensing && (!holeSkyReady_ || time_ - holeSkyTime_ > 0.25)) {
         holeSkyTime_ = time_;
         blackHole_->updateSky(BlackHoleRenderer::skySizeFor(pixelsPerRadian), !holeSkyReady_, [&](const Basis& face, const Mat4& vp, double tanHalfFace, double ppr, int size) {
@@ -884,27 +888,37 @@ void Game::render() {
         if (lensing) {
             resolveHdr(true);
             glBindFramebuffer(GL_FRAMEBUFFER, lensFbo_);
-            const BlackHoleModel model = blackHole();
-            const double rs = blackHoleRadiusKm();
+            const dvec3 toLens = lensPosKm - (sysKm_ + cameraOffsetKm);
             BlackHoleView v;
-            v.camRs = -toStar / rs;
+            v.camRs = -toLens / lensRsKm;
             v.basis = basis;
             v.tanHalfFovY = tanHalf;
             v.aspect = aspect;
             v.pixelsPerRadian = pixelsPerRadian;
-            v.diskNormal = blackHoleDiskNormal();
-            v.discInner = model.discInner;
-            v.discOuter = model.discOuter;
-            v.discTemp = model.discTemp;
-            v.jets = model.jets;
-            v.spin = model.spin;
-            // The gas of a giant hole turns as fast as the planets of the game (sixty times its true
-            // speed: half a minute per turn at the inner edge round Sagittarius A*); that of a small one,
-            // which turns hundreds of times a second, no faster than a turn in two seconds.
-            v.discTime = time_ * std::min(60.0 * kLightSpeedKmS / rs, 23.0);
-            v.fallSpeed = fallSpeed();
-            v.whiteout = hole_.falling() ? hole_.flash() : 0.0;
-            v.foregroundKm = std::max(length(toStar) - model.discOuter * rs, 0.0);
+            if (hole) {
+                const BlackHoleModel model = blackHole();
+                v.diskNormal = blackHoleDiskNormal();
+                v.discInner = model.discInner;
+                v.discOuter = model.discOuter;
+                v.discTemp = model.discTemp;
+                v.jets = model.jets;
+                v.spin = model.spin;
+                v.discTime = time_ * std::min(60.0 * kLightSpeedKmS / lensRsKm, 23.0);
+                v.fallSpeed = fallSpeed();
+                v.whiteout = hole_.falling() ? hole_.flash() : 0.0;
+                v.foregroundKm = std::max(length(toLens) - model.discOuter * lensRsKm, 0.0);
+            } else {
+                v.diskNormal = normalize(dvec3(0.2, 1.0, 0.3));
+                v.discInner = 2.5;
+                v.discOuter = 4.5;
+                v.discTemp = 18000.0;
+                v.jets = false;
+                v.spin = 0.6;
+                v.discTime = time_ * 8.0;
+                v.fallSpeed = 0.0;
+                v.whiteout = 0.0;
+                v.foregroundKm = std::max(length(toLens) - 4.5 * lensRsKm, 0.0);
+            }
             v.nearKm = nearPlaneKm();
             blackHole_->apply(hdrColor_, hdrDepth_, v);
             scene = lensColor_;

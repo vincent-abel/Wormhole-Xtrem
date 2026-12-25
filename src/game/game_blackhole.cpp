@@ -44,6 +44,20 @@ void Game::updateBlackHole(double dt) {
     }
 }
 
+void Game::updateWormhole(double dt) {
+    wormholeCooldown_ = std::max(0.0, wormholeCooldown_ - dt);
+    if (!inSystem_ || !system_.wormhole || onFoot_ || hyperdrive_.phase() != Drive::Normal || hole_.falling()) return;
+    if (wormholeCooldown_ > 0.0) return;
+    const OrbitalWormhole& wh = *system_.wormhole;
+    if (length(sysKm_ - wh.posKm) < wh.radiusKm) {
+        wormholeCooldown_ = 8.0;
+        const dvec3 destArrivalKm = wh.destPosKm + normalize(dvec3(1.0, 0.3, 0.5)) * (4.0 * wh.radiusKm);
+        const dvec3 destGalLy = wh.destStarPos + destArrivalKm / kLyKm;
+        synth_->trigger(Sound::Capture);
+        startJumpBy(destGalLy - gal_, "wormhole to " + wh.destName, true);
+    }
+}
+
 // Distance to the nearest thing the ship could run into. Speed is proportional to it, so the ship
 // slows down by itself when it gets close to a star, a planet or the ground.
 double Game::referenceDistanceLy(int* nearestPlanet, double* altitudeKm) const {

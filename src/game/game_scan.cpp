@@ -51,6 +51,7 @@ ScanSituation Game::scanSituation() const {
     at.normalSpace = hyperdrive_.phase() == Drive::Normal;
     at.time = time_;
     at.frame = frameCount_;
+    at.scanCooldownMult = scanCooldownMultiplier(upgrades());
     return at;
 }
 
@@ -74,7 +75,15 @@ void Game::ScanLink::keepLocks(ScanScale scale, std::vector<ScanLock> locks) {
 
 // What a scan has just locked is targeted: the jump key goes there, the bookmark key keeps it.
 void Game::ScanLink::lockedFirst(const ScanResult& result) {
-    if (game_.hyperdrive_.phase() == Drive::Normal) game_.targetPlace(game_.scanPlace(result));
+    if (game_.hyperdrive_.phase() != Drive::Normal) return;
+    if (result.sig.category == SignatureCategory::Wormhole && game_.inSystem_ && game_.system_.wormhole) {
+        Target t;
+        t.kind = Target::Kind::Wormhole;
+        t.name = "Wormhole -> " + game_.system_.wormhole->destName;
+        game_.target_ = t;
+        return;
+    }
+    game_.targetPlace(game_.scanPlace(result));
 }
 
 CivilizationProfile Game::ScanLink::civilization(int planetIndex) const { return game_.planetCivilization(planetIndex); }

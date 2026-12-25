@@ -44,6 +44,7 @@ const char* bandShortName(SignalBand b) {
 // How much a signature is worth finding, to choose the one a whole system shows at the galactic scale.
 int notability(const Signature& s) {
     switch (s.kind) {
+        case SignatureKind::Wormhole: return 0;
         case SignatureKind::Gate: return 1;
         case SignatureKind::Ruins: return 2;
         default: return s.state == SettlementState::Metropolis ? 5 : (s.state == SettlementState::Outpost ? 4 : 3);
@@ -139,6 +140,7 @@ const char* signatureKindName(SignatureKind kind) {
         case SignatureKind::SciFi: return "Sci-fi civilization";
         case SignatureKind::Energy: return "Energy signature";
         case SignatureKind::Mineral: return "Mineral signature";
+        case SignatureKind::Wormhole: return "Stable wormhole";
     }
     return "Unknown";
 }
@@ -193,6 +195,23 @@ Signature resourceSignature(const Planet& planet, const PlanetKey& key, Signatur
     return s;
 }
 
+Signature wormholeSignature(const StarSystem& system, const GalaxyCell& galaxyCell) {
+    Signature s;
+    s.key = PlanetKey{galaxyCell, system.id, -1};
+    s.category = SignatureCategory::Wormhole;
+    s.number = signatureNumber(s.key, SignatureCategory::Wormhole);
+    s.kind = SignatureKind::Wormhole;
+    s.signal.gravitic = 0.95f;
+    s.signal.em = 0.30f;
+    s.signal.signatureRadius = 1.2f;
+    if (system.wormhole) {
+        s.place = system.wormhole->destName;
+        s.pos = system.wormhole->posKm / kAuKm;
+    }
+    fillBands(s);
+    return s;
+}
+
 std::vector<Signature> systemSignatures(const StarSystem& system, const GalaxyCell& galaxyCell, const PlanetKey& hub) {
     std::vector<Signature> out;
     for (const Planet& p : system.planets) {
@@ -200,6 +219,7 @@ std::vector<Signature> systemSignatures(const StarSystem& system, const GalaxyCe
         Signature s;
         if (planetSignature(p, key, classifyPlanet(p, key == hub), s)) out.push_back(s);
     }
+    if (system.wormhole) out.push_back(wormholeSignature(system, galaxyCell));
     return out;
 }
 
@@ -287,7 +307,7 @@ std::string signatureName(const Signature& sig) {
 }
 
 std::string rawSignalText(const Signature& sig) {
-    if (sig.category != SignatureCategory::World) return signatureKindName(sig.kind);
+    if (sig.category != SignatureCategory::World && sig.category != SignatureCategory::Wormhole) return signatureKindName(sig.kind);
     if (sig.hasSecond) return std::string(bandShortName(sig.band)) + " + " + bandShortName(sig.second);
     const char* strength = sig.strength >= 0.7f ? "Strong" : (sig.strength >= 0.35f ? "Moderate" : "Faint");
     const char* phrase = "";

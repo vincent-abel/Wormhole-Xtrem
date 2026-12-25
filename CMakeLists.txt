@@ -62,6 +62,8 @@ add_library(wx_core STATIC
   src/world/address.cpp
   src/world/gate_state.cpp
   src/world/resources.cpp
+  src/world/contracts.cpp
+  src/world/wormholes.cpp
   src/game/progress.cpp
   src/game/world_naming.cpp
   src/game/training.cpp
@@ -203,6 +205,7 @@ if(WX_BUILD_GAME)
     src/game/game_blackhole.cpp
     src/game/game_bookmarks.cpp
     src/game/game_build.cpp
+    src/game/game_contracts.cpp
     src/game/game_drive.cpp
     src/game/game_flight.cpp
     src/game/game_foot.cpp
@@ -409,6 +412,9 @@ add_test(NAME peoples COMMAND test_peoples)
 add_executable(test_settlements tests/test_settlements.cpp)
 target_link_libraries(test_settlements PRIVATE wx_core)
 add_test(NAME settlements COMMAND test_settlements)
+add_executable(test_contracts tests/test_contracts.cpp)
+target_link_libraries(test_contracts PRIVATE wx_core)
+add_test(NAME contracts COMMAND test_contracts)
 
 if(WX_BUILD_SERVER)
   find_package(PkgConfig REQUIRED)

@@ -47,7 +47,7 @@ Game::JumpPlan Game::planJump() const {
     const bool inside = target_ && inSystem_ && (target_->kind == Target::Kind::Planet ||
                                                  (target_->kind == Target::Kind::Star && target_->star.id == system_.id));
     const bool galaxy = target_ && target_->kind == Target::Kind::Galaxy;
-    plan.fuel = jumpFuel(ly, inside);
+    plan.fuel = jumpFuel(ly, inside) * fuelEfficiencyMultiplier(upgrades());
     if (plan.fuel <= hold().fuel) return plan;
     // Too far. As long as some star is within reach of the tank the pilot chooses another way; when
     // none is, the emergency coil takes the ship where it was going if that is near, or to the
@@ -132,13 +132,16 @@ float Game::drawHold(float x, float y) {
         double level;
         Tone tone;
     };
+    const double maxMat = maxMaterialsCapacity(upgrades());
     const Row rows[] = {
         {"FUEL", fmt("%.0f / %.0f", std::floor(h.fuel + 1e-6), play::kTank), h.fuel / play::kTank, h.fuel < 10.0 ? Tone::Danger : h.fuel < 25.0 ? Tone::Warn : Tone::Accent},
         {"ENERGY CORES", fmt("%d / %d", h.cores, play::kCoresHeld), double(h.cores) / play::kCoresHeld, Tone::Accent},
-        {"MATERIALS", fmt("%.0f / %.0f", std::floor(h.materials + 1e-6), play::kMaterialsHeld), h.materials / play::kMaterialsHeld, Tone::Accent},
+        {"MATERIALS", fmt("%.0f / %.0f", std::floor(h.materials + 1e-6), maxMat), h.materials / maxMat, Tone::Accent},
     };
     const float pad = ui.px(14), lh = ui.lineHeight(Type::Label), step = lh + ui.px(11);
-    const ui::Rect box{x, y, ui.px(250), 2 * ui.px(9) + 3 * step - ui.px(4)};
+    const bool hasContract = activeContract().has_value();
+    const float extraH = lh + ui.px(8) + (hasContract ? lh + ui.px(6) : 0.0f);
+    const ui::Rect box{x, y, ui.px(250), 2 * ui.px(9) + 3 * step - ui.px(4) + extraH};
     ui.panel(box, 0.55f);
     float at = box.y + ui.px(9);
     for (const Row& row : rows) {
@@ -146,6 +149,14 @@ float Game::drawHold(float x, float y) {
         ui.text(box.x + box.w - pad, at, row.value, Type::Label, ui.tone(row.tone == Tone::Accent ? Tone::Text : row.tone), ui::Align::Right);
         ui.progress({box.x + pad, at + lh + ui.px(2), box.w - 2 * pad, ui.px(3)}, float(row.level), row.tone);
         at += step;
+    }
+    ui.text(box.x + pad, at + ui.px(2), "CREDITS", Type::Label, ui.tone(Tone::Dim));
+    ui.text(box.x + box.w - pad, at + ui.px(2), fmt("%lld cr", static_cast<long long>(credits())), Type::Label, ui.tone(Tone::Accent), ui::Align::Right);
+    if (hasContract) {
+        const Contract& c = *activeContract();
+        at += lh + ui.px(6);
+        ui.text(box.x + pad, at, fmt("CONTRACT: %s", c.toName.c_str()), Type::Label, ui.tone(Tone::Text));
+        ui.text(box.x + box.w - pad, at, fmt("+%lld", static_cast<long long>(c.reward)), Type::Label, ui.tone(Tone::Accent), ui::Align::Right);
     }
     return box.y + box.h;
 }

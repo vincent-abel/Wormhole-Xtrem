@@ -101,6 +101,17 @@ bool Progress::save(std::string& error, uint64_t now) {
         for (const auto& [seed, u] : universes_) {
             out << "universe " << seed << "\n";
             out << "hold " << u.hold.fuel << ' ' << u.hold.cores << ' ' << u.hold.materials << "\n";
+            if (u.credits > 0) out << "credits " << u.credits << "\n";
+            if (u.upgrades.fuelEfficiency > 0 || u.upgrades.cargoCapacity > 0 || u.upgrades.scannerSpeed > 0) {
+                out << "upgrades " << u.upgrades.fuelEfficiency << ' ' << u.upgrades.cargoCapacity << ' ' << u.upgrades.scannerSpeed << "\n";
+            }
+            if (u.activeContract && u.activeContract->valid()) {
+                const Contract& c = *u.activeContract;
+                out << "contract " << c.id;
+                writeKey(out, c.from);
+                writeKey(out, c.to);
+                out << ' ' << c.distanceLy << ' ' << c.reward << ' ' << oneLine(c.fromName) << " | " << oneLine(c.toName) << " | " << oneLine(c.cargo) << "\n";
+            }
             std::vector<GateRecord> gates = u.world.gates();
             std::sort(gates.begin(), gates.end(), [](const GateRecord& a, const GateRecord& b) { return earlier(a.gate, b.gate); });
             for (const GateRecord& g : gates) {
@@ -205,7 +216,24 @@ void Progress::read() {
         if (!u) continue;
         if (word == "hold") {
             Hold h;
-            if (f >> h.fuel >> h.cores >> h.materials) u->hold = sane(h);
+            if (f >> h.fuel >> h.cores >> h.materials) u->hold = sane(h, maxMaterialsCapacity(ShipUpgrades{3, 3, 3}));
+        } else if (word == "credits") {
+            int64_t cr = 0;
+            if (f >> cr && cr >= 0) u->credits = cr;
+        } else if (word == "upgrades") {
+            ShipUpgrades up;
+            if (f >> up.fuelEfficiency >> up.cargoCapacity >> up.scannerSpeed) u->upgrades = saneUpgrades(up);
+        } else if (word == "contract") {
+            Contract c;
+            if (!((f >> c.id) && readKey(f, c.from) && readKey(f, c.to) && (f >> c.distanceLy >> c.reward)) || c.id == 0 || c.reward < 0) continue;
+            const std::string rest = restOf(f);
+            const size_t b1 = rest.find(" | ");
+            const size_t b2 = b1 == std::string::npos ? std::string::npos : rest.find(" | ", b1 + 3);
+            if (b1 == std::string::npos || b2 == std::string::npos) continue;
+            c.fromName = rest.substr(0, b1);
+            c.toName = rest.substr(b1 + 3, b2 - (b1 + 3));
+            c.cargo = rest.substr(b2 + 3);
+            u->activeContract = c;
         } else if (word == "gate") {
             GateRecord g;
             if (readKey(f, g.gate) && f >> g.cores >> g.litAt) {
@@ -239,7 +267,7 @@ void Progress::read() {
             ScanLock l;
             if (!(f >> scale) || scale >= u->locks.size() || !readKey(f, l.key)) continue;
             if (!(f >> category >> l.lock >> l.estimate.x >> l.estimate.y >> l.estimate.z >> l.uncertainty)) continue;
-            if (category < 0 || category > int(SignatureCategory::Mineral) || l.lock < 1 || l.lock > 100) continue;
+            if (category < 0 || category > int(SignatureCategory::Wormhole) || l.lock < 1 || l.lock > 100) continue;
             l.category = SignatureCategory(category);
             u->locks[scale].push_back(l);
         } else if (word == "parcel") {

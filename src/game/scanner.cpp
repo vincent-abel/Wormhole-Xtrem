@@ -32,6 +32,7 @@ void Scanner::update(double dt, const ScanSituation& at) {
     }
 
     updateScript(at);
+    scanCooldownMult_ = std::max(0.2, at.scanCooldownMult);
     if (!probes_.out) return;
     // Probes stay at their scale: leaving the system they were launched in, or entering one from
     // between the stars, brings them back.
@@ -123,6 +124,7 @@ std::vector<Signature> Scanner::systemSignaturesHere(const ScanSituation& at) co
         Signature sig;
         if (planetSignature(p, PlanetKey{at.galaxy, at.system->id, p.index}, host_.civilization(p.index), sig)) out.push_back(sig);
     }
+    if (at.system->wormhole) out.push_back(wormholeSignature(*at.system, at.galaxy));
     if (!at.resources) return out;
     for (const WorldResources& r : *at.resources) {
         if (r.planet < 0 || r.planet >= int(at.system->planets.size())) continue;
@@ -216,7 +218,7 @@ void Scanner::startScan() {
         return;
     }
     if (probes_.scanLeft > 0 || probes_.waiting) return;
-    probes_.scanLength = probes_.scanLeft = scanCooldownSeconds(probes_.f.kind);
+    probes_.scanLength = probes_.scanLeft = scanCooldownSeconds(probes_.f.kind) * scanCooldownMult_;
     host_.sound(Sound::Ping);
 }
 

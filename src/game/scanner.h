@@ -45,6 +45,7 @@ struct ScanSituation {
     bool normalSpace = true;               // not in hyperspace
     double time = 0;                       // seconds of game time
     uint64_t frame = 0;                    // frames drawn so far
+    double scanCooldownMult = 1.0;         // ship upgrade multiplier for scan cooldown
 
     ScanScale scale() const { return system ? ScanScale::System : ScanScale::Galactic; }
     dvec3 shipPos() const { return system ? sysKm / kAuKm : galLy; }   // in the unit of the scale
@@ -148,6 +149,7 @@ private:
     Probes probes_;
     int scriptScans_ = 0, scriptStep_ = 0;
     int scriptedScans_ = 0;                // scans started by the script so far
+    double scanCooldownMult_ = 1.0;
 };
 
 }  // namespace wx

@@ -9,6 +9,7 @@
 
 #include "core/math.h"
 #include "galaxy/system.h"
+#include "world/gameplay.h"
 #include "world/types.h"
 
 namespace wx {
@@ -52,6 +53,6 @@ struct Hold {
     double materials = 0;
 };
 Hold newHold();                 // of a pilot who starts: the tank full, nothing else
-Hold sane(Hold hold);           // within what it takes
+Hold sane(Hold hold, double maxMaterials = play::kMaterialsHeld);   // within what it takes
 
 }  // namespace wx

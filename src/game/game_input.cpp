@@ -150,6 +150,7 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         g->menuKey(key);
         return;
     }
+    if (g->contractUi_ && g->contractUiKey(key)) return;
     // One owner for each key (see game/input_focus.h): the open bookmarks list takes its keys before
     // the game, and the console's symbols are typed (onChar), not taken as actions as well.
     const KeyFocus focus = g->keyFocus();
@@ -255,6 +256,7 @@ void Game::press(Action action) {
         case Action::ProbeFormation: if (!onFoot_ && !dialUi_) scanner_.toggleFormation(); break;
         case Action::TutorialNext: nextInTutorial(); break;
         case Action::NameWorld: if (!dialUi_) openNaming(); break;
+        case Action::Contracts: if (!dialUi_ && !builder_.building()) toggleContractUi(); break;
         case Action::TargetCentre: if (!onFoot_ && !dialUi_) targetGalacticCentre(); break;
         case Action::View: chaseView_ = !chaseView_; break;
         case Action::MouseLook: setMouseLook(!mouseLook_); break;

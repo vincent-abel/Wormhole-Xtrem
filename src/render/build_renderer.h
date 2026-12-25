@@ -30,7 +30,7 @@ struct BuildView {
 class BuildRenderer {
 public:
     // `models`: the models on the card, or null. A piece that one of them dresses (model/build_dress.h)
-    // is drawn from it; hero outpost prefabs (6..9) use their PBR .glb assets when present in
+    // is drawn from it; outpost prefabs (0..11) use their PBR .glb assets when present in
     // `assetsDirectory`, with automatic fallback to procedural boxes.
     explicit BuildRenderer(const std::shared_ptr<ModelGpu>& models = nullptr,
                            const std::string& assetsDirectory = {});
@@ -58,7 +58,7 @@ private:
         float normalScale = 1.0f;
         float emissive[3] = {0, 0, 0};
         float emissiveStrength = 1.0f;
-        int role = 0;  // 0 pbr, 1 glass, 2 cyan emissive, 3 amber emissive, 4 ceramic (tintable)
+        int role = 0;  // 0 pbr, 1 glass, 2 cyan emissive, 3 amber emissive, 4 ceramic (tintable), 5 holo, 6 foliage, 7 crystal
     };
     struct HeroInstance {
         uint16_t prefabId = 0;

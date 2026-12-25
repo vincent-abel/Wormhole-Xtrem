@@ -240,25 +240,93 @@ void main() {
     vec3 V = normalize(vRel * uAxesF);
     vec3 toEye = -V;
 
-    // Role 2: cyan emissive; Role 3: amber emissive
+    // Role 2: cyan micro-emissive; Role 3: amber micro-emissive (refined, never blinding)
     if (uRole == 2 || uRole == 3) {
-        float pulse = 0.90 + 0.10 * sin(uTime * 3.0 + vLocal.x * 0.25 + vLocal.z * 0.25);
+        float pulse = 0.92 + 0.08 * sin(uTime * 2.6 + vLocal.x * 0.25 + vLocal.z * 0.25);
         vec3 baseEmis = length(uEmissive) > 0.01 ? uEmissive : uBaseColor.rgb;
-        vec3 glow = baseEmis * max(uEmissiveStrength, 1.0) * mix(0.95, 1.85, uNight) * pulse;
+        float strength = min(max(uEmissiveStrength, 0.8), 1.6);
+        vec3 glow = baseEmis * strength * mix(0.85, 1.32, uNight) * pulse;
         oCol = vec4(haze(glow, length(vRel)), 1.0);
         return;
     }
 
-    // Role 1: panoramic architectural glass with sky reflection & warm interior night glow
+    // Role 7: sculpted crystalline/translucent subspace energy core (Fresnel rim + harmonic bands)
+    if (uRole == 7) {
+        float ndv = max(dot(toEye, N), 0.0);
+        float fres = pow(1.0 - ndv, 2.2);
+        float band = 0.5 + 0.5 * sin(vLocal.y * 9.0 - uTime * 2.4);
+        float fine = 0.5 + 0.5 * sin(vLocal.y * 28.0 + vLocal.x * 8.0);
+        vec3 deepCore = vec3(0.06, 0.34, 0.48);
+        vec3 rimGlow = vec3(0.32, 0.88, 1.00);
+        vec3 col = mix(deepCore, rimGlow, clamp(0.28 + 0.62 * fres + 0.16 * band, 0.0, 1.0));
+        col *= mix(0.95, 1.35, uNight) * (0.88 + 0.12 * fine);
+        col += pbrLight(vec3(0.0), 0.0, 0.08, N, toEye, uSunSite, uSunColor * 0.45);
+        oCol = vec4(haze(col, length(vRel)), 1.0);
+        return;
+    }
+
+    // Role 5: translucent cyan-tinted glass holographic terminal pane (matches prismatic_arch console)
+    if (uRole == 5) {
+        vec2 uv = vec2(fract(vUv.x), 1.0 - fract(vUv.y));
+        float scan = 0.82 + 0.18 * sin(uv.y * 190.0);
+        float borderX = 1.0 - smoothstep(0.015, 0.045, min(uv.x, 1.0 - uv.x));
+        float borderY = 1.0 - smoothstep(0.020, 0.055, min(uv.y, 1.0 - uv.y));
+        float border = max(borderX, borderY);
+        // Subtle telemetry header & horizontal info rows
+        float header = step(0.82, uv.y) * step(uv.y, 0.92) * step(0.08, uv.x) * step(uv.x, 0.92);
+        float rowMask = step(0.14, uv.y) * step(uv.y, 0.76) * step(0.08, uv.x) * step(uv.x, 0.88);
+        float rowIdx = floor(uv.y * 14.0);
+        float rowBar = smoothstep(0.25, 0.38, fract(uv.y * 14.0)) * (1.0 - smoothstep(0.62, 0.75, fract(uv.y * 14.0)));
+        float barLen = 0.38 + 0.46 * fract(sin(rowIdx * 12.9898) * 43758.5453);
+        float textLine = rowMask * rowBar * step(uv.x, 0.08 + barLen * 0.78);
+        float gridX = 1.0 - smoothstep(0.0, 0.018, abs(fract(uv.x * 8.0) - 0.5) * 2.0);
+        float gridY = 1.0 - smoothstep(0.0, 0.018, abs(fract(uv.y * 5.0) - 0.5) * 2.0);
+        float grid = max(gridX, gridY) * 0.16;
+
+        float ndv = abs(dot(toEye, N));
+        float fres = 0.20 + 0.80 * pow(1.0 - ndv, 2.8);
+        vec3 baseTint = vec3(0.04, 0.18, 0.28);
+        vec3 uiCyan = vec3(0.26, 0.86, 0.98);
+        vec3 uiWarm = vec3(0.95, 0.76, 0.34);
+        float uiMask = clamp(border * 0.85 + header * 0.55 + textLine * 0.50 + grid, 0.0, 1.0);
+        vec3 col = mix(baseTint, uiCyan, uiMask);
+        col = mix(col, uiWarm, header * step(0.76, uv.x) * 0.75);
+        col *= scan * mix(0.88, 1.12, uNight);
+        float alpha = clamp(0.30 + 0.28 * fres + 0.44 * uiMask, 0.26, 0.86);
+        oCol = vec4(haze(col, length(vRel)), alpha);
+        return;
+    }
+
+    // Role 1: panoramic architectural glass with sky reflection & tasteful warm low-glare interior glow
     if (uRole == 1) {
-        float fres = 0.14 + 0.86 * pow(1.0 - max(dot(toEye, N), 0.0), 3.6);
-        vec3 refl = pbrSky(reflect(V, N), vec3(0.0, 1.0, 0.0), skyAbove() * 1.45, skyBelow(), 0.05);
-        vec3 tintGlass = mix(vec3(0.12, 0.30, 0.48), uBaseColor.rgb * 0.65, 0.50);
-        vec3 glassCol = mix(tintGlass * (0.32 + 0.68 * max(dot(N, uSunSite), 0.0)), refl, fres);
-        float warmGlow = uNight * (0.70 + 0.30 * sin(vLocal.x * 1.4 + vLocal.y * 1.9 + vLocal.z * 1.1));
-        glassCol += vec3(1.0, 0.78, 0.44) * warmGlow * 0.68;
-        glassCol += pbrLight(vec3(0.0), 0.0, 0.05, N, toEye, uSunSite, uSunColor * cityShadow(vLocal + N * 0.5));
+        float fres = 0.16 + 0.84 * pow(1.0 - max(dot(toEye, N), 0.0), 3.4);
+        vec3 refl = pbrSky(reflect(V, N), vec3(0.0, 1.0, 0.0), skyAbove() * 1.40, skyBelow(), 0.06);
+        vec3 tintGlass = mix(vec3(0.09, 0.22, 0.36), uBaseColor.rgb * 0.55, 0.45);
+        vec3 glassCol = mix(tintGlass * (0.28 + 0.72 * max(dot(N, uSunSite), 0.0)), refl, fres);
+        float interiorGrad = 0.65 + 0.35 * sin(vLocal.y * 2.4 + vLocal.x * 0.7);
+        float warmGlow = uNight * interiorGrad * (1.0 - 0.45 * fres);
+        glassCol += vec3(0.96, 0.72, 0.38) * warmGlow * 0.42;
+        glassCol += pbrLight(vec3(0.0), 0.0, 0.06, N, toEye, uSunSite, uSunColor * cityShadow(vLocal + N * 0.5));
         oCol = vec4(haze(glassCol, length(vRel)), 1.0);
+        return;
+    }
+
+    // Role 6: sculpted botanical foliage with wrap lighting & COLOR_0 canopy AO
+    if (uRole == 6) {
+        vec3 Nf = gl_FrontFacing ? N : -N;
+        vec4 baseSample = texture(uBaseTex, vUv);
+        float wear = vCol.r;
+        float cavAo = vCol.g;
+        float tone = vCol.b;
+        vec3 leafCol = baseSample.rgb * uBaseColor.rgb * mix(0.76, 1.24, tone) * mix(0.50, 1.0, cavAo);
+        leafCol *= mix(1.0, 1.14, wear * 0.5);
+        float sun = cityShadow(vLocal + Nf * 0.5);
+        float ao = cityOcclusion(vLocal + Nf * 0.4) * mix(0.60, 1.0, cavAo);
+        float wrap = clamp((dot(Nf, uSunSite) + 0.45) / 1.45, 0.0, 1.0);
+        float backTrans = pow(clamp(dot(-uSunSite, toEye), 0.0, 1.0), 3.0) * 0.25 * sun;
+        vec3 col = leafCol * (uSunColor * sun * (wrap * 1.12 + backTrans))
+                 + pbrAmbient(leafCol, 0.0, 0.82, Nf, toEye, ao, vec3(0.0, 1.0, 0.0), skyAbove(), skyBelow());
+        oCol = vec4(haze(col, length(vRel)), 1.0);
         return;
     }
 
@@ -332,6 +400,9 @@ int heroRoleFromName(const std::string& name) {
     if (name.find("outpost_cyan") != std::string::npos) return 2;
     if (name.find("outpost_amber") != std::string::npos) return 3;
     if (name.find("outpost_ceramic") != std::string::npos) return 4;
+    if (name.find("outpost_holo") != std::string::npos) return 5;
+    if (name.find("outpost_foliage") != std::string::npos) return 6;
+    if (name.find("outpost_crystal") != std::string::npos) return 7;
     return 0;
 }
 
@@ -375,10 +446,23 @@ BuildRenderer::BuildRenderer(const std::shared_ptr<ModelGpu>& models, const std:
     glBindVertexArray(0);
 
     if (!assetsDirectory.empty()) {
-        loadHeroGlb(6, assetsDirectory + "/models/outpost_habitat.glb", "outpost_habitat.glb");
-        loadHeroGlb(7, assetsDirectory + "/models/outpost_watchtower.glb", "outpost_watchtower.glb");
-        loadHeroGlb(8, assetsDirectory + "/models/outpost_landingpad.glb", "outpost_landingpad.glb");
-        loadHeroGlb(9, assetsDirectory + "/models/outpost_beacon.glb", "outpost_beacon.glb");
+        static constexpr std::pair<uint16_t, const char*> kOutpostGlbs[] = {
+            {0, "outpost_foundation.glb"},
+            {1, "outpost_wall.glb"},
+            {2, "outpost_wall_window.glb"},
+            {3, "outpost_pillar.glb"},
+            {4, "outpost_roof.glb"},
+            {5, "outpost_ramp.glb"},
+            {6, "outpost_habitat.glb"},
+            {7, "outpost_watchtower.glb"},
+            {8, "outpost_landingpad.glb"},
+            {9, "outpost_beacon.glb"},
+            {10, "outpost_signboard.glb"},
+            {11, "outpost_planter.glb"},
+        };
+        for (const auto& [id, fname] : kOutpostGlbs) {
+            loadHeroGlb(id, assetsDirectory + "/models/" + fname, fname);
+        }
     }
 }
 
@@ -607,7 +691,6 @@ void BuildRenderer::draw(const BuildView& view, const PlacementPreview* ghost) {
     if (dressed) models_->draw(sv);
 
     if (hasHeroes) {
-        glDisable(GL_BLEND);
         setSiteCommon(glbProgram_, sv, noise_);
         glUniformMatrix3fv(glGetUniformLocation(glbProgram_, "uAxesF"), 1, GL_FALSE, axes);
         setInt(glbProgram_, "uBaseTex", 1);
@@ -618,30 +701,58 @@ void BuildRenderer::draw(const BuildView& view, const PlacementPreview* ghost) {
         const GLint locTint = glGetUniformLocation(glbProgram_, "uInstTint");
         const GLint locBaseCol = glGetUniformLocation(glbProgram_, "uBaseColor");
         const GLint locEmis = glGetUniformLocation(glbProgram_, "uEmissive");
-        for (const HeroInstance& hi : heroInstances_) {
-            const auto it = heroGlbs_.find(hi.prefabId);
-            if (it == heroGlbs_.end()) continue;
-            glUniform4f(locPos, hi.x, hi.y, hi.z, hi.scale);
-            glUniform2f(locRot, hi.cosYaw, hi.sinYaw);
-            glUniform4fv(locTint, 1, hi.tint);
-            for (const HeroGlbBatch& b : it->second) {
-                glUniform4fv(locBaseCol, 1, b.baseColor);
-                setFloat(glbProgram_, "uMetallic", b.metallic);
-                setFloat(glbProgram_, "uRoughness", b.roughness);
-                setFloat(glbProgram_, "uNormalScale", b.normalScale);
-                glUniform3fv(locEmis, 1, b.emissive);
-                setFloat(glbProgram_, "uEmissiveStrength", b.emissiveStrength);
-                setInt(glbProgram_, "uRole", b.role);
-                glActiveTexture(GL_TEXTURE1);
-                glBindTexture(GL_TEXTURE_2D, b.baseTex);
-                glActiveTexture(GL_TEXTURE2);
-                glBindTexture(GL_TEXTURE_2D, b.mrTex);
-                glActiveTexture(GL_TEXTURE3);
-                glBindTexture(GL_TEXTURE_2D, b.normalTex);
-                glBindVertexArray(b.vao);
-                glDrawElements(GL_TRIANGLES, b.indexCount, GL_UNSIGNED_INT, nullptr);
+
+        auto drawHeroPass = [&](bool translucentPass) {
+            if (translucentPass) {
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                glDepthMask(GL_FALSE);
+                glDisable(GL_CULL_FACE);
+            } else {
+                glDisable(GL_BLEND);
+                glDepthMask(GL_TRUE);
             }
-        }
+            for (const HeroInstance& hi : heroInstances_) {
+                const auto it = heroGlbs_.find(hi.prefabId);
+                if (it == heroGlbs_.end()) continue;
+                bool hasMatch = false;
+                for (const HeroGlbBatch& b : it->second) {
+                    if ((b.role == 5) == translucentPass) { hasMatch = true; break; }
+                }
+                if (!hasMatch) continue;
+                glUniform4f(locPos, hi.x, hi.y, hi.z, hi.scale);
+                glUniform2f(locRot, hi.cosYaw, hi.sinYaw);
+                glUniform4fv(locTint, 1, hi.tint);
+                for (const HeroGlbBatch& b : it->second) {
+                    if ((b.role == 5) != translucentPass) continue;
+                    if (!translucentPass && b.role == 6) glDisable(GL_CULL_FACE);
+                    glUniform4fv(locBaseCol, 1, b.baseColor);
+                    setFloat(glbProgram_, "uMetallic", b.metallic);
+                    setFloat(glbProgram_, "uRoughness", b.roughness);
+                    setFloat(glbProgram_, "uNormalScale", b.normalScale);
+                    glUniform3fv(locEmis, 1, b.emissive);
+                    setFloat(glbProgram_, "uEmissiveStrength", b.emissiveStrength);
+                    setInt(glbProgram_, "uRole", b.role);
+                    glActiveTexture(GL_TEXTURE1);
+                    glBindTexture(GL_TEXTURE_2D, b.baseTex);
+                    glActiveTexture(GL_TEXTURE2);
+                    glBindTexture(GL_TEXTURE_2D, b.mrTex);
+                    glActiveTexture(GL_TEXTURE3);
+                    glBindTexture(GL_TEXTURE_2D, b.normalTex);
+                    glBindVertexArray(b.vao);
+                    glDrawElements(GL_TRIANGLES, b.indexCount, GL_UNSIGNED_INT, nullptr);
+                    if (!translucentPass && b.role == 6) glEnable(GL_CULL_FACE);
+                }
+            }
+            if (translucentPass) {
+                glEnable(GL_CULL_FACE);
+                glDepthMask(GL_TRUE);
+                glDisable(GL_BLEND);
+            }
+        };
+
+        drawHeroPass(false);
+        drawHeroPass(true);
         glActiveTexture(GL_TEXTURE0);
     }
 

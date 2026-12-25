@@ -1,27 +1,34 @@
-"""Build Ultra-HD PBR Outpost Prefab Models (.glb) in Blender with CC0 2K Poly Haven PBR textures.
+"""Build AAA HD PBR Outpost Prefab Models (.glb) in Blender with CC0 2K Poly Haven PBR textures.
 
-Generates 4 hero modular outpost prefabs matching data/prefabs/build.wxprefab footprints:
-  1. outpost_habitat.glb    (id 6 HabitatPod): sculpted sci-fi bio-dome habitat with recessed
-     dual-leaf airlock doors, beveled pearl ceramic wall panels, arched structural ribs,
-     panoramic glass windows with titanium mullions, rooftop skylight bio-dome & solar/vent pods.
-  2. outpost_watchtower.glb (id 7 WatchTower): sculpted tapered ceramic/titanium control tower,
-     anchored buttress plinth, recessed maintenance ladders/fins, cantilevered 360-deg angled
-     glass observation deck with interior mullions & console ring, radar dish & cyan beacon spire.
-  3. outpost_landingpad.glb (id 8 LandingPad): chamfered octagonal composite/asphalt deck (top
-     flush at y=1.0m) with crisp recessed cyan/amber lighting strips, louvered blast deflectors,
-     painted H + dual concentric circle markings, and 4 detailed corner guide stanchions.
-  4. outpost_beacon.glb     (id 9 BeaconPylon): sculpted tapered relay obelisk with dark titanium
-     anchor struts, recessed conduit slits, cooling collars, split upper emitter fork, and
-     suspended glowing cyan energy core with containment rings.
+Generates all 12 modular outpost prefabs matching data/prefabs/build.wxprefab footprints and pivots,
+matching the dark-basalt + brushed-titanium + warm-bronze + aerospace-ceramic visual standard of
+prismatic_arch.glb and wormhole_relay.glb:
+
+  Structural modules (ids 0..5):
+    0. outpost_foundation.glb   (FoundationSlab, 4 x 4 x 0.5 m, plinth -1.5..0.5)
+    1. outpost_wall.glb         (WallSolid, 4 x 0.25 x 4 m)
+    2. outpost_wall_window.glb  (WallWindow, 4 x 0.25 x 4 m)
+    3. outpost_pillar.glb       (Pillar, 0.5 x 0.5 x 4 m)
+    4. outpost_roof.glb         (RoofDeck, 4 x 4 x 0.4 m)
+    5. outpost_ramp.glb         (Ramp, 2 x 4 x 4 m)
+
+  Hero structures (ids 6..9, ~15k-35k tris each):
+    6. outpost_habitat.glb      (HabitatPod, 5 x 5 x 4.5 m, stackable)
+    7. outpost_watchtower.glb   (WatchTower, 3 x 3 x 18..21.8 m)
+    8. outpost_landingpad.glb   (LandingPad, 16 x 16 x 1 m)
+    9. outpost_beacon.glb       (BeaconPylon, 1 x 1 x 12.2 m)
+
+  Utility & Decor (ids 10..11):
+   10. outpost_signboard.glb    (SignBoard, 3 x 0.25 x 3 m — holographic info terminal)
+   11. outpost_planter.glb      (ParkPlanter, 3 x 3 x 1 m + sculpted multi-branch tree)
 
 Usage:
   /usr/bin/blender --background --python tools/build_outpost_glb.py -- [out_dir]
-Default output directory:
-  assets/models (relative to repo root or -- argument)
 """
 import json
 import math
 import os
+import random
 import sys
 import tempfile
 import urllib.request
@@ -31,17 +38,16 @@ from PIL import Image
 
 import bmesh
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 
 CACHE_DIR = "/tmp/arch_polyhaven_cache"
 
 
 # =============================================================================
-# 1. CC0 POLY HAVEN 2K PHOTOGRAPHIC PBR TEXTURES + PROCEDURAL FALLBACK
+# 1. CC0 POLY HAVEN 2K PHOTOGRAPHIC PBR TEXTURES + PROCEDURAL SYNTHESIS
 # =============================================================================
 def fnoise(n, beta, seed, ax=1.0, ay=1.0, kmax=None):
-    """Tileable spectral noise of unit variance."""
     rng = np.random.default_rng(seed)
     w = rng.standard_normal((n, n))
     fy = np.fft.fftfreq(n)[:, None] * n
@@ -106,7 +112,6 @@ def save_gray(arr_f32, path):
 
 
 def fetch_polyhaven_maps(slug, maps=("Diffuse", "nor_gl", "arm"), res="2k"):
-    """Download & cache CC0 Poly Haven 2K JPG textures; returns dict of local paths or None."""
     os.makedirs(CACHE_DIR, exist_ok=True)
     paths = {}
     missing = []
@@ -131,7 +136,6 @@ def fetch_polyhaven_maps(slug, maps=("Diffuse", "nor_gl", "arm"), res="2k"):
                 data = r.read()
             with open(paths[m], "wb") as f:
                 f.write(data)
-            print(f"    downloaded CC0 Poly Haven {slug}/{m} ({res})")
         return paths
     except Exception as exc:
         print(f"    warning: Poly Haven fetch failed for {slug}: {exc}")
@@ -145,107 +149,132 @@ def load_img_f32(path, size):
     return np.asarray(img, dtype=np.float32) / 255.0
 
 
+def luma_norm(diff):
+    luma = 0.299 * diff[..., 0] + 0.587 * diff[..., 1] + 0.114 * diff[..., 2]
+    lo, hi = np.percentile(luma, 4), np.percentile(luma, 96)
+    return np.clip((luma - lo) / (hi - lo + 1e-5), 0.0, 1.0)
+
+
 def generate_outpost_textures(tex_dir):
-    """Generate 2K/1K CC0 photographic PBR textures with procedural fallback."""
-    # 1. Aerospace pearl-white ceramic composite (concrete_floor_painted / metal_plate_02)
+    """Generate 1K CC0 photographic PBR textures (reusing 2K Poly Haven cache)."""
     n = 1024
-    ph_cer = fetch_polyhaven_maps("concrete_floor_painted", ("Diffuse", "nor_gl", "arm"), "2k")
-    if ph_cer is None:
-        ph_cer = fetch_polyhaven_maps("metal_plate_02", ("Diffuse", "nor_gl", "arm"), "2k")
     micro = fnoise(n, 0.55, 801, kmax=n * 0.42)
     subtle = fnoise(n, 1.45, 802)
+    grit = fnoise(n, 0.35, 821, kmax=n * 0.45)
+
+    # 1. Dark architectural basalt (dark_rock) — matches prismatic_arch.glb
+    ph_bas = fetch_polyhaven_maps("dark_rock", ("Diffuse", "nor_gl", "arm"), "2k")
+    if ph_bas is not None:
+        diff = load_img_f32(ph_bas["Diffuse"], n)
+        arm = load_img_f32(ph_bas["arm"], n)
+        nrm = load_img_f32(ph_bas["nor_gl"], n) * 2.0 - 1.0
+        ln = luma_norm(diff)
+        ao = np.clip(arm[..., 0], 0.38, 1.0)
+        col = mix((0.10, 0.11, 0.125), (0.24, 0.255, 0.28), sstep(ln, 0.08, 0.92))
+        col *= (0.76 + 0.24 * ao)[..., None] * (0.97 + 0.03 * np.tanh(grit))[..., None]
+        rough = np.clip(0.52 + 0.30 * arm[..., 1] + 0.08 * (1.0 - ao), 0.44, 0.90)
+        nrm_u8 = to8(blend_normals_rnm(nrm * np.array([0.78, 0.78, 1.0], dtype=np.float32),
+                                       height_to_normal_f32(0.08 * grit, 1.4), 0.35) * 0.5 + 0.5)
+    else:
+        col = mix((0.11, 0.12, 0.135), (0.22, 0.235, 0.26), sstep(subtle, -1.2, 1.2))
+        rough = np.clip(0.68 + 0.10 * np.tanh(-grit), 0.48, 0.88)
+        nrm_u8 = to8(height_to_normal_f32(0.14 * subtle + 0.10 * grit, 1.8) * 0.5 + 0.5)
+    save_rgb(to8(np.clip(col, 0.0, 1.0)), os.path.join(tex_dir, "basalt_albedo.jpg"))
+    save_gray(rough, os.path.join(tex_dir, "basalt_rough.png"))
+    save_rgb(nrm_u8, os.path.join(tex_dir, "basalt_normal.jpg"))
+
+    # 2. Aerospace weathered pearl-slate ceramic composite (concrete_floor_painted)
+    ph_cer = fetch_polyhaven_maps("concrete_floor_painted", ("Diffuse", "nor_gl", "arm"), "2k")
     if ph_cer is not None:
         diff = load_img_f32(ph_cer["Diffuse"], n)
         arm = load_img_f32(ph_cer["arm"], n)
         nrm = load_img_f32(ph_cer["nor_gl"], n) * 2.0 - 1.0
-        luma = 0.299 * diff[..., 0] + 0.587 * diff[..., 1] + 0.114 * diff[..., 2]
-        l_norm = np.clip((luma - np.percentile(luma, 4)) / (np.percentile(luma, 96) - np.percentile(luma, 4) + 1e-5), 0.0, 1.0)
-        ao = np.clip(arm[..., 0], 0.58, 1.0)
-        col = mix((0.72, 0.74, 0.77), (0.88, 0.895, 0.91), sstep(l_norm * 0.6 + 0.4 * (0.5 + 0.22 * subtle), 0.10, 0.90))
-        col *= (0.88 + 0.12 * ao)[..., None] * (1.0 + 0.02 * micro)[..., None]
-        rough = np.clip(0.28 + 0.18 * arm[..., 1] + 0.04 * (1.0 - ao), 0.24, 0.50)
-        nrm_b = blend_normals_rnm(nrm * np.array([0.35, 0.35, 1.0], dtype=np.float32),
-                                  height_to_normal_f32(0.06 * micro, 1.0), 0.4)
-        nrm_u8 = to8(nrm_b * 0.5 + 0.5)
+        ln = luma_norm(diff)
+        ao = np.clip(arm[..., 0], 0.52, 1.0)
+        col = mix((0.62, 0.65, 0.69), (0.82, 0.84, 0.865), sstep(ln * 0.65 + 0.35 * (0.5 + 0.22 * subtle), 0.10, 0.90))
+        col *= (0.84 + 0.16 * ao)[..., None] * (1.0 + 0.025 * micro)[..., None]
+        rough = np.clip(0.32 + 0.22 * arm[..., 1] + 0.05 * (1.0 - ao), 0.26, 0.56)
+        nrm_u8 = to8(blend_normals_rnm(nrm * np.array([0.42, 0.42, 1.0], dtype=np.float32),
+                                       height_to_normal_f32(0.06 * micro, 1.0), 0.40) * 0.5 + 0.5)
     else:
-        col = mix((0.74, 0.76, 0.79), (0.88, 0.89, 0.90), sstep(subtle, -1.2, 1.2))
-        rough = np.clip(0.34 + 0.08 * np.tanh(-subtle), 0.25, 0.48)
+        col = mix((0.64, 0.67, 0.71), (0.82, 0.84, 0.86), sstep(subtle, -1.2, 1.2))
+        rough = np.clip(0.38 + 0.08 * np.tanh(-subtle), 0.28, 0.52)
         nrm_u8 = to8(height_to_normal_f32(0.08 * micro, 1.1) * 0.5 + 0.5)
     save_rgb(to8(np.clip(col, 0.0, 1.0)), os.path.join(tex_dir, "ceramic_albedo.jpg"))
     save_gray(rough, os.path.join(tex_dir, "ceramic_rough.png"))
     save_rgb(nrm_u8, os.path.join(tex_dir, "ceramic_normal.jpg"))
 
-    # 2. Dark brushed titanium & brushed aluminum trim (metal_plate_02)
+    # 3. Dark brushed titanium, satin aluminum trim, and warm brushed bronze (metal_plate_02)
     ph_met = fetch_polyhaven_maps("metal_plate_02", ("Diffuse", "nor_gl", "arm"), "2k")
-    brush = fnoise(n, 0.65, 811, ax=0.20, ay=3.4)
+    brush = fnoise(n, 0.65, 811, ax=0.18, ay=3.6)
     brush_n = height_to_normal_f32(brush * 0.09, 1.4)
     if ph_met is not None:
         diff = load_img_f32(ph_met["Diffuse"], n)
         arm = load_img_f32(ph_met["arm"], n)
         nrm = load_img_f32(ph_met["nor_gl"], n) * 2.0 - 1.0
-        luma = 0.299 * diff[..., 0] + 0.587 * diff[..., 1] + 0.114 * diff[..., 2]
-        l_norm = np.clip((luma - np.percentile(luma, 5)) / (np.percentile(luma, 95) - np.percentile(luma, 5) + 1e-5), 0.0, 1.0)
-        ti_col = mix((0.15, 0.165, 0.19), (0.30, 0.325, 0.36), l_norm)
-        ti_rough = np.clip(0.24 + 0.22 * arm[..., 1], 0.20, 0.48)
-        al_col = mix((0.56, 0.59, 0.63), (0.76, 0.79, 0.83), l_norm)
-        al_rough = np.clip(0.20 + 0.18 * arm[..., 1], 0.16, 0.40)
-        nrm_u8 = to8(blend_normals_rnm(nrm * np.array([0.70, 0.70, 1.0], dtype=np.float32), brush_n, 0.35) * 0.5 + 0.5)
+        ln = luma_norm(diff)
+        ti_col = mix((0.14, 0.155, 0.18), (0.29, 0.315, 0.35), ln)
+        ti_rough = np.clip(0.24 + 0.24 * arm[..., 1], 0.20, 0.50)
+        al_col = mix((0.50, 0.535, 0.575), (0.72, 0.755, 0.795), ln)
+        al_rough = np.clip(0.22 + 0.18 * arm[..., 1], 0.18, 0.42)
+        br_col = mix((0.16, 0.13, 0.095), (0.34, 0.27, 0.185), ln)
+        br_rough = np.clip(0.24 + 0.22 * arm[..., 1], 0.20, 0.48)
+        nrm_u8 = to8(blend_normals_rnm(nrm * np.array([0.72, 0.72, 1.0], dtype=np.float32), brush_n, 0.38) * 0.5 + 0.5)
     else:
         t = sstep(brush, -1.0, 1.0)
-        ti_col = mix((0.16, 0.175, 0.20), (0.29, 0.315, 0.35), t)
+        ti_col = mix((0.15, 0.165, 0.19), (0.28, 0.305, 0.34), t)
         ti_rough = np.clip(0.28 + 0.08 * np.tanh(brush), 0.20, 0.46)
-        al_col = mix((0.58, 0.61, 0.65), (0.76, 0.79, 0.83), t)
+        al_col = mix((0.52, 0.55, 0.59), (0.72, 0.75, 0.79), t)
         al_rough = np.clip(0.24 + 0.07 * np.tanh(brush), 0.16, 0.38)
+        br_col = mix((0.16, 0.13, 0.095), (0.32, 0.26, 0.18), t)
+        br_rough = np.clip(0.28 + 0.08 * np.tanh(brush), 0.20, 0.46)
         nrm_u8 = to8(brush_n * 0.5 + 0.5)
-    for prefix, c, r in (("titanium", ti_col, ti_rough), ("trim", al_col, al_rough)):
+    for prefix, c, r in (("titanium", ti_col, ti_rough), ("trim", al_col, al_rough), ("bronze", br_col, br_rough)):
         save_rgb(to8(np.clip(c, 0.0, 1.0)), os.path.join(tex_dir, f"{prefix}_albedo.jpg"))
         save_gray(r, os.path.join(tex_dir, f"{prefix}_rough.png"))
         save_rgb(nrm_u8, os.path.join(tex_dir, f"{prefix}_normal.jpg"))
 
-    # 3. Dark composite asphalt landing deck & architectural concrete plinth (slate_floor_02 + concrete_floor_02)
+    # 4. Dark composite asphalt deck (slate_floor_02) & architectural concrete (concrete_floor_02)
     ph_asp = fetch_polyhaven_maps("slate_floor_02", ("Diffuse", "nor_gl", "arm"), "2k")
-    ph_con = fetch_polyhaven_maps("concrete_floor_02", ("Diffuse", "nor_gl", "arm"), "2k")
-    grit = fnoise(n, 0.35, 821, kmax=n * 0.45)
     if ph_asp is not None:
         diff = load_img_f32(ph_asp["Diffuse"], n)
         arm = load_img_f32(ph_asp["arm"], n)
         nrm = load_img_f32(ph_asp["nor_gl"], n) * 2.0 - 1.0
-        luma = 0.299 * diff[..., 0] + 0.587 * diff[..., 1] + 0.114 * diff[..., 2]
-        l_norm = np.clip((luma - np.percentile(luma, 4)) / (np.percentile(luma, 96) - np.percentile(luma, 4) + 1e-5), 0.0, 1.0)
+        ln = luma_norm(diff)
         ao = np.clip(arm[..., 0], 0.38, 1.0)
-        asp_col = mix((0.13, 0.145, 0.17), (0.25, 0.27, 0.305), sstep(l_norm, 0.08, 0.92))
+        asp_col = mix((0.12, 0.135, 0.16), (0.24, 0.26, 0.295), sstep(ln, 0.08, 0.92))
         asp_col *= (0.76 + 0.24 * ao)[..., None] * (0.96 + 0.04 * np.tanh(grit))[..., None]
         asp_rough = np.clip(0.52 + 0.30 * arm[..., 1] + 0.08 * (1.0 - ao), 0.46, 0.90)
         asp_nrm = to8(blend_normals_rnm(nrm * np.array([0.75, 0.75, 1.0], dtype=np.float32),
                                         height_to_normal_f32(0.10 * grit, 1.5), 0.35) * 0.5 + 0.5)
     else:
-        asp_col = mix((0.14, 0.155, 0.18), (0.24, 0.26, 0.29), sstep(grit, -1.2, 1.2))
+        asp_col = mix((0.13, 0.145, 0.17), (0.23, 0.25, 0.28), sstep(grit, -1.2, 1.2))
         asp_rough = np.clip(0.68 + 0.10 * np.tanh(-grit), 0.50, 0.88)
         asp_nrm = to8(height_to_normal_f32(0.16 * grit, 2.0) * 0.5 + 0.5)
     save_rgb(to8(np.clip(asp_col, 0.0, 1.0)), os.path.join(tex_dir, "asphalt_albedo.jpg"))
     save_gray(asp_rough, os.path.join(tex_dir, "asphalt_rough.png"))
     save_rgb(asp_nrm, os.path.join(tex_dir, "asphalt_normal.jpg"))
 
+    ph_con = fetch_polyhaven_maps("concrete_floor_02", ("Diffuse", "nor_gl", "arm"), "2k")
     if ph_con is not None:
         diff = load_img_f32(ph_con["Diffuse"], n)
         arm = load_img_f32(ph_con["arm"], n)
         nrm = load_img_f32(ph_con["nor_gl"], n) * 2.0 - 1.0
-        luma = 0.299 * diff[..., 0] + 0.587 * diff[..., 1] + 0.114 * diff[..., 2]
-        l_norm = np.clip((luma - np.percentile(luma, 4)) / (np.percentile(luma, 96) - np.percentile(luma, 4) + 1e-5), 0.0, 1.0)
+        ln = luma_norm(diff)
         ao = np.clip(arm[..., 0], 0.42, 1.0)
-        con_col = mix((0.28, 0.30, 0.33), (0.44, 0.46, 0.49), sstep(l_norm, 0.10, 0.90))
+        con_col = mix((0.26, 0.28, 0.31), (0.43, 0.45, 0.48), sstep(ln, 0.10, 0.90))
         con_col *= (0.78 + 0.22 * ao)[..., None]
-        con_rough = np.clip(0.54 + 0.28 * arm[..., 1] + 0.08 * (1.0 - ao), 0.46, 0.90)
+        con_rough = np.clip(0.56 + 0.26 * arm[..., 1] + 0.08 * (1.0 - ao), 0.48, 0.90)
         con_nrm = to8(nrm * 0.5 + 0.5)
     else:
-        con_col = mix((0.29, 0.31, 0.34), (0.43, 0.45, 0.48), sstep(subtle, -1.1, 1.1))
-        con_rough = np.clip(0.65 + 0.12 * np.tanh(-subtle), 0.48, 0.88)
+        con_col = mix((0.27, 0.29, 0.32), (0.42, 0.44, 0.47), sstep(subtle, -1.1, 1.1))
+        con_rough = np.clip(0.66 + 0.12 * np.tanh(-subtle), 0.48, 0.88)
         con_nrm = to8(height_to_normal_f32(0.18 * subtle + 0.10 * grit, 1.8) * 0.5 + 0.5)
     save_rgb(to8(np.clip(con_col, 0.0, 1.0)), os.path.join(tex_dir, "concrete_albedo.jpg"))
     save_gray(con_rough, os.path.join(tex_dir, "concrete_rough.png"))
     save_rgb(con_nrm, os.path.join(tex_dir, "concrete_normal.jpg"))
 
-    # 4. Crisp photovoltaic solar cell grid (512x512)
+    # 5. Photovoltaic solar cell grid (512x512)
     sn = 512
     yy, xx = np.mgrid[0:sn, 0:sn].astype(np.float32) / sn
     cell_x = np.abs(np.mod(xx * 6.0, 1.0) - 0.5)
@@ -253,14 +282,56 @@ def generate_outpost_textures(tex_dir):
     bus = np.maximum(sstep(cell_x, 0.46, 0.49), sstep(cell_y, 0.44, 0.48))
     fine = sstep(np.abs(np.mod(xx * 36.0, 1.0) - 0.5), 0.45, 0.49) * 0.35
     grid = np.clip(bus + fine, 0.0, 1.0)
-    sol_col = mix((0.05, 0.10, 0.22), (0.58, 0.64, 0.72), grid)
+    sol_col = mix((0.04, 0.09, 0.20), (0.56, 0.62, 0.70), grid)
     sol_rough = mix(0.16, 0.36, grid)
     sol_nrm = to8(height_to_normal_f32(-0.20 * bus, 2.0) * 0.5 + 0.5)
     save_rgb(to8(np.clip(sol_col, 0.0, 1.0)), os.path.join(tex_dir, "solar_albedo.jpg"))
     save_gray(sol_rough, os.path.join(tex_dir, "solar_rough.png"))
     save_rgb(sol_nrm, os.path.join(tex_dir, "solar_normal.jpg"))
 
-    print("  generated CC0 photographic + photovoltaic PBR texture set for outpost models")
+    # 6. Organic furrowed tree bark (from rock_face_03 + directional bark fissures)
+    ph_rk = fetch_polyhaven_maps("rock_face_03", ("Diffuse", "nor_gl", "arm"), "2k")
+    furrow = fnoise(sn, 1.15, 831, ax=3.8, ay=0.32)
+    bark_micro = fnoise(sn, 0.55, 832, ax=1.5, ay=0.8)
+    if ph_rk is not None:
+        rk_d = load_img_f32(ph_rk["Diffuse"], sn)
+        rk_n = load_img_f32(ph_rk["nor_gl"], sn) * 2.0 - 1.0
+        ln = luma_norm(rk_d)
+        t_b = sstep(0.55 * ln + 0.45 * (0.5 + 0.28 * furrow), 0.12, 0.88)
+        bark_col = mix((0.11, 0.082, 0.062), (0.29, 0.225, 0.165), t_b)
+        bark_nrm = to8(blend_normals_rnm(rk_n * np.array([0.65, 0.65, 1.0], dtype=np.float32),
+                                         height_to_normal_f32(0.24 * furrow + 0.08 * bark_micro, 2.4), 0.75) * 0.5 + 0.5)
+    else:
+        t_b = sstep(furrow, -1.2, 1.2)
+        bark_col = mix((0.11, 0.082, 0.062), (0.28, 0.22, 0.16), t_b)
+        bark_nrm = to8(height_to_normal_f32(0.28 * furrow + 0.10 * bark_micro, 2.6) * 0.5 + 0.5)
+    bark_rough = np.clip(0.80 + 0.12 * np.tanh(-furrow), 0.68, 0.96)
+    save_rgb(to8(np.clip(bark_col, 0.0, 1.0)), os.path.join(tex_dir, "bark_albedo.jpg"))
+    save_gray(bark_rough, os.path.join(tex_dir, "bark_rough.png"))
+    save_rgb(bark_nrm, os.path.join(tex_dir, "bark_normal.jpg"))
+
+    # 7. Dark garden mulch / soil bed
+    soil_n = fnoise(sn, 0.42, 841, kmax=sn * 0.42)
+    soil_m = fnoise(sn, 1.25, 842)
+    soil_col = mix((0.085, 0.065, 0.048), (0.19, 0.145, 0.105), sstep(0.55 * soil_n + 0.45 * soil_m, -1.2, 1.2))
+    soil_rough = np.clip(0.88 + 0.08 * np.tanh(-soil_n), 0.78, 0.97)
+    soil_nrm = to8(height_to_normal_f32(0.22 * soil_n + 0.14 * soil_m, 2.4) * 0.5 + 0.5)
+    save_rgb(to8(np.clip(soil_col, 0.0, 1.0)), os.path.join(tex_dir, "soil_albedo.jpg"))
+    save_gray(soil_rough, os.path.join(tex_dir, "soil_rough.png"))
+    save_rgb(soil_nrm, os.path.join(tex_dir, "soil_normal.jpg"))
+
+    # 8. Botanical veined foliage texture (natural olive/emerald/sage leaf variation)
+    lf_m = fnoise(sn, 1.30, 851)
+    lf_f = fnoise(sn, 0.55, 852, ax=2.2, ay=0.8)
+    vein = np.exp(-((xx - 0.5) * 18.0) ** 2) * 0.35
+    lf_col = mix((0.12, 0.25, 0.09), (0.28, 0.44, 0.17), sstep(0.65 * lf_m + 0.35 * lf_f + vein, -1.0, 1.15))
+    lf_rough = np.clip(0.58 + 0.14 * np.tanh(-lf_f), 0.44, 0.78)
+    lf_nrm = to8(height_to_normal_f32(0.14 * lf_f + 0.10 * vein, 1.8) * 0.5 + 0.5)
+    save_rgb(to8(np.clip(lf_col, 0.0, 1.0)), os.path.join(tex_dir, "foliage_albedo.jpg"))
+    save_gray(lf_rough, os.path.join(tex_dir, "foliage_rough.png"))
+    save_rgb(lf_nrm, os.path.join(tex_dir, "foliage_normal.jpg"))
+
+    print("  generated CC0 photographic + botanical PBR texture set for all 12 outpost prefabs")
 
 
 # =============================================================================
@@ -313,24 +384,33 @@ def make_simple_mat(name, base_color, metallic, roughness, emission=None, emissi
 
 def create_materials(tex_dir):
     return {
-        "ceramic": make_pbr_mat("outpost_ceramic", tex_dir, "ceramic", metallic=0.08, normal_strength=0.60),
-        "titanium": make_pbr_mat("outpost_titanium", tex_dir, "titanium", metallic=0.86, normal_strength=0.75),
-        "trim": make_pbr_mat("outpost_trim", tex_dir, "trim", metallic=0.84, normal_strength=0.55),
-        "asphalt": make_pbr_mat("outpost_asphalt", tex_dir, "asphalt", metallic=0.04, normal_strength=0.85),
-        "concrete": make_pbr_mat("outpost_concrete", tex_dir, "concrete", metallic=0.03, normal_strength=0.80),
-        "solar": make_pbr_mat("outpost_solar", tex_dir, "solar", metallic=0.55, normal_strength=0.50),
-        "glass": make_simple_mat("outpost_glass", (0.20, 0.44, 0.64), metallic=0.12, roughness=0.06),
-        "cyan": make_simple_mat("outpost_cyan", (0.20, 0.85, 1.0), metallic=0.15, roughness=0.14,
-                                emission=(0.30, 0.90, 1.0), emission_strength=2.8),
-        "amber": make_simple_mat("outpost_amber", (0.95, 0.68, 0.22), metallic=0.15, roughness=0.18,
-                                 emission=(1.0, 0.72, 0.24), emission_strength=2.2),
-        "paint_white": make_simple_mat("outpost_paint_white", (0.92, 0.94, 0.96), metallic=0.02, roughness=0.55),
-        "paint_amber": make_simple_mat("outpost_paint_amber", (0.90, 0.70, 0.20), metallic=0.02, roughness=0.52),
+        "basalt": make_pbr_mat("outpost_basalt", tex_dir, "basalt", metallic=0.04, normal_strength=0.95),
+        "ceramic": make_pbr_mat("outpost_ceramic", tex_dir, "ceramic", metallic=0.08, normal_strength=0.65),
+        "titanium": make_pbr_mat("outpost_titanium", tex_dir, "titanium", metallic=0.88, normal_strength=0.80),
+        "trim": make_pbr_mat("outpost_trim", tex_dir, "trim", metallic=0.85, normal_strength=0.60),
+        "bronze": make_pbr_mat("outpost_bronze", tex_dir, "bronze", metallic=0.82, normal_strength=0.70),
+        "asphalt": make_pbr_mat("outpost_asphalt", tex_dir, "asphalt", metallic=0.04, normal_strength=0.88),
+        "concrete": make_pbr_mat("outpost_concrete", tex_dir, "concrete", metallic=0.03, normal_strength=0.82),
+        "solar": make_pbr_mat("outpost_solar", tex_dir, "solar", metallic=0.55, normal_strength=0.55),
+        "bark": make_pbr_mat("outpost_bark", tex_dir, "bark", metallic=0.0, normal_strength=0.95),
+        "soil": make_pbr_mat("outpost_soil", tex_dir, "soil", metallic=0.0, normal_strength=0.90),
+        "foliage": make_pbr_mat("outpost_foliage", tex_dir, "foliage", metallic=0.0, normal_strength=0.60),
+        "glass": make_simple_mat("outpost_glass", (0.16, 0.36, 0.54), metallic=0.12, roughness=0.06),
+        "holo": make_simple_mat("outpost_holo", (0.14, 0.72, 0.88), metallic=0.05, roughness=0.10,
+                                emission=(0.24, 0.84, 0.96), emission_strength=1.1),
+        "crystal": make_simple_mat("outpost_crystal", (0.16, 0.72, 0.88), metallic=0.10, roughness=0.08,
+                                   emission=(0.22, 0.80, 0.96), emission_strength=1.25),
+        "cyan": make_simple_mat("outpost_cyan", (0.18, 0.78, 0.94), metallic=0.15, roughness=0.16,
+                                emission=(0.24, 0.82, 0.96), emission_strength=1.25),
+        "amber": make_simple_mat("outpost_amber", (0.94, 0.66, 0.22), metallic=0.15, roughness=0.18,
+                                 emission=(0.98, 0.70, 0.24), emission_strength=1.20),
+        "paint_white": make_simple_mat("outpost_paint_white", (0.86, 0.89, 0.92), metallic=0.02, roughness=0.58),
+        "paint_amber": make_simple_mat("outpost_paint_amber", (0.86, 0.66, 0.20), metallic=0.02, roughness=0.54),
     }
 
 
 # =============================================================================
-# 3. COORDINATE CONVERSION & BMESH BUILDERS
+# 3. COORDINATE CONVERSION & HIGH-DETAIL BMESH PRIMITIVES
 # =============================================================================
 # Site / parcel coordinates: +X east, +Y up, +Z north.
 # glTF export_yup=True maps Blender (bx, by, bz) -> glTF (bx, bz, -by).
@@ -361,12 +441,39 @@ def build_chamfer_box(center_site, axis_x, axis_y, axis_z, half_extents, bevel_o
     return bm
 
 
-def build_box(cx, cy, cz, hx, hy, hz, bevel=0.02, segs=1):
+def build_box(cx, cy, cz, hx, hy, hz, bevel=0.02, segs=2):
     return build_chamfer_box((cx, cy, cz), (1, 0, 0), (0, 1, 0), (0, 0, 1), (hx, hy, hz), bevel, segs)
 
 
-def build_frustum(cx, y0, y1, cz, r0, r1, sides=16, phase=0.0, bevel=0.02):
-    """Vertical chamfered frustum/prism along +Y from y0 to y1."""
+def build_bolt_row(bm_list, p0, p1, count, radius=0.022, height=0.018, normal=(0, 1, 0)):
+    """Add a row of hexagonal bolt heads along segment p0 -> p1."""
+    v0, v1 = Vector(p0), Vector(p1)
+    n = Vector(normal).normalized()
+    ref = Vector((0, 1, 0)) if abs(n.y) < 0.9 else Vector((1, 0, 0))
+    tx = ref.cross(n).normalized()
+    tz = n.cross(tx).normalized()
+    for i in range(count):
+        t = (i + 0.5) / count if count > 1 else 0.5
+        c = v0.lerp(v1, t)
+        bm = bmesh.new()
+        r0, r1 = [], []
+        for k in range(6):
+            a = k * math.pi / 3.0
+            off = tx * (math.cos(a) * radius) + tz * (math.sin(a) * radius)
+            p_lo = c + off - n * (height * 0.3)
+            p_hi = c + off + n * (height * 0.7)
+            r0.append(bm.verts.new(S(p_lo.x, p_lo.y, p_lo.z)))
+            r1.append(bm.verts.new(S(p_hi.x, p_hi.y, p_hi.z)))
+        bm.faces.new(list(reversed(r0)))
+        bm.faces.new(r1)
+        for k in range(6):
+            j = (k + 1) % 6
+            bm.faces.new([r0[k], r0[j], r1[j], r1[k]])
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        bm_list.append(bm)
+
+
+def build_frustum(cx, y0, y1, cz, r0, r1, sides=16, phase=0.0, bevel=0.02, bevel_segs=2):
     bm = bmesh.new()
     v0, v1 = [], []
     for i in range(sides):
@@ -385,12 +492,11 @@ def build_frustum(cx, y0, y1, cz, r0, r1, sides=16, phase=0.0, bevel=0.02):
                  e.link_faces[0].normal.dot(e.link_faces[1].normal) < 0.72]
         if sharp:
             bmesh.ops.bevel(bm, geom=sharp, offset=bevel, offset_type="OFFSET",
-                            segments=1, profile=0.5, affect="EDGES", clamp_overlap=True)
+                            segments=bevel_segs, profile=0.5, affect="EDGES", clamp_overlap=True)
     return bm
 
 
-def build_chamfer_rect_prism(cx, y0, y1, cz, hx0, hz0, hx1, hz1, cut0, cut1, bevel=0.02):
-    """Vertical chamfered-corner rectangular prism (octagon with flat sides) from y0 to y1."""
+def build_chamfer_rect_prism(cx, y0, y1, cz, hx0, hz0, hx1, hz1, cut0, cut1, bevel=0.02, bevel_segs=2):
     def oct_pts(hx, hz, cut):
         c = min(cut, hx * 0.6, hz * 0.6)
         return [
@@ -411,11 +517,11 @@ def build_chamfer_rect_prism(cx, y0, y1, cz, hx0, hz0, hx1, hz1, cut0, cut1, bev
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     if bevel > 0.0:
         bmesh.ops.bevel(bm, geom=list(bm.edges), offset=bevel, offset_type="OFFSET",
-                        segments=1, profile=0.5, affect="EDGES", clamp_overlap=True)
+                        segments=bevel_segs, profile=0.5, affect="EDGES", clamp_overlap=True)
     return bm
 
 
-def build_ring_tube(cx, cy, cz, r_in, r_out, half_h, sides=32, phase=0.0, bevel=0.01):
+def build_ring_tube(cx, cy, cz, r_in, r_out, half_h, sides=32, phase=0.0, bevel=0.012, bevel_segs=2):
     bm = bmesh.new()
     in0, in1, out0, out1 = [], [], [], []
     for i in range(sides):
@@ -437,101 +543,118 @@ def build_ring_tube(cx, cy, cz, r_in, r_out, half_h, sides=32, phase=0.0, bevel=
                  abs(e.link_faces[0].normal.dot(e.link_faces[1].normal)) < 0.35]
         if sharp:
             bmesh.ops.bevel(bm, geom=sharp, offset=bevel, offset_type="OFFSET",
-                            segments=1, profile=0.5, affect="EDGES", clamp_overlap=True)
+                            segments=bevel_segs, profile=0.5, affect="EDGES", clamp_overlap=True)
     return bm
 
 
-def build_dome(cx, y_base, cz, radius, height, rings=8, segs=24):
-    """Smooth hemispherical/ellipsoidal dome in site coords."""
-    bm = bmesh.new()
-    ring_verts = []
-    for r_i in range(rings):
-        phi = (math.pi * 0.5) * (r_i / rings)
-        rr = math.cos(phi) * radius
-        yy = y_base + math.sin(phi) * height
-        row = []
-        for s_i in range(segs):
-            a = 2.0 * math.pi * s_i / segs
-            row.append(bm.verts.new(S(cx + math.cos(a) * rr, yy, cz + math.sin(a) * rr)))
-        ring_verts.append(row)
-    apex = bm.verts.new(S(cx, y_base + height, cz))
-    bm.faces.new(list(reversed(ring_verts[0])))
-    for r_i in range(rings - 1):
-        for s_i in range(segs):
-            sj = (s_i + 1) % segs
-            bm.faces.new([ring_verts[r_i][s_i], ring_verts[r_i][sj],
-                          ring_verts[r_i + 1][sj], ring_verts[r_i + 1][s_i]])
-    top_row = ring_verts[-1]
-    for s_i in range(segs):
-        sj = (s_i + 1) % segs
-        bm.faces.new([top_row[s_i], top_row[sj], apex])
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    return bm
-
-
-def build_strut(p0, p1, radius, sides=10):
-    """Build a cylindrical/octagonal strut from site point p0 to p1."""
-    a = Vector(p0)
-    b = Vector(p1)
-    d = b - a
-    length = d.length
-    if length < 1e-5:
+def build_strut(p0, p1, radius, sides=12):
+    v0, v1 = Vector(p0), Vector(p1)
+    d = v1 - v0
+    if d.length < 1e-5:
         return bmesh.new()
-    az = d / length
-    ref = Vector((0, 1, 0)) if abs(az.y) < 0.9 else Vector((1, 0, 0))
-    ax = ref.cross(az).normalized()
-    ay = az.cross(ax).normalized()
+    ax = d.normalized()
+    ref = Vector((0, 1, 0)) if abs(ax.y) < 0.9 else Vector((1, 0, 0))
+    u = ax.cross(ref).normalized()
+    v = ax.cross(u).normalized()
     bm = bmesh.new()
-    v0, v1 = [], []
+    r0, r1 = [], []
     for i in range(sides):
-        ang = 2.0 * math.pi * i / sides
-        rad = ax * (math.cos(ang) * radius) + ay * (math.sin(ang) * radius)
-        q0 = a + rad
-        q1 = b + rad
-        v0.append(bm.verts.new(S(q0.x, q0.y, q0.z)))
-        v1.append(bm.verts.new(S(q1.x, q1.y, q1.z)))
-    bm.faces.new(list(reversed(v0)))
-    bm.faces.new(v1)
+        a = 2.0 * math.pi * i / sides
+        off = u * (math.cos(a) * radius) + v * (math.sin(a) * radius)
+        q0, q1 = v0 + off, v1 + off
+        r0.append(bm.verts.new(S(q0.x, q0.y, q0.z)))
+        r1.append(bm.verts.new(S(q1.x, q1.y, q1.z)))
+    bm.faces.new(list(reversed(r0)))
+    bm.faces.new(r1)
     for i in range(sides):
         j = (i + 1) % sides
-        bm.faces.new([v0[i], v0[j], v1[j], v1[i]])
+        bm.faces.new([r0[i], r0[j], r1[j], r1[i]])
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
 
 
-def build_arch_rib(span_half, y_base, y_peak, thickness, depth, axis="X", segs=18):
-    """Sculpted parabolic/elliptical exterior structural arch rib."""
+def build_tapered_tube(pts, radii, sides=10, cap_end=True):
+    """Build a multi-segment organic tapered branch/conduit tube along site-coord points."""
     bm = bmesh.new()
     rings = []
-    for i in range(segs + 1):
-        t = -1.0 + 2.0 * (i / segs)  # -1..1
-        ang = t * (math.pi * 0.5)
-        u = math.sin(ang) * span_half
-        y = y_base + math.cos(ang) * (y_peak - y_base)
-        # Tangent along arch
-        du = math.cos(ang) * span_half
-        dy = -math.sin(ang) * (y_peak - y_base)
-        tlen = math.hypot(du, dy) + 1e-6
-        nu, ny = -dy / tlen, du / tlen  # outward normal
-        pts = []
-        for su in (-0.5, 0.5):
-            for sd in (-0.5, 0.5):
-                pu = u + nu * (su * thickness)
-                py = y + ny * (su * thickness)
-                pd = sd * depth
-                if axis == "X":
-                    pts.append(bm.verts.new(S(pu, py, pd)))
-                else:
-                    pts.append(bm.verts.new(S(pd, py, pu)))
-        # Order quad around cross-section: (0,1,3,2)
-        rings.append([pts[0], pts[1], pts[3], pts[2]])
+    n = len(pts)
+    prev_u = None
+    for idx, (pt, rad) in enumerate(zip(pts, radii)):
+        p = Vector(pt)
+        if idx == 0:
+            t = (Vector(pts[1]) - p).normalized()
+        elif idx == n - 1:
+            t = (p - Vector(pts[idx - 1])).normalized()
+        else:
+            t = (Vector(pts[idx + 1]) - Vector(pts[idx - 1])).normalized()
+        if prev_u is None:
+            ref = Vector((1, 0, 0)) if abs(t.x) < 0.85 else Vector((0, 0, 1))
+            u = t.cross(ref).normalized()
+        else:
+            u = (prev_u - t * prev_u.dot(t))
+            if u.length < 1e-5:
+                ref = Vector((1, 0, 0)) if abs(t.x) < 0.85 else Vector((0, 0, 1))
+                u = t.cross(ref).normalized()
+            else:
+                u.normalize()
+        v = t.cross(u).normalized()
+        prev_u = u
+        ring = []
+        for s in range(sides):
+            a = 2.0 * math.pi * s / sides
+            q = p + (u * math.cos(a) + v * math.sin(a)) * rad
+            ring.append(bm.verts.new(S(q.x, q.y, q.z)))
+        rings.append(ring)
     bm.faces.new(list(reversed(rings[0])))
-    bm.faces.new(rings[-1])
-    for i in range(segs):
-        r0, r1 = rings[i], rings[i + 1]
-        for k in range(4):
-            kn = (k + 1) % 4
-            bm.faces.new([r0[k], r0[kn], r1[kn], r1[k]])
+    for k in range(n - 1):
+        for s in range(sides):
+            ns = (s + 1) % sides
+            bm.faces.new([rings[k][s], rings[k][ns], rings[k + 1][ns], rings[k + 1][s]])
+    if cap_end:
+        bm.faces.new(rings[-1])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return bm
+
+
+def build_dish(center_site, aim_dir, radius, depth, rings=6, segs=24):
+    """Parabolic radar dish oriented along aim_dir."""
+    bm = bmesh.new()
+    c = Vector(center_site)
+    ax = Vector(aim_dir).normalized()
+    ref = Vector((0, 1, 0)) if abs(ax.y) < 0.9 else Vector((1, 0, 0))
+    u = ax.cross(ref).normalized()
+    v = ax.cross(u).normalized()
+    thick = 0.045
+    front_rings, back_rings = [], []
+    v_cf = bm.verts.new(S(c.x, c.y, c.z))
+    cb = c - ax * thick
+    v_cb = bm.verts.new(S(cb.x, cb.y, cb.z))
+    for ri in range(1, rings + 1):
+        t = ri / rings
+        rr = radius * t
+        dd = depth * t * t
+        rf, rb = [], []
+        for si in range(segs):
+            a = 2.0 * math.pi * si / segs
+            rad_v = u * (math.cos(a) * rr) + v * (math.sin(a) * rr)
+            pf = c + rad_v + ax * dd
+            pb = pf - ax * thick
+            rf.append(bm.verts.new(S(pf.x, pf.y, pf.z)))
+            rb.append(bm.verts.new(S(pb.x, pb.y, pb.z)))
+        front_rings.append(rf)
+        back_rings.append(rb)
+    for si in range(segs):
+        ns = (si + 1) % segs
+        bm.faces.new([v_cf, front_rings[0][si], front_rings[0][ns]])
+        bm.faces.new([v_cb, back_rings[0][ns], back_rings[0][si]])
+    for ri in range(rings - 1):
+        for si in range(segs):
+            ns = (si + 1) % segs
+            bm.faces.new([front_rings[ri][si], front_rings[ri + 1][si], front_rings[ri + 1][ns], front_rings[ri][ns]])
+            bm.faces.new([back_rings[ri][ns], back_rings[ri + 1][ns], back_rings[ri + 1][si], back_rings[ri][si]])
+    for si in range(segs):
+        ns = (si + 1) % segs
+        bm.faces.new([front_rings[-1][si], back_rings[-1][si], back_rings[-1][ns], front_rings[-1][ns]])
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
 
@@ -551,8 +674,9 @@ def merge_bmeshes(bm_list):
     return out
 
 
-def finalize_mesh_obj(name, bm, mat, tile_m=2.6, block_tone=0.5, base_ao=1.0,
-                      contact_y=None, edge_wear_boost=1.0, smooth_angle_deg=36.0):
+def finalize_mesh_obj(name, bm, mat, tile_m=2.4, block_tone=0.5, base_ao=1.0,
+                      contact_y=None, edge_wear_boost=1.0, smooth_angle_deg=36.0,
+                      planar_uv_xy=None, canopy_ao_center=None):
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.normal_update()
 
@@ -593,32 +717,47 @@ def finalize_mesh_obj(name, bm, mat, tile_m=2.6, block_tone=0.5, base_ao=1.0,
                 if d < min_dot:
                     min_dot = d
         curv = (v.co - nbr_sum / nbr_cnt).dot(avg_n) if nbr_cnt > 0 else 0.0
-        angle_wear = max(0.0, min(1.0, (1.0 - min_dot) * 1.3)) if curv > 0.0004 else 0.0
-        ridge_wear = max(0.0, min(1.0, curv * 18.0))
-        vert_wear[v.index] = max(0.0, min(1.0, max(angle_wear * 0.85, ridge_wear * 0.60) * edge_wear_boost))
-        vert_cav[v.index] = 1.0 - max(0.0, min(0.40, -curv * 16.0))
+        angle_wear = max(0.0, min(1.0, (1.0 - min_dot) * 1.35)) if curv > 0.0003 else 0.0
+        ridge_wear = max(0.0, min(1.0, curv * 20.0))
+        vert_wear[v.index] = max(0.0, min(1.0, max(angle_wear * 0.85, ridge_wear * 0.65) * edge_wear_boost))
+        vert_cav[v.index] = 1.0 - max(0.0, min(0.42, -curv * 18.0))
 
     for f in bm.faces:
         n = f.normal
         ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
         for loop in f.loops:
-            p = loop.vert.co
-            if ax >= ay and ax >= az:
-                u, v_coord = p.y / tile_m, p.z / tile_m
-            elif ay >= ax and ay >= az:
-                u, v_coord = p.x / tile_m, p.z / tile_m
+            p = loop.vert.co  # Blender coords: x=site.x, y=-site.z, z=site.y
+            if planar_uv_xy is not None:
+                x0, x1, y0, y1 = planar_uv_xy
+                u = (p.x - x0) / max(x1 - x0, 1e-4)
+                v_coord = (p.z - y0) / max(y1 - y0, 1e-4)
             else:
-                u, v_coord = p.x / tile_m, p.y / tile_m
+                if ax >= ay and ax >= az:
+                    u, v_coord = p.y / tile_m, p.z / tile_m
+                elif ay >= ax and ay >= az:
+                    u, v_coord = p.x / tile_m, p.z / tile_m
+                else:
+                    u, v_coord = p.x / tile_m, p.y / tile_m
             loop[uv_layer].uv = (u, v_coord)
             wear = vert_wear.get(loop.vert.index, 0.0)
             ao = base_ao * vert_cav.get(loop.vert.index, 1.0)
-            if contact_y is not None:
-                dy = p.z - contact_y
-                if dy < 0.55:
-                    ao *= 0.64 + 0.36 * max(0.0, min(1.0, dy / 0.55))
-            if n.z < -0.5:
-                ao *= 0.74
-            loop[col_layer] = (wear, max(0.28, min(1.0, ao)), block_tone, 1.0)
+            tone = block_tone
+            if canopy_ao_center is not None:
+                cx_s, cy_s, cz_s, r_can = canopy_ao_center
+                d_can = Vector((p.x - cx_s, p.y + cz_s, p.z - cy_s))
+                radial = min(1.0, d_can.length / max(r_can, 0.1))
+                top_f = max(0.0, min(1.0, (p.z - (cy_s - r_can * 0.7)) / (r_can * 1.5)))
+                ao = 0.42 + 0.58 * (0.55 * radial + 0.45 * top_f)
+                tone = 0.30 + 0.55 * top_f + 0.15 * math.sin(p.x * 3.7 + p.y * 4.1)
+                wear = top_f * 0.6
+            else:
+                if contact_y is not None:
+                    dy = p.z - contact_y
+                    if dy < 0.55:
+                        ao *= 0.62 + 0.38 * max(0.0, min(1.0, dy / 0.55))
+                if n.z < -0.5:
+                    ao *= 0.72
+            loop[col_layer] = (wear, max(0.26, min(1.0, ao)), max(0.05, min(0.95, tone)), 1.0)
 
     bmesh.ops.triangulate(bm, faces=bm.faces)
     mesh = bpy.data.meshes.new(name)
@@ -635,13 +774,16 @@ def finalize_mesh_obj(name, bm, mat, tile_m=2.6, block_tone=0.5, base_ao=1.0,
 
 def emit_groups(groups, mats, prefix="outpost"):
     objs = []
-    for key, (bms, tile_m, tone, ao, contact_y, wear, smooth_deg) in groups.items():
+    for key, spec in groups.items():
+        bms, tile_m, tone, ao, contact_y, wear, smooth_deg = spec[:7]
+        extra = spec[7] if len(spec) > 7 else {}
         if not bms:
             continue
         objs.append(finalize_mesh_obj(
             f"{prefix}_{key}", merge_bmeshes(bms), mats[key],
             tile_m=tile_m, block_tone=tone, base_ao=ao,
             contact_y=contact_y, edge_wear_boost=wear, smooth_angle_deg=smooth_deg,
+            **extra,
         ))
     return objs
 
@@ -666,430 +808,1025 @@ def export_glb(out_path):
     )
     sz_mb = os.path.getsize(out_path) / (1024.0 * 1024.0)
     tris = sum(len(o.data.polygons) for o in bpy.data.objects if o.type == "MESH")
-    print(f"  exported {out_path} ({tris:,} tris, {sz_mb:.2f} MB)")
+    print(f"  exported {os.path.basename(out_path):28s} ({tris:6,d} tris, {sz_mb:.2f} MB)")
+    return tris
 
 
 # =============================================================================
-# 4. HERO MODEL 1: HABITAT POD (id 6, size 5 x 5 x 4.5 m)
+# 4. STRUCTURAL MODULES (ids 0..5)
 # =============================================================================
-def build_habitat_pod(mats):
-    con, cer, ti, trm, gls, sol, cyn, amb = [], [], [], [], [], [], [], []
+def build_foundation_slab(mats):
+    """id 0 FoundationSlab: 8 x 8 m (halfW=4, halfD=4), plinth y=-1.5..0.14, deck flush at y=0.5."""
+    basalt, concrete, titanium, trim, bronze, cyan = [], [], [], [], [], []
 
-    # Heavy chamfered concrete foundation plinth (y = -1.0 .. 0.40) + titanium bumper skirt
-    con.append(build_chamfer_rect_prism(0, -1.0, 0.36, 0, 5.15, 5.15, 5.05, 5.05, 0.95, 0.90, bevel=0.04))
-    ti.append(build_chamfer_rect_prism(0, 0.30, 0.46, 0, 5.08, 5.08, 4.92, 4.92, 0.90, 0.85, bevel=0.02))
-    # 4 corner hydraulic leveling pads
-    for sx in (-1, 1):
-        for sz in (-1, 1):
-            ti.append(build_box(sx * 4.55, 0.10, sz * 4.55, 0.55, 0.45, 0.55, bevel=0.03))
-
-    # Main sculpted ceramic hull core (chamfered octagon, y = 0.44 .. 3.65)
-    cer.append(build_chamfer_rect_prism(0, 0.44, 3.65, 0, 4.62, 4.62, 4.55, 4.55, 0.82, 0.80, bevel=0.04))
-
-    # Cladded exterior ceramic armor panels with recessed horizontal/vertical seam reveals
+    # Deep dark basalt foundation plinth (grounds cleanly on uneven terrain)
+    basalt.append(build_chamfer_rect_prism(0, -1.5, 0.14, 0, 4.02, 4.02, 3.98, 3.98, 0.22, 0.20, bevel=0.03))
+    # Buttress ribs around perimeter of plinth
     for side in (-1, 1):
-        # East / West walls: full panoramic window bays with lower ceramic wainscot & upper header
-        cer.append(build_box(side * 4.66, 0.80, 0.0, 0.09, 0.34, 3.65, bevel=0.02))
-        cer.append(build_box(side * 4.66, 3.32, 0.0, 0.09, 0.32, 3.65, bevel=0.02))
-        # Recessed window frame & panoramic glass
-        ti.append(build_box(side * 4.64, 2.05, 0.0, 0.11, 0.94, 3.55, bevel=0.02))
-        gls.append(build_box(side * 4.68, 2.05, 0.0, 0.06, 0.84, 3.42, bevel=0.01))
-        # Vertical titanium mullions + exterior sun visor
-        for mz in (-2.25, -0.75, 0.75, 2.25):
-            ti.append(build_box(side * 4.74, 2.05, mz, 0.06, 0.90, 0.07, bevel=0.01))
-        trm.append(build_box(side * 4.80, 2.98, 0.0, 0.14, 0.06, 3.55, bevel=0.015))
+        for off in (-2.8, -1.0, 1.0, 2.8):
+            basalt.append(build_box(off, -0.45, side * 3.98, 0.22, 0.56, 0.08, bevel=0.02))
+            basalt.append(build_box(side * 3.98, -0.45, off, 0.08, 0.56, 0.22, bevel=0.02))
 
-        # North / South walls: central recessed dual-leaf airlock door + flanking panoramic windows
-        # Lower wainscot & upper header panels
-        cer.append(build_box(0.0, 3.34, side * 4.66, 3.65, 0.30, 0.09, bevel=0.02))
-        for wx in (-2.55, 2.55):
-            cer.append(build_box(wx, 0.80, side * 4.66, 1.08, 0.34, 0.09, bevel=0.02))
-            ti.append(build_box(wx, 2.05, side * 4.64, 1.04, 0.92, 0.11, bevel=0.02))
-            gls.append(build_box(wx, 2.05, side * 4.68, 0.94, 0.82, 0.06, bevel=0.01))
-            ti.append(build_box(wx, 2.05, side * 4.74, 0.06, 0.88, 0.06, bevel=0.01))
-            trm.append(build_box(wx, 2.98, side * 4.80, 1.04, 0.06, 0.14, bevel=0.015))
+    # Recessed dark titanium expansion channel between plinth and deck
+    titanium.append(build_box(0, 0.18, 0, 3.92, 0.07, 3.92, bevel=0.015))
 
-        # Recessed Airlock Bulkhead (x = -1.25 .. 1.25, y = 0.44 .. 3.02)
-        ti.append(build_box(0.0, 1.74, side * 4.72, 1.32, 1.32, 0.22, bevel=0.04))
-        # Dual chamfered blast-door leaves
-        for dx in (-0.54, 0.54):
-            trm.append(build_box(dx, 1.66, side * 4.82, 0.50, 1.14, 0.08, bevel=0.025))
-            # Recessed door viewport slit
-            gls.append(build_box(dx, 2.15, side * 4.88, 0.22, 0.24, 0.03, bevel=0.005))
-        # Threshold step grate
-        ti.append(build_box(0.0, 0.46, side * 5.02, 1.35, 0.08, 0.30, bevel=0.02))
-        # Glowing cyan airlock header bar & amber status keypad
-        cyn.append(build_box(0.0, 3.06, side * 4.92, 1.24, 0.07, 0.07, bevel=0.01))
-        amb.append(build_box(1.14 * side, 1.65, side * 4.94, 0.08, 0.16, 0.04, bevel=0.008))
+    # Interlocking 4x4 beveled architectural concrete deck tiles (top flush at y=0.50)
+    tile_w = 1.94
+    for ix in range(4):
+        for iz in range(4):
+            tx = -2.97 + ix * 1.98
+            tz = -2.97 + iz * 1.98
+            concrete.append(build_box(tx, 0.36, tz, tile_w * 0.49, 0.14, tile_w * 0.49, bevel=0.022, segs=2))
 
-    # Corner angled ceramic buttress ribs
+    # Brushed titanium perimeter fascia beams & corner tie-down plates with bolts
+    for s in (-1, 1):
+        titanium.append(build_box(0, 0.32, s * 3.94, 3.96, 0.16, 0.07, bevel=0.018))
+        titanium.append(build_box(s * 3.94, 0.32, 0, 0.07, 0.16, 3.96, bevel=0.018))
     for sx in (-1, 1):
         for sz in (-1, 1):
-            ang = math.atan2(sz, sx)
-            ax = (math.cos(ang), 0.0, math.sin(ang))
-            az = (-math.sin(ang), 0.0, math.cos(ang))
-            cer.append(build_chamfer_box((sx * 4.30, 2.05, sz * 4.30), ax, (0, 1, 0), az, (0.24, 1.62, 0.55), 0.04, 2))
-            ti.append(build_chamfer_box((sx * 4.50, 2.05, sz * 4.50), ax, (0, 1, 0), az, (0.10, 1.45, 0.14), 0.02, 1))
+            trim.append(build_box(sx * 3.68, 0.485, sz * 3.68, 0.24, 0.02, 0.24, bevel=0.01))
+            build_bolt_row(bronze, (sx * 3.56, 0.505, sz * 3.56), (sx * 3.80, 0.505, sz * 3.80), 2, 0.025, 0.014)
 
-    # Two grand crossing arched structural ribs spanning ±5.20m
-    cer.append(build_arch_rib(5.18, 0.40, 4.62, 0.32, 0.56, axis="X", segs=20))
-    cer.append(build_arch_rib(5.18, 0.40, 4.62, 0.32, 0.56, axis="Z", segs=20))
-    ti.append(build_arch_rib(5.26, 0.40, 4.68, 0.10, 0.22, axis="X", segs=20))
-    ti.append(build_arch_rib(5.26, 0.40, 4.68, 0.10, 0.22, axis="Z", segs=20))
+    # Subtle bronze-framed recessed edge marker on front edge (+Z)
+    bronze.append(build_box(0, 0.30, 3.99, 2.40, 0.055, 0.03, bevel=0.01))
+    cyan.append(build_box(0, 0.30, 4.01, 2.25, 0.022, 0.012, bevel=0.004, segs=1))
 
-    # Tapered chamfered roof cornice & deck collar (y = 3.65 .. 4.18)
-    trm.append(build_chamfer_rect_prism(0, 3.65, 4.15, 0, 4.92, 4.92, 4.48, 4.48, 0.92, 0.85, bevel=0.04))
-    ti.append(build_ring_tube(0, 4.20, 0, 3.15, 3.52, 0.12, sides=24, bevel=0.02))
-
-    # Rooftop Panoramic Glass Skylight Bio-Dome (y = 4.18 .. 6.08, r = 3.32)
-    gls.append(build_dome(0, 4.18, 0, 3.30, 1.88, rings=8, segs=24))
-    # 8 curved meridian ribs + equatorial collar + apex crown hub
-    for k in range(8):
-        a = k * math.pi / 4.0
-        ca, sa = math.cos(a), math.sin(a)
-        for ri in range(6):
-            p0 = (math.pi * 0.5) * (ri / 6.0)
-            p1 = (math.pi * 0.5) * ((ri + 1) / 6.0)
-            q0 = (ca * math.cos(p0) * 3.34, 4.18 + math.sin(p0) * 1.91, sa * math.cos(p0) * 3.34)
-            q1 = (ca * math.cos(p1) * 3.34, 4.18 + math.sin(p1) * 1.91, sa * math.cos(p1) * 3.34)
-            ti.append(build_strut(q0, q1, 0.065, sides=6))
-    ti.append(build_frustum(0, 5.96, 6.18, 0, 0.56, 0.40, sides=16, bevel=0.02))
-    cyn.append(build_ring_tube(0, 6.08, 0, 0.42, 0.50, 0.04, sides=16, bevel=0.005))
-
-    # Rooftop corner solar array panels (2 corners) & HVAC louvered vent pods (2 corners)
-    for sx, sz in ((-1, -1), (1, 1)):
-        # Angled solar panel rack
-        ti.append(build_box(sx * 3.45, 4.30, sz * 3.45, 0.72, 0.14, 0.72, bevel=0.02))
-        sol.append(build_chamfer_box((sx * 3.45, 4.48, sz * 3.45), (1, 0, 0), (0, 0.94, 0.34), (0, -0.34, 0.94),
-                                     (0.70, 0.04, 0.65), 0.015, 1))
-    for sx, sz in ((-1, 1), (1, -1)):
-        # Life-support HVAC louver pod
-        trm.append(build_box(sx * 3.55, 4.42, sz * 3.55, 0.62, 0.28, 0.52, bevel=0.03))
-        for ly in (4.30, 4.42, 4.54):
-            ti.append(build_box(sx * 3.55, ly, sz * 3.55, 0.66, 0.03, 0.42, bevel=0.005))
-
-    groups = {
-        "concrete": (con, 2.8, 0.46, 0.90, -0.5, 0.85, 32.0),
-        "ceramic": (cer, 2.6, 0.54, 0.96, 0.4, 0.85, 36.0),
-        "titanium": (ti, 2.0, 0.42, 0.92, 0.4, 1.00, 32.0),
-        "trim": (trm, 2.2, 0.50, 0.95, 0.4, 0.90, 32.0),
-        "glass": (gls, 2.0, 0.50, 1.00, None, 0.20, 45.0),
-        "solar": (sol, 1.2, 0.50, 0.96, None, 0.30, 20.0),
-        "cyan": (cyn, 1.0, 0.50, 1.00, None, 0.10, 20.0),
-        "amber": (amb, 1.0, 0.50, 1.00, None, 0.10, 20.0),
-    }
-    return emit_groups(groups, mats, "habitat")
+    emit_groups({
+        "basalt": (basalt, 2.4, 0.44, 0.92, -1.5, 1.0, 34.0),
+        "concrete": (concrete, 2.2, 0.54, 0.96, 0.14, 0.85, 34.0),
+        "titanium": (titanium, 1.8, 0.48, 0.94, None, 1.1, 34.0),
+        "trim": (trim, 1.5, 0.56, 0.96, None, 1.0, 34.0),
+        "bronze": (bronze, 1.4, 0.50, 0.92, None, 1.0, 32.0),
+        "cyan": (cyan, 1.0, 0.5, 1.0, None, 0.0, 0.0),
+    }, mats, "foundation")
 
 
-# =============================================================================
-# 5. HERO MODEL 2: WATCH TOWER (id 7, size 3 x 3 x 18 m, spire to 21.8 m)
-# =============================================================================
-def build_watchtower(mats):
-    con, cer, ti, trm, gls, cyn, amb = [], [], [], [], [], [], []
+def build_wall_solid(mats):
+    """id 1 WallSolid: 8 x 0.5 x 4 m (x in [-4, 4], z in [-0.25, 0.25], y in [0, 4])."""
+    basalt, ceramic, titanium, trim, bronze = [], [], [], [], []
 
-    # Anchored octagonal-square base plinth (y = -1.5 .. 0.85) + 4 titanium anchor buttresses
-    con.append(build_chamfer_rect_prism(0, -1.5, 0.82, 0, 3.30, 3.30, 3.18, 3.18, 0.72, 0.70, bevel=0.04))
-    ti.append(build_chamfer_rect_prism(0, 0.78, 0.98, 0, 3.22, 3.22, 3.02, 3.02, 0.70, 0.65, bevel=0.02))
+    # Heavy dark basalt dado base (y=0..0.46)
+    basalt.append(build_box(0, 0.23, 0, 4.0, 0.23, 0.28, bevel=0.024, segs=2))
+    # Recessed horizontal reveal seam
+    titanium.append(build_box(0, 0.49, 0, 3.98, 0.04, 0.22, bevel=0.01))
+
+    # Interlocking multi-tier composite hull panels (3 bays x 2 tiers)
+    bay_xs = (-2.64, 0.0, 2.64)
+    for bx in bay_xs:
+        ceramic.append(build_box(bx, 1.32, 0, 1.24, 0.78, 0.235, bevel=0.022, segs=2))
+        ceramic.append(build_box(bx, 2.94, 0, 1.24, 0.78, 0.235, bevel=0.022, segs=2))
+        # Recessed horizontal belt trim between upper & lower panels
+        titanium.append(build_box(bx, 2.13, 0, 1.20, 0.038, 0.255, bevel=0.01))
+        # Subtle recessed ventilation louver inset on lower bay
+        for side in (-1, 1):
+            for ly in (0.85, 0.97, 1.09):
+                bronze.append(build_box(bx, ly, side * 0.245, 0.42, 0.025, 0.02, bevel=0.006, segs=1))
+
+    # 4 heavy vertical brushed-titanium exo-ribs with bolted gusset brackets
+    for rx in (-3.92, -1.32, 1.32, 3.92):
+        titanium.append(build_box(rx, 2.02, 0, 0.11, 1.92, 0.30, bevel=0.02, segs=2))
+        # Base & top gusset brackets
+        for gy in (0.58, 3.68):
+            trim.append(build_box(rx, gy, 0, 0.16, 0.12, 0.32, bevel=0.014))
+        for side in (-1, 1):
+            build_bolt_row(bronze, (rx, 0.72, side * 0.30), (rx, 3.55, side * 0.30), 5, 0.022, 0.015, (0, 0, side))
+
+    # Top coping cap (y=3.76..4.0)
+    titanium.append(build_box(0, 3.88, 0, 4.0, 0.12, 0.29, bevel=0.022, segs=2))
+
+    emit_groups({
+        "basalt": (basalt, 2.2, 0.44, 0.92, 0.0, 1.0, 34.0),
+        "ceramic": (ceramic, 2.4, 0.54, 0.96, 0.46, 0.85, 34.0),
+        "titanium": (titanium, 1.8, 0.48, 0.94, None, 1.1, 34.0),
+        "trim": (trim, 1.6, 0.56, 0.96, None, 1.0, 34.0),
+        "bronze": (bronze, 1.4, 0.50, 0.92, None, 1.0, 32.0),
+    }, mats, "wall")
+
+
+def build_wall_window(mats):
+    """id 2 WallWindow: 8 x 0.5 x 4 m with deep-recessed framed glass bay."""
+    basalt, ceramic, titanium, trim, bronze, glass = [], [], [], [], [], []
+
+    # Heavy dark basalt sill base (y=0..0.90)
+    basalt.append(build_box(0, 0.45, 0, 4.0, 0.45, 0.28, bevel=0.024, segs=2))
+    # End ceramic piers (x in [-4, -2.2] and [2.2, 4])
+    for sx in (-1, 1):
+        ceramic.append(build_box(sx * 3.10, 2.45, 0, 0.88, 1.50, 0.24, bevel=0.022, segs=2))
+        titanium.append(build_box(sx * 3.92, 2.02, 0, 0.10, 1.92, 0.30, bevel=0.02, segs=2))
+        titanium.append(build_box(sx * 2.22, 2.05, 0, 0.10, 1.25, 0.31, bevel=0.02, segs=2))
+        for side in (-1, 1):
+            build_bolt_row(bronze, (sx * 2.22, 1.05, side * 0.31), (sx * 2.22, 3.05, side * 0.31), 4, 0.022, 0.015, (0, 0, side))
+
+    # Upper lintel beam & overhang drip cornice (y=3.20..4.0)
+    ceramic.append(build_box(0, 3.55, 0, 2.24, 0.30, 0.25, bevel=0.02, segs=2))
+    titanium.append(build_box(0, 3.88, 0, 4.0, 0.12, 0.31, bevel=0.022, segs=2))
+
+    # Deep chamfered window surround & sill ledge
+    titanium.append(build_box(0, 0.92, 0, 2.26, 0.06, 0.32, bevel=0.016))
+    titanium.append(build_box(0, 3.22, 0, 2.26, 0.06, 0.32, bevel=0.016))
+    # 3 vertical mullions + 1 horizontal transom bar
+    for mx in (-1.08, 0.0, 1.08):
+        trim.append(build_box(mx, 2.07, 0, 0.055, 1.12, 0.16, bevel=0.012))
+    trim.append(build_box(0, 2.55, 0, 2.16, 0.04, 0.12, bevel=0.01))
+    # Recessed bronze glazing gaskets
+    for side in (-1, 1):
+        bronze.append(build_box(0, 0.98, side * 0.10, 2.16, 0.025, 0.025, bevel=0.006, segs=1))
+        bronze.append(build_box(0, 3.16, side * 0.10, 2.16, 0.025, 0.025, bevel=0.006, segs=1))
+
+    # Recessed architectural glass pane
+    glass.append(build_box(0, 2.07, 0, 2.14, 1.09, 0.04, bevel=0.0, segs=1))
+
+    emit_groups({
+        "basalt": (basalt, 2.2, 0.44, 0.92, 0.0, 1.0, 34.0),
+        "ceramic": (ceramic, 2.4, 0.54, 0.96, 0.90, 0.85, 34.0),
+        "titanium": (titanium, 1.8, 0.48, 0.94, None, 1.1, 34.0),
+        "trim": (trim, 1.6, 0.56, 0.96, None, 1.0, 34.0),
+        "bronze": (bronze, 1.4, 0.50, 0.92, None, 1.0, 32.0),
+        "glass": (glass, 2.0, 0.5, 1.0, None, 0.0, 0.0),
+    }, mats, "wall_window")
+
+
+def build_pillar(mats):
+    """id 3 Pillar: 1 x 1 x 4 m structural column with basalt pedestal & bolted capital."""
+    basalt, titanium, trim, bronze = [], [], [], []
+
+    # Sculpted octagonal basalt pedestal base (y=0..0.44)
+    basalt.append(build_frustum(0, 0.0, 0.24, 0, 0.64, 0.60, sides=8, phase=math.pi / 8.0, bevel=0.022))
+    basalt.append(build_frustum(0, 0.24, 0.44, 0, 0.56, 0.48, sides=8, phase=math.pi / 8.0, bevel=0.02))
+    # 4 bolted anchor gussets at base
     for k in range(4):
         a = k * math.pi * 0.5 + math.pi * 0.25
         ca, sa = math.cos(a), math.sin(a)
-        ti.append(build_strut((ca * 3.15, 0.50, sa * 3.15), (ca * 2.15, 4.80, sa * 2.15), 0.24, sides=8))
-        con.append(build_frustum(ca * 3.15, -0.4, 0.85, sa * 3.15, 0.50, 0.42, sides=8, bevel=0.02))
+        titanium.append(build_chamfer_box((ca * 0.46, 0.48, sa * 0.46), (ca, 0, sa), (0, 1, 0), (-sa, 0, ca),
+                                          (0.14, 0.22, 0.055), 0.012, 2))
 
-    # Ground-level recessed access hatch on -Z face
-    ti.append(build_box(0.0, 1.95, -2.72, 0.82, 1.05, 0.22, bevel=0.03))
-    trm.append(build_box(0.0, 1.92, -2.84, 0.64, 0.92, 0.08, bevel=0.02))
-    cyn.append(build_box(0.0, 2.96, -2.86, 0.68, 0.06, 0.06, bevel=0.01))
-
-    # Sculpted tapered lower ceramic tower body (y = 0.95 .. 5.65)
-    cer.append(build_frustum(0, 0.95, 5.65, 0, 2.95, 2.02, sides=12, phase=math.pi / 12.0, bevel=0.03))
-    ti.append(build_ring_tube(0, 5.60, 0, 1.88, 2.18, 0.16, sides=16, bevel=0.02))
-
-    # Main fluted tower shaft (y = 5.65 .. 14.0, r = 1.92) + horizontal titanium structural bands
-    cer.append(build_frustum(0, 5.65, 14.0, 0, 1.92, 1.82, sides=16, bevel=0.02))
-    for by in (8.2, 10.8, 13.4):
-        ti.append(build_ring_tube(0, by, 0, 1.82, 2.02, 0.14, sides=16, bevel=0.015))
-    # 4 vertical recessed dark titanium cable/spine channels
-    for k in range(4):
-        a = k * math.pi * 0.5
-        ca, sa = math.cos(a), math.sin(a)
-        ti.append(build_box(ca * 1.90, 9.80, sa * 1.90, 0.16 if abs(ca) > 0.5 else 0.22,
-                            4.10, 0.22 if abs(ca) > 0.5 else 0.16, bevel=0.02))
-
-    # Left & Right aerodynamic titanium stabilizer fins + recessed maintenance ladder rungs (x = ±2.05)
-    for sx in (-1, 1):
-        trm.append(build_box(sx * 2.12, 9.70, 0.0, 0.24, 4.15, 0.44, bevel=0.03))
-        ti.append(build_box(sx * 2.34, 9.70, 0.0, 0.08, 4.05, 0.18, bevel=0.015))
-        cyn.append(build_box(sx * 2.38, 12.40, 0.0, 0.05, 0.90, 0.06, bevel=0.008))
-        # Ladder rungs on +X side
-        if sx > 0:
-            for ry in range(14):
-                yy = 6.0 + ry * 0.56
-                ti.append(build_box(2.26, yy, 0.48, 0.20, 0.03, 0.03, bevel=0.005))
-            ti.append(build_box(2.38, 9.7, 0.52, 0.03, 4.0, 0.03, bevel=0.005))
-
-    # Cantilevered Observation Deck Support Struts (8 radial diagonal struts, y = 12.2 .. 14.15)
+    # Main fluted titanium column core (y=0.44..3.58)
+    titanium.append(build_frustum(0, 0.44, 3.58, 0, 0.42, 0.40, sides=16, bevel=0.015))
+    # 8 vertical stiffening ribs around shaft
     for k in range(8):
         a = k * math.pi * 0.25
         ca, sa = math.cos(a), math.sin(a)
-        ti.append(build_strut((ca * 1.85, 12.25, sa * 1.85), (ca * 2.95, 14.18, sa * 2.95), 0.12, sides=6))
+        trim.append(build_chamfer_box((ca * 0.43, 2.01, sa * 0.43), (ca, 0, sa), (0, 1, 0), (-sa, 0, ca),
+                                      (0.045, 1.48, 0.042), 0.01, 2))
+    # 3 structural collar rings with bolts
+    for cy in (1.15, 2.00, 2.85):
+        bronze.append(build_ring_tube(0, cy, 0, 0.39, 0.485, 0.055, sides=16, bevel=0.01))
 
-    # Flared cantilever deck floor & exterior catwalk ring (y = 14.0 .. 14.65)
-    trm.append(build_frustum(0, 14.0, 14.62, 0, 2.20, 3.18, sides=24, bevel=0.03))
-    ti.append(build_ring_tube(0, 14.66, 0, 2.98, 3.22, 0.08, sides=24, bevel=0.015))
-    # Exterior safety handrail ring
-    ti.append(build_ring_tube(0, 15.32, 0, 3.12, 3.18, 0.04, sides=24, bevel=0.005))
-    for k in range(12):
-        a = k * math.pi / 6.0
-        ti.append(build_strut((math.cos(a) * 3.15, 14.65, math.sin(a) * 3.15),
-                              (math.cos(a) * 3.15, 15.32, math.sin(a) * 3.15), 0.035, sides=6))
+    # Flared load-bearing capital (y=3.58..4.00)
+    titanium.append(build_frustum(0, 3.58, 3.84, 0, 0.46, 0.58, sides=8, phase=math.pi / 8.0, bevel=0.018))
+    trim.append(build_chamfer_rect_prism(0, 3.84, 4.00, 0, 0.58, 0.58, 0.58, 0.58, 0.14, 0.14, bevel=0.016))
 
-    # 360-deg Outward-Canted Panoramic Glass Observation Deck (y = 14.65 .. 17.25)
-    # Interior central elevator core & control console ring visible behind glass
-    ti.append(build_frustum(0, 14.65, 17.25, 0, 1.15, 1.15, sides=16, bevel=0.02))
-    ti.append(build_ring_tube(0, 15.25, 0, 1.55, 2.05, 0.35, sides=16, bevel=0.02))
-    # Outward-canted panoramic glass drum (ATC style: r = 2.65 -> 2.92)
-    gls.append(build_frustum(0, 14.68, 17.22, 0, 2.65, 2.92, sides=24, bevel=0.01))
-    # 12 sloped exterior/interior mullions
-    for k in range(12):
-        a = k * math.pi / 6.0
-        ca, sa = math.cos(a), math.sin(a)
-        ti.append(build_strut((ca * 2.68, 14.65, sa * 2.68), (ca * 2.96, 17.25, sa * 2.96), 0.075, sides=6))
-
-    # Sculpted overhanging ceramic dome roof & cyan status collar (y = 17.22 .. 18.55)
-    ti.append(build_ring_tube(0, 17.30, 0, 2.86, 3.16, 0.14, sides=24, bevel=0.02))
-    cyn.append(build_ring_tube(0, 17.30, 0, 3.14, 3.19, 0.045, sides=24, bevel=0.005))
-    cer.append(build_dome(0, 17.38, 0, 3.04, 1.22, rings=7, segs=24))
-
-    # Rooftop Radar Dish Assembly (offset on roof at x = -1.15, z = 0.75)
-    ti.append(build_frustum(-1.15, 18.25, 19.25, 0.75, 0.24, 0.18, sides=10, bevel=0.01))
-    # Tilted parabolic radar dish (facing -Z / +X)
-    dish_c = (-1.15, 19.55, 0.75)
-    dish_dir = Vector((0.35, 0.32, -0.88)).normalized()
-    dish_x = Vector((0, 1, 0)).cross(dish_dir).normalized()
-    dish_y = dish_dir.cross(dish_x).normalized()
-    # Dish bowl built from 2 concentric chamfered rings + back hub
-    trm.append(build_chamfer_box(dish_c, dish_x, dish_y, dish_dir, (0.92, 0.92, 0.08), 0.03, 1))
-    ti.append(build_chamfer_box(tuple(Vector(dish_c) - dish_dir * 0.10), dish_x, dish_y, dish_dir, (0.42, 0.42, 0.12), 0.02, 1))
-    # Feed horn tripod
-    horn_tip = tuple(Vector(dish_c) + dish_dir * 0.78)
-    for k in range(3):
-        a = k * 2.0 * math.pi / 3.0
-        base_pt = Vector(dish_c) + dish_x * (math.cos(a) * 0.72) + dish_y * (math.sin(a) * 0.72)
-        ti.append(build_strut(tuple(base_pt), horn_tip, 0.028, sides=6))
-    amb.append(build_frustum(horn_tip[0], horn_tip[1] - 0.08, horn_tip[1] + 0.08, horn_tip[2], 0.08, 0.08, sides=8, bevel=0.01))
-
-    # Central Spire Mast & Glowing Cyan Beacon Crown (y = 18.50 .. 21.80)
-    ti.append(build_frustum(0, 18.45, 20.65, 0, 0.34, 0.20, sides=12, bevel=0.015))
-    for ry in (19.2, 20.0, 20.6):
-        trm.append(build_ring_tube(0, ry, 0, 0.22, 0.42, 0.06, sides=16, bevel=0.01))
-    # Glowing cyan beacon spire tip
-    cyn.append(build_frustum(0, 20.62, 21.82, 0, 0.34, 0.05, sides=12, bevel=0.01))
-    ti.append(build_ring_tube(0, 20.95, 0, 0.30, 0.38, 0.04, sides=12, bevel=0.005))
-
-    groups = {
-        "concrete": (con, 2.8, 0.46, 0.90, -0.5, 0.85, 32.0),
-        "ceramic": (cer, 2.8, 0.54, 0.96, 0.8, 0.85, 38.0),
-        "titanium": (ti, 2.0, 0.42, 0.92, 0.8, 1.00, 32.0),
-        "trim": (trm, 2.2, 0.50, 0.95, 0.8, 0.90, 32.0),
-        "glass": (gls, 2.0, 0.50, 1.00, None, 0.15, 45.0),
-        "cyan": (cyn, 1.0, 0.50, 1.00, None, 0.10, 20.0),
-        "amber": (amb, 1.0, 0.50, 1.00, None, 0.10, 20.0),
-    }
-    return emit_groups(groups, mats, "watchtower")
+    emit_groups({
+        "basalt": (basalt, 1.8, 0.44, 0.92, 0.0, 1.0, 34.0),
+        "titanium": (titanium, 1.8, 0.48, 0.94, 0.44, 1.1, 34.0),
+        "trim": (trim, 1.6, 0.56, 0.96, None, 1.0, 34.0),
+        "bronze": (bronze, 1.4, 0.50, 0.92, None, 1.0, 32.0),
+    }, mats, "pillar")
 
 
-# =============================================================================
-# 6. HERO MODEL 3: LANDING PAD (id 8, size 16 x 16 x 1 m, top flush at y=1.0)
-# =============================================================================
-def build_landingpad(mats):
-    con, asp, ti, trm, pw, pa, cyn, amb = [], [], [], [], [], [], [], []
+def build_roof_deck(mats):
+    """id 4 RoofDeck: 8 x 8 x 0.4 m coffered structural roof slab."""
+    basalt, concrete, titanium, trim, solar = [], [], [], [], []
 
-    # Heavy chamfered octagonal concrete foundation skirt (y = -2.0 .. 0.72, half = 16.0)
-    con.append(build_chamfer_rect_prism(0, -2.0, 0.72, 0, 16.0, 16.0, 15.85, 15.85, 3.8, 3.7, bevel=0.08))
-    # Exterior vertical structural foundation buttresses along all 4 main sides
-    for side in (-1, 1):
-        for offset in (-8.5, -4.25, 0.0, 4.25, 8.5):
-            ti.append(build_box(offset, -0.45, side * 15.95, 0.42, 1.15, 0.28, bevel=0.03))
-            ti.append(build_box(side * 15.95, -0.45, offset, 0.28, 1.15, 0.42, bevel=0.03))
+    # Perimeter structural fascia frame (y=0..0.36)
+    for s in (-1, 1):
+        titanium.append(build_box(0, 0.18, s * 3.86, 4.0, 0.18, 0.14, bevel=0.022, segs=2))
+        titanium.append(build_box(s * 3.86, 0.18, 0, 0.14, 0.18, 3.74, bevel=0.022, segs=2))
+    # Underside coffered cross-beams
+    for off in (-2.0, 0.0, 2.0):
+        basalt.append(build_box(off, 0.12, 0, 0.14, 0.12, 3.74, bevel=0.014))
+        basalt.append(build_box(0, 0.12, off, 3.74, 0.12, 0.14, bevel=0.014))
 
-    # Main dark composite/asphalt octagonal landing deck (y = 0.72 .. 1.00, flush at y = 1.00!)
-    asp.append(build_chamfer_rect_prism(0, 0.70, 1.00, 0, 15.45, 15.45, 15.30, 15.30, 3.5, 3.45, bevel=0.04))
+    # Recessed interlocking roof deck panels (top flush at y=0.40)
+    for ix in (-1, 1):
+        for iz in (-1, 1):
+            concrete.append(build_box(ix * 1.86, 0.30, iz * 1.86, 1.80, 0.10, 1.80, bevel=0.018))
+            # Low-profile recessed photovoltaic strip inset
+            solar.append(build_box(ix * 1.86, 0.395, iz * 1.86, 1.35, 0.014, 1.35, bevel=0.006, segs=1))
 
-    # Perimeter chamfered titanium curb plates & recessed lighting strips
-    for side in (-1, 1):
-        # Flush curb & recessed cyan guide light channels along N/S and E/W edges
-        ti.append(build_box(0.0, 0.99, side * 15.08, 11.4, 0.06, 0.34, bevel=0.02))
-        ti.append(build_box(side * 15.08, 0.99, 0.0, 0.34, 0.06, 11.4, bevel=0.02))
-        for seg in (-7.5, -2.5, 2.5, 7.5):
-            cyn.append(build_box(seg, 1.03, side * 15.05, 1.85, 0.035, 0.11, bevel=0.008))
-            cyn.append(build_box(side * 15.05, 1.03, seg, 0.11, 0.035, 1.85, bevel=0.008))
-        # Approach amber threshold lights at mid-edges
-        for ox in (-1.2, 0.0, 1.2):
-            amb.append(build_box(ox, 1.035, side * 14.35, 0.28, 0.03, 0.12, bevel=0.006))
-
-    # Louvered angled blast deflectors along North (+Z) and East (+X) perimeter edges
-    for bx in (-6.0, 0.0, 6.0):
-        # Sloped blast shield panels
-        trm.append(build_chamfer_box((bx, 1.48, 15.32), (1, 0, 0), (0, 0.78, -0.62), (0, 0.62, 0.78),
-                                     (2.15, 0.72, 0.10), 0.02, 1))
-        for strut_x in (bx - 1.5, bx + 1.5):
-            ti.append(build_strut((strut_x, 1.00, 15.72), (strut_x, 1.80, 15.05), 0.09, sides=6))
-
-    # Crisp Painted Markings (slightly raised y = 1.008 so zero Z-fighting and razor-sharp from afar!)
-    # Outer white landing circle (r = 11.45 .. 11.95)
-    pw.append(build_ring_tube(0, 1.008, 0, 11.45, 11.95, 0.008, sides=48, bevel=0.0))
-    # Inner amber safety circle (r = 8.40 .. 8.95)
-    pa.append(build_ring_tube(0, 1.008, 0, 8.40, 8.95, 0.008, sides=48, bevel=0.0))
-    # 4 cardinal white alignment tick marks
-    for k in range(4):
-        a = k * math.pi * 0.5
-        ca, sa = math.cos(a), math.sin(a)
-        pw.append(build_box(ca * 10.2, 1.008, sa * 10.2, 1.05 if abs(ca) > 0.5 else 0.34,
-                            0.008, 0.34 if abs(ca) > 0.5 else 1.05, bevel=0.0))
-    # Bold central 'H' helipad/starport marking
-    pw.append(build_box(-2.65, 1.008, 0.0, 0.58, 0.008, 4.45, bevel=0.0))
-    pw.append(build_box(2.65, 1.008, 0.0, 0.58, 0.008, 4.45, bevel=0.0))
-    pw.append(build_box(0.0, 1.008, 0.0, 2.65, 0.008, 0.58, bevel=0.0))
-
-    # 4 Detailed Corner Guide Stanchions at (±14.8, ±14.8) matching build.wxprefab!
+    # Corner lifting lugs & drainage scuppers
     for sx in (-1, 1):
         for sz in (-1, 1):
-            cx, cz = sx * 14.8, sz * 14.8
-            # Heavy bolted pedestal base
-            ti.append(build_frustum(cx, 0.72, 1.18, cz, 0.82, 0.68, sides=8, bevel=0.02))
-            trm.append(build_frustum(cx, 1.18, 1.54, cz, 0.58, 0.46, sides=12, bevel=0.02))
-            # Amber hazard collar ring
-            pa.append(build_ring_tube(cx, 1.38, cz, 0.48, 0.56, 0.07, sides=12, bevel=0.008))
-            # Protective cage struts around beacon dome
-            for k in range(4):
-                a = k * math.pi * 0.5 + math.pi * 0.25
-                ti.append(build_strut((cx + math.cos(a) * 0.46, 1.48, cz + math.sin(a) * 0.46),
-                                      (cx + math.cos(a) * 0.34, 1.94, cz + math.sin(a) * 0.34), 0.035, sides=6))
-            ti.append(build_ring_tube(cx, 1.92, cz, 0.28, 0.38, 0.035, sides=12, bevel=0.005))
-            # Glowing cyan beacon dome (y = 1.52 .. 1.90)
-            cyn.append(build_dome(cx, 1.52, cz, 0.36, 0.38, rings=5, segs=16))
+            trim.append(build_box(sx * 3.72, 0.38, sz * 3.72, 0.24, 0.03, 0.24, bevel=0.01))
 
-    groups = {
-        "concrete": (con, 3.6, 0.46, 0.90, -0.5, 0.80, 28.0),
-        "asphalt": (asp, 4.2, 0.50, 0.96, None, 0.60, 24.0),
-        "titanium": (ti, 2.2, 0.42, 0.92, 0.8, 1.00, 32.0),
-        "trim": (trm, 2.4, 0.50, 0.95, 0.8, 0.90, 32.0),
-        "paint_white": (pw, 2.0, 0.52, 1.00, None, 0.05, 10.0),
-        "paint_amber": (pa, 2.0, 0.52, 1.00, None, 0.05, 10.0),
-        "cyan": (cyn, 1.0, 0.50, 1.00, None, 0.10, 24.0),
-        "amber": (amb, 1.0, 0.50, 1.00, None, 0.10, 20.0),
-    }
-    return emit_groups(groups, mats, "landingpad")
+    emit_groups({
+        "basalt": (basalt, 2.2, 0.44, 0.90, 0.0, 0.95, 34.0),
+        "concrete": (concrete, 2.2, 0.52, 0.96, None, 0.85, 34.0),
+        "titanium": (titanium, 1.8, 0.48, 0.94, None, 1.1, 34.0),
+        "trim": (trim, 1.5, 0.56, 0.96, None, 1.0, 34.0),
+        "solar": (solar, 1.4, 0.50, 0.96, None, 0.4, 24.0),
+    }, mats, "roof")
+
+
+def build_ramp(mats):
+    """id 5 Ramp: 4 x 8 x 4 m (x in [-2, 2], z in [-4, 4], rises y=0 at z=-4 to y=4 at z=+4)."""
+    basalt, asphalt, titanium, trim, bronze = [], [], [], [], []
+
+    # Sloped structural stringer beams & solid foundation under-wedge
+    n_steps = 16
+    dz = 8.0 / n_steps
+    dy = 4.0 / n_steps
+    for i in range(n_steps):
+        z_c = -4.0 + (i + 0.5) * dz
+        top_y = (i + 1) * dy
+        # Solid dark basalt under-support stepping up
+        basalt.append(build_box(0, top_y * 0.5 - 0.05, z_c, 1.84, max(0.08, top_y * 0.5 - 0.05), dz * 0.495, bevel=0.014, segs=1))
+        # Anti-slip beveled asphalt/steel stair tread
+        asphalt.append(build_box(0, top_y - 0.055, z_c, 1.80, 0.055, dz * 0.49, bevel=0.014, segs=2))
+        # Brushed aluminum nosing strip on each step front edge
+        trim.append(build_box(0, top_y - 0.012, z_c - dz * 0.46, 1.78, 0.016, 0.025, bevel=0.005, segs=1))
+
+    # Inclined heavy titanium side stringers & safety curbs
+    slope_dir = Vector((0, 4.0, 8.0)).normalized()
+    slope_up = Vector((0, 8.0, -4.0)).normalized()
+    slope_len = math.hypot(4.0, 8.0)
+    for sx in (-1, 1):
+        titanium.append(build_chamfer_box((sx * 1.90, 2.05, 0.0), (1, 0, 0), slope_up, slope_dir,
+                                          (0.11, 0.24, slope_len * 0.50), 0.018, 2))
+        # Handrail stanchion posts along ramp
+        for k in range(5):
+            t = k / 4.0
+            pz = -3.75 + t * 7.5
+            py = t * 3.75 + 0.22
+            titanium.append(build_strut((sx * 1.90, py, pz), (sx * 1.90, py + 0.96, pz), 0.036, 10))
+            bronze.append(build_box(sx * 1.90, py + 0.06, pz, 0.06, 0.06, 0.06, bevel=0.01, segs=1))
+        # Twin brushed-steel tubular handrails
+        trim.append(build_strut((sx * 1.90, 1.18, -3.75), (sx * 1.90, 4.93, 3.75), 0.032, 12))
+        trim.append(build_strut((sx * 1.90, 0.72, -3.75), (sx * 1.90, 4.47, 3.75), 0.022, 10))
+
+    emit_groups({
+        "basalt": (basalt, 2.2, 0.44, 0.90, 0.0, 0.95, 34.0),
+        "asphalt": (asphalt, 2.0, 0.50, 0.94, None, 0.85, 34.0),
+        "titanium": (titanium, 1.8, 0.48, 0.94, None, 1.1, 34.0),
+        "trim": (trim, 1.6, 0.58, 0.96, None, 1.0, 34.0),
+        "bronze": (bronze, 1.4, 0.50, 0.92, None, 1.0, 32.0),
+    }, mats, "ramp")
 
 
 # =============================================================================
-# 7. HERO MODEL 4: BEACON PYLON (id 9, size 1 x 1 x 12 m)
+# 5. HERO MODEL 1: HABITAT POD (id 6, 10 x 10 x 4.5 m, stackable)
 # =============================================================================
-def build_beacon_pylon(mats):
-    con, cer, ti, trm, cyn, amb = [], [], [], [], [], []
+def build_habitat_pod(mats):
+    """id 6 HabitatPod: Multi-tier pressurized sci-fi habitat with hydraulic legs,
+    ribbed chamfered hull plates, armored airlock hatches, deep recessed viewports
+    with interior floor/bulkhead depth, roof HVAC/comms array, and exterior piping."""
+    basalt, ceramic, titanium, trim, bronze, solar, glass, cyan, amber = (
+        [], [], [], [], [], [], [], [], []
+    )
 
-    # Anchored octagonal base plinth (y = -1.0 .. 0.82)
-    con.append(build_chamfer_rect_prism(0, -1.0, 0.78, 0, 1.32, 1.32, 1.22, 1.22, 0.36, 0.34, bevel=0.03))
-    ti.append(build_chamfer_rect_prism(0, 0.74, 0.96, 0, 1.24, 1.24, 1.06, 1.06, 0.34, 0.30, bevel=0.02))
+    # 1. Heavy dark basalt foundation plinth (y=-1.0..0.42) + 4 hydraulic landing/stacking legs
+    basalt.append(build_chamfer_rect_prism(0, -1.0, 0.36, 0, 5.10, 5.10, 4.95, 4.95, 0.85, 0.80, bevel=0.035, bevel_segs=2))
+    titanium.append(build_chamfer_rect_prism(0, 0.36, 0.52, 0, 4.92, 4.92, 4.86, 4.86, 0.78, 0.76, bevel=0.022))
+    for sx in (-1, 1):
+        for sz in (-1, 1):
+            # Footpad + angled hydraulic shock strut into corner bulkhead
+            basalt.append(build_chamfer_rect_prism(sx * 4.55, -1.0, 0.16, sz * 4.55, 0.62, 0.62, 0.54, 0.54, 0.14, 0.12, bevel=0.02))
+            titanium.append(build_strut((sx * 4.55, 0.12, sz * 4.55), (sx * 4.25, 1.05, sz * 4.25), 0.16, 14))
+            trim.append(build_strut((sx * 4.55, 0.25, sz * 4.55), (sx * 4.32, 0.88, sz * 4.32), 0.10, 12))
+            bronze.append(build_ring_tube(sx * 4.44, 0.48, sz * 4.44, 0.12, 0.20, 0.05, sides=14, bevel=0.01))
 
-    # 4 sculpted dark titanium anchor struts clamping obelisk shaft to base
+    # 2. Inner dark pressurized structural hull core (provides deep recessed interior behind windows!)
+    basalt.append(build_chamfer_rect_prism(0, 0.52, 4.18, 0, 4.28, 4.28, 4.24, 4.24, 0.65, 0.65, bevel=0.02))
+    # Interior floor/ceiling bulkhead trim shelves visible inside window recesses
+    for iy in (1.18, 2.10, 3.02):
+        titanium.append(build_chamfer_rect_prism(0, iy - 0.04, iy + 0.04, 0, 4.44, 4.44, 4.44, 4.44, 0.68, 0.68, bevel=0.01))
+
+    # 3. Chamfered pearl-ceramic exterior armor wall panels with deep recessed seams
+    # 4 heavy corner armor piers (45-deg chamfered corners)
+    for sx in (-1, 1):
+        for sz in (-1, 1):
+            cx_c, cz_c = sx * 4.15, sz * 4.15
+            ceramic.append(build_chamfer_rect_prism(cx_c, 0.52, 4.14, cz_c, 0.72, 0.72, 0.68, 0.68, 0.26, 0.24, bevel=0.024))
+            # Corner titanium exo-rib spine with bolts
+            d_ang = math.atan2(sz, sx)
+            ca, sa = math.cos(d_ang), math.sin(d_ang)
+            titanium.append(build_chamfer_box((sx * 4.56, 2.34, sz * 4.56), (ca, 0, sa), (0, 1, 0), (-sa, 0, ca),
+                                              (0.14, 1.84, 0.24), 0.02, 2))
+            build_bolt_row(bronze, (sx * 4.66, 0.78, sz * 4.66), (sx * 4.66, 3.92, sz * 4.66), 7, 0.025, 0.016, (ca, 0, sa))
+
+    # Lower dado & upper header ceramic armor bands on all 4 facades
+    for s in (-1, 1):
+        # North/South (+/-Z) facades: flanking airlock bays & upper header
+        for bx in (-2.55, 2.55):
+            ceramic.append(build_box(bx, 0.88, s * 4.62, 1.05, 0.34, 0.16, bevel=0.022))
+            ceramic.append(build_box(bx, 3.60, s * 4.62, 1.05, 0.52, 0.16, bevel=0.022))
+        ceramic.append(build_box(0.0, 3.68, s * 4.64, 1.44, 0.44, 0.18, bevel=0.022))
+
+        # East/West (+/-X) facades: panoramic recessed window bay with lower & upper hull plates
+        for bz in (-1.85, 0.0, 1.85):
+            ceramic.append(build_box(s * 4.62, 0.88, bz, 0.16, 0.34, 0.86, bevel=0.022))
+            ceramic.append(build_box(s * 4.62, 3.60, bz, 0.16, 0.52, 0.86, bevel=0.022))
+
+    # 4. Armored dual-leaf airlock hatches on front (-Z) and rear (+Z) with keypad & status LEDs
+    for s in (-1, 1):
+        # Deep chamfered titanium airlock bulkhead frame
+        titanium.append(build_box(0.0, 1.92, s * 4.66, 1.38, 1.38, 0.24, bevel=0.025, segs=2))
+        # Inner dark armored dual-leaf door panels with seam & grab handles
+        for dx in (-0.54, 0.54):
+            basalt.append(build_box(dx, 1.86, s * 4.76, 0.50, 1.18, 0.08, bevel=0.018))
+            trim.append(build_box(dx, 2.38, s * 4.82, 0.34, 0.22, 0.03, bevel=0.01))
+            bronze.append(build_box(dx * 0.35, 1.72, s * 4.85, 0.04, 0.24, 0.035, bevel=0.008))
+        # Threshold step plate
+        titanium.append(build_box(0.0, 0.46, s * 4.98, 1.28, 0.08, 0.32, bevel=0.016))
+        # Keypad housing + warm/cyan status LEDs
+        titanium.append(build_box(1.18, 1.76, s * 4.88, 0.11, 0.18, 0.05, bevel=0.01))
+        cyan.append(build_box(1.18, 1.86, s * 4.93, 0.06, 0.025, 0.012, bevel=0.004, segs=1))
+        amber.append(build_box(1.18, 1.78, s * 4.93, 0.025, 0.02, 0.012, bevel=0.004, segs=1))
+        # Subtle recessed over-door transom light strip
+        bronze.append(build_box(0.0, 3.16, s * 4.88, 0.96, 0.06, 0.04, bevel=0.01))
+        cyan.append(build_box(0.0, 3.16, s * 4.91, 0.84, 0.022, 0.012, bevel=0.004, segs=1))
+
+    # 5. Deep-recessed framed viewport windows on all 4 walls
+    for s in (-1, 1):
+        # Flanking viewports on +/-Z walls
+        for bx in (-2.55, 2.55):
+            titanium.append(build_box(bx, 1.24, s * 4.62, 1.02, 0.07, 0.20, bevel=0.014))
+            titanium.append(build_box(bx, 3.06, s * 4.62, 1.02, 0.07, 0.20, bevel=0.014))
+            for mx in (-0.98, 0.0, 0.98):
+                trim.append(build_box(bx + mx, 2.15, s * 4.58, 0.06, 0.88, 0.16, bevel=0.012))
+            glass.append(build_box(bx, 2.15, s * 4.46, 0.96, 0.86, 0.035, bevel=0.0, segs=1))
+
+        # Wide 3-bay panoramic viewports on +/-X walls
+        titanium.append(build_box(s * 4.62, 1.24, 0.0, 0.20, 0.07, 2.86, bevel=0.014))
+        titanium.append(build_box(s * 4.62, 3.06, 0.0, 0.20, 0.07, 2.86, bevel=0.014))
+        for mz in (-2.78, -0.94, 0.94, 2.78):
+            trim.append(build_box(s * 4.58, 2.15, mz, 0.16, 0.88, 0.065, bevel=0.012))
+        glass.append(build_box(s * 4.46, 2.15, 0.0, 0.035, 0.86, 2.76, bevel=0.0, segs=1))
+
+    # 6. Heavy vertical titanium exo-ribs & exterior pressure-piping manifolds
+    for s in (-1, 1):
+        for off in (-3.62, -1.48, 1.48, 3.62):
+            titanium.append(build_box(off, 2.34, s * 4.78, 0.09, 1.84, 0.12, bevel=0.016))
+            build_bolt_row(bronze, (off, 0.74, s * 4.89), (off, 3.92, s * 4.89), 6, 0.02, 0.014, (0, 0, s))
+        for off in (-2.88, 2.88):
+            titanium.append(build_box(s * 4.78, 2.34, off, 0.12, 1.84, 0.09, bevel=0.016))
+            build_bolt_row(bronze, (s * 4.89, 0.74, off), (s * 4.89, 3.92, off), 6, 0.02, 0.014, (s, 0, 0))
+        # Exterior life-support piping bundle along East/West lower hull
+        for py in (0.76, 0.92):
+            bronze.append(build_strut((s * 4.76, py, -3.4), (s * 4.76, py, 3.4), 0.045, 10))
+        for pz in (-2.4, -0.8, 0.8, 2.4):
+            titanium.append(build_box(s * 4.76, 0.84, pz, 0.07, 0.16, 0.06, bevel=0.01, segs=1))
+
+    # 7. Flat interlocking upper bulkhead deck (top flush at y=4.50 so stacked habitats align cleanly!)
+    titanium.append(build_chamfer_rect_prism(0, 4.14, 4.42, 0, 4.96, 4.96, 4.88, 4.88, 0.82, 0.80, bevel=0.024))
+    ceramic.append(build_chamfer_rect_prism(0, 4.42, 4.50, 0, 4.76, 4.76, 4.72, 4.72, 0.76, 0.74, bevel=0.016))
+    # Low-profile recessed skylight + solar array + perimeter HVAC/vent pods (kept compact y<=4.92)
+    titanium.append(build_chamfer_rect_prism(0, 4.50, 4.66, 0, 2.65, 2.65, 2.52, 2.52, 0.42, 0.40, bevel=0.018))
+    glass.append(build_chamfer_rect_prism(0, 4.62, 4.69, 0, 2.36, 2.36, 2.28, 2.28, 0.36, 0.34, bevel=0.01, bevel_segs=1))
+    for off in (-0.80, 0.0, 0.80):
+        trim.append(build_box(off, 4.68, 0, 0.045, 0.03, 2.38, bevel=0.008, segs=1))
+        trim.append(build_box(0, 4.68, off, 2.38, 0.03, 0.045, bevel=0.008, segs=1))
+    # 4 compact rooftop HVAC louver pods & photovoltaic wings along perimeter
+    for sx in (-1, 1):
+        solar.append(build_box(sx * 3.55, 4.54, 0.0, 0.72, 0.035, 2.60, bevel=0.01, segs=1))
+        for sz in (-1, 1):
+            titanium.append(build_box(sx * 3.35, 4.68, sz * 3.35, 0.55, 0.18, 0.45, bevel=0.018))
+            for ly in (4.58, 4.66, 4.74):
+                bronze.append(build_box(sx * 3.35, ly, sz * 3.80, 0.42, 0.02, 0.03, bevel=0.005, segs=1))
+    # Compact comms whip mast at corner
+    titanium.append(build_frustum(3.95, 4.50, 4.76, 3.95, 0.18, 0.12, sides=10, bevel=0.01))
+    trim.append(build_strut((3.95, 4.76, 3.95), (3.95, 5.85, 3.95), 0.025, 8))
+    amber.append(build_frustum(3.95, 5.85, 5.95, 3.95, 0.04, 0.02, sides=8, bevel=0.005))
+
+    emit_groups({
+        "basalt": (basalt, 2.4, 0.44, 0.90, -1.0, 1.0, 34.0),
+        "ceramic": (ceramic, 2.6, 0.54, 0.96, 0.45, 0.85, 34.0),
+        "titanium": (titanium, 2.0, 0.48, 0.94, None, 1.1, 34.0),
+        "trim": (trim, 1.6, 0.56, 0.96, None, 1.0, 34.0),
+        "bronze": (bronze, 1.4, 0.50, 0.92, None, 1.0, 32.0),
+        "solar": (solar, 1.4, 0.50, 0.96, None, 0.4, 24.0),
+        "glass": (glass, 2.0, 0.5, 1.0, None, 0.0, 0.0),
+        "cyan": (cyan, 1.0, 0.5, 1.0, None, 0.0, 0.0),
+        "amber": (amber, 1.0, 0.5, 1.0, None, 0.0, 0.0),
+    }, mats, "habitat")
+
+
+# =============================================================================
+# 6. HERO MODEL 2: WATCHTOWER (id 7, 6 x 6 x 21.8 m)
+# =============================================================================
+def build_watchtower(mats):
+    """id 7 WatchTower: Sculpted tapered basalt/titanium observation tower with
+    structural X-bracing, exterior caged maintenance ladder, catwalk balcony & handrail,
+    panoramic recessed tinted observation deck with interior console silhouettes,
+    tilted parabolic radar dish, twin comms masts & subtle aviation strobe tips."""
+    basalt, ceramic, titanium, trim, bronze, glass, cyan, amber = (
+        [], [], [], [], [], [], [], []
+    )
+
+    # 1. Heavy octagonal basalt anchor plinth (y=-1.5..1.10) + 4 sloped buttress piers
+    basalt.append(build_frustum(0, -1.5, 0.85, 0, 3.45, 3.25, sides=8, phase=math.pi / 8.0, bevel=0.04))
+    titanium.append(build_frustum(0, 0.85, 1.15, 0, 3.15, 2.95, sides=8, phase=math.pi / 8.0, bevel=0.03))
     for k in range(4):
         a = k * math.pi * 0.5 + math.pi * 0.25
         ca, sa = math.cos(a), math.sin(a)
-        ti.append(build_strut((ca * 1.18, 0.65, sa * 1.18), (ca * 0.68, 2.85, sa * 0.68), 0.13, sides=6))
-        ti.append(build_frustum(ca * 1.18, 0.42, 0.88, sa * 1.18, 0.26, 0.20, sides=8, bevel=0.015))
+        # Heavy angled buttress fin
+        basalt.append(build_chamfer_box((ca * 2.55, 2.35, sa * 2.55), (ca, 0, sa), (0, 1, 0), (-sa, 0, ca),
+                                        (0.55, 1.55, 0.34), 0.025, 2))
+        titanium.append(build_strut((ca * 3.05, 1.05, sa * 3.05), (ca * 2.05, 5.40, sa * 2.05), 0.16, 12))
 
-    # Tapered pearl-ceramic obelisk shaft (y = 0.90 .. 9.15)
-    cer.append(build_chamfer_rect_prism(0, 0.90, 9.15, 0, 0.86, 0.86, 0.56, 0.56, 0.24, 0.18, bevel=0.03))
+    # Armored ground-level entrance airlock on -Z face
+    titanium.append(build_box(0, 2.05, -2.55, 0.82, 1.08, 0.55, bevel=0.022))
+    basalt.append(build_box(0, 1.98, -3.05, 0.58, 0.92, 0.08, bevel=0.015))
+    cyan.append(build_box(0, 2.98, -3.06, 0.52, 0.025, 0.015, bevel=0.004, segs=1))
 
-    # Recessed vertical titanium spine channels + glowing cyan energy slits on all 4 sides
+    # 2. Tapered armored monolith shaft (y=1.15..13.95) with recessed ceramic armor panels & rings
+    basalt.append(build_frustum(0, 1.15, 5.60, 0, 2.65, 2.05, sides=8, phase=math.pi / 8.0, bevel=0.03))
+    ceramic.append(build_frustum(0, 5.60, 13.95, 0, 1.92, 1.72, sides=8, phase=math.pi / 8.0, bevel=0.025))
+
+    # 8 structural exoskeleton corner columns + 4-tier X-bracing trusses + bolted collar flanges
+    tiers = [(1.30, 5.40, 2.75, 2.15), (5.40, 8.25, 2.15, 2.05), (8.25, 11.10, 2.05, 1.96), (11.10, 13.95, 1.96, 1.88)]
+    for y0, y1, r0, r1 in tiers:
+        titanium.append(build_ring_tube(0, y1, 0, r1 - 0.24, r1 + 0.12, 0.11, sides=16, bevel=0.015))
+        for k in range(8):
+            a0 = k * math.pi * 0.25 + math.pi / 8.0
+            a1 = (k + 1) * math.pi * 0.25 + math.pi / 8.0
+            ca0, sa0 = math.cos(a0), math.sin(a0)
+            p00 = (ca0 * r0, y0, sa0 * r0)
+            p01 = (ca0 * r1, y1, sa0 * r1)
+            p10 = (math.cos(a1) * r0, y0, math.sin(a1) * r0)
+            p11 = (math.cos(a1) * r1, y1, math.sin(a1) * r1)
+            titanium.append(build_strut(p00, p01, 0.085, 10))
+            build_bolt_row(bronze, (ca0 * (r1 + 0.12), y1 - 0.04, sa0 * (r1 + 0.12)),
+                           (ca0 * (r1 + 0.12), y1 + 0.04, sa0 * (r1 + 0.12)), 2, 0.024, 0.018, (ca0, 0, sa0))
+            if k % 2 == 0:  # X-brace every alternate bay for clean architectural rhythm
+                trim.append(build_strut(p00, p11, 0.048, 8))
+                trim.append(build_strut(p10, p01, 0.048, 8))
+        # Vertical insulated cable conduit on +X and -X
+        for sx in (-1, 1):
+            bronze.append(build_strut((sx * (r0 + 0.04), y0, 0.18), (sx * (r1 + 0.04), y1, 0.18), 0.048, 10))
+            bronze.append(build_strut((sx * (r0 + 0.04), y0, -0.18), (sx * (r1 + 0.04), y1, -0.18), 0.048, 10))
+
+    # Secondary roof sensor dish & weather vane on observation deck roof
+    titanium.append(build_frustum(0.95, 18.42, 19.02, -0.78, 0.16, 0.11, sides=10, bevel=0.01))
+    trim.append(build_dish((0.95, 19.24, -0.78), (0.62, 0.42, -0.66), 0.62, 0.18, rings=5, segs=20))
+
+    # 3. Exterior caged maintenance ladder on +Z side (y=1.4..13.9)
+    for lx in (-0.24, 0.24):
+        trim.append(build_strut((lx, 1.40, 2.28), (lx, 13.95, 2.02), 0.028, 8))
+    n_rungs = 36
+    for i in range(n_rungs):
+        t = i / (n_rungs - 1)
+        ry = 1.55 + t * 12.2
+        rz = 2.27 - t * 0.25
+        trim.append(build_strut((-0.24, ry, rz), (0.24, ry, rz), 0.018, 6))
+        if i % 5 == 0 and ry > 3.2:
+            # Safety cage hoop around ladder
+            bronze.append(build_ring_tube(0.0, ry, rz + 0.28, 0.30, 0.34, 0.02, sides=12, bevel=0.004, bevel_segs=1))
+
+    # 4. Cantilevered octagonal observation deck + exterior catwalk balcony (y=13.95..17.45)
+    # Angled support brackets underneath deck
+    for k in range(8):
+        a = k * math.pi * 0.25
+        ca, sa = math.cos(a), math.sin(a)
+        titanium.append(build_strut((ca * 1.78, 12.65, sa * 1.78), (ca * 3.15, 14.15, sa * 3.15), 0.11, 10))
+
+    # Lower observation deck floor slab & catwalk rim
+    titanium.append(build_frustum(0, 13.95, 14.48, 0, 2.35, 3.35, sides=16, bevel=0.025))
+    basalt.append(build_frustum(0, 14.48, 14.66, 0, 3.35, 3.35, sides=16, bevel=0.02))
+
+    # Exterior catwalk handrail stanchions & dual rails (r = 3.25)
+    for k in range(16):
+        a = k * math.pi / 8.0
+        ca, sa = math.cos(a), math.sin(a)
+        trim.append(build_strut((ca * 3.24, 14.64, sa * 3.24), (ca * 3.24, 15.62, sa * 3.24), 0.028, 8))
+    trim.append(build_ring_tube(0, 15.60, 0, 3.21, 3.27, 0.028, sides=24, bevel=0.006, bevel_segs=1))
+    trim.append(build_ring_tube(0, 15.14, 0, 3.22, 3.26, 0.02, sides=24, bevel=0.004, bevel_segs=1))
+
+    # Interior observation deck core & console ring silhouettes (visible behind panoramic glass!)
+    basalt.append(build_frustum(0, 14.66, 17.20, 0, 1.10, 1.05, sides=12, bevel=0.02))
+    titanium.append(build_ring_tube(0, 15.18, 0, 1.85, 2.25, 0.42, sides=16, bevel=0.015))
+    # Subtle warm console status accents inside cab
+    amber.append(build_ring_tube(0, 15.62, 0, 1.92, 2.12, 0.02, sides=16, bevel=0.004, bevel_segs=1))
+
+    # Angled panoramic tinted observation glass + 12 heavy inclined titanium mullions
+    glass.append(build_frustum(0, 14.66, 17.22, 0, 2.66, 2.90, sides=24, bevel=0.0, bevel_segs=1))
+    for k in range(12):
+        a = k * math.pi / 6.0
+        ca, sa = math.cos(a), math.sin(a)
+        titanium.append(build_strut((ca * 2.70, 14.64, sa * 2.70), (ca * 2.94, 17.24, sa * 2.94), 0.075, 10))
+
+    # 5. Stepped armored roof cornice & radome cap (y=17.22..18.70)
+    titanium.append(build_frustum(0, 17.22, 17.65, 0, 3.12, 3.04, sides=16, bevel=0.025))
+    ceramic.append(build_frustum(0, 17.65, 18.28, 0, 2.86, 2.15, sides=16, bevel=0.025))
+    titanium.append(build_frustum(0, 18.28, 18.68, 0, 1.95, 1.45, sides=12, bevel=0.02))
+
+    # 6. Tilted parabolic radar dish + feed horn + twin comms masts + subtle aviation strobe tips
+    titanium.append(build_frustum(-0.85, 18.45, 19.35, 0.55, 0.24, 0.18, sides=10, bevel=0.012))
+    trim.append(build_dish((-0.85, 19.75, 0.55), (-0.65, 0.48, -0.58), 1.15, 0.34, rings=6, segs=24))
+    bronze.append(build_strut((-0.85, 19.75, 0.55), (-1.45, 20.18, 0.02), 0.04, 8))
+    # Main central comms mast & secondary whip mast
+    titanium.append(build_frustum(0.35, 18.65, 20.45, -0.25, 0.22, 0.10, sides=12, bevel=0.01))
+    trim.append(build_strut((0.35, 20.45, -0.25), (0.35, 21.55, -0.25), 0.045, 10))
+    for cy in (19.6, 20.3, 21.0):
+        bronze.append(build_ring_tube(0.35, cy, -0.25, 0.14, 0.34, 0.025, sides=12, bevel=0.005, bevel_segs=1))
+    trim.append(build_strut((1.25, 18.45, 0.75), (1.25, 20.65, 0.75), 0.032, 8))
+    # Subtle, crisp aviation strobe tips (small, never blinding)
+    cyan.append(build_frustum(0.35, 21.55, 21.82, -0.25, 0.085, 0.03, sides=10, bevel=0.006))
+    amber.append(build_frustum(1.25, 20.65, 20.80, 0.75, 0.055, 0.025, sides=8, bevel=0.004))
+
+    emit_groups({
+        "basalt": (basalt, 2.4, 0.44, 0.90, -1.5, 1.0, 34.0),
+        "ceramic": (ceramic, 2.6, 0.54, 0.96, 5.6, 0.85, 34.0),
+        "titanium": (titanium, 2.0, 0.48, 0.94, None, 1.1, 34.0),
+        "trim": (trim, 1.6, 0.58, 0.96, None, 1.0, 34.0),
+        "bronze": (bronze, 1.4, 0.50, 0.92, None, 1.0, 32.0),
+        "glass": (glass, 2.0, 0.5, 1.0, None, 0.0, 28.0),
+        "cyan": (cyan, 1.0, 0.5, 1.0, None, 0.0, 0.0),
+        "amber": (amber, 1.0, 0.5, 1.0, None, 0.0, 0.0),
+    }, mats, "watchtower")
+
+
+# =============================================================================
+# 7. HERO MODEL 3: LANDING PAD (id 8, 32 x 32 x 1 m, top flush at y=1.0)
+# =============================================================================
+def build_landingpad(mats):
+    """id 8 LandingPad: Heavy octagonal reinforced concrete & steel-grate deck
+    (top flush at y=1.0), recessed blast-deflector trench, bolted tie-down cleats,
+    chamfered approach ramps, inlaid H + rings + chevron markings, and 4 low-profile
+    armored perimeter guidance bollards."""
+    basalt, concrete, asphalt, titanium, trim, bronze, paint_white, paint_amber, cyan, amber = (
+        [], [], [], [], [], [], [], [], [], []
+    )
+
+    # 1. Deep octagonal dark-basalt foundation plinth (y=-2.0..0.72)
+    basalt.append(build_chamfer_rect_prism(0, -2.0, 0.72, 0, 16.0, 16.0, 15.65, 15.65, 4.4, 4.2, bevel=0.06, bevel_segs=2))
+
+    # 2. 4 chamfered approach ramps on cardinal sides + angled blast-deflector aprons
     for k in range(4):
         a = k * math.pi * 0.5
         ca, sa = math.cos(a), math.sin(a)
-        for seg_y, r_off in ((3.2, 0.78), (6.0, 0.68), (8.2, 0.60)):
-            ti.append(build_box(ca * r_off, seg_y, sa * r_off,
-                                0.08 if abs(ca) > 0.5 else 0.14, 1.15,
-                                0.14 if abs(ca) > 0.5 else 0.08, bevel=0.015))
-            cyn.append(build_box(ca * (r_off + 0.06), seg_y, sa * (r_off + 0.06),
-                                 0.03 if abs(ca) > 0.5 else 0.045, 0.95,
-                                 0.045 if abs(ca) > 0.5 else 0.03, bevel=0.005))
+        # Main concrete ramp apron
+        concrete.append(build_chamfer_box((ca * 15.55, 0.46, sa * 15.55), (ca, 0, sa), (0, 1, 0), (-sa, 0, ca),
+                                          (0.65, 0.42, 4.40), 0.03, 2))
+        # Structural blast-deflector buttress ribs along each edge
+        for off in (-8.5, -5.5, -2.5, 0.0, 2.5, 5.5, 8.5):
+            px = ca * 15.65 - sa * off
+            pz = sa * 15.65 + ca * off
+            titanium.append(build_chamfer_box((px, 0.35, pz), (ca, 0, sa), (0, 1, 0), (-sa, 0, ca),
+                                              (0.32, 0.58, 0.16), 0.016, 2))
 
-    # 3 machined titanium & brushed-aluminum cooling collars along shaft
-    for cy_pos, r_col in ((3.0, 0.92), (5.8, 0.82), (8.6, 0.74)):
-        trm.append(build_frustum(0, cy_pos - 0.14, cy_pos + 0.14, 0, r_col, r_col * 0.94, sides=8, phase=math.pi / 8.0, bevel=0.02))
-        ti.append(build_ring_tube(0, cy_pos, 0, r_col * 0.78, r_col * 1.04, 0.05, sides=8, phase=math.pi / 8.0, bevel=0.01))
+    # 3. Reinforced composite asphalt & concrete octagonal landing deck (top flush at y=1.00)
+    concrete.append(build_chamfer_rect_prism(0, 0.72, 0.96, 0, 15.45, 15.45, 15.30, 15.30, 4.15, 4.10, bevel=0.03))
+    asphalt.append(build_chamfer_rect_prism(0, 0.88, 1.00, 0, 13.80, 13.80, 13.75, 13.75, 3.60, 3.58, bevel=0.025))
 
-    # Upper emitter pedestal collar (y = 8.95 .. 9.35)
-    ti.append(build_frustum(0, 8.95, 9.35, 0, 0.68, 0.86, sides=8, phase=math.pi / 8.0, bevel=0.02))
+    # 4. Recessed blast-deflector trench ring (r=11.4..12.1) with bolted steel-grate louvers
+    titanium.append(build_ring_tube(0, 0.96, 0, 11.35, 12.15, 0.045, sides=32, bevel=0.01))
+    for k in range(32):
+        a = k * math.pi / 16.0
+        ca, sa = math.cos(a), math.sin(a)
+        trim.append(build_chamfer_box((ca * 11.75, 0.995, sa * 11.75), (ca, 0, sa), (0, 1, 0), (-sa, 0, ca),
+                                      (0.36, 0.015, 0.14), 0.005, 1))
 
-    # Split Upper Emitter Fork (2 sweeping ceramic + titanium prongs on ±X, y = 9.20 .. 12.28)
+    # 5. Perimeter bolted tie-down cleats & anchor rings (16 around deck)
+    for k in range(16):
+        a = k * math.pi / 8.0 + math.pi / 16.0
+        ca, sa = math.cos(a), math.sin(a)
+        rx, rz = ca * 13.10, sa * 13.10
+        titanium.append(build_chamfer_box((rx, 1.01, rz), (ca, 0, sa), (0, 1, 0), (-sa, 0, ca),
+                                          (0.32, 0.035, 0.24), 0.01, 2))
+        bronze.append(build_ring_tube(rx, 1.055, rz, 0.08, 0.14, 0.025, sides=10, bevel=0.005, bevel_segs=1))
+
+    # 6. Crisp inlaid landing markings (H + dual concentric rings + cardinal approach chevrons)
+    paint_amber.append(build_ring_tube(0, 1.006, 0, 8.65, 9.15, 0.008, sides=48, bevel=0.002, bevel_segs=1))
+    paint_white.append(build_ring_tube(0, 1.006, 0, 10.65, 10.95, 0.008, sides=48, bevel=0.002, bevel_segs=1))
+    # Crisp central H
+    paint_white.append(build_box(-2.45, 1.006, 0.0, 0.55, 0.008, 4.10, bevel=0.002, segs=1))
+    paint_white.append(build_box(2.45, 1.006, 0.0, 0.55, 0.008, 4.10, bevel=0.002, segs=1))
+    paint_white.append(build_box(0.0, 1.006, 0.0, 2.45, 0.008, 0.55, bevel=0.002, segs=1))
+    # Approach chevrons on 4 cardinal directions
+    for k in range(4):
+        a = k * math.pi * 0.5
+        ca, sa = math.cos(a), math.sin(a)
+        for step_r in (12.65, 13.35):
+            for wing in (-1, 1):
+                px = ca * step_r - sa * (wing * 0.55)
+                pz = sa * step_r + ca * (wing * 0.55)
+                wa = a + wing * 0.55
+                paint_amber.append(build_chamfer_box((px, 1.006, pz), (math.cos(wa), 0, math.sin(wa)),
+                                                     (0, 1, 0), (-math.sin(wa), 0, math.cos(wa)),
+                                                     (0.18, 0.008, 0.65), 0.002, 1))
+
+    # 7. 8 low-profile recessed perimeter guidance lamps + 4 armored corner guide bollards
+    for k in range(8):
+        a = k * math.pi * 0.25 + math.pi / 8.0
+        ca, sa = math.cos(a), math.sin(a)
+        titanium.append(build_frustum(ca * 14.35, 0.96, 1.12, sa * 14.35, 0.28, 0.22, sides=10, bevel=0.01))
+        amber.append(build_frustum(ca * 14.35, 1.10, 1.16, sa * 14.35, 0.14, 0.10, sides=10, bevel=0.005))
+
     for sx in (-1, 1):
-        pts = [
-            (sx * 0.52, 9.20, 0.0),
-            (sx * 1.08, 9.85, 0.0),
-            (sx * 1.16, 11.10, 0.0),
-            (sx * 0.82, 12.15, 0.0),
-        ]
-        for i in range(len(pts) - 1):
-            p0, p1 = pts[i], pts[i + 1]
-            d = Vector(p1) - Vector(p0)
-            mid = (Vector(p0) + Vector(p1)) * 0.5
-            ay = d.normalized()
-            ax = ay.cross(Vector((0, 0, 1))).normalized()
-            cer.append(build_chamfer_box(tuple(mid), ax, ay, (0, 0, 1),
-                                         (0.18, d.length * 0.54, 0.28), 0.025, 1))
-            ti.append(build_chamfer_box(tuple(mid + ax * (-sx * 0.14)), ax, ay, (0, 0, 1),
-                                        (0.07, d.length * 0.48, 0.18), 0.015, 1))
-        # Inner induction emitter node pointing at the core
-        trm.append(build_box(sx * 0.84, 10.55, 0.0, 0.16, 0.34, 0.16, bevel=0.02))
-        amb.append(build_box(sx * 0.82, 12.22, 0.0, 0.08, 0.08, 0.08, bevel=0.01))
+        for sz in (-1, 1):
+            bx, bz = sx * 14.2, sz * 14.2
+            basalt.append(build_frustum(bx, 0.92, 1.24, bz, 0.66, 0.54, sides=8, phase=math.pi / 8.0, bevel=0.02))
+            titanium.append(build_frustum(bx, 1.24, 1.62, bz, 0.44, 0.34, sides=8, phase=math.pi / 8.0, bevel=0.018))
+            # Armored protective louver cage around subtle cyan/amber guidance lens
+            for ck in range(4):
+                ca = math.cos(ck * math.pi * 0.5)
+                sa = math.sin(ck * math.pi * 0.5)
+                trim.append(build_strut((bx + ca * 0.30, 1.56, bz + sa * 0.30),
+                                        (bx + ca * 0.22, 1.88, bz + sa * 0.22), 0.028, 8))
+            titanium.append(build_frustum(bx, 1.84, 1.94, bz, 0.28, 0.20, sides=8, bevel=0.01))
+            cyan.append(build_frustum(bx, 1.62, 1.82, bz, 0.16, 0.14, sides=12, bevel=0.006))
 
-    # Suspended Glowing Cyan Energy Core (y = 9.45 .. 11.75, r = 0.30) + floating containment rings
-    cyn.append(build_frustum(0, 9.50, 11.70, 0, 0.26, 0.26, sides=12, bevel=0.02))
-    cyn.append(build_dome(0, 11.70, 0, 0.26, 0.24, rings=4, segs=12))
-    cyn.append(build_frustum(0, 9.30, 9.52, 0, 0.14, 0.26, sides=12, bevel=0.01))
-    # Floating dark-titanium containment rings around the core
-    for ry in (9.95, 10.60, 11.25):
-        ti.append(build_ring_tube(0, ry, 0, 0.36, 0.46, 0.055, sides=16, bevel=0.01))
-
-    groups = {
-        "concrete": (con, 2.2, 0.46, 0.90, -0.5, 0.85, 32.0),
-        "ceramic": (cer, 2.2, 0.54, 0.96, 0.8, 0.85, 36.0),
-        "titanium": (ti, 1.8, 0.42, 0.92, 0.8, 1.00, 32.0),
-        "trim": (trm, 2.0, 0.50, 0.95, 0.8, 0.90, 32.0),
-        "cyan": (cyn, 1.0, 0.50, 1.00, None, 0.10, 24.0),
-        "amber": (amb, 1.0, 0.50, 1.00, None, 0.10, 20.0),
-    }
-    return emit_groups(groups, mats, "beacon")
+    emit_groups({
+        "basalt": (basalt, 3.2, 0.44, 0.90, -2.0, 0.95, 34.0),
+        "concrete": (concrete, 3.0, 0.52, 0.94, 0.72, 0.85, 34.0),
+        "asphalt": (asphalt, 2.8, 0.48, 0.94, 0.88, 0.80, 34.0),
+        "titanium": (titanium, 2.0, 0.48, 0.94, None, 1.1, 34.0),
+        "trim": (trim, 1.6, 0.58, 0.96, None, 1.0, 34.0),
+        "bronze": (bronze, 1.4, 0.50, 0.92, None, 1.0, 32.0),
+        "paint_white": (paint_white, 2.0, 0.5, 1.0, None, 0.0, 0.0),
+        "paint_amber": (paint_amber, 2.0, 0.5, 1.0, None, 0.0, 0.0),
+        "cyan": (cyan, 1.0, 0.5, 1.0, None, 0.0, 0.0),
+        "amber": (amber, 1.0, 0.5, 1.0, None, 0.0, 0.0),
+    }, mats, "landingpad")
 
 
 # =============================================================================
-# 8. MAIN ENTRYPOINT
+# 8. HERO MODEL 4: BEACON PYLON (id 9, 2 x 2 x 12.2 m)
+# =============================================================================
+def build_beacon_pylon(mats):
+    """id 9 BeaconPylon: Sculpted dark-basalt & brushed-titanium subspace relay pylon
+    with stacked cooling fins, insulated cable conduits, armored service panel,
+    bronze-framed micro-slits, and a tri-prong emitter crown around a faceted
+    crystalline energy core (matching prismatic_arch / wormhole_relay aesthetic)."""
+    basalt, titanium, trim, bronze, crystal, cyan, amber = (
+        [], [], [], [], [], [], []
+    )
+
+    # 1. Stepped octagonal dark-basalt anchor plinth (y=-1.0..1.05) + 4 hydraulic anchor struts
+    basalt.append(build_frustum(0, -1.0, 0.48, 0, 1.45, 1.32, sides=8, phase=math.pi / 8.0, bevel=0.03))
+    basalt.append(build_frustum(0, 0.48, 1.05, 0, 1.24, 1.02, sides=8, phase=math.pi / 8.0, bevel=0.025))
+    for k in range(4):
+        a = k * math.pi * 0.5 + math.pi * 0.25
+        ca, sa = math.cos(a), math.sin(a)
+        titanium.append(build_chamfer_box((ca * 1.10, 0.72, sa * 1.10), (ca, 0, sa), (0, 1, 0), (-sa, 0, ca),
+                                          (0.28, 0.44, 0.16), 0.018, 2))
+        titanium.append(build_strut((ca * 1.18, 0.95, sa * 1.18), (ca * 0.68, 3.10, sa * 0.68), 0.095, 10))
+        bronze.append(build_ring_tube(ca * 0.95, 1.95, sa * 0.95, 0.08, 0.13, 0.04, sides=10, bevel=0.008))
+
+    # 2. Tapered sculpted dark-basalt & titanium relay shaft (y=1.05..9.15)
+    basalt.append(build_frustum(0, 1.05, 9.15, 0, 0.84, 0.52, sides=8, phase=math.pi / 8.0, bevel=0.022))
+
+    # 4 vertical titanium armor spines & insulated bronze cable conduits
+    for k in range(4):
+        a = k * math.pi * 0.5
+        ca, sa = math.cos(a), math.sin(a)
+        titanium.append(build_strut((ca * 0.82, 1.15, sa * 0.82), (ca * 0.52, 9.10, sa * 0.52), 0.085, 10))
+        # Twin insulated conduits offset along diagonal
+        ad = a + math.pi * 0.25
+        cd, sd = math.cos(ad), math.sin(ad)
+        bronze.append(build_strut((cd * 0.78, 1.20, sd * 0.78), (cd * 0.50, 8.90, sd * 0.50), 0.042, 10))
+
+    # 14 stacked horizontal titanium cooling fins along shaft (y=2.2..8.6) + bolted collar clamps
+    for i in range(14):
+        t = i / 13.0
+        fy = 2.25 + t * 6.35
+        r_shaft = 0.80 - t * 0.26
+        titanium.append(build_ring_tube(0, fy, 0, r_shaft - 0.05, r_shaft + 0.14, 0.032, sides=16, bevel=0.008))
+        if i % 3 == 0:
+            for ck in range(8):
+                ca, sa = math.cos(ck * math.pi * 0.25), math.sin(ck * math.pi * 0.25)
+                build_bolt_row(bronze, (ca * (r_shaft + 0.13), fy - 0.015, sa * (r_shaft + 0.13)),
+                               (ca * (r_shaft + 0.13), fy + 0.015, sa * (r_shaft + 0.13)), 1, 0.022, 0.016, (ca, 0, sa))
+
+    # Armored bolted service access panel on -Z face (y=1.2..2.5)
+    titanium.append(build_box(0.0, 1.85, -0.84, 0.34, 0.56, 0.08, bevel=0.016))
+    build_bolt_row(bronze, (-0.28, 1.38, -0.92), (-0.28, 2.32, -0.92), 4, 0.016, 0.012, (0, 0, -1))
+    build_bolt_row(bronze, (0.28, 1.38, -0.92), (0.28, 2.32, -0.92), 4, 0.016, 0.012, (0, 0, -1))
+    amber.append(build_box(0.16, 2.22, -0.92, 0.05, 0.02, 0.01, bevel=0.003, segs=1))
+
+    # Razor-thin bronze-framed vertical status slits (matching prismatic_arch aesthetic!)
+    for k in range(4):
+        a = k * math.pi * 0.5
+        ca, sa = math.cos(a), math.sin(a)
+        for sy in (3.6, 5.8, 7.6):
+            t = (sy - 1.05) / 8.10
+            r_s = 0.84 - t * 0.30
+            bronze.append(build_chamfer_box((ca * (r_s + 0.03), sy, sa * (r_s + 0.03)),
+                                            (ca, 0, sa), (0, 1, 0), (-sa, 0, ca),
+                                            (0.03, 0.42, 0.055), 0.008, 1))
+            cyan.append(build_chamfer_box((ca * (r_s + 0.055), sy, sa * (r_s + 0.055)),
+                                          (ca, 0, sa), (0, 1, 0), (-sa, 0, ca),
+                                          (0.012, 0.36, 0.018), 0.003, 1))
+
+    # 3. Emitter collar & tri-prong brushed-titanium crown (y=9.10..12.20)
+    titanium.append(build_frustum(0, 9.05, 9.48, 0, 0.66, 0.88, sides=12, bevel=0.02))
+    bronze.append(build_ring_tube(0, 9.52, 0, 0.52, 0.90, 0.06, sides=18, bevel=0.012))
+    # 3 sculpted curved emitter prongs cradling the crystal core
+    for k in range(3):
+        a = k * (2.0 * math.pi / 3.0) + math.pi / 6.0
+        ca, sa = math.cos(a), math.sin(a)
+        pts = [
+            (ca * 0.72, 9.45, sa * 0.72),
+            (ca * 1.06, 10.15, sa * 1.06),
+            (ca * 1.04, 11.15, sa * 1.04),
+            (ca * 0.68, 12.15, sa * 0.68),
+        ]
+        # Build articulated titanium prong segments + bronze harmonic inductors
+        for idx in range(len(pts) - 1):
+            p0, p1 = Vector(pts[idx]), Vector(pts[idx + 1])
+            mid = (p0 + p1) * 0.5
+            ax_y = (p1 - p0).normalized()
+            ax_z = Vector((-sa, 0, ca))
+            ax_x = ax_y.cross(ax_z).normalized()
+            titanium.append(build_chamfer_box(mid, ax_x, ax_y, ax_z,
+                                              (0.13 - idx * 0.015, (p1 - p0).length * 0.52, 0.16 - idx * 0.02),
+                                              0.02, 2))
+            trim.append(build_chamfer_box(mid - Vector((ca, 0, sa)) * 0.09, ax_x, ax_y, ax_z,
+                                          (0.05, (p1 - p0).length * 0.44, 0.08), 0.01, 1))
+            # Sculpted bronze induction coil ribs on each emitter prong
+            for rib_t in (0.25, 0.50, 0.75):
+                rp = p0.lerp(p1, rib_t)
+                bronze.append(build_chamfer_box(rp, ax_x, ax_y, ax_z, (0.16, 0.03, 0.19), 0.008, 1))
+
+    # 3 harmonic containment rings around crystal core
+    for ry, rr in ((9.88, 0.56), (10.72, 0.64), (11.56, 0.52)):
+        bronze.append(build_ring_tube(0, ry, 0, rr - 0.06, rr, 0.032, sides=24, bevel=0.008))
+
+    # 4. Faceted translucent crystalline subspace energy core (y=9.65..11.85, role 7 crystal!)
+    # Sculpted double-ended hexagonal prism crystal (never a flat neon cylinder!)
+    crystal.append(build_frustum(0, 9.65, 10.12, 0, 0.04, 0.28, sides=6, bevel=0.012))
+    crystal.append(build_frustum(0, 10.12, 11.38, 0, 0.28, 0.26, sides=6, bevel=0.015))
+    crystal.append(build_frustum(0, 11.38, 11.88, 0, 0.26, 0.03, sides=6, bevel=0.012))
+
+    emit_groups({
+        "basalt": (basalt, 2.0, 0.44, 0.90, -1.0, 1.0, 34.0),
+        "titanium": (titanium, 1.8, 0.48, 0.94, None, 1.1, 34.0),
+        "trim": (trim, 1.6, 0.58, 0.96, None, 1.0, 34.0),
+        "bronze": (bronze, 1.4, 0.50, 0.92, None, 1.0, 32.0),
+        "crystal": (crystal, 1.2, 0.5, 1.0, None, 0.0, 18.0),
+        "cyan": (cyan, 1.0, 0.5, 1.0, None, 0.0, 0.0),
+        "amber": (amber, 1.0, 0.5, 1.0, None, 0.0, 0.0),
+    }, mats, "beacon")
+
+
+# =============================================================================
+# 9. UTILITY: SIGNBOARD — HOLOGRAPHIC INFO KIOSK (id 10, 6 x 0.5 x 3 m)
+# =============================================================================
+def build_signboard(mats):
+    """id 10 SignBoard: Sleek dark-basalt & machined-titanium holographic colony
+    info kiosk with a thin translucent cyan-tinted glass holo-pane (matching
+    prismatic_arch.glb's console — ZERO blinding flat cyan rectangle!)."""
+    basalt, titanium, trim, bronze, holo, amber = [], [], [], [], [], []
+
+    # 1. Stepped dark-basalt architectural plinth base (y=0..0.28)
+    basalt.append(build_chamfer_rect_prism(0, 0.0, 0.14, 0, 2.95, 0.48, 2.86, 0.42, 0.22, 0.20, bevel=0.02))
+    basalt.append(build_chamfer_rect_prism(0, 0.14, 0.28, 0, 2.74, 0.36, 2.66, 0.32, 0.18, 0.16, bevel=0.018))
+
+    # 2. Central dark-basalt & titanium projector console cabinet (y=0.28..1.06)
+    basalt.append(build_chamfer_rect_prism(0, 0.28, 1.04, 0, 2.15, 0.26, 2.02, 0.22, 0.14, 0.12, bevel=0.02))
+    # Rear & front cooling louver fins on cabinet
+    for side in (-1, 1):
+        for ly in (0.48, 0.62, 0.76):
+            titanium.append(build_box(0.0, ly, side * 0.24, 1.48, 0.025, 0.03, bevel=0.006, segs=1))
+    # Machined titanium emitter trough lip at y=1.04..1.14
+    titanium.append(build_box(0.0, 1.08, 0.0, 2.48, 0.065, 0.24, bevel=0.016))
+    bronze.append(build_box(0.0, 1.135, 0.0, 2.34, 0.022, 0.10, bevel=0.006, segs=1))
+
+    # 3. Twin sculpted machined-titanium side stanchion pylons (x = +/-2.46, y=0.26..2.98)
+    for sx in (-1, 1):
+        titanium.append(build_chamfer_rect_prism(sx * 2.48, 0.26, 2.96, 0, 0.20, 0.26, 0.16, 0.20, 0.06, 0.05, bevel=0.018))
+        # Bolted anchor flanges & side armor ribs
+        trim.append(build_box(sx * 2.48, 0.34, 0.0, 0.26, 0.06, 0.30, bevel=0.012))
+        trim.append(build_box(sx * 2.48, 2.92, 0.0, 0.22, 0.06, 0.24, bevel=0.012))
+        bronze.append(build_box(sx * 2.62, 1.98, 0.0, 0.035, 0.85, 0.12, bevel=0.008))
+        for side in (-1, 1):
+            build_bolt_row(bronze, (sx * 2.48, 0.55, side * 0.22), (sx * 2.48, 2.75, side * 0.22), 5, 0.018, 0.012, (0, 0, side))
+        # Small warm amber status indicator on top corner
+        amber.append(build_box(sx * 2.48, 2.99, 0.0, 0.06, 0.02, 0.06, bevel=0.004, segs=1))
+
+    # 4. Sleek cantilevered top canopy visor bar (y=2.86..2.98)
+    titanium.append(build_box(0.0, 2.91, 0.0, 2.52, 0.06, 0.20, bevel=0.016))
+    bronze.append(build_box(0.0, 2.845, 0.0, 2.34, 0.022, 0.09, bevel=0.006, segs=1))
+
+    # Corner machined glass-clamping brackets
+    for sx in (-1, 1):
+        for cy in (1.22, 2.76):
+            trim.append(build_box(sx * 2.28, cy, 0.0, 0.12, 0.08, 0.09, bevel=0.01))
+
+    # 5. Thin translucent cyan-tinted glass holographic display pane (single planar quad, zero double-alpha!)
+    bm_holo = bmesh.new()
+    v0 = bm_holo.verts.new(S(-2.32, 1.16, 0.0))
+    v1 = bm_holo.verts.new(S(2.32, 1.16, 0.0))
+    v2 = bm_holo.verts.new(S(2.32, 2.82, 0.0))
+    v3 = bm_holo.verts.new(S(-2.32, 2.82, 0.0))
+    bm_holo.faces.new([v0, v1, v2, v3])
+    bmesh.ops.recalc_face_normals(bm_holo, faces=bm_holo.faces)
+    holo.append(bm_holo)
+
+    emit_groups({
+        "basalt": (basalt, 2.0, 0.44, 0.90, 0.0, 1.0, 34.0),
+        "titanium": (titanium, 1.8, 0.48, 0.94, None, 1.1, 34.0),
+        "trim": (trim, 1.6, 0.58, 0.96, None, 1.0, 34.0),
+        "bronze": (bronze, 1.4, 0.50, 0.92, None, 1.0, 32.0),
+        "amber": (amber, 1.0, 0.5, 1.0, None, 0.0, 0.0),
+        "holo": (holo, 1.0, 0.5, 1.0, None, 0.0, 0.0, {"planar_uv_xy": (-2.32, 2.32, 1.16, 2.82)}),
+    }, mats, "signboard")
+
+
+# =============================================================================
+# 10. DECOR: PARK PLANTER + SCULPTED MULTI-BRANCH TREE (id 11, r=3 m, h=5.6 m)
+# =============================================================================
+def build_leaf_cluster(bm_list, center, radius, count, rng):
+    """Add a cluster of individual sculpted curved diamond/lanceolate leaf blades (ZERO spheres!)."""
+    c = Vector(center)
+    for _ in range(count):
+        # Random point in oblate cluster around branch tip
+        u_ang = rng.uniform(0.0, 2.0 * math.pi)
+        v_rad = radius * (rng.uniform(0.15, 1.0) ** 0.55)
+        h_off = rng.uniform(-radius * 0.45, radius * 0.52)
+        p = c + Vector((math.cos(u_ang) * v_rad, h_off, math.sin(u_ang) * v_rad))
+
+        # Leaf orientation: radiates outward & slightly drooping
+        out_dir = (p - c)
+        if out_dir.length < 1e-4:
+            out_dir = Vector((math.cos(u_ang), 0.3, math.sin(u_ang)))
+        out_dir.normalize()
+        fwd = (out_dir + Vector((rng.uniform(-0.4, 0.4), rng.uniform(-0.25, 0.45), rng.uniform(-0.4, 0.4)))).normalized()
+        ref = Vector((0, 1, 0)) if abs(fwd.y) < 0.85 else Vector((1, 0, 0))
+        side = fwd.cross(ref).normalized()
+        up = side.cross(fwd).normalized()
+
+        L = rng.uniform(0.28, 0.46)
+        W = L * rng.uniform(0.36, 0.52)
+        arch = L * 0.14
+
+        # 6-vertex slightly curved lanceolate leaf blade (4 triangles)
+        p0 = p
+        p1 = p + fwd * (L * 0.35) + side * (W * 0.5) + up * (arch * 0.6)
+        p2 = p + fwd * (L * 0.35) - side * (W * 0.5) + up * (arch * 0.6)
+        p3 = p + fwd * (L * 0.72) + side * (W * 0.36) + up * (arch * 0.25)
+        p4 = p + fwd * (L * 0.72) - side * (W * 0.36) + up * (arch * 0.25)
+        p5 = p + fwd * L - up * (arch * 0.35)
+
+        bm = bmesh.new()
+        vs = [bm.verts.new(S(q.x, q.y, q.z)) for q in (p0, p1, p2, p3, p4, p5)]
+        bm.faces.new([vs[0], vs[1], vs[2]])
+        bm.faces.new([vs[1], vs[3], vs[4], vs[2]])
+        bm.faces.new([vs[3], vs[5], vs[4]])
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        bm_list.append(bm)
+
+
+def build_park_planter(mats):
+    """id 11 ParkPlanter: Architectural chamfered octagonal basalt/concrete raised planter
+    with recessed trim, dark soil/mulch bed & stones, and a realistic sculpted multi-branch
+    ornamental tree with layered leaf clusters (ZERO sphere-blob trees!)."""
+    basalt, concrete, titanium, bronze, soil, bark, foliage, amber = (
+        [], [], [], [], [], [], [], []
+    )
+
+    # 1. Architectural octagonal raised planter wall (y=-0.5..0.88, r=3.02 m)
+    # Outer dark basalt foundation skirt
+    basalt.append(build_frustum(0, -0.50, 0.22, 0, 3.06, 3.00, sides=12, phase=math.pi / 12.0, bevel=0.03))
+    # Main architectural concrete planter ring wall
+    concrete.append(build_ring_tube(0, 0.52, 0, 2.52, 2.98, 0.32, sides=12, phase=math.pi / 12.0, bevel=0.025))
+    # Recessed dark titanium reveal groove + coping lip cap (y=0.80..0.90)
+    titanium.append(build_ring_tube(0, 0.24, 0, 2.86, 2.96, 0.04, sides=12, phase=math.pi / 12.0, bevel=0.01))
+    basalt.append(build_ring_tube(0, 0.86, 0, 2.48, 3.04, 0.05, sides=12, phase=math.pi / 12.0, bevel=0.018))
+
+    # 12 bolted bronze corner trim plates + 6 subtle warm-amber under-lip accent lights
+    for k in range(12):
+        a = k * math.pi / 6.0 + math.pi / 12.0
+        ca, sa = math.cos(a), math.sin(a)
+        bronze.append(build_chamfer_box((ca * 2.97, 0.54, sa * 2.97), (ca, 0, sa), (0, 1, 0), (-sa, 0, ca),
+                                        (0.035, 0.26, 0.08), 0.01, 1))
+        if k % 2 == 0:
+            amber.append(build_chamfer_box((ca * 2.95, 0.78, sa * 2.95), (ca, 0, sa), (0, 1, 0), (-sa, 0, ca),
+                                           (0.02, 0.018, 0.16), 0.004, 1))
+
+    # 2. Dark organic soil/mulch mound bed (y=0.66..0.86) + decorative basalt river stones
+    soil.append(build_frustum(0, 0.40, 0.76, 0, 2.56, 2.52, sides=16, bevel=0.02))
+    soil.append(build_frustum(0, 0.74, 0.88, 0, 2.15, 0.85, sides=16, bevel=0.04))
+    rng = random.Random(4207)
+    for _ in range(14):
+        ra = rng.uniform(0.0, 2.0 * math.pi)
+        rr = rng.uniform(0.85, 2.25)
+        sx = rng.uniform(0.14, 0.28)
+        sy = rng.uniform(0.07, 0.14)
+        sz = rng.uniform(0.12, 0.24)
+        basalt.append(build_chamfer_box((math.cos(ra) * rr, 0.79, math.sin(ra) * rr),
+                                        (math.cos(ra), 0, math.sin(ra)), (0, 1, 0), (-math.sin(ra), 0, math.cos(ra)),
+                                        (sx, sy, sz), 0.045, 2))
+
+    # 3. Sculpted multi-branch ornamental tree (flared roots, organic curved trunk, 5 primary limbs, 15 sub-branches)
+    trunk_pts = [
+        (0.00, 0.72, 0.00),
+        (0.04, 1.15, -0.02),
+        (0.08, 1.68, 0.03),
+        (0.03, 2.22, 0.06),
+        (-0.02, 2.75, 0.02),
+    ]
+    trunk_rads = [0.34, 0.25, 0.21, 0.18, 0.15]
+    bark.append(build_tapered_tube(trunk_pts, trunk_rads, sides=12, cap_end=True))
+
+    # 5 flared root buttresses gripping the soil mound
+    for k in range(5):
+        a = k * (2.0 * math.pi / 5.0) + 0.3
+        ca, sa = math.cos(a), math.sin(a)
+        r_pts = [
+            (ca * 0.16, 1.12, sa * 0.16),
+            (ca * 0.42, 0.88, sa * 0.42),
+            (ca * 0.78, 0.72, sa * 0.78),
+        ]
+        bark.append(build_tapered_tube(r_pts, [0.12, 0.085, 0.04], sides=8))
+
+    # Central leader branch continuing upward to crown
+    leader_pts = [
+        (-0.02, 2.68, 0.02),
+        (-0.08, 3.45, -0.05),
+        (0.04, 4.25, 0.06),
+        (0.08, 4.95, 0.02),
+    ]
+    bark.append(build_tapered_tube(leader_pts, [0.14, 0.10, 0.065, 0.03], sides=10))
+    build_leaf_cluster(foliage, (0.06, 5.12, 0.02), 1.02, 68, rng)
+    build_leaf_cluster(foliage, (-0.22, 4.45, -0.18), 0.88, 52, rng)
+    build_leaf_cluster(foliage, (0.28, 4.55, 0.22), 0.84, 48, rng)
+
+    # 5 primary limbs + 3 secondary sub-branches each + layered airy leaf clusters
+    limb_specs = [
+        (0.15, 2.45, 0.48, 1.85),
+        (1.42, 2.62, 0.56, 1.95),
+        (2.68, 2.52, 0.50, 1.80),
+        (3.95, 2.70, 0.62, 1.90),
+        (5.18, 2.58, 0.54, 1.75),
+    ]
+    for az, y_start, elev, length_m in limb_specs:
+        ca, sa = math.cos(az), math.sin(az)
+        ce, se = math.cos(elev), math.sin(elev)
+        p0 = Vector((0.0, y_start, 0.0))
+        p1 = p0 + Vector((ca * ce, se, sa * ce)) * (length_m * 0.48) + Vector((0, 0.10, 0))
+        p2 = p0 + Vector((ca * ce, se, sa * ce)) * length_m + Vector((rng.uniform(-0.12, 0.12), 0.06, rng.uniform(-0.12, 0.12)))
+        bark.append(build_tapered_tube([p0, p1, p2], [0.12, 0.075, 0.036], sides=8))
+        # Leaf cluster at primary limb tip
+        build_leaf_cluster(foliage, p2 + Vector((0, 0.18, 0)), 0.92, 56, rng)
+
+        # 3 secondary sub-branches off each primary limb
+        for sub_i, (s_frac, d_az, d_el, s_len) in enumerate(((0.45, 0.58, 0.35, 0.95), (0.68, -0.55, 0.42, 0.88), (0.82, 0.18, 0.68, 0.78))):
+            base = p0.lerp(p2, s_frac)
+            saz = az + d_az
+            sel = elev + d_el
+            tip = base + Vector((math.cos(saz) * math.cos(sel), math.sin(sel), math.sin(saz) * math.cos(sel))) * s_len
+            mid = base.lerp(tip, 0.52) + Vector((0, 0.08, 0))
+            bark.append(build_tapered_tube([base, mid, tip], [0.055, 0.036, 0.018], sides=6))
+            build_leaf_cluster(foliage, tip + Vector((0, 0.12, 0)), 0.76 + 0.06 * sub_i, 44, rng)
+
+    emit_groups({
+        "basalt": (basalt, 2.2, 0.44, 0.90, -0.5, 1.0, 34.0),
+        "concrete": (concrete, 2.2, 0.54, 0.94, 0.22, 0.85, 34.0),
+        "titanium": (titanium, 1.8, 0.48, 0.94, None, 1.1, 34.0),
+        "bronze": (bronze, 1.4, 0.50, 0.92, None, 1.0, 32.0),
+        "soil": (soil, 1.8, 0.46, 0.88, None, 0.4, 34.0),
+        "bark": (bark, 1.2, 0.48, 0.90, 0.75, 0.6, 42.0),
+        "foliage": (foliage, 0.55, 0.52, 0.95, None, 0.0, 0.0, {"canopy_ao_center": (0.0, 4.15, 0.0, 2.45)}),
+        "amber": (amber, 1.0, 0.5, 1.0, None, 0.0, 0.0),
+    }, mats, "planter")
+
+
+# =============================================================================
+# 11. MAIN ENTRY POINT
 # =============================================================================
 def main():
     argv = sys.argv
-    out_dir = "assets/models"
     if "--" in argv:
         extra = argv[argv.index("--") + 1:]
-        if extra:
-            out_dir = extra[0]
+    else:
+        extra = []
+    if extra:
+        out_dir = os.path.abspath(extra[0])
+    else:
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        out_dir = os.path.join(repo_root, "assets", "models")
 
-    print(f"Building Ultra-HD Outpost Prefab GLBs -> {out_dir}")
-    with tempfile.TemporaryDirectory(prefix="outpost_tex_") as tex_dir:
+    os.makedirs(out_dir, exist_ok=True)
+    print(f"Building all 12 AAA outpost prefabs -> {out_dir}")
+
+    with tempfile.TemporaryDirectory(prefix="outpost_aaa_tex_") as tex_dir:
         generate_outpost_textures(tex_dir)
 
         targets = [
+            ("outpost_foundation.glb", build_foundation_slab),
+            ("outpost_wall.glb", build_wall_solid),
+            ("outpost_wall_window.glb", build_wall_window),
+            ("outpost_pillar.glb", build_pillar),
+            ("outpost_roof.glb", build_roof_deck),
+            ("outpost_ramp.glb", build_ramp),
             ("outpost_habitat.glb", build_habitat_pod),
             ("outpost_watchtower.glb", build_watchtower),
             ("outpost_landingpad.glb", build_landingpad),
             ("outpost_beacon.glb", build_beacon_pylon),
+            ("outpost_signboard.glb", build_signboard),
+            ("outpost_planter.glb", build_park_planter),
         ]
-        for filename, builder in targets:
+
+        total_tris = 0
+        for fname, builder_fn in targets:
             reset_scene()
             mats = create_materials(tex_dir)
-            builder(mats)
-            export_glb(os.path.join(out_dir, filename))
+            builder_fn(mats)
+            total_tris += export_glb(os.path.join(out_dir, fname))
+
+    print(f"Done: exported 12 AAA outpost GLB prefabs ({total_tris:,} total tris).")
 
 
 if __name__ == "__main__":

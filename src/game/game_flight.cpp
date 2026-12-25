@@ -202,6 +202,7 @@ void Game::updateShip(double dt) {
         updateTour(dt);
         updateOnFoot(dt);
         updateFuel(dt);
+        checkContractDelivery();
         updateShipAfloat(dt);
         updateShipLook(dt);
         return;
@@ -257,6 +258,7 @@ void Game::updateShip(double dt) {
     nearPlanet_ = -1;
     altitudeKm_ = 1e30;
     updateBlackHole(dt);
+    updateWormhole(dt);
     if (inSystem_) {
         double starFloor = system_.star.radius * kSolarRadiusKm * 1.03;
         if (system_.star.cls != StarClass::BlackHole && length(sysKm_) < starFloor) sysKm_ = normalize(sysKm_) * starFloor;
@@ -292,6 +294,7 @@ void Game::updateShip(double dt) {
         if (hole_.falling()) speedKmS_ = fallSpeed() * kLightSpeedKmS;
     }
     updateFuel(dt);
+    checkContractDelivery();
     updateShipLook(dt);
 }
 

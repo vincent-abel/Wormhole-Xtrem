@@ -10,11 +10,13 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "scan/probes.h"
+#include "world/contracts.h"
 #include "world/gate_state.h"
 #include "world/resources.h"
 #include "world/types.h"
@@ -30,6 +32,9 @@ struct WorldBase {
 // Everything kept of one universe.
 struct UniverseProgress {
     Hold hold = newHold();
+    int64_t credits = 0;
+    std::optional<Contract> activeContract;
+    ShipUpgrades upgrades;
     WorldLedger world;         // played alone
     std::unordered_map<PlanetKey, DiscoveryRecord, PlanetKeyHash> names;
     std::unordered_map<PlanetKey, WorldBase, PlanetKeyHash> bases;

@@ -143,10 +143,10 @@ double moduleRefund(uint16_t prefab) { return moduleCost(prefab) * play::kRefund
 
 Hold newHold() { return {play::kTank, 0, 0.0}; }
 
-Hold sane(Hold h) {
+Hold sane(Hold h, double maxMaterials) {
     h.fuel = std::isfinite(h.fuel) ? clampd(h.fuel, 0.0, play::kTank) : 0.0;
     h.cores = std::clamp(h.cores, 0, play::kCoresHeld);
-    h.materials = std::isfinite(h.materials) ? clampd(h.materials, 0.0, play::kMaterialsHeld) : 0.0;
+    h.materials = std::isfinite(h.materials) ? clampd(h.materials, 0.0, std::max(0.0, maxMaterials)) : 0.0;
     return h;
 }
 

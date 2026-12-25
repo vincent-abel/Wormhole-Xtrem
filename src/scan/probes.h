@@ -66,12 +66,13 @@ enum class SignatureKind : uint8_t {
     SciFi,         // towers, aircars and radio
     Energy,        // energy cores lying on the ground
     Mineral,       // deposits of materials, or the debris of a dead city
+    Wormhole,      // a stable orbital wormhole paired to another star
 };
 const char* signatureKindName(SignatureKind kind);
 
 // A world gives at most one signature of each category: its own, with what lives and stands on it, and
-// those of what lies there for a pilot to take. They are scanned and locked apart.
-enum class SignatureCategory : uint8_t { World, Energy, Mineral };
+// those of what lies there for a pilot to take. A system may also hold a stable orbital wormhole.
+enum class SignatureCategory : uint8_t { World, Energy, Mineral, Wormhole };
 
 struct Signature {
     uint32_t number = 0;     // the anonymous number shown before it is identified: SIG-104
@@ -98,6 +99,9 @@ bool planetSignature(const Planet& planet, const PlanetKey& key, const Civilizat
 // The signature of the energy cores or of the materials lying on a world. It says nothing of the rest
 // of that world: locking it does not make the world known. Only found inside a system.
 Signature resourceSignature(const Planet& planet, const PlanetKey& key, SignatureCategory category);
+
+// The gravitic signature of a stable orbital wormhole inside a system.
+Signature wormholeSignature(const StarSystem& system, const GalaxyCell& galaxyCell);
 
 // The signatures of the galaxy within `rangeLy` of a point: the gate systems (the first star of each
 // 64-light-year cell) whose worlds give a signature, one per system, at the star's position.

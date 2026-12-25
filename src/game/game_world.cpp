@@ -23,6 +23,11 @@ void Game::enterSystem(const StarHit& hit) {
     dialUi_ = false;
     if (sitePlanet_ >= 0) {
         const CivilizationProfile civ = planetCivilization(sitePlanet_);
+        if (!system_.wormhole && (!opt_.era.empty() || !opt_.state.empty()) &&
+            civ.era == CivilizationEra::SciFi && civ.state == SettlementState::Metropolis &&
+            system_.planets[size_t(sitePlanet_)].city) {
+            system_.wormhole = cityOrbitalWormholeForPlanet(*galaxy_, system_.id, system_.planets[size_t(sitePlanet_)]);
+        }
         Site site;
         model::SiteDressing dressing;
         {

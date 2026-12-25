@@ -61,7 +61,7 @@ dvec3 Game::targetOffsetLy(const Target& t) const {
         case Target::Kind::Planet: return (system_.planets[size_t(t.planetIndex)].posKm - sysKm_) / kLyKm;
         case Target::Kind::Galaxy: return galaxyCenter(t.galaxy) - gal_;
         case Target::Kind::Nebula: return stars_->nebulae()[t.nebula].pos - gal_;
-        case Target::Kind::Wormhole: return inSystem_ && system_.wormhole ? (system_.wormhole->posKm - sysKm_) / kLyKm : dvec3{};
+        case Target::Kind::Wormhole: return inSystem_ && system_.wormhole ? (wormholePosKm() - sysKm_) / kLyKm : dvec3{};
         case Target::Kind::Star: break;
     }
     return inSystem_ && system_.id == t.star.id ? -sysKm_ / kLyKm : t.star.pos - gal_;

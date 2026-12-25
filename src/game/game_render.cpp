@@ -417,10 +417,11 @@ void Game::render() {
     // millisecond or two, is spread out instead of coming in a burst of six frames.
     const bool hole = inSystem_ && system_.star.cls == StarClass::BlackHole;
     const bool orbitalWh = !hole && inSystem_ && system_.wormhole.has_value();
-    const dvec3 lensPosKm = orbitalWh ? system_.wormhole->posKm : dvec3{};
-    const double lensRsKm = orbitalWh ? system_.wormhole->radiusKm * 0.15 : (hole ? blackHoleRadiusKm() : 1.0);
+    const bool cityWh = orbitalWh && system_.wormhole->cityOrbital;
+    const dvec3 lensPosKm = orbitalWh ? wormholePosKm() : dvec3{};
+    const double lensRsKm = orbitalWh ? system_.wormhole->radiusKm * (cityWh ? 0.38 : 0.15) : (hole ? blackHoleRadiusKm() : 1.0);
     const double holeDistRs = (hole || orbitalWh) ? length(sysKm_ - lensPosKm) / lensRsKm : 0.0;
-    const double discOuterRs = orbitalWh ? 4.5 : (hole ? blackHole().discOuter : 0.0);
+    const double discOuterRs = orbitalWh ? (cityWh ? 6.5 : 4.5) : (hole ? blackHole().discOuter : 0.0);
     const bool lensing = (hole || orbitalWh) && (einsteinAngle(holeDistRs) * pixelsPerRadian > 0.4 || discOuterRs / std::max(holeDistRs, 1e-6) * pixelsPerRadian > 1.0);
     if (lensing && (!holeSkyReady_ || time_ - holeSkyTime_ > 0.25)) {
         holeSkyTime_ = time_;
@@ -913,14 +914,15 @@ void Game::render() {
             } else {
                 v.diskNormal = normalize(dvec3(0.2, 1.0, 0.3));
                 v.discInner = 2.5;
-                v.discOuter = 4.5;
+                v.discOuter = cityWh ? 6.5 : 4.5;
                 v.discTemp = 18000.0;
                 v.jets = false;
                 v.spin = 0.6;
-                v.discTime = time_ * 8.0;
+                v.discTime = time_ * (cityWh ? 4.0 : 8.0);
                 v.fallSpeed = 0.0;
                 v.whiteout = 0.0;
-                v.foregroundKm = std::max(length(toLens) - 4.5 * lensRsKm, 0.0);
+                v.foregroundKm = std::max(length(toLens) - (cityWh ? 6.5 : 4.5) * lensRsKm, 0.0);
+                v.cityWormhole = cityWh;
             }
             v.nearKm = nearPlaneKm();
             blackHole_->apply(hdrColor_, hdrDepth_, v);
@@ -954,10 +956,10 @@ void Game::render() {
     }
     double bloomGain = settings_.bloom && !opt_.noBloom ? lowAir * (0.09 + 0.10 * (1.0 - surfaceDay)) : 0.0;
     double bloomThreshold = 1.2 + 1.0 * surfaceDay;
-    // The hot inner disc of a black hole glows into its surroundings.
+    // The hot inner disc of a black hole or stabilized orbital wormhole glows into its surroundings.
     if (lensing && settings_.bloom && !opt_.noBloom) {
-        bloomGain = std::max(bloomGain, 0.07);
-        bloomThreshold = 2.5;
+        bloomGain = std::max(bloomGain, cityWh ? 0.09 : 0.07);
+        bloomThreshold = cityWh ? std::min(bloomThreshold, 1.8) : 2.5;
     }
 
     // The player's ship and the other players': into the HDR picture like the rest of the scene, so that
@@ -1005,7 +1007,7 @@ void Game::render() {
             ship_->draw(rship);
         }
     };
-    const bool occlude = settings_.ambientOcclusion && !opt_.noAmbientOcclusion && nearGround > 0.0 && scene == hdrColor_;
+    const bool occlude = settings_.ambientOcclusion && !opt_.noAmbientOcclusion && nearGround > 0.0 && (scene == hdrColor_ || cityWh);
     temporal = temporal && !shipsOver && !inTunnel && scene == hdrColor_;
     if (!shipsOver && !occlude && !temporal) {
         glBindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
@@ -1023,7 +1025,7 @@ void Game::render() {
         ao.day = surfaceDay;
         ao.strength = nearGround;
         occlusion_->compute(hdrDepth_, fbW_, fbH_, ao);
-        occlusion_->apply(hdrColor_, hdrDepth_, fbW_, fbH_);
+        occlusion_->apply(scene, hdrDepth_, fbW_, fbH_);
         // The darkening of corners is for the ground and what is built on it, whose depth it reads: the
         // ships come after it, so that their smooth hulls keep no smudges of it. With antialiasing the
         // darkened picture goes back into every sample of the scene's target first, the ships are drawn

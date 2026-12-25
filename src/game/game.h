@@ -831,6 +831,7 @@ private:
     bool holeSkyReady_ = false;         // the cube map of the sky round a black hole has all its faces
     double holeSkyTime_ = 0;            // when a face of it was last drawn
     double wormholeCooldown_ = 0.0;
+    dvec3 wormholePosKm() const;
     void updateWormhole(double dt);
 
     // Input

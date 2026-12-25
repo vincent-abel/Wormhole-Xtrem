@@ -317,11 +317,11 @@ void main() {
         roof = uPeopleRoof * (0.8 + 0.4 * k2);
         float k3 = fract(vSeed * 41.9);
         if (uPeople == 1) {
-            // Oomri shells in the tints of a reef under caps of a stronger colour (alien_parts.cpp).
-            vec3 shells[6] = vec3[6](vec3(0.92, 0.85, 0.72), vec3(0.94, 0.62, 0.50), vec3(0.54, 0.78, 0.66), vec3(0.92, 0.73, 0.42), vec3(0.84, 0.58, 0.64), vec3(0.50, 0.68, 0.74));
-            vec3 caps[5] = vec3[5](vec3(0.74, 0.36, 0.22), vec3(0.30, 0.56, 0.48), vec3(0.88, 0.66, 0.28), vec3(0.58, 0.34, 0.46), vec3(0.96, 0.93, 0.86));
-            wall = shells[int(k * 5.999)] * 0.62;
-            roof = mix(caps[int(k2 * 4.999)], shells[int(k3 * 5.999)], 0.3) * 0.62;
+            // Oomri shells in warm pearlescent reef & sandy tints matching near domes (alien_parts.cpp).
+            vec3 shells[6] = vec3[6](vec3(0.94, 0.86, 0.72), vec3(0.94, 0.66, 0.52), vec3(0.76, 0.80, 0.66), vec3(0.94, 0.76, 0.48), vec3(0.88, 0.66, 0.62), vec3(0.80, 0.78, 0.70));
+            vec3 caps[5] = vec3[5](vec3(0.78, 0.44, 0.28), vec3(0.56, 0.66, 0.54), vec3(0.90, 0.70, 0.34), vec3(0.72, 0.50, 0.48), vec3(0.96, 0.92, 0.84));
+            wall = mix(shells[int(k * 5.999)], uPeopleWall, 0.28) * 0.76;
+            roof = mix(mix(caps[int(k2 * 4.999)], shells[int(k3 * 5.999)], 0.35), uPeopleRoof, 0.28) * 0.76;
         } else if (uPeople == 2) {
             // Vessik crystals in their four tints (alien_parts.cpp), dark as the near ones read.
             vec3 crystals[4] = vec3[4](vec3(0.58, 0.46, 0.98), vec3(0.42, 0.58, 1.0), vec3(0.86, 0.50, 0.90), vec3(0.40, 0.86, 0.92));
@@ -370,9 +370,11 @@ void main() {
     float foot = top ? 1.0 : mix(0.65, 1.0, smoothstep(0.0, 3.0, vLocal.y));
     vec3 albedo = (top ? roof : wall) * foot;
     // The light of the sky and what the ground throws back, as their own renderer has it (site_common.h),
-    // so that walls in the shade keep their own colour.
+    // so that walls in the shade keep their own colour (and Oomri domes keep their warm pearlescent bounce).
     float grey = dot(uSky, vec3(0.3, 0.5, 0.2)) * uAir, upward = 0.5 + 0.5 * dot(n, uUp);
-    vec3 ambient = mix(vec3(grey), uSky * uAir, 0.45) * (0.22 + 0.30 * upward) + vec3(0.10, 0.09, 0.08) * grey * (1.0 - upward);
+    float skyTint = uPeople == 1 ? 0.20 : 0.45;
+    vec3 bounceCol = uPeople == 1 ? vec3(0.16, 0.135, 0.10) : vec3(0.10, 0.09, 0.08);
+    vec3 ambient = mix(vec3(grey), uSky * uAir, skyTint) * (0.22 + 0.30 * upward) + bounceCol * grey * (1.0 - upward);
     // No sun on the walls once it is under the horizon, as near by.
     vec3 col = albedo * (max(dot(n, uSunDir), 0.0) * uSunColor * smoothstep(-0.05, 0.03, dot(uUp, uSunDir)) + ambient + 0.02);
     vec3 lamp = uPeople > 0 ? uPeopleLight : uEra == 4 ? vec3(0.75, 0.88, 1.0) : vec3(1.0, 0.62, 0.28);

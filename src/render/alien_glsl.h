@@ -230,7 +230,7 @@ bool alienSurface(int kind, int style, float seed, vec3 N, vec3 toEye, float nig
     if (kind == 3) {
         float pulse = 0.85 + 0.15 * sin(uTime * 1.7 + seed * 23.0);
         albedo = tint * 0.5;
-        glow = tint * (1.2 + 3.0 * nightLit) * pulse;
+        glow = tint * (0.06 + 3.0 * nightLit) * pulse;
         return true;
     }
     if (kind == 2) {

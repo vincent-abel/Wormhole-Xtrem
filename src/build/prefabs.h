@@ -3,12 +3,47 @@
 // Pure C++20 (lives in wx_core) with no graphics dependency.
 #pragma once
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "world/arch_shape.h"
 #include "world/types.h"
 
 namespace wx::build {
+
+enum class OutpostStyle : uint8_t {
+    Orbital = 0,
+    Frontier = 1,
+    Monolith = 2,
+};
+
+inline constexpr size_t kOutpostStyleCount = 3;
+
+inline const char* outpostStyleSlug(OutpostStyle style) {
+    switch (style) {
+        case OutpostStyle::Orbital: return "orbital";
+        case OutpostStyle::Frontier: return "frontier";
+        case OutpostStyle::Monolith: return "monolith";
+    }
+    return "orbital";
+}
+
+inline bool parseOutpostStyle(const char* name, OutpostStyle& out) {
+    if (!name) return false;
+    if (std::strcmp(name, "orbital") == 0) {
+        out = OutpostStyle::Orbital;
+        return true;
+    }
+    if (std::strcmp(name, "frontier") == 0) {
+        out = OutpostStyle::Frontier;
+        return true;
+    }
+    if (std::strcmp(name, "monolith") == 0) {
+        out = OutpostStyle::Monolith;
+        return true;
+    }
+    return false;
+}
 
 // Material indices matching wx::BuiltLayer (src/render/ground_textures.h).
 constexpr uint8_t kMatHullPlate = 0;

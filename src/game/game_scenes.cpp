@@ -674,11 +674,23 @@ void Game::placeScene(const std::string& scene) {
         double bestSlope = 1e9;
         dvec3 fallbackDir = wantSun;
         double fallbackSlope = 1e9;
-        for (int i = 0; i < 240; ++i) {
-            const double cosT = 0.52 + 0.46 * (double(i) / 239.0);
+        const int sampleCount = nightScene ? 240 : 420;
+        for (int i = 0; i < sampleCount; ++i) {
+            const double t = double(i) / double(sampleCount - 1);
+            // Day scenes target crisp golden-morning 3/4 front-side sunlight (25..38 deg elevation,
+            // from South-Southeast) so hero front facades are warmly lit with diagonal shadow relief.
+            const double cosT = nightScene ? (0.48 + 0.48 * t) : (0.42 + 0.22 * t);
             const double sinT = std::sqrt(std::max(0.0, 1.0 - cosT * cosT));
             const double phi = double(i) * 2.399963229728653;
             const dvec3 dir = normalize(wantSun * cosT + (uAxis * std::cos(phi) + vAxis * std::sin(phi)) * sinT);
+            if (!nightScene) {
+                const dvec3 fRef = std::abs(dir.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(0, 0, 1);
+                const dvec3 candEast = normalize(cross(fRef, dir));
+                const dvec3 candNorth = cross(dir, candEast);
+                const double sunNorth = dot(candNorth, sunDir);
+                const double sunEast = dot(candEast, sunDir);
+                if (sunNorth > -0.35 || sunEast < 0.25) continue;
+            }
             if (terrain->hasSite()) {
                 const double gateDistM = std::acos(clampd(dot(dir, terrain->siteDir()), -1.0, 1.0)) * p.radiusKm * 1000.0;
                 if (gateDistM <= 500.0) continue;
@@ -763,34 +775,38 @@ void Game::placeScene(const std::string& scene) {
         // Watchtowers
         addStruct(7, -8.0f, 0.0f, 18.0f, 0.0f, 1.25f);
         addStruct(7, 14.0f, 0.0f, 18.0f, 0.0f, 1.0f);
-        // Landing pad & beacons & forecourt decor
-        addStruct(8, 28.0f, 0.0f, -4.0f, 0.0f);
+        // Landing pad & beacons & forecourt decor (non-overlapping footprints)
+        addStruct(8, 30.0f, 0.0f, -2.0f, 0.0f);
         addStruct(9, -10.0f, 0.0f, -18.0f);
         addStruct(9, 10.0f, 0.0f, -18.0f);
         addStruct(10, 0.0f, 0.5f, -11.5f);
-        addStruct(11, -15.0f, 0.0f, -10.0f);
-        addStruct(11, 15.0f, 0.0f, -10.0f);
-        addStruct(11, -15.0f, 0.0f, -20.0f);
-        addStruct(11, 4.0f, 0.0f, -20.0f);
+        addStruct(11, -14.5f, 0.0f, -10.0f);
+        addStruct(11, -14.5f, 0.0f, -20.5f);
+        addStruct(11, 6.5f, 0.0f, -20.5f);
+        addStruct(11, 13.0f, 0.0f, 10.0f);
 
+        if (buildRenderer_) buildRenderer_->setStyle(outpostStyle_);
         builder_.replace({parcel}, std::move(structures), buildSituation());
         const build::ParcelFrame& f = builder_.parcels()[0].frame;
-        parked_ = {true, frame_.cell, system_.id, planetIndex, p.posKm + build::parcelToWorldKm(f, {28.0, 2.8, -4.0}),
-                   quatLookAt(normalize(f.north * 0.6 - f.east * 0.8), f.up)};
+        parked_ = {true, frame_.cell, system_.id, planetIndex, p.posKm + build::parcelToWorldKm(f, {30.0, 2.8, -2.0}),
+                   quatLookAt(normalize(f.north * 0.55 - f.east * 0.84), f.up)};
         rampDown_ = 1.0;
         onFoot_ = true;
+        eyeHeld_ = true;
         if (closeupScene) {
-            // Close-up hero shot showcasing SignBoard, ParkPlanter, BeaconPylon, HabitatPod & structural pavilion
-            sysKm_ = p.posKm + build::parcelToWorldKm(f, {-8.2, kEyeM + 1.3, -29.5});
-            footHeading_ = normalize(f.north * 25.0 + f.east * 5.2);
-            footPitch_ = 0.03;
+            // Close-up architectural hero shot down the promenade: Beacon, Planter, SignBoard, HabitatPod & glazed pavilion
+            sysKm_ = p.posKm + build::parcelToWorldKm(f, {-4.5, 4.0, -28.5});
+            footHeading_ = normalize(f.north * 26.5 + f.east * 3.5);
+            footPitch_ = -0.040;
+            altitudeKm_ = 4.0 / 1000.0;
         } else {
-            sysKm_ = p.posKm + build::parcelToWorldKm(f, {-8.0, kEyeM, -45.0});
-            footHeading_ = normalize(f.north * 49.0 + f.east * 14.0);
-            footPitch_ = 0.06;
+            // Elevated 3/4 architectural angle showcasing all silhouettes, terrace depth, and landing pad cleanly
+            sysKm_ = p.posKm + build::parcelToWorldKm(f, {-22.0, 11.5, -46.0});
+            footHeading_ = normalize(f.north * 46.0 + f.east * 28.0);
+            footPitch_ = -0.138;
+            altitudeKm_ = 11.5 / 1000.0;
         }
         gal_ = system_.starPos + sysKm_ / kLyKm;
-        altitudeKm_ = kEyeM / 1000.0;
         return;
     }
     if (scene == "resource" || scene == "resource-ore" || scene == "resource-debris") {

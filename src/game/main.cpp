@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "build/prefabs.h"
 #include "core/paths.h"
 
 #include "galaxy/universe.h"
@@ -92,6 +93,7 @@ void usage() {
         "                        prehistoric, medieval, industrial or scifi\n"
         "  --state STATE         and this state: wild, ruins, outpost or metropolis\n"
         "  --gate-style STYLE    override portal architecture: arch or relay\n"
+        "  --outpost-style STYLE outpost architectural style: orbital, frontier or monolith (default orbital)\n"
         "  --people NAME         every world with a civilization built by this people: human, oomri (shell domes,\n"
         "                        six legs), vessik (crystal, three legs) or taluun (terraces and floating platforms)\n"
         "  --settlement KIND     the settlement scene's kind: hamlet, village, town, city or metropolis (default village),\n"
@@ -279,6 +281,15 @@ int main(int argc, char** argv) {
                 return 2;
             }
             opt.gateStyle = v;
+        }
+        else if (a == "--outpost-style") {
+            const std::string v = value();
+            wx::build::OutpostStyle style;
+            if (!wx::build::parseOutpostStyle(v.c_str(), style)) {
+                std::fprintf(stderr, "unknown outpost-style '%s' (expected orbital, frontier or monolith)\n", v.c_str());
+                return 2;
+            }
+            opt.outpostStyle = v;
         }
         else if (a == "--gate-view") { if (std::sscanf(value().c_str(), "%lf,%lf,%lf,%lf", &opt.gateViewEast, &opt.gateViewNorth, &opt.gateViewYaw, &opt.gateViewPitch) != 4) { usage(); return 2; } opt.hasGateView = true; }
         else if (a == "--ship-view") { if (std::sscanf(value().c_str(), "%lf,%lf", &opt.shipViewEast, &opt.shipViewNorth) != 2) { usage(); return 2; } }

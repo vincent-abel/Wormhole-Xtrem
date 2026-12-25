@@ -49,6 +49,7 @@ struct Options {
     std::string people;           // every world with a civilization built by this people: human, oomri, vessik or taluun
     std::string state;            // and this state: wild, ruins, outpost or metropolis
     std::string gateStyle;        // optional portal style override: "arch" or "relay" (empty: automatic from site)
+    std::string outpostStyle = "orbital";   // outpost architectural style: orbital, frontier or monolith
     std::string settlement = "village";   // the `settlement` scene: the kind of settlement it starts at
     double settlementViewM = 0, settlementViewHeightM = 0;   // and from how far and how high (0: framed)
     std::string modelFile;        // the `model` scene: this model file, loaded besides those of the assets

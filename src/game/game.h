@@ -1087,6 +1087,7 @@ private:
     Builder builder_{buildLink_};
     BuildSituation buildSituation() const;   // where the player is, for the builder
     std::unique_ptr<build::BuildRenderer> buildRenderer_;
+    build::OutpostStyle outpostStyle_ = build::OutpostStyle::Orbital;
     uint64_t renderedParcelVersion_ = 0;     // what the build renderer was last given
     ParcelId renderedParcelId_ = 0;
 

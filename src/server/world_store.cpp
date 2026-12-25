@@ -113,6 +113,7 @@ bool WorldStore::open(const std::string& dbPath, uint64_t seed, std::string& err
     seed_ = seed;
     universe_ = std::make_unique<Universe>(seed_);
     planetCache_.clear();
+    planetCacheLru_.clear();
     resourceCache_.clear();
     hub_ = findHubPlanet(seed_);
     ledger_.begin(seed_, hub_);
@@ -132,6 +133,7 @@ bool WorldStore::open(const std::string& dbPath, uint64_t seed, std::string& err
     if (dbPath != ":memory:") {
         std::string walErr;
         execSql(db_, "PRAGMA journal_mode = WAL;", walErr);
+        execSql(db_, "PRAGMA synchronous = NORMAL;", walErr);
     }
 
     if (!initSchema(error) || !loadLedger(error)) {
@@ -148,6 +150,8 @@ void WorldStore::close() {
     }
     universe_.reset();
     planetCache_.clear();
+    planetCacheLru_.clear();
+    resourceCache_.clear();
 }
 
 bool WorldStore::initSchema(std::string& error) {
@@ -298,9 +302,20 @@ bool WorldStore::systemOf(const PlanetKey& planet, StarSystem& out) {
     return size_t(planet.planet) < out.planets.size();
 }
 
+void WorldStore::setMaxPlanetCacheEntries(size_t maxEntries) {
+    maxPlanetCacheEntries_ = maxEntries;
+    while (planetCache_.size() > maxPlanetCacheEntries_ && !planetCacheLru_.empty()) {
+        planetCache_.erase(planetCacheLru_.back());
+        planetCacheLru_.pop_back();
+    }
+}
+
 PlanetGeometry WorldStore::resolvePlanet(const PlanetKey& planet) {
     if (planet.planet < 0 || !universe_) return {};
-    if (auto it = planetCache_.find(planet); it != planetCache_.end()) return it->second;
+    if (auto it = planetCache_.find(planet); it != planetCache_.end()) {
+        planetCacheLru_.splice(planetCacheLru_.begin(), planetCacheLru_, it->second.second);
+        return it->second.first;
+    }
 
     PlanetGeometry geom;
     StarSystem sys;
@@ -314,7 +329,14 @@ PlanetGeometry WorldStore::resolvePlanet(const PlanetKey& planet) {
         geom.gateSiteDir = t.siteDir();
         geom.hasGate = p.gate;
     }
-    if (planetCache_.size() < 4096) planetCache_.emplace(planet, geom);
+    if (maxPlanetCacheEntries_ > 0) {
+        while (planetCache_.size() >= maxPlanetCacheEntries_ && !planetCacheLru_.empty()) {
+            planetCache_.erase(planetCacheLru_.back());
+            planetCacheLru_.pop_back();
+        }
+        planetCacheLru_.push_front(planet);
+        planetCache_.emplace(planet, std::make_pair(geom, planetCacheLru_.begin()));
+    }
     return geom;
 }
 

@@ -2,7 +2,10 @@
 #pragma once
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "net/protocol.h"
@@ -33,6 +36,10 @@ public:
     uint16_t localPort() const { return listener_.localPort(); }
     const PlanetKey& hubPlanet() const { return hubPlanet_; }
     WorldStore& store() { return store_; }
+    size_t indexedZoneCount() const { return zonePeers_.size(); }
+    size_t indexedPlanetCount() const { return planetPeers_.size(); }
+    size_t zonePeerCount(const ZoneKey& zone) const;
+    size_t planetPeerCount(const PlanetKey& planet) const;
 
 private:
     struct Peer {
@@ -55,7 +62,12 @@ private:
     // runs of the server, because it is read from the time of day.
     static double worldClock();
     static uint64_t unixNow();      // seconds, for what is kept: gates lit, resources taken
+    static ZoneKey systemKeyOf(const ZoneKey& zone) { return ZoneKey{zone.galaxy, true, zone.star, -1}; }
+    void setPeerZone(Peer& peer, const ZoneKey& newZone);
+    void setPeerSubscribedPlanet(Peer& peer, const PlanetKey& planet);
+    void unindexPeer(Peer& peer);
     void handleFrame(Peer& peer, const net::Frame& frame);
+    void broadcastToSystem(const ZoneKey& zone, net::MsgType type, const uint8_t* payload, size_t payloadLen, PlayerId excludeId = 0);
     void broadcastToSystem(const ZoneKey& zone, net::MsgType type, const std::vector<uint8_t>& payload, PlayerId excludeId = 0);
     void broadcastDelta(const PlanetKey& planet, const net::DeltaBroadcastMsg& delta);
     void sendDirectory(Peer& peer, uint32_t maxEntries);
@@ -66,7 +78,14 @@ private:
     net::TcpListener listener_;
     WorldStore store_;
     PlanetKey hubPlanet_;
-    std::vector<Peer> peers_;
+    std::vector<std::unique_ptr<Peer>> peers_;
+    std::unordered_map<ZoneKey, std::vector<Peer*>, ZoneKeyHash> zonePeers_;
+    std::unordered_map<PlanetKey, std::vector<Peer*>, PlanetKeyHash> planetPeers_;
+    // Reusable scratch buffers to avoid per-message heap allocations on hot paths.
+    std::vector<uint8_t> payloadBuf_;
+    std::vector<uint8_t> frameBuf_;
+    std::vector<net::Frame> recvFrames_;
+    std::vector<std::pair<PlayerId, ZoneKey>> departed_;
     PlayerId nextPlayerId_ = 1;
     uint64_t purgedAt_ = 0;         // unix seconds, when the resources that came back were last forgotten
 };

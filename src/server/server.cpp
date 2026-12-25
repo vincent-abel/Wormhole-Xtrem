@@ -10,7 +10,83 @@
 
 namespace wx::server {
 
+namespace {
+
+template <typename PeerT>
+void removePeerFromVec(std::vector<PeerT*>& vec, const PeerT* peer) {
+    for (size_t i = 0; i < vec.size(); ++i) {
+        if (vec[i] == peer) {
+            vec[i] = vec.back();
+            vec.pop_back();
+            return;
+        }
+    }
+}
+
+}  // namespace
+
 GameServer::~GameServer() { stop(); }
+
+size_t GameServer::zonePeerCount(const ZoneKey& zone) const {
+    if (!zone.inSystem) return 0;
+    const auto it = zonePeers_.find(systemKeyOf(zone));
+    return it == zonePeers_.end() ? 0 : it->second.size();
+}
+
+size_t GameServer::planetPeerCount(const PlanetKey& planet) const {
+    const auto it = planetPeers_.find(planet);
+    return it == planetPeers_.end() ? 0 : it->second.size();
+}
+
+void GameServer::setPeerZone(Peer& peer, const ZoneKey& newZone) {
+    const bool wasIn = peer.zone.inSystem;
+    const bool nowIn = newZone.inSystem;
+    const bool sameSys = wasIn && nowIn && peer.zone.sameSystem(newZone);
+    if (!sameSys) {
+        if (wasIn) {
+            const ZoneKey oldKey = systemKeyOf(peer.zone);
+            if (auto it = zonePeers_.find(oldKey); it != zonePeers_.end()) {
+                removePeerFromVec(it->second, &peer);
+                if (it->second.empty()) zonePeers_.erase(it);
+            }
+        }
+        if (nowIn) {
+            zonePeers_[systemKeyOf(newZone)].push_back(&peer);
+        }
+    }
+    peer.zone = newZone;
+}
+
+void GameServer::setPeerSubscribedPlanet(Peer& peer, const PlanetKey& planet) {
+    if (peer.hasSubscribedPlanet && peer.subscribedPlanet == planet) return;
+    if (peer.hasSubscribedPlanet) {
+        if (auto it = planetPeers_.find(peer.subscribedPlanet); it != planetPeers_.end()) {
+            removePeerFromVec(it->second, &peer);
+            if (it->second.empty()) planetPeers_.erase(it);
+        }
+    }
+    peer.hasSubscribedPlanet = true;
+    peer.subscribedPlanet = planet;
+    planetPeers_[planet].push_back(&peer);
+}
+
+void GameServer::unindexPeer(Peer& peer) {
+    if (peer.zone.inSystem) {
+        const ZoneKey key = systemKeyOf(peer.zone);
+        if (auto it = zonePeers_.find(key); it != zonePeers_.end()) {
+            removePeerFromVec(it->second, &peer);
+            if (it->second.empty()) zonePeers_.erase(it);
+        }
+        peer.zone.inSystem = false;
+    }
+    if (peer.hasSubscribedPlanet) {
+        if (auto it = planetPeers_.find(peer.subscribedPlanet); it != planetPeers_.end()) {
+            removePeerFromVec(it->second, &peer);
+            if (it->second.empty()) planetPeers_.erase(it);
+        }
+        peer.hasSubscribedPlanet = false;
+    }
+}
 
 uint64_t GameServer::nowMs() {
     using namespace std::chrono;
@@ -41,6 +117,8 @@ bool GameServer::start(const ServerConfig& cfg, std::string& error) {
 }
 
 void GameServer::stop() {
+    zonePeers_.clear();
+    planetPeers_.clear();
     peers_.clear();
     listener_.close();
     store_.close();
@@ -56,10 +134,10 @@ void GameServer::step(int pollTimeoutMs) {
     std::vector<pollfd> pfds;
     pfds.reserve(1 + peers_.size());
     pfds.push_back(net::os::pollEntry(listener_.fd(), POLLIN));
-    for (const Peer& p : peers_) {
+    for (const auto& p : peers_) {
         short ev = POLLIN;
-        if (p.socket.hasPendingSend()) ev |= POLLOUT;
-        pfds.push_back(net::os::pollEntry(p.socket.fd(), ev));
+        if (p->socket.hasPendingSend()) ev |= POLLOUT;
+        pfds.push_back(net::os::pollEntry(p->socket.fd(), ev));
     }
 
     int rc = 0;
@@ -71,30 +149,31 @@ void GameServer::step(int pollTimeoutMs) {
     if (pfds[0].revents & POLLIN) {
         while (auto sock = listener_.acceptOne()) {
             if (sock->fd() < 0) continue;
-            Peer p;
-            p.socket = std::move(*sock);
+            auto p = std::make_unique<Peer>();
+            p->socket = std::move(*sock);
             peers_.push_back(std::move(p));
         }
     }
 
     const size_t existingCount = pfds.size() - 1;
     for (size_t i = 0; i < existingCount; ++i) {
-        Peer& peer = peers_[i];
+        Peer& peer = *peers_[i];
         const short rev = pfds[i + 1].revents;
         if ((rev & POLLOUT) || peer.socket.hasPendingSend()) {
             if (!peer.socket.flushSend()) peer.dead = true;
         }
         if (!peer.dead && (rev & (POLLIN | POLLHUP | POLLERR))) {
-            std::vector<net::Frame> frames;
-            const bool alive = peer.socket.pumpRecv(frames);
-            for (const net::Frame& f : frames) {
+            recvFrames_.clear();
+            const bool alive = peer.socket.pumpRecv(recvFrames_);
+            for (const net::Frame& f : recvFrames_) {
                 if (!peer.dead) handleFrame(peer, f);
             }
             if (!alive) peer.dead = true;
         }
     }
 
-    for (Peer& peer : peers_) {
+    for (auto& p : peers_) {
+        Peer& peer = *p;
         if (!peer.dead && !peer.worldToSend.empty() && !peer.socket.hasPendingSend()) {
             peer.socket.queueFrame(net::MsgType::WorldUpdate, peer.worldToSend.front());
             peer.worldToSend.pop_front();
@@ -104,20 +183,22 @@ void GameServer::step(int pollTimeoutMs) {
         }
     }
 
-    std::vector<std::pair<PlayerId, ZoneKey>> departed;
+    departed_.clear();
     for (auto it = peers_.begin(); it != peers_.end();) {
-        if (it->dead) {
-            if (it->handshaked && it->zone.inSystem) departed.emplace_back(it->playerId, it->zone);
+        Peer& peer = **it;
+        if (peer.dead) {
+            if (peer.handshaked && peer.zone.inSystem) departed_.emplace_back(peer.playerId, peer.zone);
+            unindexPeer(peer);
             it = peers_.erase(it);
         } else {
             ++it;
         }
     }
-    for (const auto& [pid, zone] : departed) {
+    for (const auto& [pid, zone] : departed_) {
         broadcastToSystem(zone, net::MsgType::PlayerLeft, net::encodePlayerLeft({pid}), pid);
     }
-    for (Peer& peer : peers_) {
-        if (peer.socket.hasPendingSend()) peer.socket.flushSend();
+    for (auto& p : peers_) {
+        if (p->socket.hasPendingSend()) p->socket.flushSend();
     }
 }
 
@@ -156,7 +237,7 @@ void GameServer::handleFrame(Peer& peer, const net::Frame& frame) {
             RemotePlayerState s;
             if (!net::decodePlayerState(p, n, s)) return;
             const ZoneKey oldZone = peer.zone;
-            peer.zone = s.zone;
+            setPeerZone(peer, s.zone);
 
             s.id = peer.playerId;
             std::memset(s.name, 0, sizeof(s.name));
@@ -168,7 +249,8 @@ void GameServer::handleFrame(Peer& peer, const net::Frame& frame) {
                 broadcastToSystem(oldZone, net::MsgType::PlayerLeft, net::encodePlayerLeft({peer.playerId}), peer.playerId);
             }
             if (s.zone.inSystem) {
-                broadcastToSystem(s.zone, net::MsgType::PlayerState, net::encodePlayerState(s), peer.playerId);
+                net::encodePlayerStateInto(s, payloadBuf_);
+                broadcastToSystem(s.zone, net::MsgType::PlayerState, payloadBuf_.data(), payloadBuf_.size(), peer.playerId);
             }
             break;
         }
@@ -185,8 +267,9 @@ void GameServer::handleFrame(Peer& peer, const net::Frame& frame) {
 
             const std::vector<uint8_t> payload = net::encodeChatRecv(msg);
             if (msg.global) {
-                for (Peer& other : peers_) {
-                    if (!other.dead && other.handshaked) other.socket.queueFrame(net::MsgType::ChatRecv, payload);
+                net::encodeFrameInto(net::MsgType::ChatRecv, payload.data(), payload.size(), frameBuf_);
+                for (auto& other : peers_) {
+                    if (!other->dead && other->handshaked) other->socket.queueRawFrame(frameBuf_.data(), frameBuf_.size());
                 }
             } else if (msg.zone.inSystem) {
                 broadcastToSystem(msg.zone, net::MsgType::ChatRecv, payload, 0);
@@ -207,8 +290,7 @@ void GameServer::handleFrame(Peer& peer, const net::Frame& frame) {
         case net::MsgType::SubscribePlanet: {
             net::SubscribePlanetMsg req;
             if (!net::decodeSubscribePlanet(p, n, req)) return;
-            peer.hasSubscribedPlanet = true;
-            peer.subscribedPlanet = req.planet;
+            setPeerSubscribedPlanet(peer, req.planet);
             store_.incrementBeaconVisit(req.planet);
             net::PlanetSnapshotMsg snap;
             std::string err;
@@ -336,20 +418,30 @@ void GameServer::handleFrame(Peer& peer, const net::Frame& frame) {
     }
 }
 
-void GameServer::broadcastToSystem(const ZoneKey& zone, net::MsgType type, const std::vector<uint8_t>& payload, PlayerId excludeId) {
+void GameServer::broadcastToSystem(const ZoneKey& zone, net::MsgType type, const uint8_t* payload, size_t payloadLen, PlayerId excludeId) {
     if (!zone.inSystem) return;
-    for (Peer& other : peers_) {
-        if (other.dead || !other.handshaked) continue;
-        if (excludeId != 0 && other.playerId == excludeId) continue;
-        if (other.zone.sameSystem(zone)) other.socket.queueFrame(type, payload);
+    const auto it = zonePeers_.find(systemKeyOf(zone));
+    if (it == zonePeers_.end() || it->second.empty()) return;
+    net::encodeFrameInto(type, payload, payloadLen, frameBuf_);
+    for (Peer* other : it->second) {
+        if (other->dead || !other->handshaked) continue;
+        if (excludeId != 0 && other->playerId == excludeId) continue;
+        other->socket.queueRawFrame(frameBuf_.data(), frameBuf_.size());
     }
 }
 
+void GameServer::broadcastToSystem(const ZoneKey& zone, net::MsgType type, const std::vector<uint8_t>& payload, PlayerId excludeId) {
+    broadcastToSystem(zone, type, payload.data(), payload.size(), excludeId);
+}
+
 void GameServer::broadcastDelta(const PlanetKey& planet, const net::DeltaBroadcastMsg& delta) {
+    const auto it = planetPeers_.find(planet);
+    if (it == planetPeers_.end() || it->second.empty()) return;
     const std::vector<uint8_t> payload = net::encodeDeltaBroadcast(delta);
-    for (Peer& other : peers_) {
-        if (!other.dead && other.handshaked && other.hasSubscribedPlanet && other.subscribedPlanet == planet) {
-            other.socket.queueFrame(net::MsgType::DeltaBroadcast, payload);
+    net::encodeFrameInto(net::MsgType::DeltaBroadcast, payload.data(), payload.size(), frameBuf_);
+    for (Peer* other : it->second) {
+        if (!other->dead && other->handshaked) {
+            other->socket.queueRawFrame(frameBuf_.data(), frameBuf_.size());
         }
     }
 }
@@ -368,10 +460,11 @@ void GameServer::sendWorld(Peer& peer) {
 
 void GameServer::broadcastWorld(const net::WorldUpdateMsg& update) {
     const std::vector<uint8_t> payload = net::encodeWorldUpdate(update);
-    for (Peer& other : peers_) {
-        if (other.dead || !other.handshaked) continue;
-        if (other.worldToSend.empty()) other.socket.queueFrame(net::MsgType::WorldUpdate, payload);
-        else other.worldToSend.push_back(payload);
+    net::encodeFrameInto(net::MsgType::WorldUpdate, payload.data(), payload.size(), frameBuf_);
+    for (auto& other : peers_) {
+        if (other->dead || !other->handshaked) continue;
+        if (other->worldToSend.empty()) other->socket.queueRawFrame(frameBuf_.data(), frameBuf_.size());
+        else other->worldToSend.push_back(payload);
     }
 }
 
@@ -385,9 +478,9 @@ void GameServer::sendDiscovery(Peer& peer, const DiscoveryRecord& discovery) {
 
 void GameServer::sendDirectory(Peer& peer, uint32_t maxEntries) {
     std::unordered_map<PlanetKey, uint32_t, PlanetKeyHash> onlineByPlanet;
-    for (const Peer& p : peers_) {
-        if (!p.dead && p.handshaked && p.zone.inSystem && p.zone.planet >= 0) {
-            ++onlineByPlanet[p.zone.planetKey()];
+    for (const auto& p : peers_) {
+        if (!p->dead && p->handshaked && p->zone.inSystem && p->zone.planet >= 0) {
+            ++onlineByPlanet[p->zone.planetKey()];
         }
     }
 

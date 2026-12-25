@@ -21,6 +21,9 @@ bool finiteQuat(const Quat& q) {
 
 class ByteWriter {
 public:
+    ByteWriter() : buf_(owned_) {}
+    explicit ByteWriter(std::vector<uint8_t>& external) : buf_(external) { buf_.clear(); }
+
     void u8(uint8_t v) { buf_.push_back(v); }
     void bool8(bool v) { u8(v ? 1u : 0u); }
     void u16(uint16_t v) {
@@ -38,10 +41,13 @@ public:
     void f32(float v) { u32(std::bit_cast<uint32_t>(v)); }
     void f64(double v) { u64(std::bit_cast<uint64_t>(v)); }
 
-    void str(const std::string& s, size_t maxBytes = kMaxStringBytes) {
-        const size_t n = std::min(s.size(), maxBytes);
+    void str(const char* data, size_t len, size_t maxBytes = kMaxStringBytes) {
+        const size_t n = std::min(len, maxBytes);
         u16(uint16_t(n));
-        buf_.insert(buf_.end(), s.data(), s.data() + n);
+        buf_.insert(buf_.end(), data, data + n);
+    }
+    void str(const std::string& s, size_t maxBytes = kMaxStringBytes) {
+        str(s.data(), s.size(), maxBytes);
     }
     void vec3(const dvec3& v) {
         f64(v.x);
@@ -130,10 +136,11 @@ public:
         u64(t.at);
     }
 
-    std::vector<uint8_t> take() { return std::move(buf_); }
+    std::vector<uint8_t> take() { return std::move(owned_); }
 
 private:
-    std::vector<uint8_t> buf_;
+    std::vector<uint8_t> owned_;
+    std::vector<uint8_t>& buf_;
 };
 
 class ByteReader {
@@ -313,13 +320,19 @@ private:
 
 }  // namespace
 
-std::vector<uint8_t> encodeFrame(MsgType type, const std::vector<uint8_t>& payload) {
-    ByteWriter w;
+void encodeFrameInto(MsgType type, const uint8_t* payload, size_t payloadLen, std::vector<uint8_t>& out) {
+    out.clear();
+    out.reserve(kFrameHeaderBytes + payloadLen);
+    ByteWriter w(out);
     w.u16(kFrameMagic);
     w.u16(uint16_t(type));
-    w.u32(uint32_t(payload.size()));
-    std::vector<uint8_t> frame = w.take();
-    frame.insert(frame.end(), payload.begin(), payload.end());
+    w.u32(uint32_t(payloadLen));
+    if (payloadLen > 0) out.insert(out.end(), payload, payload + payloadLen);
+}
+
+std::vector<uint8_t> encodeFrame(MsgType type, const std::vector<uint8_t>& payload) {
+    std::vector<uint8_t> frame;
+    encodeFrameInto(type, payload.data(), payload.size(), frame);
     return frame;
 }
 
@@ -375,11 +388,11 @@ bool decodeWelcome(const uint8_t* data, size_t len, WelcomeMsg& out) {
     return r.done();
 }
 
-std::vector<uint8_t> encodePlayerState(const RemotePlayerState& m) {
-    ByteWriter w;
+void encodePlayerStateInto(const RemotePlayerState& m, std::vector<uint8_t>& out) {
+    ByteWriter w(out);
     w.u64(m.id);
     const size_t nameLen = strnlen(m.name, sizeof(m.name));
-    w.str(std::string(m.name, nameLen), kMaxPlayerNameLen);
+    w.str(m.name, nameLen, kMaxPlayerNameLen);
     w.zoneKey(m.zone);
     w.bool8(m.onFoot);
     w.vec3(m.posKm);
@@ -398,7 +411,12 @@ std::vector<uint8_t> encodePlayerState(const RemotePlayerState& m) {
         w.u8(uint8_t(std::clamp(step, 0.0, 255.0)));
     }
     w.u64(m.serverTimeMs);
-    return w.take();
+}
+
+std::vector<uint8_t> encodePlayerState(const RemotePlayerState& m) {
+    std::vector<uint8_t> out;
+    encodePlayerStateInto(m, out);
+    return out;
 }
 
 bool decodePlayerState(const uint8_t* data, size_t len, RemotePlayerState& out) {

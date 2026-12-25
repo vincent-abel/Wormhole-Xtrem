@@ -444,6 +444,7 @@ private:
     void enterSystem(const StarHit& hit);
     void leaveSystem();
     void startInSolarSystem();
+    void startLostEarthMode();
     PlanetKey currentPlanetKey() const;
     PlanetKey hubPlanetKey() const;
     CivilizationProfile planetCivilization(int planetIndex) const;
@@ -1153,6 +1154,15 @@ private:
     void buyCore();
     void buyUpgrade(int which);
     void targetActiveContract();
+
+    // "Find Earth" long-term quest mode (world/quest.h).
+    double questCompleteBannerTime_ = -1e9;
+    FindEarthQuest& findEarth() { return progress_.here().findEarth; }
+    const FindEarthQuest& findEarth() const { return progress_.here().findEarth; }
+    void recordEarthClue(const PlanetKey& source, const dvec3& starPos, const std::string& sourceName);
+    void checkFindEarthCompletion();
+    float drawQuestTracker(float x, float y);
+    void drawQuestCompletionBanner();
 };
 
 }  // namespace wx

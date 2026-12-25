@@ -18,7 +18,7 @@ void APIENTRY onGlMessage(GLenum source, GLenum type, GLuint id, GLenum severity
 Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     // A plain start opens the title menu with nothing loaded; anything asked on the command line
     // (a scene, a position, a save, a recording...) goes straight into the world as before.
-    const bool asked = !opt_.scene.empty() || opt_.load || opt_.hasPosition || opt_.hasGalaxy || opt_.hasJump || opt_.hasJumpGalaxy ||
+    const bool asked = !opt_.scene.empty() || opt_.load || opt_.lostEarth || opt_.hasPosition || opt_.hasGalaxy || opt_.hasJump || opt_.hasJumpGalaxy ||
                        !opt_.record.empty() || !opt_.serverHost.empty() ||
                        (!opt_.menu.empty() && opt_.menu != "title" && opt_.menu != "tutorial" && opt_.menu.rfind("guide", 0) != 0);
     if (!asked) {
@@ -231,7 +231,10 @@ void Game::startWorld() {
     gal_ = startPosition();
     rot_ = quatLookAt(dvec3(-1, 0, 0), dvec3(0, 1, 0));
     const bool explicitDest = opt_.hasPosition || !opt_.scene.empty() || opt_.load || opt_.hasGalaxy || opt_.hasJump || opt_.hasJumpGalaxy;
-    if (!explicitDest && galaxy_->params().isMilkyWay) startInSolarSystem();
+    if (!explicitDest && galaxy_->params().isMilkyWay) {
+        if (opt_.lostEarth) startLostEarthMode();
+        else startInSolarSystem();
+    }
     if (opt_.hasPosition) gal_ = {opt_.posX, opt_.posY, opt_.posZ};
     if (!opt_.scene.empty()) {
         sceneKnowsSites_ = !opt_.fog;

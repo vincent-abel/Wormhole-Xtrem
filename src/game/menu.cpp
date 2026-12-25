@@ -167,7 +167,8 @@ std::vector<MenuRow> Menu::rows(const MenuSituation& at) const {
     switch (page_) {
         case MenuPage::Main:
             if (!at.inWorld)
-                return {{"Play", "", Kind::Button, 0}, {"Multiplayer", settings_.server, Kind::Button, 0},
+                return {{"Play", "", Kind::Button, 0}, {"Find Earth (Lost)", "", Kind::Button, 0},
+                        {"Multiplayer", settings_.server, Kind::Button, 0},
                         {"Load the saved position", "", Kind::Button, 0}, {"New galaxy from a seed", "", Kind::Button, 0},
                         {"Tutorial", "", Kind::Button, 0}, {"Ship", shipDesignLabel(settings_.ship), Kind::Button, 0}, {"Audio", "", Kind::Button, 0},
                         {"Key bindings", "", Kind::Button, 0}, {"Quit", "", Kind::Button, 0}};
@@ -251,6 +252,7 @@ MenuResult Menu::activate(int row, const MenuSituation& at) {
         case MenuPage::Main: {
             const std::string& label = rows[size_t(row)].label;
             if (label == "Play") result.command = MenuCommand::Play;
+            else if (label == "Find Earth (Lost)") result.command = MenuCommand::PlayLostEarth;
             else if (label == "Load the saved position") result.command = MenuCommand::PlaySaved;
             else if (label == "Resume") result.command = MenuCommand::Close;
             else if (label == "Multiplayer") open(MenuPage::Multiplayer, at);

@@ -47,6 +47,11 @@ void Game::carryOut(const MenuResult& result) {
             startWorld();
             closeMenu();
             break;
+        case MenuCommand::PlayLostEarth:
+            opt_.lostEarth = true;
+            startWorld();
+            closeMenu();
+            break;
         case MenuCommand::PlaySaved:
             startWorld();
             closeMenu();

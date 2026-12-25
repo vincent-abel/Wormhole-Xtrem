@@ -722,6 +722,9 @@ void Game::drawHud() {
     }
 
     status.h = drawHold(status.x, status.y + status.h + ui.px(10)) - status.y - (rulesHold() ? 0.0f : ui.px(10));
+    if (findEarth().active) {
+        status.h = drawQuestTracker(status.x, status.y + status.h + ui.px(10)) - status.y;
+    }
 
     // Details panel (F2), and the scanner's under it.
     ui::Rect scanTop;
@@ -788,6 +791,7 @@ void Game::drawHud() {
         }
         ui.notice(cx, H * 0.16f, message, tone, visible);
     }
+    drawQuestCompletionBanner();
 
     // Info bubble under the cursor.
     const float bubbleX = float(cursorX_) + ui.px(20), bubbleY = float(cursorY_) + ui.px(20);
@@ -847,6 +851,66 @@ void Game::drawControls() {
 void Game::notify(const std::string& text) {
     notice_ = gateMessage_ = text;
     noticeTime_ = gateMessageTime_ = time_;
+}
+
+float Game::drawQuestTracker(float x, float y) {
+    const FindEarthQuest& q = findEarth();
+    if (!q.active) return y;
+    ui::Canvas& ui = *ui_;
+    using ui::Tone;
+    using ui::Type;
+    const float pad = ui.px(14), lh = ui.lineHeight(Type::Label), lhSmall = ui.lineHeight(Type::Small);
+    const EarthTriangulation tri = triangulateEarth(q, gal_);
+
+    const std::string title = q.earthFound ? "EARTH FOUND" : "QUEST: FIND EARTH";
+    const std::string cluesStr = q.earthFound
+        ? fmt("%zu clue%s", q.clues.size(), q.clues.size() == 1 ? "" : "s")
+        : (q.clues.size() < kTriangulationMinClues
+               ? fmt("%zu / %zu clues", q.clues.size(), kTriangulationMinClues)
+               : fmt("%zu clues", q.clues.size()));
+    const std::string statsStr = fmt("Jumps %d   Gates relit %d", q.jumpsTaken, q.gatesRelit);
+    const float needW = std::max({ui.px(250),
+                                  ui.textWidth(title, Type::Label) + ui.textWidth(cluesStr, Type::Label) + ui.px(36),
+                                  ui.textWidth(tri.sectorHint, Type::Small) + 2 * pad,
+                                  ui.textWidth(statsStr, Type::Small) + 2 * pad});
+    const float h = ui.px(10) + lh + ui.px(6) + lhSmall + ui.px(4) + lhSmall + ui.px(10);
+    const ui::Rect box{x, y, std::round(needW), std::round(h)};
+    ui.panel(box, 0.55f);
+
+    float at = box.y + ui.px(10);
+    ui.text(box.x + pad, at, title, Type::Label, ui.tone(q.earthFound ? Tone::Accent : Tone::Warn));
+    ui.text(box.x + box.w - pad, at, cluesStr, Type::Label, ui.tone(Tone::Text), ui::Align::Right);
+    at += lh + ui.px(6);
+    ui.text(box.x + pad, at, tri.sectorHint, Type::Small, ui.tone(tri.valid || tri.exactRevealed ? Tone::Accent : Tone::Dim));
+    at += lhSmall + ui.px(4);
+    ui.text(box.x + pad, at, statsStr, Type::Small, ui.tone(Tone::Dim));
+    return box.y + box.h;
+}
+
+void Game::drawQuestCompletionBanner() {
+    const double age = time_ - questCompleteBannerTime_;
+    if (age < 0.0 || age >= 10.0) return;
+    const FindEarthQuest& q = findEarth();
+    if (!q.earthFound) return;
+    const float alpha = noticeVisible(age, 10.0);
+    if (alpha <= 0.01f) return;
+
+    ui::Canvas& ui = *ui_;
+    using ui::Tone;
+    using ui::Type;
+    const float cx = std::round(float(fbW_) / 2.0f);
+    const float H = float(fbH_);
+    const std::string heading = "EARTH FOUND  -  WELCOME HOME";
+    const std::string sub = fmt("Jumps: %d   Gates relit: %d   Clues: %zu   Bonus: +%lld cr",
+                                q.jumpsTaken, q.gatesRelit, q.clues.size(),
+                                static_cast<long long>(kFindEarthCreditBonus));
+    const float pad = ui.px(24);
+    const float w = std::round(std::max(ui.textWidth(heading, Type::Title), ui.textWidth(sub, Type::Body)) + 2 * pad);
+    const float h = std::round(ui.px(16) + ui.lineHeight(Type::Title) + ui.px(8) + ui.lineHeight(Type::Body) + ui.px(16));
+    const ui::Rect box{std::round(cx - w / 2.0f), std::round(H * 0.22f), w, h};
+    ui.panel(box, 0.78f * alpha);
+    ui.text(cx, box.y + ui.px(16), heading, Type::Title, ui.tone(Tone::Accent, alpha), ui::Align::Centre);
+    ui.text(cx, box.y + ui.px(16) + ui.lineHeight(Type::Title) + ui.px(8), sub, Type::Body, ui.tone(Tone::Text, alpha), ui::Align::Centre);
 }
 
 }  // namespace wx

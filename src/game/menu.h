@@ -46,6 +46,7 @@ enum class MenuCommand {
     None,
     Close,             // close the menu (Resume, or Esc on the main page)
     Play,              // from the title menu: start the world and close the menu
+    PlayLostEarth,     // from the title menu: start the Find Earth quest on the outer arm
     PlaySaved,         // from the title menu: start the world, close the menu and load the saved position
     Quit,
     SavePosition,      // close the menu and save the position

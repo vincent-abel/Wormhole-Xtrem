@@ -63,6 +63,7 @@ add_library(wx_core STATIC
   src/world/gate_state.cpp
   src/world/resources.cpp
   src/world/contracts.cpp
+  src/world/quest.cpp
   src/world/wormholes.cpp
   src/game/progress.cpp
   src/game/world_naming.cpp
@@ -415,6 +416,9 @@ add_test(NAME settlements COMMAND test_settlements)
 add_executable(test_contracts tests/test_contracts.cpp)
 target_link_libraries(test_contracts PRIVATE wx_core)
 add_test(NAME contracts COMMAND test_contracts)
+add_executable(test_quest tests/test_quest.cpp)
+target_link_libraries(test_quest PRIVATE wx_core)
+add_test(NAME quest COMMAND test_quest)
 
 if(WX_BUILD_SERVER)
   find_package(PkgConfig REQUIRED)

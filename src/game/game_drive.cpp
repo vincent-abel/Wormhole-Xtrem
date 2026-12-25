@@ -202,6 +202,10 @@ void Game::DriveLink::turn(const Quat& rot) { game_.rot_ = rot; }
 
 // A jump to a gate world comes out looking at its city.
 void Game::DriveLink::arrived(int facingCity) {
+    if (game_.findEarth().active && !game_.findEarth().earthFound && game_.rulesHold()) {
+        ++game_.findEarth().jumpsTaken;
+        game_.progress_.touch();
+    }
     if (facingCity < 0 || facingCity != game_.sitePlanet_) return;
     if (const std::optional<dvec3> city = game_.citySiteKm()) {
         game_.rot_ = game_.lastRot_ = quatLookAt(normalize(*city - game_.sysKm_), game_.siteFrame().up);

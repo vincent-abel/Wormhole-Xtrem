@@ -18,6 +18,7 @@
 #include "scan/probes.h"
 #include "world/contracts.h"
 #include "world/gate_state.h"
+#include "world/quest.h"
 #include "world/resources.h"
 #include "world/types.h"
 
@@ -40,6 +41,7 @@ struct UniverseProgress {
     std::unordered_map<PlanetKey, WorldBase, PlanetKeyHash> bases;
     NodeNotes notes;                         // of what lies on the ground
     std::array<std::vector<ScanLock>, 2> locks;   // of the probes, by ScanScale
+    FindEarthQuest findEarth;                // "Find Earth" long-term quest state
 };
 
 class Progress {

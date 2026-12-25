@@ -3,8 +3,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
+#include <cstring>
 #include <string>
+#include <unordered_map>
 #include <vector>
+
+#include "image/image_decode.h"
+#include "model/gltf.h"
+#include "model/tangents.h"
 
 namespace wx {
 
@@ -206,8 +213,10 @@ void addSegmentXY(Builder& b, const dvec3& a, const dvec3& c, double zCenter, do
 
 // ---------------------------------------------------------------------------------------------
 // Sleek angled dark-stone & cyan-glass holographic console (shared by Arch & Relay).
+// When includeScreen is false, only the solid pedestal & metallic collar are emitted (the Arch
+// draws its tilted cyan-glass screen in a dedicated translucent pass in drawSurface).
 
-void buildConsole(Builder& b, const dvec3& east, const dvec3& up, const dvec3& north, bool relayStyle) {
+void buildConsole(Builder& b, const dvec3& east, const dvec3& up, const dvec3& north, bool relayStyle, bool includeScreen = true) {
     const double z = -kConsoleDistanceM;
 
     // Slim dark basalt base plate.
@@ -234,6 +243,8 @@ void buildConsole(Builder& b, const dvec3& east, const dvec3& up, const dvec3& n
 
     // Thin dark metallic collar holding the bottom of the tablet.
     b.chamferBox({scrCenter - scrUp * 0.41, east, scrUp, scrNormal}, {0.36, 0.055, 0.038}, 0.010, kTitanium, 0);
+    if (!includeScreen) return;
+
     // Sleek glowing cyan holographic display pane (faceUv = true so shader draws crisp UI lines).
     b.chamferBox(scrFrame, {0.37, 0.44, 0.014}, 0.005, kHoloScreen, 0, true);
     // Thin glowing rim frame around the holographic tablet.
@@ -260,6 +271,42 @@ void buildConsole(Builder& b, const dvec3& east, const dvec3& up, const dvec3& n
 
     // Sleek activation bar near the bottom of the tablet.
     b.chamferBox({scrCenter - scrUp * 0.31 + scrNormal * 0.017, east, scrUp, scrNormal}, {0.18, 0.018, 0.006}, 0.003, kDome, 0);
+}
+
+std::vector<GateVertex> buildHoloScreenMesh() {
+    Builder b;
+    const dvec3 east(1, 0, 0);
+    const double z = -kConsoleDistanceM;
+    const double screenTilt = 0.44;
+    const dvec3 scrUp(0, std::cos(screenTilt), std::sin(screenTilt));
+    const dvec3 scrNormal(0, std::sin(screenTilt), -std::cos(screenTilt));
+    const dvec3 scrCenter(0, 1.24, z + 0.02);
+    const Frame scrFrame{scrCenter, east, scrUp, scrNormal};
+
+    // Thin semi-transparent cyan-glass display pane (drawn with GL_BLEND).
+    b.chamferBox(scrFrame, {0.38, 0.45, 0.011}, 0.005, kHoloScreen, 0, true);
+    // Crisp glowing glass rim frame.
+    for (double s : {-1.0, 1.0}) {
+        b.chamferBox({scrCenter + east * (s * 0.382), east, scrUp, scrNormal}, {0.007, 0.45, 0.014}, 0.002, kCoil, 0);
+        b.chamferBox({scrCenter + scrUp * (s * 0.452), east, scrUp, scrNormal}, {0.385, 0.007, 0.014}, 0.002, kCoil, 0);
+    }
+    // 7 illuminated code-display slots along the top header.
+    const double slotX[7] = {-0.26, -0.19, -0.12, -0.02, 0.05, 0.12, 0.22};
+    for (int i = 0; i < kGateLength; ++i) {
+        b.chamferBox({scrCenter + east * slotX[i] + scrUp * 0.335 + scrNormal * 0.013, east, scrUp, scrNormal}, {0.024, 0.026, 0.003}, 0.001,
+                     kCodeSlot, float(i));
+    }
+    // 36 holographic touch-keys on the lower half.
+    for (int symbol = 0; symbol < kGateSymbols; ++symbol) {
+        const int col = symbol % 9, row = symbol / 9;
+        const double kx = (col - 4.0) * 0.072;
+        const double ky = -0.05 - row * 0.054;
+        b.chamferBox({scrCenter + east * kx + scrUp * ky + scrNormal * 0.013, east, scrUp, scrNormal}, {0.024, 0.015, 0.003}, 0.001, kKey,
+                     float(symbol), true);
+    }
+    // Sleek activation bar near the bottom.
+    b.chamferBox({scrCenter - scrUp * 0.32 + scrNormal * 0.014, east, scrUp, scrNormal}, {0.18, 0.015, 0.004}, 0.002, kDome, 0);
+    return b.verts;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -418,7 +465,7 @@ std::vector<GateVertex> buildArchGate() {
     const dvec3 east(1, 0, 0), up(0, 1, 0), north(0, 0, 1);
     buildHexPlatform(b, east, up, north);
     buildPrismaticArch(b, east, up, north);
-    buildConsole(b, east, up, north, false);
+    buildConsole(b, east, up, north, false, false);
     return b.verts;
 }
 
@@ -765,7 +812,263 @@ void main() {
 
     if (kind != 8 && kind != 19) s.albedo *= mix(0.70, 1.0, uPower);
     vec3 col = shade(s, view) + glow * uPower;
+    // Warm golden-amber local area illumination from the open prismatic arch onto the stone & steps.
+    if ((kind == 8 || kind == 9) && (uOpen > 0.001 || uDial > 0.001)) {
+        vec3 portalPt = vec3(clamp(vPos.x, -2.55, 2.55), clamp(vPos.y, 1.30, 8.45), 0.0);
+        vec3 toP = portalPt - vPos;
+        float dist = length(toP);
+        vec3 lp = toP / max(dist, 0.05);
+        float wrapNl = clamp((dot(s.n, lp) + 0.35) / 1.35, 0.0, 1.0);
+        float atten = 1.0 / (dist * dist * 0.32 + 0.55) * smoothstep(10.5, 1.5, dist);
+        float portalPow = (0.15 * uDial + 1.65 * uOpen) * uPower;
+        col += s.albedo * vec3(1.85, 1.12, 0.34) * wrapNl * atten * portalPow;
+    }
     oCol = vec4(haze(col, length(vRel)), 1.0);
+})";
+
+// ---------------------------------------------------------------------------------------------
+// HD GLB Prismatic Arch PBR shader: 2K volcanic basalt textures, tangent-space normal mapping,
+// bevel edge-wear + crevice AO from COLOR_0, animated golden veins, and warm golden-amber
+// local portal illumination cast onto the inner beveled walls and stepped platform.
+
+const char* kArchGlbVs = R"(
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec4 aTangent;
+layout(location=3) in vec2 aUv;
+layout(location=4) in vec4 aCol;
+uniform vec3 uSunDir;
+out vec3 vRel; out vec3 vPos; out vec3 vNormal; out vec4 vTangent; out vec3 vSun; out vec2 vUv; out vec4 vCol;
+void main() {
+    vRel = placed(aPos);
+    vPos = aPos;
+    vNormal = aNormal;
+    vTangent = aTangent;
+    vSun = transpose(uAxes) * uSunDir;
+    vUv = aUv;
+    vCol = aCol;
+    gl_Position = uViewProj * vec4(vRel, 1.0);
+})";
+
+const char* kArchGlbFs = R"(
+in vec3 vRel; in vec3 vPos; in vec3 vNormal; in vec4 vTangent; in vec3 vSun; in vec2 vUv; in vec4 vCol;
+uniform sampler2D uBaseTex, uMrTex, uNormalTex;
+uniform vec4 uBaseColor;
+uniform vec3 uEmissive, uCameraM;
+uniform float uMetallic, uRoughness, uNormalScale, uEmissiveStrength;
+uniform int uRole, uLocks;
+uniform float uOpen, uAge, uDial, uLockFlash, uPower;
+out vec4 oCol;
+const float kPi = 3.14159265;
+
+vec3 surroundings(vec3 dir, float rough) {
+    float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
+    vec3 zenith = mix(vec3(grey), uSky, 0.5);
+    vec3 horizon = mix(vec3(grey), uSky, 0.25) * 1.35 + 0.015;
+    vec3 air = mix(horizon, zenith, smoothstep(0.0, 0.7, dir.y));
+    vec3 ground = vec3(0.36, 0.34, 0.31) * (uSunColor * max(vSun.y, 0.0) * 0.8 + zenith * 0.45 + 0.01);
+    return mix(ground, air, smoothstep(-0.08 - rough * 0.5, 0.08 + rough * 0.5, dir.y));
+}
+
+vec3 ggxLight(vec3 albedo, float metal, float rough, vec3 n, vec3 view, vec3 lightDir, vec3 radiance, float wrap) {
+    float nlRaw = dot(n, lightDir);
+    float nl = wrap > 0.0 ? clamp((nlRaw + wrap) / (1.0 + wrap), 0.0, 1.0) : max(nlRaw, 0.0);
+    if (nl <= 0.0) return vec3(0.0);
+    float nv = max(dot(n, view), 1e-3);
+    vec3 h = normalize(lightDir + view);
+    float nh = max(dot(n, h), 0.0), vh = max(dot(view, h), 0.0);
+    float a = rough * rough, a2 = a * a;
+    float d = a2 / (kPi * pow(nh * nh * (a2 - 1.0) + 1.0, 2.0));
+    float k = (rough + 1.0) * (rough + 1.0) / 8.0;
+    float g = (nl / (nl * (1.0 - k) + k)) * (nv / (nv * (1.0 - k) + k));
+    vec3 f0 = mix(vec3(0.04), albedo, metal);
+    vec3 f = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
+    vec3 diffuse = albedo * (1.0 - metal);
+    float specNl = max(nlRaw, 0.0);
+    vec3 spec = specNl > 0.0 ? min(d * g / (4.0 * specNl * nv + 1e-4), 50.0) * f * kPi * specNl : vec3(0.0);
+    return (diffuse * nl + spec) * radiance;
+}
+
+void main() {
+    vec3 N = normalize(vNormal);
+    vec3 view = normalize(uCameraM - vPos);
+    if (dot(N, view) < 0.0 && (uRole <= 2)) N = -N;
+
+    // Tangent-space normal mapping
+    vec3 T = vTangent.xyz - N * dot(N, vTangent.xyz);
+    float tLen = length(T);
+    vec3 n = N;
+    if (tLen > 1e-4) {
+        T /= tLen;
+        vec3 B = cross(N, T) * (vTangent.w < 0.0 ? -1.0 : 1.0);
+        vec3 nMap = texture(uNormalTex, vUv).xyz * 2.0 - 1.0;
+        nMap.xy *= uNormalScale;
+        n = normalize(T * nMap.x + B * nMap.y + N * max(nMap.z, 0.1));
+    }
+
+    vec4 baseSample = texture(uBaseTex, vUv);
+    vec4 mrSample = texture(uMrTex, vUv);
+    vec3 albedo = baseSample.rgb * uBaseColor.rgb;
+    float rough = clamp(mrSample.g * uRoughness, 0.12, 0.96);
+    float metal = clamp(mrSample.b * uMetallic, 0.0, 1.0);
+    float ao = clamp(vCol.g, 0.35, 1.0);
+
+    // Sculpted basalt / steps / veined console stone: apply bevel edge-wear & subtle per-slab variation
+    if (uRole == 0 || uRole == 1 || uRole == 2) {
+        float edgeWear = clamp(vCol.r, 0.0, 1.0);
+        float slabTone = 0.86 + 0.28 * vCol.b;
+        albedo *= slabTone;
+        // Lighter weathered mineral wear along sunlit bevels and chamfers
+        vec3 wornCol = albedo * 1.60 + vec3(0.055, 0.053, 0.050);
+        albedo = mix(albedo, wornCol, edgeWear * (uRole == 0 ? 0.68 : 0.48));
+        rough = clamp(rough - edgeWear * 0.14, 0.34, 0.94);
+    }
+
+    if (uRole != 1) albedo *= mix(0.75, 1.0, uPower);
+
+    // Direct sun + city shadow
+    vec3 col = ggxLight(albedo, metal, rough, n, view, vSun, uSunColor * cityShadow(vPos), 0.0);
+
+    // Sky & ground hemisphere IBL
+    float nv = max(dot(n, view), 1e-3);
+    float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
+    float upward = 0.5 + 0.5 * n.y;
+    vec3 around = mix(vec3(grey), uSky, 0.45) * (0.28 + 0.36 * upward)
+                + vec3(0.14, 0.13, 0.115) * (grey + 0.35 * max(vSun.y, 0.0)) * (1.0 - upward) + 0.025;
+    vec3 f0 = mix(vec3(0.04), albedo, metal);
+    vec3 fa = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0);
+    col += (albedo * (1.0 - metal) * around + surroundings(reflect(-view, n), rough) * fa) * ao;
+
+    // Warm golden-amber local area illumination cast by the open portal onto the inner beveled
+    // basalt walls, threshold sill, and dark hexagonal steps.
+    if (uRole <= 1 && (uOpen > 0.001 || uDial > 0.001)) {
+        // Clamp target point to the hexagonal portal plane (z = 0)
+        float py = clamp(vPos.y, 1.32, 8.45);
+        float halfW = py < 3.65 ? mix(2.05, 3.05, (py - 1.32) / (3.65 - 1.32))
+                                : mix(3.05, 1.55, (py - 3.65) / (8.45 - 3.65));
+        vec3 portalPt = vec3(clamp(vPos.x, -halfW, halfW), py, 0.0);
+        vec3 toP = portalPt - vPos;
+        float dist = length(toP);
+        vec3 lp = toP / max(dist, 0.05);
+        float stepBoost = (uRole == 1) ? 1.55 : 1.0;
+        float atten = 1.0 / (dist * dist * 0.22 + 0.40) * smoothstep(13.0, 1.2, dist);
+        float shimmer = 0.94 + 0.06 * sin(uTime * 2.6 + vPos.y * 1.3);
+        float portalPow = (0.18 * uDial + 2.15 * uOpen) * uPower * shimmer * stepBoost;
+        vec3 portalRad = vec3(2.25, 1.38, 0.42) * portalPow * atten;
+        col += ggxLight(albedo, metal, rough, n, view, lp, portalRad, 0.42);
+    }
+
+    // Animated emissive inlays (golden veins, harmonic lock nodes, step lamps)
+    float hNorm = clamp((vPos.y - 1.20) / 9.2, 0.0, 1.0);
+    float dialReach = float(uLocks) / 7.0;
+    float openSurge = uOpen > 0.001 ? clamp(uAge / 0.65, 0.0, 1.0) : 0.0;
+    float veinReach = max(dialReach, openSurge);
+    float veinActive = 1.0 - smoothstep(veinReach - 0.08, veinReach + 0.02, hNorm);
+
+    vec3 glow = uEmissive * uEmissiveStrength;
+    if (uRole == 4) {
+        float pulse = 0.92 + 0.08 * sin(uTime * 3.5 - hNorm * 8.0);
+        float intensity = 0.65 + veinActive * (0.55 * uDial + 2.25 * uOpen + 1.2 * uLockFlash);
+        glow = vec3(2.95, 1.92, 0.56) * intensity * pulse;
+    } else if (uRole == 5) {
+        bool on = uLocks > 0 || uOpen > 0.05;
+        glow = (on ? vec3(3.15, 2.02, 0.62) * (0.88 + 0.12 * sin(uTime * 4.0 + vPos.y))
+                   : vec3(0.32, 0.20, 0.06)) + vec3(4.0, 2.8, 1.1) * uLockFlash;
+    } else if (uRole == 6) {
+        glow = vec3(1.85, 1.45, 0.92) * (0.40 + 0.55 * uNight + 0.85 * uOpen);
+    }
+    col += glow * uPower;
+    oCol = vec4(haze(col, length(vRel)), 1.0);
+})";
+
+// ---------------------------------------------------------------------------------------------
+// Semi-transparent cyan-glass holographic console screen shader (blended over the scene).
+
+const char* kHoloFs = R"(
+in vec3 vRel; in vec3 vPos; in vec3 vRest; in vec3 vNormal; in vec3 vSun; in vec2 vUv;
+flat in float vKind; flat in float vAux;
+uniform vec3 uCameraM;
+uniform int uLocks;
+uniform int uKeys[7];
+uniform float uOpen, uDial, uDome, uPower;
+out vec4 oCol;
+
+float hash11(float p) { return fract(sin(p * 127.1 + 31.7) * 43758.5453); }
+
+void main() {
+    int kind = int(vKind + 0.5);
+    vec3 n = normalize(vNormal);
+    vec3 view = normalize(uCameraM - vPos);
+    float fres = pow(1.0 - abs(dot(n, view)), 2.4);
+
+    vec3 col = vec3(0.0);
+    float alpha = 0.0;
+
+    if (kind == 18) {
+        // Translucent cyan-glass holographic tablet panel with crisp readable UI header & data rows.
+        vec2 uv = vUv;
+        // Rounded glass panel border
+        vec2 q = abs(uv - 0.5) - vec2(0.455, 0.465);
+        float edgeD = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+        float rim = smoothstep(-0.018, 0.004, edgeD) * (1.0 - smoothstep(0.008, 0.024, edgeD));
+
+        // Crisp top header strip & bright geometric code glyphs ("K49-X2M-7" look)
+        float headerBand = smoothstep(0.81, 0.825, uv.y) * (1.0 - smoothstep(0.94, 0.955, uv.y))
+                         * step(0.08, uv.x) * step(uv.x, 0.92);
+        float glyphCol = floor(uv.x * 16.0);
+        float glyphIn = smoothstep(0.18, 0.28, fract(uv.x * 16.0)) * (1.0 - smoothstep(0.72, 0.82, fract(uv.x * 16.0)));
+        float glyphY = smoothstep(0.845, 0.855, uv.y) * (1.0 - smoothstep(0.915, 0.925, uv.y));
+        float glyphMask = glyphIn * glyphY * step(0.12, uv.x) * step(uv.x, 0.88) * step(0.22, hash11(glyphCol + 3.0));
+        float divider = smoothstep(0.006, 0.001, abs(uv.y - 0.795)) * step(0.08, uv.x) * step(uv.x, 0.92);
+
+        // Structured horizontal holographic data rows (middle section) with status pills
+        float inRows = step(0.18, uv.y) * step(uv.y, 0.76);
+        float rowIdx = floor((uv.y - 0.18) / 0.058);
+        float rowF = fract((uv.y - 0.18) / 0.058);
+        float rowThin = smoothstep(0.10, 0.22, rowF) * (1.0 - smoothstep(0.42, 0.54, rowF)) * inRows;
+        float rowSep = smoothstep(0.06, 0.0, rowF) * inRows * step(0.10, uv.x) * step(uv.x, 0.90);
+        float barEnd = 0.38 + 0.34 * hash11(rowIdx + 11.0);
+        float leftBar = rowThin * step(0.14, uv.x) * step(uv.x, barEnd);
+        float leftDot = smoothstep(0.18, 0.30, rowF) * (1.0 - smoothstep(0.44, 0.56, rowF)) * inRows
+                      * step(0.095, uv.x) * step(uv.x, 0.122);
+        float rightPill = rowThin * step(0.78, uv.x) * step(uv.x, 0.885);
+
+        // Subtle glass scanlines & cyan tint
+        float scan = 0.94 + 0.06 * sin(uv.y * 190.0);
+        vec3 glassTint = vec3(0.08, 0.36, 0.48) * (0.55 + 0.65 * fres) * scan;
+        vec3 uiCyan = vec3(0.55, 1.65, 2.05);
+        vec3 uiWhite = vec3(1.55, 2.15, 2.35);
+        vec3 uiGreen = vec3(0.35, 1.85, 1.25);
+
+        float uiStrength = (0.85 + 0.25 * uOpen) * uPower;
+        col = glassTint
+            + uiCyan * (headerBand * 0.28 + divider * 0.85 + leftBar * 0.65 + rowSep * 0.18 + rim * 1.15) * uiStrength
+            + uiWhite * (glyphMask * 0.95 + leftDot * 0.75) * uiStrength
+            + uiGreen * (rightPill * 0.80) * uiStrength;
+
+        float uiAlpha = clamp(glyphMask * 0.60 + leftBar * 0.45 + rightPill * 0.50 + divider * 0.45 + rim * 0.65, 0.0, 0.65);
+        alpha = clamp(0.34 + 0.28 * fres + uiAlpha, 0.28, 0.88);
+    } else if (kind == 22) {
+        // Crisp glowing cyan rim around the glass tablet.
+        col = vec3(0.45, 1.65, 2.15) * (0.95 + 0.30 * uOpen) * uPower;
+        alpha = 0.82;
+    } else if (kind == 17) {
+        int slot = int(vAux + 0.5);
+        bool filled = uKeys[slot] >= 0 || slot < uLocks;
+        col = (filled ? vec3(1.85, 2.35, 2.65) : vec3(0.30, 0.95, 1.25)) * uPower;
+        alpha = filled ? 0.90 : 0.45;
+    } else if (kind == 11) {
+        int symbol = int(vAux + 0.5);
+        bool pressed = false;
+        for (int i = 0; i < 7; ++i) pressed = pressed || uKeys[i] == symbol;
+        col = (pressed ? vec3(2.35, 1.95, 0.85) : vec3(0.28, 0.88, 1.15)) * uPower;
+        alpha = pressed ? 0.88 : 0.32;
+    } else if (kind == 12) {
+        float pulse = 0.82 + 0.18 * sin(uTime * (2.0 + 4.0 * uDial));
+        col = vec3(0.55, 1.85, 2.35) * (0.45 + uDome * pulse) * uPower;
+        alpha = 0.75;
+    }
+    oCol = vec4(haze(col, length(vRel)), alpha);
 })";
 
 // ---------------------------------------------------------------------------------------------
@@ -844,40 +1147,66 @@ void main() {
     float dSide = min(x - leftEdge, rightEdge - x);
     float dVert = min(y - 1.22, yTop - y);
     float edgeDist = min(dSide, dVert);
+    float halfSpan = max(0.5 * (rightEdge - leftEdge), 0.5);
+    float yNorm = clamp((y - 1.22) / max(yTop - 1.22, 0.5), 0.0, 1.0);
 
     float openT = clamp(uAge / 1.6, 0.0, 1.0);
     float smoothOpen = openT * openT * (3.0 - 2.0 * openT) * (1.0 - clamp(uClosing, 0.0, 1.0));
     if (smoothOpen < 0.005) discard;
 
+    // Multi-scale upward-drifting silky prismatic light filaments.
+    float t = uTime;
+    float macroWobble = (smoothNoise(vec3(x * 0.72, y * 0.38 - t * 0.30, t * 0.14)) - 0.5) * 0.48;
+    float fineThreads = prismaticThreads(vec2(x * 1.15, y * 0.48), t * 0.85);
+    float ultraFine = pow(0.5 + 0.5 * sin(x * 24.0 + macroWobble * 10.0 + smoothNoise(vec3(x * 3.2, y * 0.85 - t * 0.55, t * 0.25)) * 5.0), 3.5);
+    float mist = smoothNoise(vec3(x * 1.25, y * 0.58 - t * 0.36, t * 0.16 + 7.2));
+    float filament = clamp(0.45 * fineThreads + 0.35 * ultraFine + 0.38 * mist, 0.0, 1.30);
+
+    // Clear central cleft (~0.95 m wide) where the city and sky shine through cleanly,
+    // framed by two broader billowing golden-white light mist columns on left & right.
+    float cleftHalf = mix(0.05, 0.46, smoothOpen) + macroWobble * 0.42;
+    float ax = abs(x);
+    float fromCleft = ax - cleftHalf;
+    // Inner luminous billowing crest of each column just outside the clear center cleft
+    float innerFold = exp(-pow((fromCleft - 0.38) / 0.44, 2.0));
+    // Broader wispy rising mist column fading smoothly toward the outer jambs
+    float colEnvelope = smoothstep(-0.14, 0.36, fromCleft) * exp(-max(fromCleft - 0.55, 0.0) * 0.78);
+    // Slightly stronger luminous density near the threshold sill and inner side flanks
+    float sillBoost = exp(-(y - 1.22) * 1.25) * smoothstep(-0.08, 0.35, fromCleft) * 0.62;
+    float outerVeil = exp(-dSide * 1.35) * 0.34 * (0.55 + 0.55 * filament);
+
+    // Crisp warm golden-amber rim hugging the inner hexagonal opening.
+    float rimGlow = exp(-edgeDist * 5.8) * 0.85 + exp(-edgeDist * 18.0) * 1.55;
+    float sillGlow = exp(-(y - 1.22) * 5.2) * 0.70 * (0.45 + 0.55 * smoothstep(-0.1, 0.4, fromCleft));
+
+    // Ethereal golden-white -> warm amber prismatic palette
+    vec3 warmAmber = vec3(1.65, 0.98, 0.28);
+    vec3 brightGold = vec3(2.15, 1.58, 0.72);
+    vec3 ivoryCore = vec3(2.45, 2.22, 1.68);
+
+    float colMist = (colEnvelope * (0.42 + 0.68 * filament) + innerFold * (0.40 + 0.55 * fineThreads) + sillBoost) * (0.85 + 0.22 * (1.0 - yNorm));
+    vec3 mistCol = mix(warmAmber, brightGold, clamp(0.30 + 0.55 * filament, 0.0, 1.0));
+    mistCol = mix(mistCol, ivoryCore, clamp(innerFold * 0.72 + ultraFine * 0.35 * colEnvelope, 0.0, 1.0));
+
+    // Keep the center cleft nearly transparent (~0.04..0.09 alpha) so the city skyline & sky
+    // are crystal clear through the middle, and keep even the mist columns translucent (~0.35..0.64).
+    float veilAlpha = clamp(colMist * 0.52 + outerVeil * 0.55 + (rimGlow * 0.38 + sillGlow * 0.32), 0.0, 0.84) * smoothOpen;
+    // Faint warm golden shimmer in the center cleft so it feels alive without obscuring the view
+    float cleftShimmer = (1.0 - smoothstep(0.0, 0.35, fromCleft)) * (0.04 + 0.05 * ultraFine);
+    veilAlpha = max(veilAlpha, cleftShimmer * smoothOpen);
+
+    // Subtle refraction tint from the scene behind only in the denser wisps
     vec2 uv = gl_FragCoord.xy / uViewport;
-    float threads = prismaticThreads(vec2(x * 0.72, y * 0.55), uTime);
-    float wobble = (smoothNoise(vec3(x * 1.1, y * 0.55 - uTime * 0.4, uTime * 0.18)) - 0.5) * 0.24;
-
-    // Twin vertical luminous golden-ivory light pillars parting softly from the center cleft.
-    float cleftHalf = mix(0.02, 0.42, smoothOpen) + wobble * 0.55;
-    float fromCleft = abs(x) - cleftHalf;
-    float pillarCore = smoothstep(-0.18, 0.35, fromCleft) * exp(-max(fromCleft - 0.48, 0.0) * 1.25);
-    float cleftRim = exp(-pow((abs(x) - cleftHalf - 0.18) / 0.24, 2.0));
-
-    // Subtle refraction of the city skyline behind the golden veil.
-    vec2 bend = vec2((threads - 0.45) * 0.008 + sign(x) * cleftRim * 0.006, 0.003 * sin(y * 3.0 - uTime));
+    vec2 bend = vec2((fineThreads - 0.5) * 0.0045 * colEnvelope, 0.002 * sin(y * 3.0 - t));
     vec2 bent = clamp(uv + bend, vec2(0.001), vec2(0.999));
     if (texture(uSceneDepth, bent).r > gl_FragCoord.z) bent = uv;
     vec3 behind = texture(uScene, bent).rgb;
 
-    // Warm golden-amber hexagonal rim glow + translucent ivory-gold vertical light curtains.
-    float rimGlow = exp(-edgeDist * 4.2) * 1.45 + exp(-edgeDist * 14.0) * 1.85;
-    vec3 amberGold = vec3(1.45, 0.88, 0.22);
-    vec3 ivoryLight = vec3(2.10, 1.75, 1.15);
-
-    float veilDensity = clamp((0.32 + 0.52 * pillarCore + 0.40 * cleftRim) * (0.55 + 0.65 * threads), 0.0, 0.92);
-    vec3 veilColor = mix(amberGold, ivoryLight, clamp(0.35 + 0.50 * threads + 0.35 * cleftRim, 0.0, 1.0));
-    vec3 light = veilColor * veilDensity + vec3(1.95, 1.22, 0.34) * rimGlow;
-
-    // Keep the central cleft more transparent so the background buildings gleam through.
-    float transmit = mix(0.68, 0.24, clamp(veilDensity * 0.95 + rimGlow * 0.35, 0.0, 1.0));
-    vec3 col = behind * transmit * mix(vec3(1.0), vec3(1.05, 0.95, 0.78), 1.0 - transmit) + light * smoothOpen;
-    oCol = vec4(haze(col, length(vRel)), 1.0);
+    vec3 glowCol = mistCol * (colMist * 0.92 + outerVeil * 0.75 + cleftShimmer * 0.65)
+                 + vec3(2.25, 1.38, 0.38) * (rimGlow * 0.72 + sillGlow * 0.60);
+    // Blend gently with a warm-tinted refracted background so the veil glows over the city
+    vec3 finalCol = mix(behind * vec3(1.06, 0.99, 0.86) + glowCol * 0.55, glowCol, clamp(veilAlpha * 0.85, 0.0, 0.78));
+    oCol = vec4(haze(finalCol, length(vRel)), clamp(veilAlpha, 0.0, 0.90));
 })";
 
 // ---------------------------------------------------------------------------------------------
@@ -1047,11 +1376,59 @@ CameraAxes cameraAxes(const SiteView& view) {
     return {local(normalize(r)), local(normalize(u)), local(normalize(f)), length(r), length(u), double(m[14]) * 1000.0};
 }
 
+struct GlbVertex {
+    float px, py, pz;
+    float nx, ny, nz;
+    float tx, ty, tz, tw;
+    float u, v;
+    float cr, cg, cb, ca;
+};
+
+GLuint makeSolidPixelTex(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
+    GLuint t = 0;
+    const uint8_t rgba[4] = {r, g, b, a};
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    return t;
+}
+
+GLuint uploadGlbTexture(const Image& img, bool srgb) {
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    const GLsizei levels = GLsizei(std::floor(std::log2(double(std::max(img.width, img.height))))) + 1;
+    glTexStorage2D(GL_TEXTURE_2D, levels, srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, img.width, img.height);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, img.width, img.height, GL_RGBA, GL_UNSIGNED_BYTE, img.rgba.data());
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY, 8.0f);
+    return t;
+}
+
+int materialRoleFromName(const std::string& name) {
+    if (name.find("steps") != std::string::npos) return 1;
+    if (name.find("console_stone") != std::string::npos) return 2;
+    if (name.find("titanium") != std::string::npos) return 3;
+    if (name.find("gold_vein") != std::string::npos) return 4;
+    if (name.find("gold_node") != std::string::npos) return 5;
+    if (name.find("lamp") != std::string::npos) return 6;
+    return 0;
+}
+
 }  // namespace
 
-GateRenderer::GateRenderer() {
+GateRenderer::GateRenderer(const std::string& assetsDirectory) {
     const std::string version = "#version 450 core\n";
     solidProgram_ = siteProgram("gate", kSolidVs, kSolidFs);
+    archGlbProgram_ = siteProgram("gate glb", kArchGlbVs, kArchGlbFs);
+    holoProgram_ = siteProgram("gate holo", kSolidVs, kHoloFs);
     surfaceProgram_ = makeProgram("gate surface", (version + kSitePlacementGlsl + kSurfaceVs).c_str(),
                                   (version + kSiteLightingGlsl + kPrismaticGlsl + kSurfaceFs).c_str());
     relaySurfaceProgram_ = makeProgram("relay surface", (version + kSitePlacementGlsl + kRelaySurfaceVs).c_str(),
@@ -1059,9 +1436,13 @@ GateRenderer::GateRenderer() {
     lightProgram_ = makeProgram("gate light", kLightVs, (version + kPrismaticGlsl + kLightFs).c_str());
     noise_ = makeNoiseTexture3D();
     textures_ = makeGateTextures();
+    whiteTex_ = makeSolidPixelTex(255, 255, 255);
+    flatNormalTex_ = makeSolidPixelTex(128, 128, 255);
 
     uploadSolidMesh(buildArchGate(), archVao_, archVbo_, archCount_);
+    uploadSolidMesh(buildHoloScreenMesh(), holoVao_, holoVbo_, holoCount_);
     uploadSolidMesh(buildRelayGate(), relayVao_, relayVbo_, relayCount_);
+    loadArchGlb(assetsDirectory);
 
     std::vector<float> curtain;
     curtain.reserve(size_t(kCurtainCols) * kCurtainRows * 12);
@@ -1096,14 +1477,193 @@ GateRenderer::GateRenderer() {
 }
 
 GateRenderer::~GateRenderer() {
-    for (GLuint b : {archVbo_, relayVbo_, surfaceVbo_, relaySurfaceVbo_}) glDeleteBuffers(1, &b);
-    for (GLuint v : {archVao_, relayVao_, surfaceVao_, relaySurfaceVao_, emptyVao_}) glDeleteVertexArrays(1, &v);
-    for (GLuint p : {solidProgram_, surfaceProgram_, relaySurfaceProgram_, lightProgram_}) glDeleteProgram(p);
-    for (GLuint t : {noise_, textures_.albedo, textures_.normal, textures_.signs, copyColor_, copyDepth_}) glDeleteTextures(1, &t);
+    for (const GlbBatch& b : archGlb_) {
+        glDeleteBuffers(1, &b.vbo);
+        glDeleteBuffers(1, &b.ibo);
+        glDeleteVertexArrays(1, &b.vao);
+    }
+    for (GLuint t : archGlbTextures_) glDeleteTextures(1, &t);
+    for (GLuint b : {archVbo_, holoVbo_, relayVbo_, surfaceVbo_, relaySurfaceVbo_}) glDeleteBuffers(1, &b);
+    for (GLuint v : {archVao_, holoVao_, relayVao_, surfaceVao_, relaySurfaceVao_, emptyVao_}) glDeleteVertexArrays(1, &v);
+    for (GLuint p : {solidProgram_, archGlbProgram_, holoProgram_, surfaceProgram_, relaySurfaceProgram_, lightProgram_}) glDeleteProgram(p);
+    for (GLuint t : {noise_, textures_.albedo, textures_.normal, textures_.signs, whiteTex_, flatNormalTex_, copyColor_, copyDepth_})
+        glDeleteTextures(1, &t);
     glDeleteFramebuffers(1, &copyFbo_);
 }
 
+void GateRenderer::loadArchGlb(const std::string& assetsDirectory) {
+    if (assetsDirectory.empty()) return;
+    const std::string path = assetsDirectory + "/models/prismatic_arch.glb";
+    model::GltfFile file;
+    std::string error;
+    std::vector<std::string> warnings;
+    if (!model::readGltf(path, file, error, warnings)) {
+        std::fprintf(stderr, "gate: no %s (%s): using procedural arch\n", path.c_str(), error.c_str());
+        return;
+    }
+
+    // Decode & upload images on demand (keyed by image index + sRGB flag).
+    std::unordered_map<int, GLuint> uploaded;
+    auto getTex = [&](int imgIdx, bool srgb, GLuint fallback) -> GLuint {
+        if (imgIdx < 0 || size_t(imgIdx) >= file.images.size()) return fallback;
+        const int key = imgIdx * 2 + (srgb ? 1 : 0);
+        if (auto it = uploaded.find(key); it != uploaded.end()) return it->second;
+        Image decoded;
+        std::string decErr;
+        if (!decodeImage(file.images[size_t(imgIdx)].bytes, file.images[size_t(imgIdx)].mime, decoded, decErr)) {
+            std::fprintf(stderr, "gate: image %d decode failed: %s\n", imgIdx, decErr.c_str());
+            uploaded[key] = fallback;
+            return fallback;
+        }
+        const GLuint tex = uploadGlbTexture(decoded, srgb);
+        archGlbTextures_.push_back(tex);
+        uploaded[key] = tex;
+        return tex;
+    };
+
+    for (const model::GltfNode& node : file.nodes) {
+        if (node.mesh < 0 || size_t(node.mesh) >= file.meshes.size()) continue;
+        const auto& prims = file.meshes[size_t(node.mesh)];
+        for (const model::GltfPrimitive& srcPrim : prims) {
+            if (srcPrim.pos.empty() || srcPrim.idx.empty()) continue;
+            model::GltfPrimitive prim = srcPrim;
+            if (prim.tan.empty() && !prim.nrm.empty() && !prim.uv0.empty()) model::generateTangents(prim);
+            const size_t nVerts = prim.vertexCount();
+            std::vector<GlbVertex> verts(nVerts);
+            for (size_t i = 0; i < nVerts; ++i) {
+                float p[3], n[3] = {0, 1, 0}, t[3] = {1, 0, 0};
+                model::matPoint(node.world, &prim.pos[i * 3], p);
+                if (prim.nrm.size() >= (i + 1) * 3) model::matVector(node.world, &prim.nrm[i * 3], n);
+                const float nLen = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                if (nLen > 1e-6f) { n[0] /= nLen; n[1] /= nLen; n[2] /= nLen; }
+                float tw = 1.0f;
+                if (prim.tan.size() >= (i + 1) * 4) {
+                    model::matVector(node.world, &prim.tan[i * 4], t);
+                    const float tLen = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+                    if (tLen > 1e-6f) { t[0] /= tLen; t[1] /= tLen; t[2] /= tLen; }
+                    tw = prim.tan[i * 4 + 3];
+                }
+                const float u = prim.uv0.size() >= (i + 1) * 2 ? prim.uv0[i * 2] : 0.0f;
+                const float v = prim.uv0.size() >= (i + 1) * 2 ? prim.uv0[i * 2 + 1] : 0.0f;
+                float cr = 0.0f, cg = 1.0f, cb = 0.5f, ca = 1.0f;
+                if (prim.col.size() >= (i + 1) * 4) {
+                    cr = float(prim.col[i * 4 + 0]) / 255.0f;
+                    cg = float(prim.col[i * 4 + 1]) / 255.0f;
+                    cb = float(prim.col[i * 4 + 2]) / 255.0f;
+                    ca = float(prim.col[i * 4 + 3]) / 255.0f;
+                }
+                verts[i] = {p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1], t[2], tw, u, v, cr, cg, cb, ca};
+            }
+
+            GlbBatch batch;
+            batch.indexCount = GLsizei(prim.idx.size());
+            batch.baseTex = whiteTex_;
+            batch.mrTex = whiteTex_;
+            batch.normalTex = flatNormalTex_;
+            if (prim.material >= 0 && size_t(prim.material) < file.materials.size()) {
+                const model::ModelMaterial& m = file.materials[size_t(prim.material)];
+                std::memcpy(batch.baseColor, m.baseColor, sizeof(batch.baseColor));
+                batch.metallic = m.metallic;
+                batch.roughness = m.roughness;
+                batch.normalScale = m.normalScale;
+                std::memcpy(batch.emissive, m.emissive, sizeof(batch.emissive));
+                batch.emissiveStrength = m.emissiveStrength;
+                batch.role = materialRoleFromName(m.name);
+                if (m.base.present()) batch.baseTex = getTex(m.base.image, true, whiteTex_);
+                if (m.metalRough.present()) batch.mrTex = getTex(m.metalRough.image, false, whiteTex_);
+                if (m.normal.present()) batch.normalTex = getTex(m.normal.image, false, flatNormalTex_);
+            }
+
+            glGenVertexArrays(1, &batch.vao);
+            glGenBuffers(1, &batch.vbo);
+            glGenBuffers(1, &batch.ibo);
+            glBindVertexArray(batch.vao);
+            glBindBuffer(GL_ARRAY_BUFFER, batch.vbo);
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(verts.size() * sizeof(GlbVertex)), verts.data(), GL_STATIC_DRAW);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, batch.ibo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(prim.idx.size() * sizeof(uint32_t)), prim.idx.data(), GL_STATIC_DRAW);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(GlbVertex), reinterpret_cast<void*>(offsetof(GlbVertex, px)));
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(GlbVertex), reinterpret_cast<void*>(offsetof(GlbVertex, nx)));
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(GlbVertex), reinterpret_cast<void*>(offsetof(GlbVertex, tx)));
+            glEnableVertexAttribArray(3);
+            glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(GlbVertex), reinterpret_cast<void*>(offsetof(GlbVertex, u)));
+            glEnableVertexAttribArray(4);
+            glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, sizeof(GlbVertex), reinterpret_cast<void*>(offsetof(GlbVertex, cr)));
+            archGlb_.push_back(batch);
+        }
+    }
+    glBindVertexArray(0);
+    if (!archGlb_.empty()) {
+        std::fprintf(stderr, "gate: loaded prismatic_arch.glb (%zu batches, %zu textures)\n", archGlb_.size(), archGlbTextures_.size());
+    }
+}
+
+void GateRenderer::drawArchGlb(const SiteView& view) {
+    setSiteCommon(archGlbProgram_, view, noise_);
+    setInt(archGlbProgram_, "uLocks", view.locks);
+    setFloat(archGlbProgram_, "uOpen", view.gateOpen * (1.0 - view.gateClosing));
+    setFloat(archGlbProgram_, "uAge", std::min(view.gateAge, 1000.0));
+    setFloat(archGlbProgram_, "uDial", view.dial);
+    setFloat(archGlbProgram_, "uLockFlash", view.lockFlash);
+    setFloat(archGlbProgram_, "uPower", view.power);
+    setVec3(archGlbProgram_, "uCameraM", view.cameraM);
+    setInt(archGlbProgram_, "uBaseTex", 1);
+    setInt(archGlbProgram_, "uMrTex", 2);
+    setInt(archGlbProgram_, "uNormalTex", 3);
+
+    const GLint locBaseCol = glGetUniformLocation(archGlbProgram_, "uBaseColor");
+    const GLint locEmis = glGetUniformLocation(archGlbProgram_, "uEmissive");
+    for (const GlbBatch& b : archGlb_) {
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, b.baseTex);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, b.mrTex);
+        glActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D, b.normalTex);
+        glUniform4fv(locBaseCol, 1, b.baseColor);
+        glUniform3fv(locEmis, 1, b.emissive);
+        setFloat(archGlbProgram_, "uMetallic", b.metallic);
+        setFloat(archGlbProgram_, "uRoughness", b.roughness);
+        setFloat(archGlbProgram_, "uNormalScale", b.normalScale);
+        setFloat(archGlbProgram_, "uEmissiveStrength", b.emissiveStrength);
+        setInt(archGlbProgram_, "uRole", b.role);
+        glBindVertexArray(b.vao);
+        glDrawElements(GL_TRIANGLES, b.indexCount, GL_UNSIGNED_INT, nullptr);
+    }
+    glActiveTexture(GL_TEXTURE0);
+    glBindVertexArray(0);
+}
+
+void GateRenderer::drawHoloConsole(const SiteView& view) {
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_GREATER);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    setSiteCommon(holoProgram_, view, noise_);
+    setInt(holoProgram_, "uLocks", view.locks);
+    setFloat(holoProgram_, "uOpen", view.gateOpen * (1.0 - view.gateClosing));
+    setFloat(holoProgram_, "uDial", view.dial);
+    setFloat(holoProgram_, "uDome", view.dome);
+    setFloat(holoProgram_, "uPower", view.power);
+    setVec3(holoProgram_, "uCameraM", view.cameraM);
+    glUniform1iv(glGetUniformLocation(holoProgram_, "uKeys"), kGateLength, view.keys);
+    glBindVertexArray(holoVao_);
+    glDrawArrays(GL_TRIANGLES, 0, holoCount_);
+    glBindVertexArray(0);
+    glDisable(GL_BLEND);
+    glDepthMask(GL_TRUE);
+}
+
 void GateRenderer::draw(const SiteView& view) {
+    const bool relay = view.gateStyle == GateStyle::WormholeRelay;
+    if (!relay && !archGlb_.empty()) {
+        drawArchGlb(view);
+        return;
+    }
     setSiteCommon(solidProgram_, view, noise_);
     setInt(solidProgram_, "uLocks", view.locks);
     setFloat(solidProgram_, "uOpen", view.gateOpen * (1.0 - view.gateClosing));
@@ -1125,7 +1685,6 @@ void GateRenderer::draw(const SiteView& view) {
     glBindTexture(GL_TEXTURE_2D_ARRAY, textures_.signs);
     setInt(solidProgram_, "uSigns", 3);
     glActiveTexture(GL_TEXTURE0);
-    const bool relay = view.gateStyle == GateStyle::WormholeRelay;
     glBindVertexArray(relay ? relayVao_ : archVao_);
     glDrawArrays(GL_TRIANGLES, 0, relay ? relayCount_ : archCount_);
     glBindVertexArray(0);
@@ -1163,78 +1722,82 @@ void GateRenderer::copyScene(int width, int height) {
 }
 
 void GateRenderer::drawSurface(const SiteView& view) {
-    if (view.gateOpen <= 0.001 || sunShadowState().drawing) return;
-    GLint viewport[4];
-    glGetIntegerv(GL_VIEWPORT, viewport);
-    const int width = viewport[2], height = viewport[3];
-    const CameraAxes cam = cameraAxes(view);
-    const double age = std::min(view.gateAge, 1000.0);
-    const double glow = view.gateOpen * (1.0 - view.gateClosing) * (1.0 + 1.4 * std::exp(-std::pow((age - 0.85) / 0.55, 2.0)));
-    const dvec3 sunL(dot(view.sunDir, view.east), dot(view.sunDir, view.up), dot(view.sunDir, view.north));
+    if (sunShadowState().drawing) return;
     const bool relay = view.gateStyle == GateStyle::WormholeRelay;
-    auto sceneTextures = [&](GLuint prog) {
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, copyColor_);
-        setInt(prog, "uScene", 1);
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, copyDepth_);
-        setInt(prog, "uSceneDepth", 2);
-        glActiveTexture(GL_TEXTURE0);
-        glUniform2f(glGetUniformLocation(prog, "uViewport"), float(width), float(height));
-        setVec3(prog, "uCameraM", view.cameraM);
-        setVec3(prog, "uCamRight", cam.right);
-        setVec3(prog, "uCamUp", cam.up);
-        setFloat(prog, "uCentreY", kGateCentreHeightM);
-    };
+    if (view.gateOpen > 0.001) {
+        GLint viewport[4];
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        const int width = viewport[2], height = viewport[3];
+        const CameraAxes cam = cameraAxes(view);
+        const double age = std::min(view.gateAge, 1000.0);
+        const double glow = view.gateOpen * (1.0 - view.gateClosing) * (1.0 + 1.4 * std::exp(-std::pow((age - 0.85) / 0.55, 2.0)));
+        const dvec3 sunL(dot(view.sunDir, view.east), dot(view.sunDir, view.up), dot(view.sunDir, view.north));
+        auto sceneTextures = [&](GLuint prog) {
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, copyColor_);
+            setInt(prog, "uScene", 1);
+            glActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D, copyDepth_);
+            setInt(prog, "uSceneDepth", 2);
+            glActiveTexture(GL_TEXTURE0);
+            glUniform2f(glGetUniformLocation(prog, "uViewport"), float(width), float(height));
+            setVec3(prog, "uCameraM", view.cameraM);
+            setVec3(prog, "uCamRight", cam.right);
+            setVec3(prog, "uCamUp", cam.up);
+            setFloat(prog, "uCentreY", kGateCentreHeightM);
+        };
 
-    copyScene(width, height);
-    glDisable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE);
-    glUseProgram(lightProgram_);
-    sceneTextures(lightProgram_);
-    setVec3(lightProgram_, "uCamFwd", cam.fwd);
-    setVec3(lightProgram_, "uLightColor", relay ? dvec3(0.32, 0.72, 1.05) : dvec3(1.0, 0.68, 0.24));
-    glUniform2f(glGetUniformLocation(lightProgram_, "uProj"), float(cam.scaleX), float(cam.scaleY));
-    setFloat(lightProgram_, "uNearM", cam.nearM);
-    setFloat(lightProgram_, "uGlow", glow);
-    setFloat(lightProgram_, "uTime", std::fmod(view.time, 3600.0));
-    glBindVertexArray(emptyVao_);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    glDisable(GL_BLEND);
+        copyScene(width, height);
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        glUseProgram(lightProgram_);
+        sceneTextures(lightProgram_);
+        setVec3(lightProgram_, "uCamFwd", cam.fwd);
+        setVec3(lightProgram_, "uLightColor", relay ? dvec3(0.32, 0.72, 1.05) : dvec3(1.15, 0.76, 0.26));
+        glUniform2f(glGetUniformLocation(lightProgram_, "uProj"), float(cam.scaleX), float(cam.scaleY));
+        setFloat(lightProgram_, "uNearM", cam.nearM);
+        setFloat(lightProgram_, "uGlow", glow);
+        setFloat(lightProgram_, "uTime", std::fmod(view.time, 3600.0));
+        glBindVertexArray(emptyVao_);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisable(GL_BLEND);
 
-    copyScene(width, height);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_GREATER);
-    if (relay) {
+        copyScene(width, height);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_GREATER);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
-        glEnable(GL_CULL_FACE);
-        glCullFace(GL_BACK);
-        setSiteCommon(relaySurfaceProgram_, view, noise_);
-        sceneTextures(relaySurfaceProgram_);
-        setFloat(relaySurfaceProgram_, "uAge", age);
-        setFloat(relaySurfaceProgram_, "uClosing", view.gateClosing);
-        glBindVertexArray(relaySurfaceVao_);
-        glDrawArrays(GL_TRIANGLES, 0, relaySurfaceCount_);
-        glDisable(GL_CULL_FACE);
+        if (relay) {
+            glEnable(GL_CULL_FACE);
+            glCullFace(GL_BACK);
+            setSiteCommon(relaySurfaceProgram_, view, noise_);
+            sceneTextures(relaySurfaceProgram_);
+            setFloat(relaySurfaceProgram_, "uAge", age);
+            setFloat(relaySurfaceProgram_, "uClosing", view.gateClosing);
+            glBindVertexArray(relaySurfaceVao_);
+            glDrawArrays(GL_TRIANGLES, 0, relaySurfaceCount_);
+            glDisable(GL_CULL_FACE);
+        } else {
+            setSiteCommon(surfaceProgram_, view, noise_);
+            sceneTextures(surfaceProgram_);
+            setVec3(surfaceProgram_, "uSunL", sunL);
+            setFloat(surfaceProgram_, "uAge", age);
+            setFloat(surfaceProgram_, "uClosing", view.gateClosing);
+            setFloat(surfaceProgram_, "uRippleAge", std::min(view.rippleAge, 60.0));
+            glUniform2f(glGetUniformLocation(surfaceProgram_, "uRippleAt"), view.rippleAt[0], view.rippleAt[1]);
+            glBindVertexArray(surfaceVao_);
+            glDrawArrays(GL_TRIANGLES, 0, surfaceCount_);
+        }
         glDisable(GL_BLEND);
         glDepthMask(GL_TRUE);
-    } else {
-        glDepthMask(GL_TRUE);
-        setSiteCommon(surfaceProgram_, view, noise_);
-        sceneTextures(surfaceProgram_);
-        setVec3(surfaceProgram_, "uSunL", sunL);
-        setFloat(surfaceProgram_, "uAge", age);
-        setFloat(surfaceProgram_, "uClosing", view.gateClosing);
-        setFloat(surfaceProgram_, "uRippleAge", std::min(view.rippleAge, 60.0));
-        glUniform2f(glGetUniformLocation(surfaceProgram_, "uRippleAt"), view.rippleAt[0], view.rippleAt[1]);
-        glBindVertexArray(surfaceVao_);
-        glDrawArrays(GL_TRIANGLES, 0, surfaceCount_);
+        glBindVertexArray(0);
     }
-    glBindVertexArray(0);
+
+    // Translucent cyan-glass holographic console panel for the Prismatic Arch.
+    if (!relay) drawHoloConsole(view);
 }
 
 }  // namespace wx

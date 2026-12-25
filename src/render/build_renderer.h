@@ -4,6 +4,8 @@
 
 #include <array>
 #include <memory>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "build/placement.h"
@@ -28,8 +30,10 @@ struct BuildView {
 class BuildRenderer {
 public:
     // `models`: the models on the card, or null. A piece that one of them dresses (model/build_dress.h)
-    // is drawn from it, the others from their boxes.
-    explicit BuildRenderer(const std::shared_ptr<ModelGpu>& models = nullptr);
+    // is drawn from it; hero outpost prefabs (6..9) use their PBR .glb assets when present in
+    // `assetsDirectory`, with automatic fallback to procedural boxes.
+    explicit BuildRenderer(const std::shared_ptr<ModelGpu>& models = nullptr,
+                           const std::string& assetsDirectory = {});
     ~BuildRenderer();
     BuildRenderer(const BuildRenderer&) = delete;
     BuildRenderer& operator=(const BuildRenderer&) = delete;
@@ -44,8 +48,33 @@ private:
                             std::array<GLsizei, kArchShapeCount>& offsets,
                             std::array<GLsizei, kArchShapeCount>& counts);
 
+    struct HeroGlbBatch {
+        GLuint vao = 0, vbo = 0, ibo = 0;
+        GLsizei indexCount = 0;
+        GLuint baseTex = 0, mrTex = 0, normalTex = 0;
+        float baseColor[4] = {1, 1, 1, 1};
+        float metallic = 0.0f;
+        float roughness = 0.7f;
+        float normalScale = 1.0f;
+        float emissive[3] = {0, 0, 0};
+        float emissiveStrength = 1.0f;
+        int role = 0;  // 0 pbr, 1 glass, 2 cyan emissive, 3 amber emissive, 4 ceramic (tintable)
+    };
+    struct HeroInstance {
+        uint16_t prefabId = 0;
+        float x = 0, y = 0, z = 0;
+        float cosYaw = 1, sinYaw = 0;
+        float scale = 1;
+        float tint[4] = {1, 1, 1, 1};
+    };
+
+    void loadHeroGlb(uint16_t prefabId, const std::string& path, const char* label);
+
     GLuint program_ = 0;
+    GLuint glbProgram_ = 0;
     GLuint noise_ = 0;
+    GLuint whiteTex_ = 0;
+    GLuint flatNormalTex_ = 0;
     ArchMeshLibrary meshes_;
     std::array<GLuint, kArchShapeCount> vaos_{};
     GLuint instanceVbo_ = 0;
@@ -53,6 +82,9 @@ private:
     std::array<GLsizei, kArchShapeCount> staticOffsets_{};
     std::array<GLsizei, kArchShapeCount> staticCounts_{};
     GLsizei staticTotal_ = 0;
+    std::unordered_map<uint16_t, std::vector<HeroGlbBatch>> heroGlbs_;
+    std::vector<GLuint> glbTextures_;
+    std::vector<HeroInstance> heroInstances_;
     std::shared_ptr<ModelGpu> gpu_;
     std::unique_ptr<ModelRenderer> models_, ghostModel_;   // absent without models
 };

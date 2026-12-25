@@ -2,10 +2,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdio>
 #include <cstring>
 
 #include "build/prefabs.h"
+#include "image/image_decode.h"
 #include "model/build_dress.h"
+#include "model/gltf.h"
+#include "model/tangents.h"
 #include "render/gl_util.h"
 #include "render/ground_textures.h"
 #include "render/pbr_glsl.h"
@@ -173,6 +178,163 @@ void main() {
 }
 )";
 
+const char* kBuildGlbVs = R"(
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec4 aTangent;
+layout(location=3) in vec2 aUv;
+layout(location=4) in vec4 aColor;
+
+uniform vec4 uInstPos;   // x, y, z, scale
+uniform vec2 uInstRot;   // cosYaw, sinYaw
+
+out vec3 vRel;
+out vec3 vLocal;
+out vec3 vN;
+out vec4 vT;
+out vec2 vUv;
+out vec4 vCol;
+
+vec3 rotY(vec3 v, float c, float s) {
+    return vec3(v.x * c - v.z * s, v.y, v.x * s + v.z * c);
+}
+
+void main() {
+    float c = uInstRot.x, s = uInstRot.y;
+    vec3 local = uInstPos.xyz + rotY(aPos * uInstPos.w, c, s);
+    vRel = placed(local);
+    vLocal = local;
+    vN = normalize(rotY(aNormal, c, s));
+    vT = vec4(normalize(rotY(aTangent.xyz, c, s)), aTangent.w);
+    vUv = aUv;
+    vCol = aColor;
+    gl_Position = uViewProj * vec4(vRel, 1.0);
+}
+)";
+
+const char* kBuildGlbFs = R"(
+in vec3 vRel;
+in vec3 vLocal;
+in vec3 vN;
+in vec4 vT;
+in vec2 vUv;
+in vec4 vCol;
+
+uniform mat3 uAxesF;
+uniform sampler2D uBaseTex;
+uniform sampler2D uMrTex;
+uniform sampler2D uNormalTex;
+uniform vec4 uBaseColor;
+uniform vec4 uInstTint;
+uniform float uMetallic;
+uniform float uRoughness;
+uniform float uNormalScale;
+uniform vec3 uEmissive;
+uniform float uEmissiveStrength;
+uniform int uRole;
+
+out vec4 oCol;
+
+void main() {
+    vec3 N = normalize(vN);
+    vec3 V = normalize(vRel * uAxesF);
+    vec3 toEye = -V;
+
+    // Role 2: cyan emissive; Role 3: amber emissive
+    if (uRole == 2 || uRole == 3) {
+        float pulse = 0.90 + 0.10 * sin(uTime * 3.0 + vLocal.x * 0.25 + vLocal.z * 0.25);
+        vec3 baseEmis = length(uEmissive) > 0.01 ? uEmissive : uBaseColor.rgb;
+        vec3 glow = baseEmis * max(uEmissiveStrength, 1.0) * mix(0.95, 1.85, uNight) * pulse;
+        oCol = vec4(haze(glow, length(vRel)), 1.0);
+        return;
+    }
+
+    // Role 1: panoramic architectural glass with sky reflection & warm interior night glow
+    if (uRole == 1) {
+        float fres = 0.14 + 0.86 * pow(1.0 - max(dot(toEye, N), 0.0), 3.6);
+        vec3 refl = pbrSky(reflect(V, N), vec3(0.0, 1.0, 0.0), skyAbove() * 1.45, skyBelow(), 0.05);
+        vec3 tintGlass = mix(vec3(0.12, 0.30, 0.48), uBaseColor.rgb * 0.65, 0.50);
+        vec3 glassCol = mix(tintGlass * (0.32 + 0.68 * max(dot(N, uSunSite), 0.0)), refl, fres);
+        float warmGlow = uNight * (0.70 + 0.30 * sin(vLocal.x * 1.4 + vLocal.y * 1.9 + vLocal.z * 1.1));
+        glassCol += vec3(1.0, 0.78, 0.44) * warmGlow * 0.68;
+        glassCol += pbrLight(vec3(0.0), 0.0, 0.05, N, toEye, uSunSite, uSunColor * cityShadow(vLocal + N * 0.5));
+        oCol = vec4(haze(glassCol, length(vRel)), 1.0);
+        return;
+    }
+
+    // Full PBR textured surface with tangent-space normal map & COLOR_0 wear/cavity AO/tone
+    vec3 T = normalize(vT.xyz - N * dot(vT.xyz, N));
+    vec3 B = cross(N, T) * (vT.w < 0.0 ? -1.0 : 1.0);
+    vec3 nmap = texture(uNormalTex, vUv).rgb * 2.0 - 1.0;
+    float dist = length(vRel) * 1000.0;
+    float fade = 1.0 - smoothstep(80.0, 420.0, dist);
+    nmap.xy *= uNormalScale * fade;
+    vec3 n = normalize(T * nmap.x + B * nmap.y + N * max(nmap.z, 0.1));
+
+    vec4 baseSample = texture(uBaseTex, vUv);
+    vec4 mrSample = texture(uMrTex, vUv);
+    float wear = vCol.r;
+    float cavAo = vCol.g;
+    float tone = vCol.b;
+
+    vec3 albedo = baseSample.rgb * uBaseColor.rgb;
+    if (uRole == 4) albedo *= uInstTint.rgb;
+    albedo *= mix(0.88, 1.12, tone);
+    albedo *= mix(1.0, 1.10, wear * 0.45);
+    albedo *= mix(0.55, 1.0, cavAo);
+
+    float metal = clamp(uMetallic * mrSample.b, 0.0, 1.0);
+    float rough = clamp(uRoughness * mrSample.g + 0.06 * (1.0 - cavAo) - 0.05 * wear, 0.08, 0.96);
+
+    float sun = cityShadow(vLocal + N * 0.7);
+    float ao = cityOcclusion(vLocal + N * 0.4) * mix(0.65, 1.0, cavAo);
+    vec3 col = pbrLight(albedo, metal, rough, n, toEye, uSunSite, uSunColor * sun)
+             + pbrAmbient(albedo, metal, rough, n, toEye, ao, vec3(0.0, 1.0, 0.0), skyAbove(), skyBelow());
+    oCol = vec4(haze(col, length(vRel)), 1.0);
+}
+)";
+
+struct HeroGlbVertex {
+    float px, py, pz;
+    float nx, ny, nz;
+    float tx, ty, tz, tw;
+    float u, v;
+    float cr, cg, cb, ca;
+};
+
+GLuint makeSolidPixelTex(uint8_t r, uint8_t g, uint8_t b) {
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    const uint8_t px[4] = {r, g, b, 255};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    return t;
+}
+
+GLuint uploadGlbTexture(const Image& img, bool srgb) {
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, img.width, img.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.rgba.data());
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    return t;
+}
+
+int heroRoleFromName(const std::string& name) {
+    if (name.find("outpost_glass") != std::string::npos) return 1;
+    if (name.find("outpost_cyan") != std::string::npos) return 2;
+    if (name.find("outpost_amber") != std::string::npos) return 3;
+    if (name.find("outpost_ceramic") != std::string::npos) return 4;
+    return 0;
+}
+
 constexpr GLsizei kFloatsPerInstance = 16;
 
 void bindInstanceAttribsAtOffset(GLuint instanceVbo, GLsizei baseInstance) {
@@ -188,14 +350,18 @@ void bindInstanceAttribsAtOffset(GLuint instanceVbo, GLsizei baseInstance) {
 
 }  // namespace
 
-BuildRenderer::BuildRenderer(const std::shared_ptr<ModelGpu>& models) : gpu_(models) {
+BuildRenderer::BuildRenderer(const std::shared_ptr<ModelGpu>& models, const std::string& assetsDirectory) : gpu_(models) {
     if (gpu_) {
         models_ = std::make_unique<ModelRenderer>(gpu_);
         ghostModel_ = std::make_unique<ModelRenderer>(gpu_);
     }
     const std::string fs = std::string(kPbrGlsl) + kBuiltMaterialGlsl + kBuildFs;
     program_ = siteProgram("build_structures", kBuildVs, fs.c_str());
+    const std::string glbFs = std::string(kPbrGlsl) + kBuildGlbFs;
+    glbProgram_ = siteProgram("build_glb", kBuildGlbVs, glbFs.c_str());
     noise_ = makeNoiseTexture3D();
+    whiteTex_ = makeSolidPixelTex(255, 255, 255);
+    flatNormalTex_ = makeSolidPixelTex(128, 128, 255);
     meshes_.init();
 
     glGenVertexArrays(kArchShapeCount, vaos_.data());
@@ -207,14 +373,136 @@ BuildRenderer::BuildRenderer(const std::shared_ptr<ModelGpu>& models) : gpu_(mod
         bindInstanceAttribsAtOffset(instanceVbo_, 0);
     }
     glBindVertexArray(0);
+
+    if (!assetsDirectory.empty()) {
+        loadHeroGlb(6, assetsDirectory + "/models/outpost_habitat.glb", "outpost_habitat.glb");
+        loadHeroGlb(7, assetsDirectory + "/models/outpost_watchtower.glb", "outpost_watchtower.glb");
+        loadHeroGlb(8, assetsDirectory + "/models/outpost_landingpad.glb", "outpost_landingpad.glb");
+        loadHeroGlb(9, assetsDirectory + "/models/outpost_beacon.glb", "outpost_beacon.glb");
+    }
 }
 
 BuildRenderer::~BuildRenderer() {
+    for (const auto& [id, batches] : heroGlbs_) {
+        for (const HeroGlbBatch& b : batches) {
+            glDeleteBuffers(1, &b.vbo);
+            glDeleteBuffers(1, &b.ibo);
+            glDeleteVertexArrays(1, &b.vao);
+        }
+    }
+    for (GLuint t : glbTextures_) glDeleteTextures(1, &t);
     if (instanceVbo_) glDeleteBuffers(1, &instanceVbo_);
     glDeleteVertexArrays(kArchShapeCount, vaos_.data());
     meshes_.destroy();
     if (program_) glDeleteProgram(program_);
+    if (glbProgram_) glDeleteProgram(glbProgram_);
     if (noise_) glDeleteTextures(1, &noise_);
+    if (whiteTex_) glDeleteTextures(1, &whiteTex_);
+    if (flatNormalTex_) glDeleteTextures(1, &flatNormalTex_);
+}
+
+void BuildRenderer::loadHeroGlb(uint16_t prefabId, const std::string& path, const char* label) {
+    model::GltfFile file;
+    std::string error;
+    std::vector<std::string> warnings;
+    if (!model::readGltf(path, file, error, warnings)) return;
+
+    std::unordered_map<int, GLuint> uploaded;
+    auto getTex = [&](int imgIdx, bool srgb, GLuint fallback) -> GLuint {
+        if (imgIdx < 0 || size_t(imgIdx) >= file.images.size()) return fallback;
+        const int key = imgIdx * 2 + (srgb ? 1 : 0);
+        if (auto it = uploaded.find(key); it != uploaded.end()) return it->second;
+        Image decoded;
+        std::string decErr;
+        if (!decodeImage(file.images[size_t(imgIdx)].bytes, file.images[size_t(imgIdx)].mime, decoded, decErr)) {
+            uploaded[key] = fallback;
+            return fallback;
+        }
+        const GLuint tex = uploadGlbTexture(decoded, srgb);
+        glbTextures_.push_back(tex);
+        uploaded[key] = tex;
+        return tex;
+    };
+
+    std::vector<HeroGlbBatch> batches;
+    for (const model::GltfNode& node : file.nodes) {
+        if (node.mesh < 0 || size_t(node.mesh) >= file.meshes.size()) continue;
+        for (const model::GltfPrimitive& srcPrim : file.meshes[size_t(node.mesh)]) {
+            if (srcPrim.pos.empty() || srcPrim.idx.empty()) continue;
+            model::GltfPrimitive prim = srcPrim;
+            if (prim.tan.empty() && !prim.nrm.empty() && !prim.uv0.empty()) model::generateTangents(prim);
+            const size_t nVerts = prim.vertexCount();
+            std::vector<HeroGlbVertex> verts(nVerts);
+            for (size_t i = 0; i < nVerts; ++i) {
+                float p[3], n[3] = {0, 1, 0}, t[3] = {1, 0, 0};
+                model::matPoint(node.world, &prim.pos[i * 3], p);
+                if (prim.nrm.size() >= (i + 1) * 3) model::matVector(node.world, &prim.nrm[i * 3], n);
+                const float nLen = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                if (nLen > 1e-6f) { n[0] /= nLen; n[1] /= nLen; n[2] /= nLen; }
+                float tw = 1.0f;
+                if (prim.tan.size() >= (i + 1) * 4) {
+                    model::matVector(node.world, &prim.tan[i * 4], t);
+                    const float tLen = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+                    if (tLen > 1e-6f) { t[0] /= tLen; t[1] /= tLen; t[2] /= tLen; }
+                    tw = prim.tan[i * 4 + 3];
+                }
+                const float u = prim.uv0.size() >= (i + 1) * 2 ? prim.uv0[i * 2] : 0.0f;
+                const float v = prim.uv0.size() >= (i + 1) * 2 ? prim.uv0[i * 2 + 1] : 0.0f;
+                float cr = 0.0f, cg = 1.0f, cb = 0.5f, ca = 1.0f;
+                if (prim.col.size() >= (i + 1) * 4) {
+                    cr = float(prim.col[i * 4 + 0]) / 255.0f;
+                    cg = float(prim.col[i * 4 + 1]) / 255.0f;
+                    cb = float(prim.col[i * 4 + 2]) / 255.0f;
+                    ca = float(prim.col[i * 4 + 3]) / 255.0f;
+                }
+                verts[i] = {p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1], t[2], tw, u, v, cr, cg, cb, ca};
+            }
+
+            HeroGlbBatch batch;
+            batch.indexCount = GLsizei(prim.idx.size());
+            batch.baseTex = whiteTex_;
+            batch.mrTex = whiteTex_;
+            batch.normalTex = flatNormalTex_;
+            if (prim.material >= 0 && size_t(prim.material) < file.materials.size()) {
+                const model::ModelMaterial& m = file.materials[size_t(prim.material)];
+                std::memcpy(batch.baseColor, m.baseColor, sizeof(batch.baseColor));
+                batch.metallic = m.metallic;
+                batch.roughness = m.roughness;
+                batch.normalScale = m.normalScale;
+                std::memcpy(batch.emissive, m.emissive, sizeof(batch.emissive));
+                batch.emissiveStrength = m.emissiveStrength;
+                batch.role = heroRoleFromName(m.name);
+                if (m.base.present()) batch.baseTex = getTex(m.base.image, true, whiteTex_);
+                if (m.metalRough.present()) batch.mrTex = getTex(m.metalRough.image, false, whiteTex_);
+                if (m.normal.present()) batch.normalTex = getTex(m.normal.image, false, flatNormalTex_);
+            }
+
+            glGenVertexArrays(1, &batch.vao);
+            glGenBuffers(1, &batch.vbo);
+            glGenBuffers(1, &batch.ibo);
+            glBindVertexArray(batch.vao);
+            glBindBuffer(GL_ARRAY_BUFFER, batch.vbo);
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(verts.size() * sizeof(HeroGlbVertex)), verts.data(), GL_STATIC_DRAW);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, batch.ibo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(prim.idx.size() * sizeof(uint32_t)), prim.idx.data(), GL_STATIC_DRAW);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(HeroGlbVertex), reinterpret_cast<void*>(offsetof(HeroGlbVertex, px)));
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(HeroGlbVertex), reinterpret_cast<void*>(offsetof(HeroGlbVertex, nx)));
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(HeroGlbVertex), reinterpret_cast<void*>(offsetof(HeroGlbVertex, tx)));
+            glEnableVertexAttribArray(3);
+            glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(HeroGlbVertex), reinterpret_cast<void*>(offsetof(HeroGlbVertex, u)));
+            glEnableVertexAttribArray(4);
+            glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, sizeof(HeroGlbVertex), reinterpret_cast<void*>(offsetof(HeroGlbVertex, cr)));
+            batches.push_back(batch);
+        }
+    }
+    glBindVertexArray(0);
+    if (!batches.empty()) {
+        std::fprintf(stderr, "build: loaded %s (%zu batches)\n", label, batches.size());
+        heroGlbs_[prefabId] = std::move(batches);
+    }
 }
 
 void BuildRenderer::packBuckets(const std::array<std::vector<WorldBox>, kArchShapeCount>& buckets,
@@ -246,10 +534,27 @@ void BuildRenderer::packBuckets(const std::array<std::vector<WorldBox>, kArchSha
 void BuildRenderer::setStructures(const std::vector<StructureRecord>& structures) {
     std::array<std::vector<WorldBox>, kArchShapeCount> buckets;
     staticTotal_ = 0;
+    heroInstances_.clear();
     std::vector<model::ModelInstance> dressed;
     for (const StructureRecord& s : structures) {
         if (model::ModelInstance instance; gpu_ && model::dressStructure(gpu_->catalog(), s, instance)) {
             dressed.push_back(std::move(instance));
+            continue;
+        }
+        if (heroGlbs_.find(s.prefabId) != heroGlbs_.end()) {
+            HeroInstance hi;
+            hi.prefabId = s.prefabId;
+            hi.x = s.x;
+            hi.y = s.y;
+            hi.z = s.z;
+            hi.cosYaw = float(std::cos(double(s.yaw)));
+            hi.sinYaw = float(std::sin(double(s.yaw)));
+            hi.scale = std::clamp(s.scale, 0.25f, 4.0f);
+            hi.tint[0] = float((s.colorRgba >> 24) & 0xFFu) / 255.0f;
+            hi.tint[1] = float((s.colorRgba >> 16) & 0xFFu) / 255.0f;
+            hi.tint[2] = float((s.colorRgba >> 8) & 0xFFu) / 255.0f;
+            hi.tint[3] = float(s.colorRgba & 0xFFu) / 255.0f;
+            heroInstances_.push_back(hi);
             continue;
         }
         for (const WorldBox& wb : structureBoxes(s)) {
@@ -281,7 +586,8 @@ void BuildRenderer::draw(const BuildView& view, const PlacementPreview* ghost) {
         if (ghostTotal > 0) packBuckets(gBuckets, ghost->valid ? 1.0f : 2.0f, ghostData, gOffsets, gCounts);
     }
     const bool dressed = models_ && !models_->empty();
-    if (staticTotal_ == 0 && ghostTotal == 0 && !dressed && !ghostDressed) return;
+    const bool hasHeroes = !heroInstances_.empty();
+    if (staticTotal_ == 0 && ghostTotal == 0 && !dressed && !ghostDressed && !hasHeroes) return;
 
     SiteView sv;
     sv.originKm = view.originKm;
@@ -295,10 +601,51 @@ void BuildRenderer::draw(const BuildView& view, const PlacementPreview* ghost) {
     sv.time = view.time;
     sv.cityHeightTex = view.cityHeightTex;
 
-    if (dressed) models_->draw(sv);
-    setSiteCommon(program_, sv, noise_);
     const float axes[9] = {float(view.east.x), float(view.east.y), float(view.east.z), float(view.up.x), float(view.up.y),
                            float(view.up.z), float(view.north.x), float(view.north.y), float(view.north.z)};
+
+    if (dressed) models_->draw(sv);
+
+    if (hasHeroes) {
+        glDisable(GL_BLEND);
+        setSiteCommon(glbProgram_, sv, noise_);
+        glUniformMatrix3fv(glGetUniformLocation(glbProgram_, "uAxesF"), 1, GL_FALSE, axes);
+        setInt(glbProgram_, "uBaseTex", 1);
+        setInt(glbProgram_, "uMrTex", 2);
+        setInt(glbProgram_, "uNormalTex", 3);
+        const GLint locPos = glGetUniformLocation(glbProgram_, "uInstPos");
+        const GLint locRot = glGetUniformLocation(glbProgram_, "uInstRot");
+        const GLint locTint = glGetUniformLocation(glbProgram_, "uInstTint");
+        const GLint locBaseCol = glGetUniformLocation(glbProgram_, "uBaseColor");
+        const GLint locEmis = glGetUniformLocation(glbProgram_, "uEmissive");
+        for (const HeroInstance& hi : heroInstances_) {
+            const auto it = heroGlbs_.find(hi.prefabId);
+            if (it == heroGlbs_.end()) continue;
+            glUniform4f(locPos, hi.x, hi.y, hi.z, hi.scale);
+            glUniform2f(locRot, hi.cosYaw, hi.sinYaw);
+            glUniform4fv(locTint, 1, hi.tint);
+            for (const HeroGlbBatch& b : it->second) {
+                glUniform4fv(locBaseCol, 1, b.baseColor);
+                setFloat(glbProgram_, "uMetallic", b.metallic);
+                setFloat(glbProgram_, "uRoughness", b.roughness);
+                setFloat(glbProgram_, "uNormalScale", b.normalScale);
+                glUniform3fv(locEmis, 1, b.emissive);
+                setFloat(glbProgram_, "uEmissiveStrength", b.emissiveStrength);
+                setInt(glbProgram_, "uRole", b.role);
+                glActiveTexture(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, b.baseTex);
+                glActiveTexture(GL_TEXTURE2);
+                glBindTexture(GL_TEXTURE_2D, b.mrTex);
+                glActiveTexture(GL_TEXTURE3);
+                glBindTexture(GL_TEXTURE_2D, b.normalTex);
+                glBindVertexArray(b.vao);
+                glDrawElements(GL_TRIANGLES, b.indexCount, GL_UNSIGNED_INT, nullptr);
+            }
+        }
+        glActiveTexture(GL_TEXTURE0);
+    }
+
+    setSiteCommon(program_, sv, noise_);
     glUniformMatrix3fv(glGetUniformLocation(program_, "uAxesF"), 1, GL_FALSE, axes);
     glUniform1fv(glGetUniformLocation(program_, "uTiles"), 9, kBuiltTileM);
 

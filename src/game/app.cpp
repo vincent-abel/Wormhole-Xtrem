@@ -216,7 +216,7 @@ void Game::startWorld() {
     townCrowd_ = std::make_unique<CrowdRenderer>(findAssetsDirectory(opt_.assetsDir));
     farSettlements_ = std::make_unique<SettlementRenderer>();
     bridgeRenderer_ = std::make_unique<BridgeRenderer>();
-    buildRenderer_ = std::make_unique<build::BuildRenderer>(modelGpu_);
+    buildRenderer_ = std::make_unique<build::BuildRenderer>(modelGpu_, findAssetsDirectory(opt_.assetsDir));
     resourceRenderer_ = std::make_unique<ResourceRenderer>();
     environment_ = std::make_unique<Environment>(findAssetsDirectory(opt_.assetsDir));
     warmUpSite();

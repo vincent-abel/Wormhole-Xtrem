@@ -759,9 +759,9 @@ void main() {
         col += vec3(0.10, 0.45, 0.65) * 0.15 * uNight * float(!ruins);
         done = true;
     } else if (kind == 8) {
-        // The glowing head of a lamp: dim by day, bright at night.
+        // The glowing head of a lamp: off at noon, bright from dusk through night.
         albedo = vTint.rgb * 0.8;
-        glow = vTint.rgb * (ruins ? 0.0 : (0.35 + 2.6 * uNight));
+        glow = vTint.rgb * (ruins ? 0.0 : 2.6 * uNight);
         rough = 0.3;
     } else if (kind == 6) {
         // Organic foliage cluster (courtyard or sky-garden trees)

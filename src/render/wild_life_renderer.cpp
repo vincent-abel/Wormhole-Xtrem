@@ -55,6 +55,19 @@ void main() {
     float s = aLook.x, seed = aLook.y, t = uTime;
     int part = int(aData.x + 0.5);
     vec3 p = aPos * s;
+    if (part == 0 || part == 2) {
+        // Per-tree silhouette variation: varied crown width/height ratio and subtle organic lean.
+        float h1 = fract(sin(seed * 91.3458) * 47453.5453);
+        float h2 = fract(sin(seed * 127.1317 + 1.7) * 43758.5453);
+        float h3 = fract(sin(seed * 269.5123 + 3.1) * 29713.1921);
+        float widthVar = 0.80 + 0.42 * h1;
+        float heightVar = 0.88 + 0.26 * h2;
+        p.xz *= widthVar;
+        p.y *= heightVar;
+        float lean = (h3 - 0.5) * 0.06 * aPos.y * aPos.y * s;
+        p.x += lean;
+        p.z += (h1 - 0.5) * 0.04 * aPos.y * aPos.y * s;
+    }
     float c = cos(where.w), sn = sin(where.w);
     vec3 local = vec3(where.x + p.x * c + p.z * sn, where.y + p.y, where.z - p.x * sn + p.z * c);
     float gust = 0.6 + 0.4 * sin(t * 0.31 + where.x * 0.02 + seed * 3.0) * sin(t * 0.17 + where.z * 0.03);
@@ -101,10 +114,12 @@ void main() {
     // The cut-outs: needles along a branch, the leaflets of a frond, the petals of a flower.
     if (part == 2) {
         float off = abs(v - 0.5) * 2.0;
-        float width = (1.0 - pow(u, 1.6)) * 0.95 + 0.05;
-        float twigs = abs(fract(u * 7.0 - off * 1.2) - 0.5) * 2.0;
-        float inside = (1.0 - smoothstep(width * 0.8, width, off)) * mix(1.0, smoothstep(0.15, 0.55, twigs) * 0.4 + 0.6 * (1.0 - off), clamp(d / 60.0, 0.0, 1.0) < 0.5 ? 1.0 : 0.6);
-        inside = max(inside, 1.0 - smoothstep(0.06, 0.12, off));
+        float tuft = 0.80 + 0.20 * sin(u * 21.0 + vSeed * 17.0) * cos(u * 9.0 - vSeed * 7.0);
+        float width = ((1.0 - pow(u, 1.5)) * 0.92 + 0.08) * tuft;
+        float twigs = abs(fract(u * 8.0 - off * 1.35 + vSeed * 2.3) - 0.5) * 2.0;
+        float farFill = smoothstep(0.05, 0.30, d);
+        float inside = (1.0 - smoothstep(width * 0.72, width, off)) * mix(smoothstep(0.12, 0.55, twigs) * 0.45 + 0.55 * (1.0 - off * 0.85), 1.0, farFill * 0.75);
+        inside = max(inside, 1.0 - smoothstep(0.06, 0.13, off));
         if (cut(inside)) discard;
     } else if (part == 3 || part == 13) {
         float off = abs(v - 0.5) * 2.0;
@@ -131,41 +146,48 @@ void main() {
     float grain = rich(vModel * 3.1 + vSeed * 7.0);
     float shade = 0.85 + 0.3 * fract(vSeed * 13.7);
     vec3 albedo, glow = vec3(0.0);
-    float translucent = 0.0, gloss = 0.03, open = 1.0;
+    float translucent = 0.0, gloss = 0.03, open = 1.0, groundAO = 1.0;
     if (part == 0) {
-        // Bark; ringed on a palm, dark on its nuts.
+        // Bark; ringed on a palm, dark on its nuts, with crisp root-collar ground contact AO and damp moss near soil.
         float rings = vData.z > 0.5 && vData.z < 1.5 ? 0.75 + 0.25 * smoothstep(0.2, 0.6, abs(fract(vModel.y * 38.0) - 0.5) * 2.0) : 1.0;
         float ridge = rich(vec3(atan(vModel.x, vModel.z) * 2.2, vModel.y * 6.0, vSeed * 5.0));
         albedo = uBark * (0.55 + 0.8 * ridge) * rings * (vData.z > 1.5 ? 0.45 : 1.0);
-        open = mix(0.6, 1.0, clamp(vModel.y, 0.0, 1.0));
+        float collar = smoothstep(0.0, 0.13, vModel.y);
+        albedo *= mix(vec3(0.56, 0.62, 0.50), vec3(1.0), collar);
+        groundAO = mix(0.22, 1.0, smoothstep(0.0, 0.16, vModel.y));
+        open = groundAO * mix(0.58, 1.0, smoothstep(0.05, 0.85, vModel.y));
     } else if (part == 2) {
-        albedo = uNeedle * (0.75 + 0.5 * grain) * shade * (0.75 + 0.35 * u);
-        translucent = 0.35;
-        open = mix(0.45, 1.0, clamp(vModel.y * 0.6 + u * 0.5, 0.0, 1.0));
+        vec3 tipTint = mix(vec3(0.86, 0.94, 0.88), vec3(1.16, 1.12, 0.86), u);
+        albedo = uNeedle * tipTint * (0.76 + 0.48 * grain) * shade * (0.72 + 0.38 * u);
+        translucent = 0.48;
+        groundAO = mix(0.62, 1.0, smoothstep(0.04, 0.20, vModel.y));
+        open = groundAO * mix(0.42, 1.0, clamp(vModel.y * 0.55 + u * 0.55, 0.0, 1.0));
     } else if (part == 3) {
         albedo = uLeaf * (0.8 + 0.4 * grain) * shade * mix(vec3(0.85, 0.9, 0.7), vec3(1.15, 1.05, 0.85), u);
-        translucent = 0.6;
+        translucent = 0.68;
         gloss = 0.08;
     } else if (part == 4 || part == 12 || part == 11) {
         // A blade: dark at its foot, in the shade of the others, lighter and yellower to its tip.
         vec3 tip = part == 12 ? uDryLeaf * 1.5 : part == 11 ? mix(uGrass, uAlienTip, 0.55) : uGrass * vec3(1.15, 1.1, 0.75);
         vec3 foot = (part == 12 ? uDryLeaf * 0.9 : uGrass * 0.8);
         albedo = mix(foot, tip, smoothstep(0.0, 1.0, u)) * (0.8 + 0.4 * v) * (0.85 + 0.3 * grain);
-        open = mix(0.6, 1.0, u);
-        translucent = 0.5;
+        open = mix(0.55, 1.0, u);
+        translucent = 0.55;
         if (part == 11) glow = uGlow * uGlows * smoothstep(0.7, 1.0, u) * (0.2 + 2.5 * uNight);
     } else if (part == 5) {
         int which = int(floor(vData.w / 10.0 + 0.01));
         vec2 q = vec2(u, v) * 2.0 - 1.0;
         albedo = which == 0 ? uBloom[0] : which == 1 ? uBloom[1] : uBloom[2];
         albedo = mix(vec3(0.85, 0.65, 0.12), albedo, smoothstep(0.18, 0.3, length(q))) * (0.85 + 0.3 * grain);
-        translucent = 0.4;
+        translucent = 0.45;
     } else if (part == 6) {
         // Cactus and succulent: waxy, ribbed, with pale spines in rows.
         vec3 flesh = vData.w > 0.5 ? mix(uLeaf, vec3(0.32, 0.45, 0.42), 0.6) : mix(uLeaf, vec3(0.20, 0.36, 0.16), 0.5);
         float spines = vData.w > 0.5 ? 0.0 : step(0.92, fract(v * 12.0 + 0.5)) * step(0.6, fract(u * 30.0));
         albedo = mix(flesh * (0.75 + 0.4 * grain), vec3(0.75, 0.7, 0.55), spines * 0.6);
         if (vData.w > 0.5) albedo = mix(albedo, albedo * 1.4 + vec3(0.05, 0.03, 0.0), smoothstep(0.85, 1.0, u));   // dry tips
+        groundAO = mix(0.32, 1.0, smoothstep(0.0, 0.14, vModel.y));
+        open = groundAO;
         gloss = 0.12;
     } else if (part == 7) {
         // The body of a strange plant: its own colour, banded; the top of a parasol's disc in that of its tips.
@@ -175,6 +197,8 @@ void main() {
         if (vData.z > 2.5 && vData.z < 3.5) albedo = uAlienBody * 0.4;
         if (vData.z > 3.5 && vData.z < 4.5) albedo = mix(uAlienBody, vec3(0.8, 0.78, 0.7), 0.6);
         if (vData.z > 4.5) { albedo = uAlienBody * 0.5; glow = uGlow * uGlows * 0.15; }
+        groundAO = mix(0.28, 1.0, smoothstep(0.0, 0.14, vModel.y));
+        open = groundAO;
         gloss = 0.08;
     } else if (part == 8) {
         // What glows: bulbs, caps, the tips of the tendrils. By day it is only bright; at night it shines,
@@ -197,15 +221,21 @@ void main() {
         albedo = mix(uAlienBody, uAlienTip, 0.3 * u) * (0.8 + 0.4 * grain) * shade;
         translucent = 0.6;
     }
+    float farTree = smoothstep(0.12, 0.55, d);
+    vec3 litN = normalize(mix(n, uAxesUp, (part == 2 || part == 3) ? 0.32 * farTree : 0.0));
     float sun = cityShadow(vLocal);
-    float grey = dot(uSky, vec3(0.3, 0.5, 0.2));
-    float upward = 0.5 + 0.5 * dot(n, uAxesUp);
-    vec3 ambient = skyAmbient(n, open);
-    float facing = dot(n, uSunDir);
-    vec3 direct = uSunColor * sun * (sheet ? max(facing * 0.75 + 0.25, 0.0) : max(facing, 0.0));
-    vec3 col = albedo * (direct + ambient + 0.02);
-    col += albedo * vec3(0.9, 1.0, 0.6) * uSunColor * sun * max(-facing, 0.0) * translucent * pow(max(dot(-view, uSunDir), 0.0), 2.0);
-    col += uSunColor * sun * pow(max(dot(n, normalize(uSunDir + view)), 0.0), part == 9 ? 80.0 : 30.0) * gloss;
+    float upward = 0.5 + 0.5 * dot(litN, uAxesUp);
+    vec3 ambient = skyAmbient(litN, open);
+    vec3 moon = uNight * vec3(0.028, 0.042, 0.068) * (0.45 + 0.55 * max(dot(litN, -uSunDir), 0.0)) * open;
+    float facing = dot(litN, uSunDir);
+    float directAO = mix(0.42, 1.0, groundAO);
+    vec3 direct = uSunColor * sun * directAO * (sheet ? max(facing * 0.75 + 0.25, 0.0) : max(facing, 0.0));
+    vec3 col = albedo * (direct + ambient + moon + 0.02 * open);
+    // Subsurface backlit leaf/needle translucency + warm sunlit outer-foliage scatter.
+    float backScatter = pow(max(dot(-view, uSunDir), 0.0), 2.5) * (0.35 + 0.65 * max(-facing, 0.0));
+    float edgeScatter = 0.18 * (0.5 + 0.5 * facing) * smoothstep(0.15, 0.9, u);
+    col += albedo * vec3(0.85, 1.0, 0.52) * uSunColor * sun * translucent * (backScatter + edgeScatter) * directAO;
+    col += uSunColor * sun * directAO * pow(max(dot(litN, normalize(uSunDir + view)), 0.0), part == 9 ? 80.0 : 30.0) * gloss;
     col = haze(col, d) + glow * exp(-d / max(uHazeKm * 2.0, 0.5));
     oCol = vec4(col, 1.0);
 })";

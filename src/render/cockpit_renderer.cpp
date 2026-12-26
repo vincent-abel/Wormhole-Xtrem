@@ -5,10 +5,15 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "core/hash.h"
+#include "image/image_decode.h"
+#include "model/gltf.h"
+#include "model/tangents.h"
 #include "render/gl_util.h"
 #include "render/cockpit_mesh.h"
 #include "render/pbr_glsl.h"
@@ -424,12 +429,288 @@ void main() {
     oCol = vec4(toDisplay(light) * (1.0 - 0.5 * uOutside * (1.0 - through * toSun)), veil);
 })";
 
+const char* kGlbVs = R"(#version 450 core
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec4 aTan;
+layout(location=3) in vec2 aUv;
+layout(location=4) in vec4 aCol;
+uniform mat4 uViewProj;
+uniform mat3 uShip;
+uniform vec3 uEye;
+uniform vec3 uLever;
+uniform vec3 uStickAt;
+uniform float uThrottle;
+uniform vec2 uStick;
+uniform float uTime;
+uniform int uRole;
+uniform sampler2D uTowers;
+out vec3 vModel;
+out vec3 vModelN;
+out vec4 vT;
+out vec2 vUv;
+out vec4 vCol;
+flat out float vTowers;
+void turnAbout(inout vec3 p, inout vec3 n, inout vec3 t, vec3 hinge, float forward, float right) {
+    vec3 d = p - hinge;
+    float c = cos(forward), s = sin(forward);
+    d.yz = vec2(d.y * c + d.z * s, -d.y * s + d.z * c);
+    n.yz = vec2(n.y * c + n.z * s, -n.y * s + n.z * c);
+    t.yz = vec2(t.y * c + t.z * s, -t.y * s + t.z * c);
+    c = cos(right); s = sin(right);
+    d.xy = vec2(d.x * c + d.y * s, -d.x * s + d.y * c);
+    n.xy = vec2(n.x * c + n.y * s, -n.x * s + n.y * c);
+    t.xy = vec2(t.x * c + t.y * s, -t.x * s + t.y * c);
+    p = hinge + d;
+}
+void main() {
+    vec3 p = aPos, n = aNormal, t = aTan.xyz;
+    if (uRole == 10) turnAbout(p, n, t, uLever, uThrottle, 0.0);
+    else if (uRole == 11) turnAbout(p, n, t, uStickAt, uStick.y, uStick.x);
+    else if (uRole == 12) {
+        p.y += 0.004 * sin(uTime * 2.2);
+        turnAbout(p, n, t, uStickAt, uStick.y * 1.4, uStick.x * 1.4);
+    }
+    vModel = p;
+    vModelN = n;
+    vT = vec4(t, aTan.w);
+    vUv = aUv;
+    vCol = aCol;
+    vTowers = texelFetch(uTowers, ivec2(0), 0).r;
+    gl_Position = uViewProj * vec4(uShip * ((p - uEye) * 0.001), 1.0);
+})";
+
+const char* kGlbFsHead = R"(#version 450 core
+in vec3 vModel;
+in vec3 vModelN;
+in vec4 vT;
+in vec2 vUv;
+in vec4 vCol;
+flat in float vTowers;
+uniform mat3 uShip;
+uniform vec3 uEye;
+uniform vec3 uSunDir, uSunModel, uSunColor, uSkyUp, uSkyAbove, uSkyBelow;
+uniform vec3 uBounce, uCabin;
+uniform float uAccent, uTime, uTowersShare, uScreenGain, uKeysGain;
+uniform vec4 uPane[35];
+uniform int uStrutCount;
+uniform vec4 uStrut[128];
+uniform vec2 uBubbleEnds;
+uniform int uLightCount;
+uniform vec3 uLightAt[16];
+uniform vec3 uLightColor[16];
+uniform sampler2D uInstruments;
+uniform sampler2D uBaseTex, uMrTex, uNormalTex;
+uniform vec4 uBaseColor;
+uniform float uMetallic, uRoughness, uNormalScale, uEmissiveStrength, uClearcoat;
+uniform vec3 uEmissive;
+uniform int uRole;
+out vec4 oCol;
+float sunThrough(vec3 p) {
+    if (uStrutCount > 0) {
+        vec3 s = uSunModel;
+        float t = 1e9;
+        if (abs(s.x) > 1e-4) t = min(t, ((s.x > 0.0 ? 1.30 : -1.30) - p.x) / s.x);
+        if (s.y > 1e-4) t = min(t, (0.95 - p.y) / s.y);
+        if (abs(s.z) > 1e-4) t = min(t, ((s.z > 0.0 ? uBubbleEnds.y : uBubbleEnds.x) - p.z) / s.z);
+        vec3 h = p + s * max(t, 0.0);
+        float sill = mix(-0.89, -0.42, clamp((h.z + 2.75) / 2.2, 0.0, 1.0));
+        float lit = smoothstep(-0.02, 0.03, h.y - sill) * (1.0 - smoothstep(uBubbleEnds.y - 0.03, uBubbleEnds.y - 0.005, h.z));
+        for (int i = 0; i < uStrutCount && lit > 0.0; ++i) {
+            vec3 a = uStrut[2 * i].xyz, ab = uStrut[2 * i + 1].xyz - a, w0 = p - a;
+            float b = dot(s, ab), c = dot(ab, ab), d = dot(s, w0), e = dot(ab, w0), den = c - b * b;
+            float u = den > 1e-7 ? clamp((e - b * d) / den, 0.0, 1.0) : 0.0;
+            vec3 q = a + ab * u;
+            float along = dot(q - p, s);
+            if (along <= 0.0) continue;
+            float miss = length(p + s * along - q), w = uStrut[2 * i].w, soft = 0.004 + 0.012 * along;
+            lit *= smoothstep(w - soft, w + soft, miss);
+        }
+        return lit;
+    }
+    float lit = 0.0;
+    for (int i = 0; i < 7; ++i) {
+        vec4 plane = uPane[i * 5];
+        float toward = dot(plane.xyz, uSunModel);
+        if (abs(toward) < 1e-4) continue;
+        float t = -(dot(plane.xyz, p) + plane.w) / toward;
+        if (t <= 0.0) continue;
+        vec3 h = p + uSunModel * t;
+        float inside = min(min(dot(uPane[i * 5 + 1].xyz, h) + uPane[i * 5 + 1].w, dot(uPane[i * 5 + 2].xyz, h) + uPane[i * 5 + 2].w),
+                           min(dot(uPane[i * 5 + 3].xyz, h) + uPane[i * 5 + 3].w, dot(uPane[i * 5 + 4].xyz, h) + uPane[i * 5 + 4].w));
+        lit = max(lit, smoothstep(0.0, 0.012 + 0.02 * t, inside - 0.036));
+    }
+    return lit;
+}
+vec3 toDisplay(vec3 col) { return pow(1.0 - exp(-col * 1.15), vec3(1.0 / 2.2)); }
+)";
+
+const char* kGlbFsBody = R"(
+void main() {
+    vec3 gnModel = normalize(vModelN);
+    vec3 view = uShip * normalize(uEye - vModel);
+
+    // Role 20: Live dynamic MFD screen behind anti-reflective cockpit glass
+    if (uRole == 20) {
+        vec3 n = normalize(uShip * gnModel);
+        vec3 picture = texture(uInstruments, vUv).rgb;
+        vec2 dots = vUv * vec2(1024.0);
+        float mesh = 0.90 + 0.10 * clamp(sin(dots.x * 6.2832) * sin(dots.y * 6.2832) + 0.7, 0.0, 1.0) * clamp(1.5 - 2.0 * fwidth(dots.x), 0.0, 1.0);
+        vec3 glow = picture * mesh * uScreenGain;
+        float f = 0.03 + 0.97 * pow(1.0 - max(dot(n, view), 0.0), 5.0);
+        float band = smoothstep(0.75, 1.0, sin(dot(vModel, vec3(9.0, 14.0, 4.0)))) * 0.6 + 0.4;
+        vec3 col = (f + 0.010 * band) * (uSkyAbove * 0.7 + uBounce * 2.5 + uCabin * 8.0);
+        oCol = vec4(toDisplay(col + glow), 1.0);
+        return;
+    }
+
+    // Role 21: Backlit keycap legends from live instrument atlas
+    if (uRole == 21) {
+        vec3 n = normalize(uShip * gnModel);
+        vec3 legend = texture(uInstruments, vUv).rgb;
+        vec3 albedo = vec3(0.05) + legend * 0.22;
+        vec3 glow = legend * uKeysGain;
+        vec3 col = pbrAmbient(albedo, 0.0, 0.40, n, view, 0.85, uSkyUp, uSkyAbove, uSkyBelow) * 0.6 + albedo * (uBounce + uCabin);
+        oCol = vec4(toDisplay(col + glow), 1.0);
+        return;
+    }
+
+    // Roles 3, 4, 5: Subtle emissive accent edge-lighting (cyan / gold / amber)
+    if (uRole >= 3 && uRole <= 5) {
+        vec3 glow = uEmissive * uEmissiveStrength * (0.45 + 0.85 * uAccent);
+        oCol = vec4(toDisplay(glow), 1.0);
+        return;
+    }
+
+    // Role 6: Overhead cabin lamps
+    if (uRole == 6) {
+        vec3 glow = uEmissive * uCabin * 36.0;
+        oCol = vec4(toDisplay(glow), 1.0);
+        return;
+    }
+
+    // Role 7: Illuminated status LEDs & guarded pushbutton indicators
+    if (uRole == 7) {
+        vec3 glow = uEmissive * uEmissiveStrength * (0.65 + 0.45 * uAccent);
+        oCol = vec4(toDisplay(glow), 1.0);
+        return;
+    }
+
+    // Role 12: Runic floating cyan-gold crystalline steering focal orb
+    if (uRole == 12) {
+        vec3 n = normalize(uShip * gnModel);
+        float ndv = max(dot(n, view), 0.0);
+        float fres = pow(1.0 - ndv, 2.4);
+        float pulse = 0.88 + 0.12 * sin(uTime * 2.8 + vModel.y * 18.0);
+        vec3 coreCol = mix(vec3(0.18, 0.78, 1.0), vec3(1.0, 0.78, 0.28), fres * 0.75);
+        vec3 col = coreCol * (0.45 + 1.15 * fres) * pulse;
+        col += pbrLight(vec3(0.95), 0.1, 0.08, n, view, uSunDir, uSunColor * 0.9);
+        oCol = vec4(toDisplay(col), 1.0);
+        return;
+    }
+
+    // Roles 0, 10, 11: Full PBR interior surfaces, throttle & flight stick/yoke with COLOR_0 curvature wear & cavity AO
+    vec3 T = normalize(vT.xyz - gnModel * dot(vT.xyz, gnModel));
+    vec3 B = cross(gnModel, T) * (vT.w < 0.0 ? -1.0 : 1.0);
+    vec3 nmap = texture(uNormalTex, vUv).rgb * 2.0 - 1.0;
+    nmap.xy *= uNormalScale;
+    vec3 nModel = normalize(T * nmap.x + B * nmap.y + gnModel * max(nmap.z, 0.14));
+    vec3 n = normalize(uShip * nModel);
+    vec3 gn = normalize(uShip * gnModel);
+
+    vec4 baseSample = texture(uBaseTex, vUv);
+    vec4 mrSample = texture(uMrTex, vUv);
+    float wear = vCol.r;
+    float cavAo = vCol.g;
+    float tone = vCol.b;
+
+    vec3 albedo = baseSample.rgb * uBaseColor.rgb;
+    albedo *= mix(0.90, 1.10, tone);
+    albedo *= mix(1.0, 1.14, wear * 0.45);
+    albedo *= mix(0.56, 1.0, cavAo);
+
+    float metal = clamp(uMetallic * mrSample.b + wear * 0.12 * (1.0 - uMetallic), 0.0, 1.0);
+    float rough = clamp(uRoughness * mrSample.g + 0.06 * (1.0 - cavAo) - 0.05 * wear, 0.08, 0.94);
+    float ao = mix(0.62, 1.0, cavAo) * (0.68 + 0.32 * smoothstep(-1.15, -0.25, vModel.y));
+
+    float sun = dot(uSunColor, vec3(1.0)) > 1e-4 ? sunThrough(vModel) * mix(1.0, vTowers, uTowersShare) : 0.0;
+    vec3 sunLight = uSunColor * (0.92 * sun);
+    vec3 col = pbrLight(albedo, metal, rough, n, view, uSunDir, sunLight);
+    if (uClearcoat > 0.5) {
+        col += 0.45 * pbrLight(vec3(0.0), 0.0, 0.12, gn, view, uSunDir, sunLight);
+    }
+    col += pbrAmbient(albedo, metal, rough, n, view, ao, uSkyUp, uSkyAbove, uSkyBelow) * 0.78;
+    vec3 diffuse = albedo * (1.0 - 0.7 * metal) + 0.04 * metal;
+    col += diffuse * ao * (uBounce + uCabin * (0.50 + 0.50 * max(nModel.y * -0.5 + 0.5, 0.0)) + vec3(0.024, 0.028, 0.036));
+    for (int i = 0; i < uLightCount; ++i) {
+        vec3 l = uLightAt[i] - vModel;
+        float d2 = dot(l, l);
+        col += diffuse * uLightColor[i] * (0.24 + 0.76 * max(dot(nModel, l) * inversesqrt(d2), 0.0)) / (0.04 + d2) * (0.45 + 0.55 * cavAo);
+    }
+    oCol = vec4(toDisplay(col), 1.0);
+})";
+
+struct CockpitGlbVertex {
+    float px, py, pz;
+    float nx, ny, nz;
+    float tx, ty, tz, tw;
+    float u, v;
+    float cr, cg, cb, ca;
+};
+
+GLuint makeSolidTex(uint8_t r, uint8_t g, uint8_t b) {
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    const uint8_t px[4] = {r, g, b, 255};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    return t;
+}
+
+GLuint uploadCockpitTex(const Image& img, bool srgb) {
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, img.width, img.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.rgba.data());
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY, 8.0f);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    return t;
+}
+
+int cockpitRoleFromName(const std::string& name) {
+    if (name.find("cockpit_screen") != std::string::npos) return 20;
+    if (name.find("cockpit_key_legend") != std::string::npos) return 21;
+    if (name.find("cockpit_seam_cyan") != std::string::npos) return 3;
+    if (name.find("cockpit_seam_gold") != std::string::npos) return 4;
+    if (name.find("cockpit_seam_amber") != std::string::npos) return 5;
+    if (name.find("cockpit_lamp_cabin") != std::string::npos) return 6;
+    if (name.find("cockpit_lamp_status") != std::string::npos) return 7;
+    if (name.find("cockpit_throttle") != std::string::npos) return 10;
+    if (name.find("cockpit_stick") != std::string::npos) return 11;
+    if (name.find("cockpit_orb_crystal") != std::string::npos) return 12;
+    return 0;
+}
+
+bool cockpitClearcoatFromName(const std::string& name) {
+    return name.find("ceramic") != std::string::npos || name.find("orange") != std::string::npos;
+}
+
 }  // namespace
 
-CockpitRenderer::CockpitRenderer() {
+CockpitRenderer::CockpitRenderer(const std::string& assetsDirectory) {
     program_ = makeProgram("cockpit", kVs, (std::string(kFsHead) + kPbrGlsl + kRunicGlsl + kFsSolid).c_str());
+    glbProgram_ = makeProgram("cockpit glb", kGlbVs, (std::string(kGlbFsHead) + kPbrGlsl + kGlbFsBody).c_str());
     glassProgram_ = makeProgram("cockpit glass", kVs, (std::string(kFsHead) + kFsGlass).c_str());
     towersProgram_ = makeProgram("cockpit towers", kTowersVs, (std::string(kTowersFsHead) + kSunShadowGlsl + kCityShadowGlsl + kTowersFs).c_str());
+    whiteTex_ = makeSolidTex(255, 255, 255);
+    flatNormalTex_ = makeSolidTex(128, 128, 255);
     glGenTextures(1, &towersTex_);
     glBindTexture(GL_TEXTURE_2D, towersTex_);
     glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, 1, 1);
@@ -456,6 +737,10 @@ CockpitRenderer::CockpitRenderer() {
             room.accentColor.insert(room.accentColor.end(), {l.r, l.g, l.b});
         }
         for (const auto& strut : mesh.struts) room.struts.insert(room.struts.end(), strut.begin(), strut.end());
+        if (!assetsDirectory.empty()) {
+            const std::string file = std::string("cockpit_") + shipDesignId(ShipDesign(design)) + ".glb";
+            loadCockpitGlb(assetsDirectory + "/models/" + file, file.c_str(), room.glbBatches);
+        }
     }
     glGenVertexArrays(1, &vao_);
     glGenBuffers(1, &vbo_);
@@ -507,6 +792,17 @@ CockpitRenderer::CockpitRenderer() {
 }
 
 CockpitRenderer::~CockpitRenderer() {
+    for (Room& r : rooms_) {
+        for (const GlbBatch& b : r.glbBatches) {
+            glDeleteBuffers(1, &b.vbo);
+            glDeleteBuffers(1, &b.ibo);
+            glDeleteVertexArrays(1, &b.vao);
+        }
+    }
+    for (GLuint t : glbTextures_) glDeleteTextures(1, &t);
+    if (whiteTex_) glDeleteTextures(1, &whiteTex_);
+    if (flatNormalTex_) glDeleteTextures(1, &flatNormalTex_);
+    if (glbProgram_) glDeleteProgram(glbProgram_);
     glDeleteFramebuffers(1, &instrumentFbo_);
     glDeleteFramebuffers(1, &towersFbo_);
     glDeleteTextures(1, &towersTex_);
@@ -517,6 +813,111 @@ CockpitRenderer::~CockpitRenderer() {
     glDeleteVertexArrays(1, &vao_);
     glDeleteProgram(program_);
     glDeleteProgram(glassProgram_);
+}
+
+bool CockpitRenderer::loadCockpitGlb(const std::string& path, const char* label, std::vector<GlbBatch>& outBatches) {
+    model::GltfFile file;
+    std::string error;
+    std::vector<std::string> warnings;
+    if (!model::readGltf(path, file, error, warnings)) return false;
+
+    std::unordered_map<int, GLuint> uploaded;
+    auto getTex = [&](int imgIdx, bool srgb, GLuint fallback) -> GLuint {
+        if (imgIdx < 0 || size_t(imgIdx) >= file.images.size()) return fallback;
+        const int key = imgIdx * 2 + (srgb ? 1 : 0);
+        if (auto it = uploaded.find(key); it != uploaded.end()) return it->second;
+        Image decoded;
+        std::string decErr;
+        if (!decodeImage(file.images[size_t(imgIdx)].bytes, file.images[size_t(imgIdx)].mime, decoded, decErr)) {
+            uploaded[key] = fallback;
+            return fallback;
+        }
+        const GLuint tex = uploadCockpitTex(decoded, srgb);
+        glbTextures_.push_back(tex);
+        uploaded[key] = tex;
+        return tex;
+    };
+
+    std::vector<GlbBatch> batches;
+    for (const model::GltfNode& node : file.nodes) {
+        if (node.mesh < 0 || size_t(node.mesh) >= file.meshes.size()) continue;
+        for (const model::GltfPrimitive& srcPrim : file.meshes[size_t(node.mesh)]) {
+            if (srcPrim.pos.empty() || srcPrim.idx.empty()) continue;
+            model::GltfPrimitive prim = srcPrim;
+            if (prim.tan.empty() && !prim.nrm.empty() && !prim.uv0.empty()) model::generateTangents(prim);
+            const size_t nVerts = prim.vertexCount();
+            std::vector<CockpitGlbVertex> verts(nVerts);
+            for (size_t i = 0; i < nVerts; ++i) {
+                float p[3], n[3] = {0, 1, 0}, t[3] = {1, 0, 0};
+                model::matPoint(node.world, &prim.pos[i * 3], p);
+                if (prim.nrm.size() >= (i + 1) * 3) model::matVector(node.world, &prim.nrm[i * 3], n);
+                const float nLen = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                if (nLen > 1e-6f) { n[0] /= nLen; n[1] /= nLen; n[2] /= nLen; }
+                float tw = 1.0f;
+                if (prim.tan.size() >= (i + 1) * 4) {
+                    model::matVector(node.world, &prim.tan[i * 4], t);
+                    const float tLen = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+                    if (tLen > 1e-6f) { t[0] /= tLen; t[1] /= tLen; t[2] /= tLen; }
+                    tw = prim.tan[i * 4 + 3];
+                }
+                const float u = prim.uv0.size() >= (i + 1) * 2 ? prim.uv0[i * 2] : 0.0f;
+                const float v = prim.uv0.size() >= (i + 1) * 2 ? prim.uv0[i * 2 + 1] : 0.0f;
+                float cr = 0.0f, cg = 1.0f, cb = 0.5f, ca = 1.0f;
+                if (prim.col.size() >= (i + 1) * 4) {
+                    cr = float(prim.col[i * 4 + 0]) / 255.0f;
+                    cg = float(prim.col[i * 4 + 1]) / 255.0f;
+                    cb = float(prim.col[i * 4 + 2]) / 255.0f;
+                    ca = float(prim.col[i * 4 + 3]) / 255.0f;
+                }
+                verts[i] = {p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1], t[2], tw, u, v, cr, cg, cb, ca};
+            }
+
+            GlbBatch batch;
+            batch.indexCount = GLsizei(prim.idx.size());
+            batch.baseTex = whiteTex_;
+            batch.mrTex = whiteTex_;
+            batch.normalTex = flatNormalTex_;
+            if (prim.material >= 0 && size_t(prim.material) < file.materials.size()) {
+                const model::ModelMaterial& m = file.materials[size_t(prim.material)];
+                std::memcpy(batch.baseColor, m.baseColor, sizeof(batch.baseColor));
+                batch.metallic = m.metallic;
+                batch.roughness = m.roughness;
+                batch.normalScale = m.normalScale;
+                std::memcpy(batch.emissive, m.emissive, sizeof(batch.emissive));
+                batch.emissiveStrength = m.emissiveStrength;
+                batch.role = cockpitRoleFromName(m.name);
+                batch.clearcoat = cockpitClearcoatFromName(m.name);
+                if (m.base.present()) batch.baseTex = getTex(m.base.image, true, whiteTex_);
+                if (m.metalRough.present()) batch.mrTex = getTex(m.metalRough.image, false, whiteTex_);
+                if (m.normal.present()) batch.normalTex = getTex(m.normal.image, false, flatNormalTex_);
+            }
+
+            glGenVertexArrays(1, &batch.vao);
+            glGenBuffers(1, &batch.vbo);
+            glGenBuffers(1, &batch.ibo);
+            glBindVertexArray(batch.vao);
+            glBindBuffer(GL_ARRAY_BUFFER, batch.vbo);
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(verts.size() * sizeof(CockpitGlbVertex)), verts.data(), GL_STATIC_DRAW);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, batch.ibo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(prim.idx.size() * sizeof(uint32_t)), prim.idx.data(), GL_STATIC_DRAW);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(CockpitGlbVertex), reinterpret_cast<void*>(offsetof(CockpitGlbVertex, px)));
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(CockpitGlbVertex), reinterpret_cast<void*>(offsetof(CockpitGlbVertex, nx)));
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(CockpitGlbVertex), reinterpret_cast<void*>(offsetof(CockpitGlbVertex, tx)));
+            glEnableVertexAttribArray(3);
+            glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(CockpitGlbVertex), reinterpret_cast<void*>(offsetof(CockpitGlbVertex, u)));
+            glEnableVertexAttribArray(4);
+            glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, sizeof(CockpitGlbVertex), reinterpret_cast<void*>(offsetof(CockpitGlbVertex, cr)));
+            batches.push_back(batch);
+        }
+    }
+    glBindVertexArray(0);
+    if (batches.empty()) return false;
+    std::fprintf(stderr, "cockpit: loaded %s (%zu batches)\n", label, batches.size());
+    outBatches = std::move(batches);
+    return true;
 }
 
 void CockpitRenderer::drawInstruments(TextRenderer& t, const CockpitInstruments& d) {
@@ -965,13 +1366,25 @@ void CockpitRenderer::draw(const CockpitView& view) {
     for (size_t i = 0; i < room.accentColor.size(); ++i) lightColor.push_back(float(room.accentColor[i] * 0.013 * accent));
     const GLsizei lightCount = GLsizei(std::min<size_t>(room.lightAt.size() / 3, 16));
     const GLsizei strutCount = GLsizei(std::min<size_t>(room.struts.size() / 8, 64));
-    for (GLuint program : {program_, glassProgram_}) {
+    const bool useGlb = !room.glbBatches.empty();
+    const dvec3 leverHinge = useGlb
+        ? (ship.design == ShipDesign::Classic ? dvec3(-0.54, -0.47, -0.54)
+           : ship.design == ShipDesign::Runic ? dvec3(-0.46, -0.44, -0.56)
+                                              : dvec3(-0.56, -0.47, -0.54))
+        : dvec3(kLeverX, kLeverY, kLeverZ);
+    const dvec3 stickHinge = useGlb
+        ? (ship.design == ShipDesign::Classic ? dvec3(0.0, -0.565, -0.58)
+           : ship.design == ShipDesign::Runic ? dvec3(0.44, -0.30, -0.58)
+                                              : dvec3(0.56, -0.50, -0.54))
+        : dvec3(kStickX, kStickY, kStickZ);
+    const GLuint solidProgram = useGlb ? glbProgram_ : program_;
+    for (GLuint program : {solidProgram, glassProgram_}) {
         glUseProgram(program);
         setMat4(program, "uViewProj", viewProj);
         glUniformMatrix3fv(glGetUniformLocation(program, "uShip"), 1, GL_FALSE, axes);
         setVec3(program, "uEye", view.headM);
-        setVec3(program, "uLever", dvec3(kLeverX, kLeverY, kLeverZ));
-        setVec3(program, "uStickAt", dvec3(kStickX, kStickY, kStickZ));
+        setVec3(program, "uLever", leverHinge);
+        setVec3(program, "uStickAt", stickHinge);
         setFloat(program, "uThrottle", lerp(-0.38, 0.38, saturate(ship.hyperspace ? 1.0 : ship.thrust)));
         glUniform2f(glGetUniformLocation(program, "uStick"), float(0.22 * clampd(view.stickRoll, -1.0, 1.0)), float(0.18 * clampd(view.stickPitch, -1.0, 1.0)));
         setVec3(program, "uSunDir", sunWorld);
@@ -1008,10 +1421,36 @@ void CockpitRenderer::draw(const CockpitView& view) {
         glBindTexture(GL_TEXTURE_2D, instrumentTex_);
         setInt(program, "uInstruments", 2);
     }
-    glBindVertexArray(vao_);
-    glUseProgram(program_);
-    glDrawArrays(GL_TRIANGLES, room.solidFirst, room.solidCount);
+    if (useGlb) {
+        glUseProgram(glbProgram_);
+        setInt(glbProgram_, "uBaseTex", 0);
+        setInt(glbProgram_, "uMrTex", 1);
+        setInt(glbProgram_, "uNormalTex", 5);
+        for (const GlbBatch& batch : room.glbBatches) {
+            setInt(glbProgram_, "uRole", batch.role);
+            glUniform4fv(glGetUniformLocation(glbProgram_, "uBaseColor"), 1, batch.baseColor);
+            setFloat(glbProgram_, "uMetallic", batch.metallic);
+            setFloat(glbProgram_, "uRoughness", batch.roughness);
+            setFloat(glbProgram_, "uNormalScale", batch.normalScale);
+            glUniform3fv(glGetUniformLocation(glbProgram_, "uEmissive"), 1, batch.emissive);
+            setFloat(glbProgram_, "uEmissiveStrength", batch.emissiveStrength);
+            setFloat(glbProgram_, "uClearcoat", batch.clearcoat ? 1.0 : 0.0);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, batch.baseTex);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, batch.mrTex);
+            glActiveTexture(GL_TEXTURE5);
+            glBindTexture(GL_TEXTURE_2D, batch.normalTex);
+            glBindVertexArray(batch.vao);
+            glDrawElements(GL_TRIANGLES, batch.indexCount, GL_UNSIGNED_INT, nullptr);
+        }
+    } else {
+        glBindVertexArray(vao_);
+        glUseProgram(program_);
+        glDrawArrays(GL_TRIANGLES, room.solidFirst, room.solidCount);
+    }
     // The glass: it adds its own light and takes a little of what is behind it.
+    glBindVertexArray(vao_);
     glUseProgram(glassProgram_);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);

@@ -58,7 +58,7 @@ struct CockpitView {
 
 class CockpitRenderer {
 public:
-    CockpitRenderer();
+    explicit CockpitRenderer(const std::string& assetsDirectory = {});
     ~CockpitRenderer();
     CockpitRenderer(const CockpitRenderer&) = delete;
     CockpitRenderer& operator=(const CockpitRenderer&) = delete;
@@ -69,15 +69,34 @@ public:
     void draw(const CockpitView& view);
 
 private:
+    struct GlbBatch {
+        GLuint vao = 0, vbo = 0, ibo = 0;
+        GLsizei indexCount = 0;
+        GLuint baseTex = 0, mrTex = 0, normalTex = 0;
+        float baseColor[4] = {1, 1, 1, 1};
+        float metallic = 0.0f;
+        float roughness = 0.5f;
+        float normalScale = 1.0f;
+        float emissive[3] = {0, 0, 0};
+        float emissiveStrength = 1.0f;
+        int role = 0;
+        bool clearcoat = false;
+    };
+
     // The room of each design, one after the other in the buffer.
     struct Room {
         GLint solidFirst = 0, glassFirst = 0;
         GLsizei solidCount = 0, glassCount = 0;
         std::vector<float> lightAt, accentColor;   // the lamps of the room: the screens first, then the accent strips
         std::vector<float> struts;                 // a bubble canopy's members, for their shadows (empty: panes)
+        std::vector<GlbBatch> glbBatches;          // AAA PBR GLB interior batches when assets/models/cockpit_<design>.glb is present
     };
+    bool loadCockpitGlb(const std::string& path, const char* label, std::vector<GlbBatch>& outBatches);
+
     Room rooms_[kShipDesignCount];
-    GLuint program_ = 0, glassProgram_ = 0, towersProgram_ = 0, vao_ = 0, vbo_ = 0;
+    GLuint program_ = 0, glbProgram_ = 0, glassProgram_ = 0, towersProgram_ = 0, vao_ = 0, vbo_ = 0;
+    GLuint whiteTex_ = 0, flatNormalTex_ = 0;
+    std::vector<GLuint> glbTextures_;
     GLuint instrumentFbo_ = 0, instrumentTex_ = 0, dirtTex_ = 0, towersFbo_ = 0, towersTex_ = 0;
     double lastTime_ = -1, hyper_ = 0;     // 0..1, how much of the light is that of the tunnel
     // What the screens' graphs show: the speed and the range of the last moments, one sample a step.

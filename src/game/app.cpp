@@ -207,7 +207,7 @@ void Game::startWorld() {
     nebulaRenderer_ = std::make_unique<NebulaRenderer>();
     blackHole_ = std::make_unique<BlackHoleRenderer>();
     ship_ = std::make_unique<ShipRenderer>(findAssetsDirectory(opt_.assetsDir));
-    cockpit_ = std::make_unique<CockpitRenderer>();
+    cockpit_ = std::make_unique<CockpitRenderer>(findAssetsDirectory(opt_.assetsDir));
     effects_ = std::make_unique<EffectsRenderer>();
     ripplesRenderer_ = std::make_unique<RippleRenderer>();
     scanRenderer_ = std::make_unique<ScanRenderer>();

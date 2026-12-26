@@ -947,12 +947,17 @@ void main() {
             // Honed black-and-white veined marble console: crisp polished edge catch
             rough = clamp(rough - edgeWear * 0.06, 0.14, 0.38);
         }
-    } else if (uRole == 3 || uRole == 7) {
-        // Machined dark titanium (3) & brushed dark bronze channel housings (7):
-        // crisp metallic edge glints on beveled corners
+    } else if (uRole == 3) {
+        // Machined dark titanium (3): crisp metallic edge glints on beveled corners
         vec3 brightMetal = albedo * 1.45 + vec3(0.04);
         albedo = mix(albedo, brightMetal, edgeWear * 0.42);
         rough = clamp(rough - edgeWear * 0.10, 0.16, 0.48);
+    } else if (uRole == 7) {
+        // Burnished antique-gold / gilded-bronze cathedral inner frame (7):
+        // lustrous warm metallic highlights along molded bevels & engraved trim
+        vec3 brightGold = albedo * 1.38 + vec3(0.07, 0.052, 0.018);
+        albedo = mix(albedo, brightGold, edgeWear * 0.48);
+        rough = clamp(rough - edgeWear * 0.12, 0.14, 0.46);
     } else if (uRole == 8) {
         // Wormhole Relay pearl ceramic composite armor: crisp satin-matte aerospace panels
         float panelTone = 0.90 + 0.20 * vCol.b;
@@ -989,35 +994,40 @@ void main() {
     vec3 fa = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0);
     col += (albedo * (1.0 - metal) * around + surroundings(reflect(-view, n), rough) * fa) * ao;
 
-    // Warm golden-amber local area illumination + floor specular sheen from the open Prismatic Arch
+    // Warm golden-ivory local area illumination + floor specular sheen from the Relays of Dawn Cathedral Portal
     if ((uRole <= 1 || uRole == 7) && (uOpen > 0.001 || uDial > 0.001)) {
-        float py = clamp(vPos.y, 1.32, 8.45);
-        float halfW = py < 3.65 ? mix(2.05, 3.05, (py - 1.32) / (3.65 - 1.32))
-                                : mix(3.05, 1.55, (py - 3.65) / (8.45 - 3.65));
+        float py = clamp(vPos.y, 1.22, 12.10);
+        float halfW = 2.22;
+        if (py < 1.98) {
+            halfW = mix(1.58, 2.22, (py - 1.22) / (1.98 - 1.22));
+        } else if (py > 8.95) {
+            float tCurve = clamp((py - 8.95) / (10.85 - 8.95), 0.0, 1.0);
+            halfW = 0.62 + (2.22 - 0.62) * sqrt(max(0.0, 1.0 - tCurve * tCurve));
+        }
         vec3 portalPt = vec3(clamp(vPos.x, -halfW, halfW), py, 0.0);
         vec3 toP = portalPt - vPos;
         float dist = length(toP);
         vec3 lp = toP / max(dist, 0.05);
-        float stepBoost = (uRole == 1) ? 1.85 : (uRole == 7 ? 1.35 : 1.15);
-        float atten = 1.0 / (dist * dist * 0.20 + 0.36) * smoothstep(14.5, 1.0, dist);
-        float shimmer = 0.93 + 0.07 * sin(uTime * 2.6 + vPos.y * 1.3 + vPos.x * 0.6);
-        float portalPow = (0.20 * uDial + 2.40 * uOpen) * uPower * shimmer * stepBoost;
-        vec3 portalRad = vec3(2.35, 1.44, 0.44) * portalPow * atten;
-        col += ggxLight(albedo, metal, rough, n, view, lp, portalRad, 0.44);
+        float stepBoost = (uRole == 1) ? 1.80 : (uRole == 7 ? 1.70 : 1.15);
+        float atten = 1.0 / (dist * dist * 0.18 + 0.34) * smoothstep(15.5, 1.0, dist);
+        float shimmer = 0.93 + 0.07 * sin(uTime * 2.6 + vPos.y * 1.2 + vPos.x * 0.7);
+        float portalPow = (0.22 * uDial + 2.45 * uOpen) * uPower * shimmer * stepBoost;
+        vec3 portalRad = vec3(2.35, 1.82, 0.98) * portalPow * atten;
+        col += ggxLight(albedo, metal, rough, n, view, lp, portalRad, 0.46);
 
-        // Warm golden specular reflection sheen across the honed dark hexagonal step treads
+        // Warm golden-ivory specular reflection sheen across the dark basalt threshold steps
         if (uRole == 1 && n.y > 0.55) {
             vec3 refl = reflect(-view, n);
             if (abs(refl.z) > 0.04) {
                 float tHit = -vPos.z / refl.z;
                 if (tHit > 0.0 && tHit < 18.0) {
                     vec3 hitP = vPos + refl * tHit;
-                    float inX = exp(-pow(max(abs(hitP.x) - 2.4, 0.0) * 0.75, 2.0));
-                    float inY = smoothstep(0.6, 2.2, hitP.y) * smoothstep(9.2, 6.0, hitP.y);
+                    float inX = exp(-pow(max(abs(hitP.x) - 2.1, 0.0) * 0.80, 2.0));
+                    float inY = smoothstep(0.6, 2.2, hitP.y) * smoothstep(12.2, 7.5, hitP.y);
                     float fresStep = 0.06 + 0.94 * pow(1.0 - nv, 4.0);
-                    float sheenRough = mix(0.22, 0.52, rough);
+                    float sheenRough = mix(0.20, 0.48, rough);
                     float sheen = inX * inY * fresStep * (1.15 - sheenRough) * exp(-dist * 0.14);
-                    col += vec3(2.15, 1.35, 0.45) * sheen * (0.15 * uDial + 1.35 * uOpen) * uPower;
+                    col += vec3(2.25, 1.78, 0.96) * sheen * (0.16 * uDial + 1.40 * uOpen) * uPower;
                 }
             }
         }
@@ -1052,14 +1062,14 @@ void main() {
         }
     }
 
-    // Subtle warm golden glow spill onto the brushed-bronze vein channel housings
+    // Subtle warm golden-ivory glow spill onto the burnished gilded-bronze inner cathedral frame
     if (uRole == 7) {
-        float veinGlow = (0.25 + 0.30 * uDial + 0.75 * uOpen + 0.45 * uLockFlash) * uPower;
-        col += vec3(0.14, 0.08, 0.02) * veinGlow * (0.40 + 0.60 * edgeWear);
+        float veinGlow = (0.28 + 0.32 * uDial + 0.85 * uOpen + 0.45 * uLockFlash) * uPower;
+        col += vec3(0.22, 0.15, 0.05) * veinGlow * (0.40 + 0.60 * edgeWear);
     }
 
-    // Animated emissive inlays (golden veins, harmonic lock nodes, step lamps, relay cyan coils)
-    float hNorm = clamp((vPos.y - 1.20) / 9.2, 0.0, 1.0);
+    // Animated emissive inlays (golden inner seams, harmonic lock nodes, step lamps, relay cyan coils)
+    float hNorm = clamp((vPos.y - 1.18) / 11.2, 0.0, 1.0);
     float dialReach = float(uLocks) / 7.0;
     float openSurge = uOpen > 0.001 ? clamp(uAge / 0.65, 0.0, 1.0) : 0.0;
     float veinReach = max(dialReach, openSurge);
@@ -1068,12 +1078,12 @@ void main() {
     vec3 glow = uEmissive * uEmissiveStrength;
     if (uRole == 4) {
         float pulse = 0.92 + 0.08 * sin(uTime * 3.5 - hNorm * 8.0);
-        float intensity = 0.65 + veinActive * (0.55 * uDial + 2.25 * uOpen + 1.2 * uLockFlash);
-        glow = vec3(2.95, 1.92, 0.56) * intensity * pulse;
+        float intensity = 0.60 + veinActive * (0.55 * uDial + 2.35 * uOpen + 1.2 * uLockFlash);
+        glow = vec3(2.85, 2.28, 1.22) * intensity * pulse;
     } else if (uRole == 5) {
         bool on = uLocks > 0 || uOpen > 0.05;
-        glow = (on ? vec3(3.15, 2.02, 0.62) * (0.88 + 0.12 * sin(uTime * 4.0 + vPos.y))
-                   : vec3(0.32, 0.20, 0.06)) + vec3(4.0, 2.8, 1.1) * uLockFlash;
+        glow = (on ? vec3(3.05, 2.25, 0.92) * (0.88 + 0.12 * sin(uTime * 4.0 + vPos.y))
+                   : vec3(0.32, 0.22, 0.08)) + vec3(4.0, 3.0, 1.4) * uLockFlash;
     } else if (uRole == 6) {
         glow = vec3(1.85, 1.45, 0.92) * (0.40 + 0.55 * uNight + 0.85 * uOpen);
     } else if (uRole == 12) {
@@ -1226,17 +1236,18 @@ uniform float uTime, uRippleAge;
 uniform vec2 uRippleAt;
 out vec3 vRel; out vec3 vPos; out vec3 vN; out vec2 vLocal;
 void main() {
-    // aGrid.x in [-1, 1] across widest opening (-3.30..3.30), aGrid.y in [0, 1] from sill (1.22) to crown (8.80).
-    float x = aGrid.x * 3.30;
-    float y = mix(1.22, 8.80, aGrid.y);
+    // aGrid.x in [-1, 1] across cathedral aperture (-2.38..2.38),
+    // aGrid.y in [0, 1] from threshold sill (1.18) through split-crown cleft (10.85..12.20) up into sky shimmer (19.80).
+    float x = aGrid.x * 2.38;
+    float y = mix(1.18, 19.80, aGrid.y);
     float ripple = 0.0;
     if (uRippleAge < 4.0) {
-        float d = length(vec2(x, y - 5.0) - uRippleAt) - uRippleAge * 2.6;
+        float d = length(vec2(x, y - 5.5) - uRippleAt) - uRippleAge * 2.6;
         ripple = 0.04 * exp(-uRippleAge * 1.4) * sin(d * 8.0) * exp(-d * d * 1.1);
     }
-    float z = 0.014 * sin(x * 2.2 + uTime * 1.3) * sin(aGrid.y * 3.14159) + ripple;
+    float z = 0.016 * sin(x * 2.4 + uTime * 1.2) * sin(clamp((y - 1.18) / 11.5, 0.0, 1.0) * 3.14159) + ripple;
     vPos = vec3(x, y, z);
-    vN = normalize(vec3(-0.03 * cos(x * 2.2 + uTime * 1.3), 0.0, -1.0));
+    vN = normalize(vec3(-0.03 * cos(x * 2.4 + uTime * 1.2), 0.0, -1.0));
     vLocal = vec2(aGrid.x, aGrid.y);
     vRel = placed(vPos);
     gl_Position = uViewProj * vec4(vRel, 1.0);
@@ -1249,100 +1260,115 @@ uniform vec2 uViewport;
 uniform vec3 uCameraM, uCamRight, uCamUp, uSunL;
 uniform float uAge, uClosing;
 out vec4 oCol;
+
+// Ethereal prismatic-iridescent aurora tint (pastel cyan, pearl-violet, champagne-gold)
+vec3 auroraSpectrum(float phase) {
+    vec3 c0 = vec3(0.62, 1.52, 1.98);  // glacial cyan-aqua
+    vec3 c1 = vec3(1.52, 0.78, 1.68);  // soft aurora magenta-violet
+    vec3 c2 = vec3(2.05, 1.72, 0.92);  // warm sunlit dawn gold
+    vec3 c3 = vec3(0.88, 1.78, 1.48);  // pale emerald-mint aurora
+    float p = fract(phase) * 4.0;
+    if (p < 1.0) return mix(c0, c1, smoothstep(0.0, 1.0, p));
+    if (p < 2.0) return mix(c1, c2, smoothstep(0.0, 1.0, p - 1.0));
+    if (p < 3.0) return mix(c2, c3, smoothstep(0.0, 1.0, p - 2.0));
+    return mix(c3, c0, smoothstep(0.0, 1.0, p - 3.0));
+}
+
 void main() {
-    // Clip cleanly to the exact asymmetric inner hexagonal opening:
-    // I0(-2.15, 1.22) -> I1(-3.25, 3.65) -> I2(-1.65, 8.75) -> I3(+1.65, 8.30) -> I4(+3.25, 3.65) -> I5(+2.15, 1.22).
+    // Clip cleanly to the exact Relays of Dawn Cathedral Arch aperture + open split-crown sky plume:
+    // Sill y=1.18 (halfW=1.62) -> 45-deg lower bevel to y=1.98 (halfW=2.28) -> vertical jambs to y=8.95 ->
+    // quarter-ellipse shoulder curve to y=10.85 (halfW=0.64) -> open split-crown cleft (10.85..12.20, halfW=0.64) ->
+    // gently flaring ethereal aurora sky shimmer rising to y=19.80.
     float x = vPos.x;
     float y = vPos.y;
-    float yTop = mix(8.75, 8.30, clamp((x + 1.65) / 3.30, 0.0, 1.0));
-    if (y < 1.22 || y > yTop) discard;
+    if (y < 1.18 || y > 19.80) discard;
 
-    float leftEdge = (y < 3.65)
-        ? mix(-2.15, -3.25, (y - 1.22) / (3.65 - 1.22))
-        : mix(-3.25, -1.65, (y - 3.65) / (8.75 - 3.65));
-    float rightEdge = (y < 3.65)
-        ? mix(2.15, 3.25, (y - 1.22) / (3.65 - 1.22))
-        : mix(3.25, 1.65, (y - 3.65) / (8.30 - 3.65));
-    if (x < leftEdge || x > rightEdge) discard;
+    float halfW = 2.28;
+    float skyMask = 0.0;
+    if (y < 1.98) {
+        halfW = mix(1.62, 2.28, (y - 1.18) / (1.98 - 1.18));
+    } else if (y <= 8.95) {
+        halfW = 2.28;
+    } else if (y <= 10.85) {
+        float tCurve = (y - 8.95) / (10.85 - 8.95);
+        halfW = 0.64 + (2.28 - 0.64) * sqrt(max(0.0, 1.0 - tCurve * tCurve));
+    } else if (y <= 12.20) {
+        halfW = 0.64;
+    } else {
+        skyMask = clamp((y - 12.20) / (19.80 - 12.20), 0.0, 1.0);
+        halfW = mix(0.64, 1.48, pow(skyMask, 0.82));
+    }
 
-    // Distance inside the hexagonal opening boundary (metres).
-    float dSide = min(x - leftEdge, rightEdge - x);
-    float dVert = min(y - 1.22, yTop - y);
-    float edgeDist = min(dSide, dVert);
-    float halfSpan = max(0.5 * (rightEdge - leftEdge), 0.5);
-    float yNorm = clamp((y - 1.22) / max(yTop - 1.22, 0.5), 0.0, 1.0);
+    float ax = abs(x);
+    if (ax > halfW) discard;
 
-    float openT = clamp(uAge / 1.6, 0.0, 1.0);
+    float openT = clamp(uAge / 1.5, 0.0, 1.0);
     float smoothOpen = openT * openT * (3.0 - 2.0 * openT) * (1.0 - clamp(uClosing, 0.0, 1.0));
     if (smoothOpen < 0.005) discard;
 
-    // Multi-octave curled & domain-warped volumetric golden-white light veils rising organically
-    // from the threshold steps and curling inward from both hexagonal jambs.
+    float dSide = halfW - ax;
+    float dSill = y - 1.18;
+    float xNorm = ax / max(halfW, 0.15);
+    float inArch = 1.0 - smoothstep(10.6, 12.4, y);
+    float skyFade = 1.0 - smoothstep(0.0, 1.0, pow(skyMask, 0.78));
+    // Soft horizontal feathering ONLY above the split crown so the rising sky shimmer has zero hard edges
+    float skyEdgeFeather = mix(1.0, smoothstep(1.0, 0.18, xNorm), smoothstep(12.0, 12.7, y));
+
+    // Silky vertical aurora-like light curtains rising upward through the cathedral arch & split crown
     float t = uTime;
-    float curlX = (prismaticFbm(vec3(x * 0.55, y * 0.36 - t * 0.26, t * 0.12)) - 0.5) * 1.10;
-    float curlY = (prismaticFbm(vec3(x * 0.62 + 4.1, y * 0.42 - t * 0.34, t * 0.15 + 1.9)) - 0.5) * 0.75;
-    vec2 warped = vec2(x + curlX * 0.52, y + curlY * 0.42);
+    float sway = (prismaticFbm(vec3(x * 0.65, y * 0.18 - t * 0.28, t * 0.10)) - 0.5) * 0.68;
+    float wx = x + sway * (0.45 + 0.55 * skyMask);
 
-    float billow = prismaticFbm(vec3(warped.x * 1.15, warped.y * 0.52 - t * 0.36, t * 0.16 + 7.2));
-    float fineThreads = prismaticThreads(vec2(warped.x * 1.05, warped.y * 0.48), t * 0.80);
-    float secondaryCurl = prismaticFbm(vec3(warped.x * 2.6 + billow * 1.4, warped.y * 0.85 - t * 0.58, t * 0.24 + 3.4));
-    float ridgeWisp = pow(clamp(1.0 - abs(secondaryCurl * 2.0 - 1.0), 0.0, 1.0), 2.4);
-    float filament = clamp(0.42 * fineThreads + 0.38 * billow + 0.42 * ridgeWisp, 0.0, 1.38);
+    // Tall vertical fluted light ribbons (stretched vertically like real aurora borealis curtains!)
+    float cur1 = prismaticFbm(vec3(wx * 2.15, y * 0.22 - t * 0.52, t * 0.14));
+    float cur2 = prismaticFbm(vec3(wx * 4.40 + cur1 * 1.4, y * 0.34 - t * 0.78, t * 0.22 + 3.7));
+    float cur3 = prismaticFbm(vec3(wx * 8.20 - cur2 * 1.1, y * 0.52 - t * 1.05, t * 0.30 + 8.1));
+    float ribbon1 = pow(clamp(1.0 - abs(cur1 * 2.0 - 1.0), 0.0, 1.0), 1.85);
+    float ribbon2 = pow(clamp(1.0 - abs(cur2 * 2.0 - 1.0), 0.0, 1.0), 2.25);
+    float verticalStreams = clamp(0.46 * ribbon1 + 0.42 * ribbon2 + 0.28 * cur3, 0.0, 1.35);
 
-    // Organic sinuous central cleft (~0.85-1.15 m wide) meandering gently between two billowing,
-    // swirling mist columns that flare at the sill & curl inward along the hexagonal jambs.
-    float midMask = smoothstep(0.0, 0.22, yNorm) * smoothstep(1.0, 0.76, yNorm);
-    float cleftSway = 0.16 * sin(y * 0.62 - t * 0.36) * midMask + curlX * 0.28;
-    float pinch = 0.86 + 0.30 * sin(y * 0.92 + t * 0.28 + billow * 2.2) * midMask;
-    // Slightly narrower cleft right at the sill and crown where mist pools & curls together
-    float endFlare = 1.0 - 0.26 * exp(-(y - 1.22) * 1.4) - 0.20 * exp(-(yTop - y) * 1.4);
-    float cleftHalf = mix(0.05, 0.44, smoothOpen) * pinch * endFlare + (billow - 0.5) * 0.22;
+    // Central luminous energy channel rising cleanly from threshold sill straight through the split crown!
+    float cleftChannel = exp(-pow(wx / (0.62 + 0.35 * skyMask), 2.0));
+    float archFill = (0.42 + 0.58 * verticalStreams) * inArch;
 
-    float xRel = x - cleftSway;
-    float ax = abs(xRel);
-    float fromCleft = ax - cleftHalf;
+    // Subtle prismatic iridescence woven into the vertical ribbons (stronger in upper arch & sky plume)
+    float specPhase = wx * 0.58 + cur1 * 1.35 + y * 0.055 - t * 0.18;
+    vec3 prismCol = auroraSpectrum(specPhase);
+    vec3 prismCol2 = auroraSpectrum(specPhase + 0.38 + cur2 * 0.45);
+    vec3 iriCol = mix(prismCol, prismCol2, clamp(ribbon2, 0.0, 1.0));
 
-    // Asymmetric undulating billowing crest (soft organic wave, not a straight bar!)
-    float crestPos = 0.42 + 0.22 * sin(y * 0.78 - t * 0.42 + sign(xRel) * 1.2) + curlX * 0.20;
-    float crestWidth = 0.48 + 0.22 * billow;
-    float innerFold = exp(-pow((fromCleft - crestPos) / crestWidth, 2.0)) * (0.58 + 0.62 * filament);
-    // Broad organic mist body tapering smoothly toward the outer hexagonal jambs
-    float colEnvelope = smoothstep(-0.22, 0.44, fromCleft) * exp(-max(fromCleft - 0.62, 0.0) * 0.68);
-    // Wispy golden tendrils curling inward from both angled hexagonal jambs
-    float jambCurl = exp(-dSide * (1.05 - 0.42 * billow)) * (0.28 + 0.68 * ridgeWisp) * smoothstep(-0.10, 0.35, fromCleft);
-    // Rich luminous mist pooling at the bottom sill & soft golden wash at the crown
-    float sillPool = exp(-(y - 1.22) * 1.15) * (0.45 + 0.55 * smoothstep(-0.18, 0.30, fromCleft)) * (0.65 + 0.55 * billow) * 0.72;
-    float crownCurl = exp(-(yTop - y) * 1.35) * smoothstep(-0.12, 0.35, fromCleft) * (0.45 + 0.55 * ridgeWisp) * 0.38;
+    // Radiant golden-white / pearlescent ivory cathedral veil core
+    vec3 warmGold = vec3(2.35, 1.78, 0.92);
+    vec3 ivoryWhite = vec3(2.65, 2.58, 2.42);
 
-    // Crisp warm golden-amber rim bloom hugging the inner hexagonal opening.
-    float rimGlow = exp(-edgeDist * 5.2) * 0.92 + exp(-edgeDist * 16.5) * 1.65;
-    float sillGlow = exp(-(y - 1.22) * 4.8) * 0.78 * (0.45 + 0.55 * smoothstep(-0.15, 0.35, fromCleft));
+    float iriWeight = mix(0.28, 0.68, smoothstep(4.5, 13.8, y)) * (0.45 + 0.55 * ribbon2);
+    vec3 veilBaseCol = mix(warmGold, ivoryWhite, clamp(0.48 + 0.38 * cleftChannel + 0.24 * ribbon1, 0.0, 1.0));
+    vec3 veilCol = mix(veilBaseCol, iriCol * 1.48, clamp(iriWeight, 0.0, 0.72));
 
-    // Rich golden-ivory -> warm sunlit amber prismatic palette (matching concept art warmth)
-    vec3 warmAmber = vec3(1.92, 1.08, 0.24);
-    vec3 brightGold = vec3(2.35, 1.68, 0.68);
-    vec3 ivoryCore = vec3(2.58, 2.28, 1.56);
+    // Warm sunlit golden-white rim glow kissing the inner gilded-bronze frame & pooling at the sill
+    float rimGlow = (exp(-dSide * 5.6) * 0.82 + exp(-dSide * 18.0) * 1.45) * inArch;
+    float sillBloom = exp(-dSill * 1.65) * (0.72 + 0.45 * cur1) * inArch;
+    float sillLine = exp(-dSill * 7.5) * 1.25 * inArch;
 
-    float colMist = (colEnvelope * (0.34 + 0.76 * filament) + innerFold * 0.78 + sillPool + crownCurl) * (0.86 + 0.22 * (1.0 - yNorm));
-    vec3 mistCol = mix(warmAmber, brightGold, clamp(0.24 + 0.56 * filament, 0.0, 1.0));
-    mistCol = mix(mistCol, ivoryCore, clamp(innerFold * 0.68 + ridgeWisp * 0.32 * colEnvelope, 0.0, 1.0));
+    // Sky aurora plume above the split crown: silky vertical iridescent ribbons fading gracefully into sky
+    float skyPlume = (0.34 + 0.92 * verticalStreams) * (0.48 + 0.52 * cleftChannel) * skyFade * skyEdgeFeather;
 
-    // Keep the central cleft translucent (~0.04..0.10 alpha) so the horizon/sky/buildings stay sharp,
-    // while the swirling billowing columns glow richly (~0.34..0.68 alpha).
-    float veilAlpha = clamp(colMist * 0.50 + jambCurl * 0.54 + (rimGlow * 0.40 + sillGlow * 0.34), 0.0, 0.86) * smoothOpen;
-    float cleftShimmer = (1.0 - smoothstep(0.0, 0.38, fromCleft)) * (0.04 + 0.055 * ridgeWisp);
-    veilAlpha = max(veilAlpha, cleftShimmer * smoothOpen);
+    float bodyDensity = mix(skyPlume * 0.82,
+                            (archFill * 0.56 + cleftChannel * (0.28 + 0.42 * ribbon1) + sillBloom * 0.52),
+                            inArch);
+    float veilAlpha = clamp((bodyDensity * 0.68 + rimGlow * 0.36 + sillLine * 0.38) * skyEdgeFeather, 0.0, 0.88) * smoothOpen;
+    if (veilAlpha < 0.004) discard;
 
-    // Subtle organic heat-shimmer refraction from the scene behind
+    // Subtle atmospheric shimmer refraction of the scene behind
     vec2 uv = gl_FragCoord.xy / uViewport;
-    vec2 bend = vec2((fineThreads - 0.5) * 0.0052 * colEnvelope, (billow - 0.5) * 0.0035 * colEnvelope);
+    vec2 bend = vec2((cur1 - 0.5) * 0.0048, (cur2 - 0.5) * 0.0032) * (0.35 + 0.65 * inArch) * skyFade;
     vec2 bent = clamp(uv + bend, vec2(0.001), vec2(0.999));
     if (texture(uSceneDepth, bent).r > gl_FragCoord.z) bent = uv;
     vec3 behind = texture(uScene, bent).rgb;
 
-    vec3 glowCol = mistCol * (colMist * 0.94 + jambCurl * 0.82 + cleftShimmer * 0.65)
-                 + vec3(2.35, 1.44, 0.40) * (rimGlow * 0.76 + sillGlow * 0.64);
-    vec3 finalCol = mix(behind * vec3(1.07, 1.00, 0.86) + glowCol * 0.58, glowCol, clamp(veilAlpha * 0.84, 0.0, 0.78));
+    vec3 emission = veilCol * (bodyDensity * 1.08 + skyPlume * 0.42 * (1.0 - inArch))
+                  + vec3(2.45, 1.98, 1.10) * (rimGlow * 0.72 + sillLine * 0.78);
+    vec3 finalCol = mix(behind * vec3(1.06, 1.03, 0.96) + emission * 0.68, emission, clamp(veilAlpha * 0.80, 0.0, 0.76));
     oCol = vec4(haze(finalCol, length(vRel)), clamp(veilAlpha, 0.0, 0.90));
 })";
 
@@ -1528,7 +1554,7 @@ void main() {
     if (ahead > 260.0) discard;
     vec2 ndc = uv * 2.0 - 1.0;
     vec3 pos = uCameraM + uCamRight * (ndc.x * ahead / uProj.x) + uCamUp * (ndc.y * ahead / uProj.y) + uCamFwd * ahead;
-    vec3 source = vec3(clamp(pos.x, -2.0, 2.0), clamp(pos.y, 1.8, 8.0), 0.0);
+    vec3 source = vec3(clamp(pos.x, -2.0, 2.0), clamp(pos.y, 1.5, 11.2), 0.0);
     vec3 to = source - pos;
     float d2 = dot(to, to);
     vec3 n = normalize(cross(dFdx(pos), dFdy(pos)));
@@ -2070,7 +2096,7 @@ void GateRenderer::drawSurface(const SiteView& view) {
         glUseProgram(lightProgram_);
         sceneTextures(lightProgram_);
         setVec3(lightProgram_, "uCamFwd", cam.fwd);
-        setVec3(lightProgram_, "uLightColor", relay ? dvec3(0.32, 0.72, 1.05) : dvec3(1.15, 0.76, 0.26));
+        setVec3(lightProgram_, "uLightColor", relay ? dvec3(0.32, 0.72, 1.05) : dvec3(1.24, 0.96, 0.54));
         glUniform2f(glGetUniformLocation(lightProgram_, "uProj"), float(cam.scaleX), float(cam.scaleY));
         setFloat(lightProgram_, "uNearM", cam.nearM);
         setFloat(lightProgram_, "uGlow", glow);

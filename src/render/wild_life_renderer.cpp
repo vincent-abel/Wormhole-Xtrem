@@ -125,7 +125,7 @@ void main() {
         float off = abs(v - 0.5) * 2.0;
         float width = sin(3.1416 * min(u * 1.1 + 0.05, 1.0));
         float leaflets = abs(fract(u * 18.0 + off * 1.5) - 0.5) * 2.0;
-        float inside = (1.0 - smoothstep(width * 0.85, width, off)) * smoothstep(0.08, 0.25, leaflets + 0.15 * (1.0 - off) + clamp(d / 40.0, 0.0, 0.6));
+        float inside = (1.0 - smoothstep(width * 0.85, width, off)) * smoothstep(0.08, 0.25, leaflets + 0.15 * (1.0 - off) + clamp(d / 0.08, 0.0, 0.65));
         inside = max(inside, 1.0 - smoothstep(0.04, 0.09, off));
         if (cut(inside)) discard;
     } else if (part == 5) {
@@ -163,23 +163,32 @@ void main() {
         groundAO = mix(0.62, 1.0, smoothstep(0.04, 0.20, vModel.y));
         open = groundAO * mix(0.42, 1.0, clamp(vModel.y * 0.55 + u * 0.55, 0.0, 1.0));
     } else if (part == 3) {
-        albedo = uLeaf * (0.8 + 0.4 * grain) * shade * mix(vec3(0.85, 0.9, 0.7), vec3(1.15, 1.05, 0.85), u);
-        translucent = 0.68;
-        gloss = 0.08;
+        float fernHue = fract(vSeed * 19.7);
+        vec3 fernTint = mix(vec3(0.68, 0.80, 0.54), vec3(0.96, 0.90, 0.62), fernHue * 0.45 + u * 0.55);
+        albedo = uLeaf * fernTint * (0.80 + 0.36 * grain) * shade;
+        groundAO = mix(0.36, 1.0, smoothstep(0.0, 0.36, vModel.y + u * 0.20));
+        open = groundAO * mix(0.62, 1.0, u);
+        translucent = 0.64;
+        gloss = 0.06;
     } else if (part == 4 || part == 12 || part == 11) {
         // A blade: dark at its foot, in the shade of the others, lighter and yellower to its tip.
-        vec3 tip = part == 12 ? uDryLeaf * 1.5 : part == 11 ? mix(uGrass, uAlienTip, 0.55) : uGrass * vec3(1.15, 1.1, 0.75);
-        vec3 foot = (part == 12 ? uDryLeaf * 0.9 : uGrass * 0.8);
-        albedo = mix(foot, tip, smoothstep(0.0, 1.0, u)) * (0.8 + 0.4 * v) * (0.85 + 0.3 * grain);
-        open = mix(0.55, 1.0, u);
-        translucent = 0.55;
+        float tussockHue = fract(vSeed * 23.1);
+        vec3 meadowTone = mix(vec3(0.86, 0.96, 0.78), vec3(1.14, 0.98, 0.66), tussockHue);
+        vec3 tip = part == 12 ? uDryLeaf * 1.45 : part == 11 ? mix(uGrass, uAlienTip, 0.55) : uGrass * meadowTone * vec3(1.06, 1.04, 0.74);
+        vec3 foot = (part == 12 ? uDryLeaf * 0.85 : uGrass * meadowTone * 0.70);
+        albedo = mix(foot, tip, smoothstep(0.0, 1.0, u)) * (0.82 + 0.36 * v) * (0.86 + 0.28 * grain);
+        groundAO = mix(0.45, 1.0, smoothstep(0.0, 0.38, u));
+        open = groundAO * mix(0.60, 1.0, u);
+        translucent = 0.60;
         if (part == 11) glow = uGlow * uGlows * smoothstep(0.7, 1.0, u) * (0.2 + 2.5 * uNight);
     } else if (part == 5) {
         int which = int(floor(vData.w / 10.0 + 0.01));
         vec2 q = vec2(u, v) * 2.0 - 1.0;
         albedo = which == 0 ? uBloom[0] : which == 1 ? uBloom[1] : uBloom[2];
         albedo = mix(vec3(0.85, 0.65, 0.12), albedo, smoothstep(0.18, 0.3, length(q))) * (0.85 + 0.3 * grain);
-        translucent = 0.45;
+        groundAO = mix(0.65, 1.0, smoothstep(0.0, 0.35, vModel.y));
+        open = groundAO;
+        translucent = 0.48;
     } else if (part == 6) {
         // Cactus and succulent: waxy, ribbed, with pale spines in rows.
         vec3 flesh = vData.w > 0.5 ? mix(uLeaf, vec3(0.32, 0.45, 0.42), 0.6) : mix(uLeaf, vec3(0.20, 0.36, 0.16), 0.5);
@@ -408,9 +417,12 @@ out vec3 vLocal; out vec3 vRel; out vec3 vNormal; out vec4 vData; out float vSee
 flat out vec3 vGroundN; flat out vec3 vFoot; flat out vec2 vFootUv; flat out float vDry, vFootPixels;
 void main() {
     float seed = aLook.y, t = uTime;
-    // It shrinks into the ground towards the edge of its reach rather than end at once.
+    // It shrinks into the ground organically towards the edge of its reach rather than ending on a line.
     vec3 footRel = placed(aWhere.xyz);
-    float h = aLook.x * (1.0 - smoothstep(uRange * 0.55, uRange, length(footRel) * 1000.0));
+    float distM = length(footRel) * 1000.0;
+    float fadeStart = uRange * (0.46 + 0.16 * fract(seed * 19.31));
+    float fadeEnd = uRange * (0.84 + 0.16 * fract(seed * 37.73));
+    float h = aLook.x * (1.0 - smoothstep(fadeStart, fadeEnd, distM));
     float c = cos(aWhere.w), sn = sin(aWhere.w);
     vec2 off = vec2(aPos.x * c + aPos.z * sn, -aPos.x * sn + aPos.z * c);
     vec3 ground = vec3(aLook.z, sqrt(max(1.0 - aLook.z * aLook.z - aLook.w * aLook.w, 0.05)), aLook.w);
@@ -427,7 +439,7 @@ void main() {
     vRel = placed(local);
     // A soft normal, between the blade's and the ground's, so that the tuft is lit as one with the ground.
     vec3 bn = vec3(aNormal.x * c + aNormal.z * sn, aNormal.y, -aNormal.x * sn + aNormal.z * c);
-    float far = smoothstep(5.0, 25.0, length(vRel) * 1000.0);
+    float far = smoothstep(6.0, 32.0, length(vRel) * 1000.0);
     vNormal = uAxes * normalize(mix(ground, bn, 0.3 * (1.0 - far)));
     vGroundN = uAxes * ground;
     vData = aData;
@@ -478,7 +490,7 @@ void main() {
     vec3 ground = textureLod(uGround, vFootUv, lod).rgb;
     // Near, the blades are a grass of their own round that colour; further off, all of it fades into the
     // ground's own colour.
-    float far = smoothstep(14.0, 40.0, d);
+    float far = smoothstep(20.0, 47.0, d);
     float lum = luma(ground);
     vec3 grass = mix(ground, uGrassTone * lum / max(luma(uGrassTone), 0.02), uStrange > 0.5 ? 0.5 : 0.3);
     grass = max(mix(vec3(luma(grass)), grass, 1.3), vec3(0.0));
@@ -494,7 +506,7 @@ void main() {
     grass = mix(grass, dried, max(vDry * 0.6, straw * 0.9));
     grass *= mix(1.0, 1.15, straw);
     // Dark at the foot in the shade of the others, lighter to the tip; the less the blades show, the less so.
-    float detail = 1.0 - smoothstep(5.0, 22.0, d);
+    float detail = 1.0 - smoothstep(6.0, 32.0, d);
     vec3 tip = mix(vec3(1.32, 1.38, 1.0), vec3(1.45, 1.38, 1.12), straw);
     vec3 shade = mix(vec3(mix(0.8, 0.45, detail)), tip, pow(u, 0.75)) * (0.86 + 0.28 * v) * (0.9 + 0.2 * fract(vSeed * 13.7));
     vec3 lit = lightOn(n, sun) / groundLight;
@@ -677,9 +689,14 @@ void WildLifeRenderer::drawPlants(const SiteView& view, const std::vector<WildPl
                            p.species == Species::Reeds || p.species == Species::Fern || (p.sizeM < 1.0f && p.species == Species::Glowcap);
         double size = p.sizeM;
         if (cover) {
-            const double reach = p.species == Species::Reeds ? 85.0 : 70.0;
+            const double jitter = 0.86 + 0.22 * p.seed;
+            const double reach = (p.species == Species::Fern ? 118.0
+                                : p.species == Species::Grass ? 105.0
+                                : p.species == Species::Reeds ? 95.0
+                                : p.species == Species::Flowers ? 72.0 : 76.0) * jitter;
             if (d > reach) continue;
-            size *= smoothstep(reach, reach * 0.72, d);   // shrinks away towards the edge
+            const double fadeFrom = p.species == Species::Grass ? reach * 0.64 : reach * 0.68;
+            size *= smoothstep(reach, fadeFrom, d);   // shrinks away gently towards the edge
             if (size < 0.05) continue;
         }
         // A conifer keeps its fine, dense crown out further than the other trees (a sparse whorl reads

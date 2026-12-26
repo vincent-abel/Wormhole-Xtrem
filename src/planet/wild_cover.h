@@ -80,6 +80,7 @@ private:
     struct Place {
         bool full = false;
         WildThing thing;
+        std::vector<WildThing> cluster;   // undergrowth clustered around a tree's base
     };
     const Terrain& terrain_;
     uint64_t seed_;

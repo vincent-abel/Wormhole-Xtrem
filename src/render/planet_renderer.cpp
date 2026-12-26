@@ -91,12 +91,18 @@ vec3 skyRayColor(vec3 point, vec3 ray) {
     // Night: a faint cool light of its own, a little brighter towards the horizon.
     groundCol += vec3(0.018, 0.028, 0.050) * night * (0.6 + 0.4 * thick);
 
-    // From orbit: each point on the limb takes the sun's height there, keeping the warm band at the
-    // terminator and on the grazing limb.
+    // From orbit: each point on the limb takes the sun's height there, with physical Rayleigh blue
+    // limb scattering on the day side, a smooth warm amber-coral terminator band, and Mie forward
+    // scatter when looking towards the sun along the grazing limb.
     float ptSun = dot(normalize(point), uSunDir);
-    float ptDay = smoothstep(-0.25, 0.30, ptSun);
-    vec3 spaceCol = mix(vec3(1.0, 0.45, 0.20), uAtmColor, smoothstep(-0.05, 0.40, ptSun)) * ptDay;
-    spaceCol += vec3(0.018, 0.028, 0.050) * (1.0 - smoothstep(-0.35, -0.10, ptSun));
+    float ptDay = smoothstep(-0.26, 0.28, ptSun);
+    float ptTerm = smoothstep(-0.24, -0.02, ptSun) * (1.0 - smoothstep(0.04, 0.34, ptSun));
+    vec3 rayleighDay = mix(uAtmColor, vec3(0.55, 0.78, 1.0), 0.28);
+    vec3 spaceCol = mix(vec3(1.0, 0.48, 0.22), rayleighDay, smoothstep(-0.04, 0.38, ptSun)) * ptDay;
+    spaceCol += vec3(1.0, 0.44, 0.16) * ptTerm * 0.45;
+    float mie = pow(max(dot(ray, uSunDir), 0.0), 6.0);
+    spaceCol += uSunTint * mie * (0.28 * ptDay + 0.35 * ptTerm);
+    spaceCol += mix(vec3(0.015, 0.028, 0.058), uAtmColor * 0.09, 0.45) * (1.0 - smoothstep(-0.38, -0.08, ptSun));
 
     float fromSpace = smoothstep(uShell * 0.4, uShell * 1.6, uAlt);
     return mix(groundCol, spaceCol, fromSpace);
@@ -142,6 +148,7 @@ void main() {
 const char* kTerrainFsHead = R"(#version 450 core
 in vec3 vRel; in vec3 vLocal; in vec3 vNormal; in vec4 vCol; in float vHeight, vSlope, vWater; in vec3 vCover;
 uniform vec3 uSunColor;
+uniform vec3 uMoonDir;
 uniform float uEmissive;
 uniform sampler3D uNoise;
 // Ground materials: colour (with height in alpha) and normal maps, one layer per material.
@@ -176,13 +183,51 @@ out vec4 oCol;
 const vec3 kTileKm = vec3(0.016, 0.45, 14.0);
 float noise(vec3 p) { return texture(uNoise, p).r - 0.5; }
 // A material projected along the three axes and blended by how much the ground faces each of them.
+// Stochastic hash-offset tile bombing (textureGrad across 2x2 cell weights) completely eliminates
+// repeating checkerboard/grid patterns on wide flat riverbanks, plains, and deserts at every distance.
+vec2 tileHash2(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.xx + p3.yz) * p3.zy);
+}
+const mat2 kTileMixRot = mat2(0.7986355, -0.6018150, 0.6018150, 0.7986355);
+const mat2 kTileMixInv = mat2(0.7986355, 0.6018150, -0.6018150, 0.7986355);
+vec4 sampleNoTileAlbedo(vec2 uv, float layer) {
+    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    vec2 i = floor(uv), f = fract(uv);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    vec4 a = textureGrad(uGroundAlbedo, vec3(uv + tileHash2(i + vec2(0.0, 0.0)), layer), dx, dy);
+    vec4 b = textureGrad(uGroundAlbedo, vec3(uv + tileHash2(i + vec2(1.0, 0.0)), layer), dx, dy);
+    vec4 c = textureGrad(uGroundAlbedo, vec3(uv + tileHash2(i + vec2(0.0, 1.0)), layer), dx, dy);
+    vec4 d = textureGrad(uGroundAlbedo, vec3(uv + tileHash2(i + vec2(1.0, 1.0)), layer), dx, dy);
+    vec4 base = mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    // Blend with a rotated irrational-scale tap so individual tile blotches never repeat in a grid.
+    vec2 uv2 = kTileMixRot * uv * 1.61803 + vec2(0.37, 0.71);
+    vec4 rotTap = textureGrad(uGroundAlbedo, vec3(uv2, layer), kTileMixRot * dx * 1.61803, kTileMixRot * dy * 1.61803);
+    return mix(base, rotTap, 0.45);
+}
+vec2 sampleNoTileNormal(vec2 uv, float layer) {
+    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    vec2 i = floor(uv), f = fract(uv);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    vec2 a = textureGrad(uGroundNormal, vec3(uv + tileHash2(i + vec2(0.0, 0.0)), layer), dx, dy).xy;
+    vec2 b = textureGrad(uGroundNormal, vec3(uv + tileHash2(i + vec2(1.0, 0.0)), layer), dx, dy).xy;
+    vec2 c = textureGrad(uGroundNormal, vec3(uv + tileHash2(i + vec2(0.0, 1.0)), layer), dx, dy).xy;
+    vec2 d = textureGrad(uGroundNormal, vec3(uv + tileHash2(i + vec2(1.0, 1.0)), layer), dx, dy).xy;
+    vec2 base = mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
+    vec2 uv2 = kTileMixRot * uv * 1.61803 + vec2(0.37, 0.71);
+    vec2 rotTap = kTileMixInv * (textureGrad(uGroundNormal, vec3(uv2, layer), kTileMixRot * dx * 1.61803, kTileMixRot * dy * 1.61803).xy * 2.0 - 1.0);
+    return mix(base, rotTap, 0.45);
+}
 vec4 groundColor(vec3 p, vec3 w, float layer) {
-    return texture(uGroundAlbedo, vec3(p.yz, layer)) * w.x + texture(uGroundAlbedo, vec3(p.xz, layer)) * w.y + texture(uGroundAlbedo, vec3(p.xy, layer)) * w.z;
+    return sampleNoTileAlbedo(p.yz, layer) * w.x
+         + sampleNoTileAlbedo(p.xz, layer) * w.y
+         + sampleNoTileAlbedo(p.xy, layer) * w.z;
 }
 vec3 groundBump(vec3 p, vec3 w, float layer) {
-    vec2 tx = texture(uGroundNormal, vec3(p.yz, layer)).xy * 2.0 - 1.0;
-    vec2 ty = texture(uGroundNormal, vec3(p.xz, layer)).xy * 2.0 - 1.0;
-    vec2 tz = texture(uGroundNormal, vec3(p.xy, layer)).xy * 2.0 - 1.0;
+    vec2 tx = sampleNoTileNormal(p.yz, layer);
+    vec2 ty = sampleNoTileNormal(p.xz, layer);
+    vec2 tz = sampleNoTileNormal(p.xy, layer);
     return w.x * vec3(0.0, tx.x, tx.y) + w.y * vec3(ty.x, 0.0, ty.y) + w.z * vec3(tz.x, tz.y, 0.0);
 }
 )";
@@ -222,8 +267,16 @@ vec3 brokenRock(vec3 n, float dist, float share) {
     tilt -= n * dot(tilt, n);
     return normalize(n - tilt * 0.22 * share);
 }
-// The thickness of the clouds over a point (Q: its direction, scaled and drifting with the wind).
+// The thickness of the clouds over a point (q: its direction, scaled and drifting with the wind).
 float cloudField(vec3 q) { return noise(q) * 0.6 + noise(q * 2.7 + 0.4) * 0.3 + noise(q * 7.9 + 0.8) * 0.15 + noise(q * 23.0) * 0.07; }
+// Domain-warped swirling weather fronts and wispy filaments for orbital clouds and cast shadows.
+float cloudFieldWarped(vec3 q) {
+    vec3 w = vec3(noise(q * 1.35 + vec3(0.11, 0.47, 0.83)),
+                  noise(q * 1.35 + vec3(0.61, 0.19, 0.37)),
+                  noise(q * 1.35 + vec3(0.29, 0.71, 0.53)));
+    vec3 qw = q + w * 0.32;
+    return cloudField(qw) + noise(qw * 52.0 + 0.21) * 0.035;
+}
 // How much of a pixel, whose heights spread over `fw`, lies above a ramp from lo to hi.
 float above(float h, float lo, float hi, float fw) { return smoothstep(lo - fw * 0.5, hi + fw * 0.5, h); }
 // Share of the sunlight that reaches a point (km from the planet centre) through the rings.
@@ -282,11 +335,14 @@ vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, flo
     // The secondary ground where the region is dry, the rock where it is bare (Terrain::Cover).
     float flats = max(uFlats.y > 0.0 ? smoothstep(uFlats.x, uFlats.y, blotch + 0.5) : 0.0, smoothstep(0.2, 0.7, vCover.x + 0.3 * fine));
     float rock = max(max(rockSteep * uRockSlope.z, rockHigh), smoothstep(0.25, 0.75, vCover.y + 0.3 * fine)) * (1.0 - snow);
-    // The band the water leaves on the sand: dark, and smooth enough to glisten in the sun. Its width
-    // is measured along the ground, so a flat beach does not carry it a hundred metres inland.
-    float slopeL = max(fwidth(aboveW) / max(length(fwidth(vLocal)), 1e-9), 0.02);
-    float wet = (1.0 - smoothstep(0.0005, 0.003, aboveW / slopeL)) * (1.0 - snow) * (1.0 - rock);
-    albedo = mix(albedo, albedo * 0.5 + vec3(0.008), wet);
+    // The band the water leaves on the sand/rock: dark, and smooth enough to glisten in the sun and sky.
+    // Its width is measured along the ground with organic wave-wash variation so a flat beach looks natural.
+    float slopeL = max(fwidth(aboveW) / max(length(fwidth(vLocal)), 1e-9), 0.025);
+    float washDist = max(aboveW, 0.0) / slopeL;
+    float wetWave = 0.0045 + 0.0022 * noise(vLocal / 0.018 + vec3(uTime * 0.008, 0.0, uTime * 0.005));
+    float wet = (1.0 - smoothstep(0.0004, wetWave, washDist)) * (1.0 - snow) * (1.0 - rock * 0.55);
+    if (aboveW < 0.0) wet = (1.0 - snow) * (1.0 - rock * 0.45);
+    albedo = mix(albedo, albedo * 0.46 + vec3(0.005), wet);
     float alt = max(uShoreMaterial == 1 ? shore : 0.0, flats) * (1.0 - snow) * (1.0 - rock);
     vec4 mat = vec4(max(1.0 - snow - rock - alt, 0.0), rock, alt, snow);
 
@@ -315,20 +371,23 @@ vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, flo
     float mid = noise(p1) + noise(p1.zxy * 3.0 + 0.57);
     float coarse = noise(p2) + noise(p2.yzx * 2.0 + 0.13);
     float macro = noise(dir * 6.0 + uSeed) + 0.6 * noise(dir * 19.0 + uSeed.yzx) + 0.4 * noise(dir * 61.0 + uSeed.zxy);
-    albedo *= ground.rgb * 2.0 * clamp(1.0 + 0.40 * mid + 0.45 * coarse + 0.55 * macro, 0.4, 1.7);
+    // Smoothly soften repeating tile albedo contrast at mid/far range so procedural macro noise dominates.
+    vec3 tileRgb = mix(ground.rgb, vec3(0.5), smoothstep(0.08, 0.75, dist) * 0.62);
+    albedo *= tileRgb * 2.0 * clamp(1.0 + 0.40 * mid + 0.45 * coarse + 0.55 * macro, 0.4, 1.7);
     if (uStrata > 0.0) {
         // The layers of the rock in the walls of mesas and canyons, some tens of metres thick, until
         // they are finer than a pixel.
         float bands = sin(h * 47.0 + 2.0 * coarse) * 0.5 + sin(h * 113.0 + 3.0 * coarse) * 0.3 + sin(h * 290.0 + 4.0 * mid) * 0.2;
         albedo *= 1.0 + uStrata * bands * smoothstep(0.12, 0.35, slope) * (1.0 - smoothstep(0.006, 0.018, fw));
     }
-    n = normalize(n + (bump - n * dot(bump, n)) * (1.0 - smoothstep(1.0, 6.0, dist)));
+    n = normalize(n + (bump - n * dot(bump, n)) * (1.0 - smoothstep(0.8, 4.5, dist)));
     // Roughness of the six grounds: grass, rock, sand, snow, regolith, basalt; the hollows are duller.
     const float kRough[6] = float[6](0.92, 0.74, 0.68, 0.50, 0.88, 0.58);
     float rough = clamp(mix(kRough[uLayers[first]], kRough[uLayers[second]], blend) + 0.25 * (0.5 - ground.a), 0.3, 1.0);
-    rough = mix(rough, 0.25, wet);
+    rough = mix(rough, 0.14, wet);
     vec3 lit = pbrLight(albedo, 0.0, rough, n, -view, uSunDir, sunColor) + albedo * ambientLight(point, n, dir);
-    lit += skyColor(point) * wet * 0.05 * (1.0 - uEmissive);
+    float wetFres = 0.04 + 0.96 * pow(1.0 - clamp(dot(n, -view), 0.0, 1.0), 5.0);
+    lit += skyRayColor(point, reflect(view, n)) * wet * wetFres * 0.35 * (1.0 - uEmissive);
     if (uEmissive > 0.0) {
         // Molten rock in the craters and flows of the volcanoes, under a broken, cooling crust.
         // The plates of crust are a few hundred metres wide from far off, some tens close by.
@@ -401,40 +460,85 @@ vec3 lampsOnWater(vec3 n, vec3 view, vec3 up, float unseen) {
     }
     return sum * fres;
 }
-// The sea, flat with small moving waves; frozen near the poles of a cold enough world; lava glows on
-// its own, brighter where it churns. aboveW is the height over the water with the wander of the
-// waterline on it, so the foam follows the same wandering line the water meets the sand on.
-vec3 shadeSea(float dist, vec3 view, vec3 point, vec3 dir, float h, float above0, float aboveW, float inland, float fw, float lat, float fine, float blotch, vec3 sunColor) {
+// The sea, lakes, and rivers: multi-octave pixel-filtered animated waves & river flow, Beer-Lambert
+// depth absorption into the submerged bed, physically-based Schlick Fresnel sky/horizon reflection,
+// crisp GGX sun & moonlight sparkle paths, and animated lacy shoreline foam.
+vec3 shadeSea(float dist, vec3 view, vec3 point, vec3 dir, float h, float above0, float aboveW, float inland, float fw, float lat, float fine, float blotch, vec3 sunColor, vec3 bedCol, float hasBed) {
     vec3 p0 = vLocal / kTileKm.x + uTile0, p1 = vLocal / kTileKm.y + uTile1;
-    vec3 drift = vec3(uTime * 0.06, uTime * 0.02, uTime * 0.045);
-    vec3 wave = vec3(noise(p0 + drift), noise(p0.yzx * 2.0 - drift), noise(p0.zxy * 3.0 + drift.yzx));
-    wave += vec3(noise(p1 * 4.0 + drift * 0.3), noise(p1.yzx * 5.0 - drift * 0.3), noise(p1.zxy * 6.0 + drift * 0.2));
-    // Swell under the ripples: three trains of long waves crossing, leaning the surface as they pass.
+    vec3 span = fwidth(vLocal);
+    float pxKm = max(max(span.x, span.y), span.z);
+    float unseen = smoothstep(0.002, 0.012, pxKm);
+
+    // Per-octave footprint filtering so capillary wavelets, ripples, chop, swells, and wind-streaks
+    // stay alive from 2 m to 10 km without pixel aliasing or turning into a flat slab at mid-altitude.
+    float wCap   = 1.0 - smoothstep(0.00025, 0.0012, pxKm);
+    float wFine  = 1.0 - smoothstep(0.0008, 0.0038, pxKm);
+    float wMid   = 1.0 - smoothstep(0.0040, 0.0220, pxKm);
+    float wSwell = 1.0 - smoothstep(0.0160, 0.0850, pxKm);
+    float wMacro = 1.0 - smoothstep(0.0650, 0.3800, pxKm);
+
+    // Gentle river/current drift direction tangent to the planet surface for flowing rivers & lakes.
+    vec3 flowRef = cross(dir, abs(dir.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0));
+    flowRef /= max(length(flowRef), 1e-5);
+    vec3 flowSide = cross(dir, flowRef);
+    float eddy = noise(p1 * 3.5 + uSeed) * 1.4;
+    vec3 flowDir = normalize(flowRef * cos(eddy) + flowSide * sin(eddy));
+    vec3 drift0 = mix(vec3(uTime * 0.065, uTime * 0.022, uTime * 0.048), flowDir * (uTime * 0.14), inland);
+    vec3 drift1 = mix(vec3(-uTime * 0.042, uTime * 0.015, uTime * 0.055), flowDir * (uTime * 0.09) + flowSide * (uTime * 0.03), inland);
+
+    // Octave 0a: crisp close-up capillary wavelets (~1.5-2.5 m).
+    vec3 waveCap = vec3(noise(p0 * 8.5 + drift0 * 2.4),
+                        noise(p0.yzx * 11.3 - drift1 * 2.7),
+                        noise(p0.zxy * 14.1 + drift0.yzx * 3.0));
+    // Octave 0b: fine ripples (~3-6 m).
+    vec3 waveFine = vec3(noise(p0 * 3.2 + drift0 * 1.6),
+                         noise(p0.yzx * 4.7 - drift1 * 1.8),
+                         noise(p0.zxy * 6.3 + drift0.yzx * 2.1));
+    // Octave 1: medium wind chop (~12-24 m).
+    vec3 waveMid = vec3(noise(p0 * 1.15 + drift0),
+                        noise(p0.yzx * 1.85 - drift1),
+                        noise(p0.zxy * 2.45 + drift0.yzx));
+    // Octave 2: rolling ocean/river swells (~40-100 m) + three directional Gerstner-like trains.
+    vec3 waveSwell = vec3(noise(p1 * 4.5 + drift0 * 0.35),
+                          noise(p1.yzx * 6.2 - drift1 * 0.30),
+                          noise(p1.zxy * 8.4 + drift0.yzx * 0.25));
     const vec3 kDir[3] = vec3[3](vec3(0.86, 0.0, 0.51), vec3(-0.42, 0.0, 0.91), vec3(0.24, 0.0, -0.97));
-    const float kWaveKm[3] = float[3](0.030, 0.013, 0.0055);
-    const float kTilt[3] = float[3](0.026, 0.018, 0.013);
+    const float kWaveKm[3] = float[3](0.042, 0.019, 0.0085);
+    const float kTilt[3] = float[3](0.042, 0.030, 0.022);
     vec3 swell = vec3(0.0);
     for (int i = 0; i < 3; ++i) {
         vec3 k = kDir[i] - dir * dot(kDir[i], dir);
         k /= max(length(k), 1e-5);
-        float rate = 6.2831853 * 0.004 / kWaveKm[i];      // a wave of some metres a second
-        swell += k * cos(dot(vLocal, k) * (6.2831853 / kWaveKm[i]) + uTime * rate) * kTilt[i];
+        float rate = 6.2831853 * 0.0045 / kWaveKm[i];
+        float octW = i == 0 ? wSwell : (i == 1 ? wMid : wFine);
+        swell += k * cos(dot(vLocal, k) * (6.2831853 / kWaveKm[i]) + uTime * rate) * kTilt[i] * octW;
     }
-    // Waves smaller than a pixel would sparkle on their own in some pixels and not in the next: from
-    // there on they only spread the light of the sun, wider and dimmer.
-    vec3 span = fwidth(vLocal);
-    float unseen = smoothstep(0.0015, 0.006, max(max(span.x, span.y), span.z));
-    vec3 n = normalize(dir + ((wave - dir * dot(wave, dir)) * 0.22 + swell) * (1.0 - unseen));
-    // The colour of the water goes from the turquoise of the shallows to the blue of the deep by the
-    // water over the ground: quickly at first, so a metre or two of sand under it reads as shallow.
+    // Octave 3: broad wind-streaks & macro ripples (~180-450 m) so distant river bends & seas still shimmer.
+    vec3 waveMacro = vec3(noise(p1 * 1.4 + drift0 * 0.14),
+                          noise(p1.yzx * 2.1 - drift1 * 0.12),
+                          noise(p1.zxy * 2.8 + drift0.yzx * 0.10));
+
     float dn = max(-aboveW, 0.0);
-    // The depth is read with a little noise on it, so the bands of colour between the shallows and the
-    // deep wander over the ground instead of following the straight lines of the mesh's triangles.
-    float dnN = dn * (1.0 + 0.45 * noise(p0 * 1.3 + vec3(uTime * 0.004, 0.0, uTime * 0.002)));
+    float calmShore = smoothstep(0.0, 0.0004, dn);
+    float ampScale = mix(1.0, 0.78, inland) * (0.35 + 0.65 * calmShore);
+    vec3 waveVec = waveCap * (0.14 * wCap) + waveFine * (0.18 * wFine) + waveMid * (0.26 * wMid)
+                 + waveSwell * (0.20 * wSwell) + waveMacro * (0.13 * wMacro);
+    vec3 waveTan = (waveVec - dir * dot(waveVec, dir) + swell) * ampScale;
+    vec3 n = normalize(dir + waveTan);
+
+    // Beer-Lambert depth absorption: red absorbs fastest (~2 m), green medium (~8 m), blue deepest (~18 m).
+    // Noise-modulated depth keeps shallow turquoise contours organic instead of tracing mesh triangles.
+    float dnN = dn * (1.0 + 0.40 * noise(p0 * 1.3 + vec3(uTime * 0.004, 0.0, uTime * 0.002)));
+    float depthM = dnN * 1000.0;
+    vec3 sigma = mix(vec3(0.42, 0.13, 0.055), vec3(0.72, 0.30, 0.20), inland);
+    vec3 transmittance = exp(-sigma * depthM);
     float depth = uMottledSea == 1 ? clamp((fine + 0.5) * 0.8 + (blotch + 0.5) * 0.4, 0.0, 1.0)
-                                   : 1.0 - exp(-dnN / mix(min(uDeepKm, 0.06), 0.004, inland));
-    // Lakes and rivers are darker and greener than the shallows of a sea.
-    vec3 albedo = mix(mix(uShallow, uShallow * vec3(1.0, 0.62, 0.45), inland * (1.0 - uEmissive)), uDeep, sqrt(depth) * inland + depth * (1.0 - inland));
+                                   : 1.0 - exp(-dnN / mix(min(uDeepKm, 0.055), 0.006, inland));
+
+    // In-scattered water body color: luminous turquoise in shallows transitioning to deep navy/teal.
+    vec3 shallowCol = mix(uShallow, uShallow * vec3(0.76, 0.88, 0.78), inland * (1.0 - uEmissive));
+    vec3 deepCol = mix(uDeep, uDeep * vec3(0.68, 0.82, 0.88), inland * (1.0 - uEmissive));
+    vec3 albedo = mix(shallowCol, deepCol, mix(depth, sqrt(depth), inland));
     if (uMottledSea == 1) {
         // Plates of dark crust drift on the lava, with the glow between them.
         vec3 flow = vec3(uTime * 0.002, 0.0, uTime * 0.0015);
@@ -443,40 +547,108 @@ vec3 shadeSea(float dist, vec3 view, vec3 point, vec3 dir, float h, float above0
     }
     float latFw = max(fwidth(lat), 1e-5);
     float ice = above(lat + fine * 0.03, uSeaIce - 0.004, uSeaIce + 0.004, latFw);
-    // A lake among the snows is frozen too.
     if (uSnowLine.z > 0.0) ice = max(ice, inland * smoothstep(-0.1, 0.1, h - (uSnowLine.x - lat * lat * uSnowLine.y)));
     albedo = mix(albedo, vec3(0.85, 0.90, 0.95), ice);
-    vec3 col = albedo * max(dot(n, uSunDir), 0.0) * sunColor + albedo * ambientLight(point, n, dir);
-    // The sun in it: a narrow glint where the waves lean the right way, and a wide one under them so
-    // the path towards the sun sparkles rather than stays a plain.
-    vec3 half_ = normalize(uSunDir - view);
-    float ndh = max(dot(n, half_), 0.0);
-    col += sunColor * (pow(ndh, mix(120.0, 45.0, unseen)) * mix(1.2, 0.28, unseen) + pow(ndh, 14.0) * 0.10 * (1.0 - unseen)) * (1.0 - uEmissive) * (1.0 - ice);
-    // The sky mirrored in it, more the lower one looks along it. The grazing angle is the water's own,
-    // not the wave's: the waves lean the glint and the light, but they do not stir the mirror into
-    // patches at a grazing view, where a little lean swings the whole of it.
-    float mirror = 0.03 + 0.97 * pow(1.0 - clamp(dot(dir, -view), 0.0, 1.0), 5.0);
-    col = mix(col, skyRayColor(point, reflect(view, dir)) * 0.85, mirror * 0.7 * min(uAtmStrength, 1.0) * (1.0 - uEmissive) * (1.0 - ice));
-    // Foam: the water breaking where it meets the sand, and a thin ragged line beside it, the edge
-    // wandering and breathing with the water. Far off it is thinner than a pixel: leave the water clean.
-    float foam = 0.0;
+
+    // Direct + ambient illumination of the water volume, plus subtle turquoise subsurface wave-crest glow.
+    float ndl = max(dot(n, uSunDir), 0.0);
+    vec3 amb = ambientLight(point, n, dir);
+    vec3 waterBody = albedo * ndl * sunColor + albedo * amb;
+    float sss = pow(clamp(dot(view, uSunDir), 0.0, 1.0), 3.0) * max(0.0, dot(dir, uSunDir) + 0.2);
+    waterBody += shallowCol * sunColor * (0.12 * sss * (1.0 - depth * 0.6)) * (1.0 - uEmissive) * (1.0 - ice);
+
+    // Beer-Lambert soft shoreline blending: translucent shallows reveal the darkened wet seabed/riverbed.
+    if (hasBed > 0.5 && uMottledSea != 1 && ice < 0.99) {
+        vec3 submergedBed = bedCol * mix(vec3(0.82, 0.90, 0.94), vec3(0.75, 0.86, 0.84), inland);
+        waterBody = mix(waterBody, mix(waterBody, submergedBed, transmittance), 1.0 - ice);
+    }
+
+    // Physically-based Schlick Fresnel (F0 = 0.02 for water) with wave-perturbed reflection direction.
+    vec3 nRefl = normalize(mix(dir, n, 0.68));
+    float ndv = clamp(dot(nRefl, -view), 0.0, 1.0);
+    float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+    vec3 reflDir = reflect(view, nRefl);
+    reflDir = normalize(reflDir + dir * max(-dot(reflDir, dir) + 0.025, 0.0));
+    vec3 skyRefl = skyRayColor(point, reflDir);
+    float sunUp = dot(dir, uSunDir);
+    float night = 1.0 - smoothstep(-0.20, 0.05, sunUp);
+    // Keep night reflections deep midnight indigo (no powdery linear-HDR wash!).
+    float reflShare = clamp(fresnel * mix(0.65, 0.96, min(uAtmStrength, 1.0)), 0.0, 0.95) * (1.0 - uEmissive) * (1.0 - ice);
+    float waterMirror = clamp(reflShare + 0.07 * (1.0 - ndv) * min(uAtmStrength, 1.0) * (1.0 - uEmissive) * (1.0 - ice), 0.0, 0.96);
+    vec3 col = waterBody * (1.0 - waterMirror * 0.85) + skyRefl * waterMirror;
+
+    // Effective microfacet roughness widens gently as fine ripples sub-pixelate (anti-aliased sparkle).
+    float waterRough = mix(0.036, 0.13, smoothstep(0.001, 0.04, pxKm));
+    float aTight = max(waterRough * waterRough, 0.0014);
+    float aBroad = mix(0.055, 0.13, unseen);
+    float nv = max(dot(n, -view), 0.002);
+    float liquid = (1.0 - uEmissive) * (1.0 - ice);
+
+    // Crisp GGX Sun specular sparkle path (dual-lobe: tight dancing glints + softer sun-path sheen).
+    if (dot(sunColor, vec3(1.0)) > 1e-4 && liquid > 0.001) {
+        float nl = max(dot(n, uSunDir), 0.0);
+        if (nl > 0.0) {
+            vec3 hSun = normalize(uSunDir - view);
+            float nh = max(dot(n, hSun), 0.0);
+            float vh = max(dot(-view, hSun), 0.0);
+            float fSun = 0.02 + 0.98 * pow(1.0 - vh, 5.0);
+            float specTight = min(pbrD(nh, aTight) * pbrV(nv, nl, aTight) * kPbrPi, 20.0);
+            float specBroad = min(pbrD(nh, aBroad) * pbrV(nv, nl, aBroad) * kPbrPi, 4.0);
+            col += sunColor * fSun * (specTight * 0.72 + specBroad * 0.24) * nl * liquid;
+        }
+    }
+
+    // Crisp silvery-blue Moonlight GGX specular sparkle path for night oceans & lakes (--scene sea / --scene lake).
+    if (night > 0.005 && liquid > 0.001) {
+        vec3 moonDir = normalize(uMoonDir);
+        float moonUp = dot(dir, moonDir);
+        float moonVis = smoothstep(-0.04, 0.12, moonUp);
+        float nlM = max(dot(n, moonDir), 0.0);
+        if (moonVis > 0.001 && nlM > 0.0) {
+            vec3 hMoon = normalize(moonDir - view);
+            float nhM = max(dot(n, hMoon), 0.0);
+            float vhM = max(dot(-view, hMoon), 0.0);
+            float fMoon = 0.04 + 0.96 * pow(1.0 - vhM, 5.0);
+            float mTight = min(pbrD(nhM, aTight * 1.1) * pbrV(nv, nlM, aTight * 1.1) * kPbrPi, 22.0);
+            float mBroad = min(pbrD(nhM, 0.042) * pbrV(nv, nlM, 0.042) * kPbrPi, 3.0);
+            vec3 moonCol = vec3(0.62, 0.78, 1.00) * (night * moonVis);
+            col += moonCol * fMoon * (mTight * 1.05 + mBroad * 0.35) * nlM * liquid;
+        }
+        // Crisp wave-crest starlight/moonlight sparkle path along the night sky reflection column.
+        vec3 starL = normalize(view - dir * dot(view, dir) + dir * 0.30);
+        float nlS = max(dot(n, starL), 0.0);
+        if (nlS > 0.0) {
+            vec3 hStar = normalize(starL - view);
+            float nhS = max(dot(n, hStar), 0.0);
+            float vhS = max(dot(-view, hStar), 0.0);
+            float fStar = 0.04 + 0.96 * pow(1.0 - vhS, 5.0);
+            float sTight = min(pbrD(nhS, aTight * 1.25) * pbrV(nv, nlS, aTight * 1.25) * kPbrPi, 14.0);
+            // Attenuate extreme grazing horizon so the distant coastline stays dark while mid/near waves sparkle.
+            float horizAtten = smoothstep(0.015, 0.11, ndv);
+            col += vec3(0.32, 0.44, 0.68) * night * fStar * sTight * 0.42 * nlS * horizAtten * liquid;
+        }
+    }
+
+    // Animated lacy shoreline foam along the wandering waterline (visible from foot up to ~500 m flight).
     if (uMottledSea != 1 && ice < 1.0) {
-        // How far along the ground, rather than how deep, the water stands from the line it meets the
-        // sand on: the foam is a band beside that line, so a flat shallow keeps its clear colour.
-        // Use the smooth vertex-interpolated slope so foam never breaks along triangle edges.
         float c = clamp(1.0 - vSlope, 0.05, 1.0);
         float slope = max(sqrt(max(1.0 - c * c, 0.0)) / c, 0.04);
         float hd = dn / slope;
-        float ragged = noise(p0 * 3.1 + vec3(uTime * 0.12, 0.0, uTime * 0.07));
-        float edge = 1.0 - smoothstep(0.0003, 0.0010, hd + 0.0004 * noise(p0 * 6.0 + vec3(uTime * 0.05, 0.0, uTime * 0.03)));
-        edge *= 0.25 + 0.75 * smoothstep(0.30, 0.75, noise(p0 * 7.0 + vec3(uTime * 0.06, 0.0, uTime * 0.04)) + 0.5);
-        float foamPatch = smoothstep(0.30, 0.60, noise(p0 * 5.0 + vec3(uTime * 0.03, 0.0, uTime * 0.02)) + 0.5) * (1.0 - smoothstep(0.0010, 0.0035, hd));
-        float swash = 0.55 + 0.45 * sin(uTime * 1.1 + noise(p1 * 2.0) * 6.0);
-        foam = swash * (edge * (0.45 + 0.55 * ragged) * 0.9 + foamPatch * 0.25) * (1.0 - unseen) * (1.0 - ice);
-        vec3 foamLight = sunColor * 0.75 * max(dot(n, uSunDir), 0.0) + ambientLight(point, n, dir) * 1.0 + skyMean(point) * 0.18;
-        col = mix(col, foamLight, clamp(foam, 0.0, 1.0) * 0.75);
+        float foamFade = 1.0 - smoothstep(0.012, 0.055, pxKm);
+        float swashPhase = uTime * 1.15 - hd * 1600.0 + noise(p1 * 3.0) * 5.0;
+        float swash = 0.52 + 0.48 * sin(swashPhase);
+        float lace = noise(p0 * 4.5 + vec3(uTime * 0.09, 0.0, uTime * 0.05))
+                   + 0.5 * noise(p0 * 11.0 - vec3(uTime * 0.07, 0.0, uTime * 0.11));
+        float edge = 1.0 - smoothstep(0.0002, 0.0018, hd + 0.0006 * lace);
+        edge *= smoothstep(-0.18, 0.32, lace);
+        float surfBand = smoothstep(0.0006, 0.0022, hd) * (1.0 - smoothstep(0.0022, 0.0052, hd))
+                       * smoothstep(0.05, 0.42, lace) * (0.35 + 0.65 * swash);
+        float foam = clamp((edge * (0.55 + 0.45 * swash) * 0.85 + surfBand * 0.35) * foamFade * (1.0 - ice), 0.0, 1.0);
+        vec3 foamLight = sunColor * 0.82 * max(dot(n, uSunDir), 0.0) + amb * 1.15 + skyMean(point) * 0.22;
+        foamLight += vec3(0.022, 0.032, 0.052) * night;
+        col = mix(col, foamLight, foam * 0.78);
     }
-    if (uLamps > 0) col += lampsOnWater(n, view, dir, unseen) * (1.0 - uEmissive) * (1.0 - ice);
+    if (uLamps > 0) col += lampsOnWater(n, view, dir, unseen) * liquid;
     col += albedo * uEmissive * (1.3 + 1.2 * noise(p1 + vec3(uTime * 0.01)));
     return col;
 }
@@ -497,30 +669,39 @@ void main() {
     float sunShare = sunShadowAt(uSpin * (vRel + vNormal * 0.0002), sunFade);
     vec3 sunColor = sunTinted * (sunShare < 0.0 ? 1.0 : mix(sunShare, 1.0, sunFade)) * ringShadow(point);
     // The clouds, a layer some kilometres up, and their soft drifting shadows on sunlit terrain:
-    // macro weather bands from orbit plus drifting cumulus puffs near the ground, modulating direct
-    // sunlight while preserving crisp sky ambient illumination.
+    // domain-warped macro weather fronts from orbit plus drifting cumulus puffs near the ground,
+    // modulating direct sunlight while preserving crisp sky ambient illumination.
     vec3 cloudQ = dir * 2.3 + uSeed + vec3(uTime * 0.0006, 0.0, 0.0);
     if (uClouds > 0.0 && uGiant == 0 && sunUp > 0.01) {
-        vec3 toCloud = (uSunDir - dir * sunUp) * (6.0 / (uPlanetR * max(sunUp, 0.16)));
+        vec3 toCloud = (uSunDir - dir * sunUp) * (10.0 / (uPlanetR * max(sunUp, 0.14)));
         vec3 qShadow = (dir + toCloud) * 2.3 + uSeed + vec3(uTime * 0.0006, 0.0, 0.0);
-        float cMacro = cloudField(qShadow);
+        float cMacro = cloudFieldWarped(qShadow);
         float nearDetail = exp(-dist / 65.0);
         float cPuffs = (noise(qShadow * 61.0 + 0.3 + vec3(uTime * 0.004, 0.0, uTime * 0.0015)) * 0.55
                       + noise(qShadow * 190.0 - vec3(uTime * 0.008, 0.0, -uTime * 0.003)) * 0.30
                       + noise(qShadow * 520.0 + vec3(uTime * 0.016, 0.0, uTime * 0.006)) * 0.15) * nearDetail;
         float cDensity = max(cMacro, cPuffs * 0.88 - 0.015);
-        float penumbra = mix(0.14, 0.08, smoothstep(0.08, 0.55, sunUp));
-        float shade = smoothstep(0.025, 0.025 + penumbra, cDensity) * uClouds * smoothstep(0.01, 0.16, sunUp);
-        sunColor *= 1.0 - 0.60 * shade;
+        float penumbra = mix(0.14, 0.075, smoothstep(0.08, 0.55, sunUp));
+        float shade = smoothstep(0.025, 0.025 + penumbra, cDensity) * uClouds * smoothstep(0.01, 0.15, sunUp);
+        sunColor *= 1.0 - 0.68 * shade;
     }
     vec3 col;
     if (uGiant == 1) {
-        // Gas: turbulent bands along the latitude.
+        // Gas giant: turbulent zonal jet-stream bands with subtle warm/cool belt tinting,
+        // Minnaert atmospheric limb darkening, and softened atmospheric scattering across ring shadows.
         float turbulence = noise(dir * 1.3 + uSeed) + 0.5 * noise(dir * 3.7 + uSeed.zxy) + 0.25 * noise(dir * 9.1 + uSeed.yzx);
         float north = dot(dir, uAxis);
-        float bands = sin(north * 70.0 + turbulence * 9.0) * 0.5 + sin(north * 23.0 + turbulence * 5.0) * 0.5;
-        vec3 albedo = vCol.rgb * (0.86 + 0.16 * bands + 0.35 * turbulence);
-        col = albedo * max(dot(n, uSunDir), 0.0) * sunColor + albedo * ambientLight(point, n, dir);
+        float bands = sin(north * 70.0 + turbulence * 9.0) * 0.45 + sin(north * 23.0 + turbulence * 5.0) * 0.38
+                    + sin(north * 140.0 + turbulence * 13.0) * 0.17;
+        vec3 bandTint = mix(vec3(0.86, 0.76, 0.68), vec3(1.06, 1.04, 1.00), clamp(0.5 + 0.5 * bands, 0.0, 1.0));
+        vec3 albedo = vCol.rgb * bandTint * (0.84 + 0.18 * bands + 0.32 * turbulence);
+        float ndl = max(dot(n, uSunDir), 0.0);
+        float ndv = max(dot(dir, -view), 0.05);
+        // Minnaert limb darkening gives gas giants real spherical atmospheric depth instead of flat matte paint.
+        float minnaert = pow(ndl, 0.85) * pow(ndv, 0.24);
+        // Soften ring shadow slightly via atmospheric in-scattering in the upper cloud deck.
+        vec3 giantSun = mix(sunTinted * 0.28, sunColor, 0.78);
+        col = albedo * minnaert * giantSun + albedo * ambientLight(point, n, dir);
     } else {
         // The height here, read between the vertices with the relief they are too far apart to hold;
         // where it crosses the sea level within the pixel, the sea and the shore share it.
@@ -554,13 +735,32 @@ void main() {
         float rocky = smoothstep(0.6 * uRockSlope.x, uRockSlope.y, vSlope) * (1.0 - smoothstep(40.0, 120.0, dist));
         if (rocky > 0.0 && above0 > 0.0) n = brokenRock(n, dist, rocky);
         col = vec3(0.0);
-        if (sea < 1.0) col = shadeLand(n, dist, view, point, dir, h, above0, aboveW, inland, fw, lat, fine, blotch, sunColor);
-        if (sea > 0.0) col = mix(col, shadeSea(dist, view, point, dir, h, above0, aboveW, inland, fw, lat, fine, blotch, sunColor), sea);
+        float needBed = (sea < 1.0 || (uSea == 1 && aboveW > -0.020 && dist < 8.0)) ? 1.0 : 0.0;
+        vec3 landCol = needBed > 0.5 ? shadeLand(n, dist, view, point, dir, h, above0, aboveW, inland, fw, lat, fine, blotch, sunColor) : vec3(0.0);
+        if (sea < 1.0) col = landCol;
+        if (sea > 0.0) col = mix(col, shadeSea(dist, view, point, dir, h, above0, aboveW, inland, fw, lat, fine, blotch, sunColor, landCol, needBed), sea);
     }
     if (uClouds > 0.0) {
-        // Clouds, seen from above them; they thin out as the ship goes down through their layer.
-        float cover = smoothstep(0.02, 0.13, cloudField(cloudQ)) * uClouds * smoothstep(5.0, 30.0, uAlt);
-        col = mix(col, vec3(0.95) * (max(dot(dir, uSunDir), 0.0) * uSunColor + 0.02), cover * 0.93);
+        // Orbital clouds with swirling weather fronts, sunlit top self-shading, and warm terminator glow.
+        float cBase = cloudFieldWarped(cloudQ);
+        float cover = smoothstep(0.025, 0.14, cBase) * uClouds * smoothstep(5.0, 30.0, uAlt);
+        if (cover > 0.002) {
+            vec3 sunTan = uSunDir - dir * sunUp;
+            float sunTanLen = length(sunTan);
+            vec3 sunStep = sunTanLen > 1e-4 ? (sunTan / sunTanLen) * 0.028 : vec3(0.0);
+            float cTowardSun = cloudFieldWarped(cloudQ + sunStep);
+            float slopeLit = clamp((cBase - cTowardSun) * 6.5, -0.45, 0.65);
+            float thick = smoothstep(0.03, 0.24, cBase);
+            float cDay = smoothstep(-0.08, 0.30, sunUp);
+            float cTerm = smoothstep(-0.18, 0.02, sunUp) * (1.0 - smoothstep(0.06, 0.34, sunUp));
+            vec3 cLitCol = mix(vec3(0.76, 0.82, 0.90), vec3(1.0, 0.99, 0.97), clamp(0.55 + slopeLit, 0.0, 1.0));
+            cLitCol *= mix(1.0, 0.86, thick * (1.0 - clamp(slopeLit + 0.5, 0.0, 1.0)));
+            vec3 cloudRgb = cLitCol * (max(sunUp, 0.0) * 1.08 * uSunColor + uAtmColor * 0.14 * cDay);
+            cloudRgb += vec3(1.0, 0.50, 0.24) * cTerm * (0.42 + 0.45 * clamp(slopeLit + 0.4, 0.0, 1.0)) * uSunColor;
+            // Subtle cool night-side silhouette instead of flat muddy gray.
+            cloudRgb += vec3(0.012, 0.018, 0.030) * (1.0 - cDay);
+            col = mix(col, cloudRgb, cover * 0.94);
+        }
     }
     if (uAtmStrength > 0.0) {
         vec2 range = shellRange(dot(view, uPlanetUp));
@@ -573,6 +773,24 @@ void main() {
         // quarter of the sky's colour and one at ten takes most of it, so the depth reads.
         float fog = 1.0 - exp(-path * weight * uAtmStrength * 0.10);
         col = mix(col, skyRayColor(point, view), fog);
+
+        // From orbit: physical Rayleigh/Mie limb scattering across both terrestrial worlds and gas giants.
+        float fromSpace = smoothstep(uShell * 0.5, uShell * 2.2, uAlt);
+        if (fromSpace > 0.001) {
+            float ndv = clamp(dot(dir, -view), 0.0, 1.0);
+            float limb = pow(1.0 - ndv, uGiant == 1 ? 2.6 : 3.0);
+            float limbSoft = pow(1.0 - ndv, 1.5);
+            float dayL = smoothstep(-0.22, 0.32, sunUp);
+            float termL = smoothstep(-0.20, 0.0, sunUp) * (1.0 - smoothstep(0.05, 0.32, sunUp));
+            float nightL = 1.0 - smoothstep(-0.35, -0.06, sunUp);
+            vec3 rayleighCol = mix(uAtmColor, vec3(0.48, 0.74, 1.0), uGiant == 1 ? 0.12 : 0.35);
+            vec3 rimCol = rayleighCol * dayL * (0.58 * limb + 0.14 * limbSoft)
+                        + vec3(1.0, 0.48, 0.20) * termL * (0.48 * limb + 0.10 * limbSoft)
+                        + uAtmColor * nightL * (0.09 * limb);
+            float mie = pow(max(dot(view, uSunDir), 0.0), 5.0) * (dayL + termL);
+            rimCol += uSunColor * mie * limb * 0.25;
+            col = col * (1.0 - limb * 0.22 * fromSpace * uAtmStrength) + rimCol * fromSpace * uAtmStrength;
+        }
     }
     oCol = vec4(col, 1.0);
 })";
@@ -692,10 +910,13 @@ void main() {
 
     // Limit extreme horizon path lengths so grazing rays remain crisp and fast.
     float shellThick = uRTop - uRBase;
-    float maxSpan = shellThick * 16.0;
+    float maxSpan = shellThick * 12.0;
     t1 = min(t1, t0 + maxSpan);
 
-    const int kSteps = 40;
+    // Smooth atmospheric limb fade near the outer sphere boundary so curtains NEVER hard-clip at the limb.
+    float limbSoft = uCTop > 0.0 ? smoothstep(0.0, shellThick * 0.45, sqrt(max(discTop, 0.0))) : 1.0;
+
+    const int kSteps = 64;
     float dt = (t1 - t0) / float(kSteps);
     float jitter = ign(gl_FragCoord.xy);
     vec3 camRel = uPlanetUp * uCamR;
@@ -706,9 +927,9 @@ void main() {
     vec3 magZ = cross(uMagAxis, magX);
 
     // Gentle, continuous drift speeds for smooth hypnotic motion across back-to-back frames.
-    vec3 drift1 = vec3(uTime * 0.010, -uTime * 0.004, uTime * 0.007);
-    vec3 drift2 = vec3(-uTime * 0.015, uTime * 0.006, uTime * 0.011);
-    vec3 driftRays = vec3(uTime * 0.022, 0.0, -uTime * 0.018);
+    vec3 drift1 = vec3(uTime * 0.009, -uTime * 0.003, uTime * 0.006);
+    vec3 drift2 = vec3(-uTime * 0.013, uTime * 0.005, uTime * 0.009);
+    vec3 driftRays = vec3(uTime * 0.020, 0.0, -uTime * 0.016);
 
     vec3 accum = vec3(0.0);
     float densitySum = 0.0;
@@ -725,61 +946,69 @@ void main() {
 
         // Visible on night side and deep twilight; fades cleanly into daylight.
         float sunUp = dot(u, uSunDir);
-        float nightMask = 1.0 - smoothstep(-0.20, 0.05, sunUp);
+        float nightMask = 1.0 - smoothstep(-0.18, 0.04, sunUp);
         if (nightMask <= 0.001) continue;
 
         // Magnetic latitude and seamless azimuthal direction around the magnetic pole.
         float signedLat = dot(u, uMagAxis);
         float magLat = abs(signedLat);
-        if (magLat < 0.70) continue;
+        if (magLat < 0.72) continue;
         float hemi = signedLat >= 0.0 ? 1.0 : -1.0;
         vec2 eq = vec2(dot(u, magX), dot(u, magZ));
         vec2 eqDir = eq / max(length(eq), 1e-4);
 
-        // Sinuous, folded concentric auroral ribbons leaving a dark polar cap inside the oval.
-        vec3 qOval = vec3(eqDir * 1.9, hemi * 0.7) + uSeed;
-        float bend1 = noise(qOval + drift1) * 0.058 + noise(qOval * 2.6 - drift2) * 0.026;
-        float bend2 = noise(qOval * 1.65 + 0.41 - drift1 * 0.8) * 0.052 + noise(qOval * 3.3 + drift2) * 0.022;
-        float bend3 = noise(qOval * 2.2 + 0.77 + drift2 * 0.7) * 0.042;
+        // Sweeping, braiding folded auroral curtains (organic S-curves & pleats, not rigid parallel rings).
+        vec3 qOval = vec3(eqDir * 1.85, hemi * 0.7) + uSeed;
+        float fold1 = noise(qOval * 0.95 + drift1) * 0.068 + noise(qOval * 2.4 - drift2) * 0.026
+                    + noise(qOval * 5.8 + drift1 * 1.3) * 0.008;
+        float fold2 = noise(qOval * 1.35 + vec3(0.41, 0.73, 0.19) - drift1 * 0.8) * 0.062
+                    + noise(qOval * 3.1 + drift2) * 0.022 + noise(qOval * 6.9 - drift2 * 1.2) * 0.007;
+        float fold3 = noise(qOval * 1.75 + vec3(0.77, 0.23, 0.61) + drift2 * 0.7) * 0.052
+                    + noise(qOval * 4.2 - drift1) * 0.016;
 
-        float d1 = abs(magLat - (0.916 + bend1));
-        float rib1 = exp(-d1 * d1 / (0.011 * 0.011)) + 0.26 * exp(-d1 * d1 / (0.032 * 0.032));
-        float d2 = abs(magLat - (0.870 + bend2));
-        float rib2 = (exp(-d2 * d2 / (0.0095 * 0.0095)) + 0.22 * exp(-d2 * d2 / (0.028 * 0.028))) * 0.84;
-        float d3 = abs(magLat - (0.828 + bend3));
-        float rib3 = exp(-d3 * d3 / (0.015 * 0.015)) * 0.45;
+        float d1 = abs(magLat - (0.912 + fold1));
+        float rib1 = exp(-d1 * d1 / (0.0028 * 0.0028)) * 0.85 + exp(-d1 * d1 / (0.0072 * 0.0072)) * 0.45;
+        float d2 = abs(magLat - (0.876 + fold2));
+        float rib2 = (exp(-d2 * d2 / (0.0025 * 0.0025)) * 0.80 + exp(-d2 * d2 / (0.0066 * 0.0066)) * 0.42) * 0.90;
+        float d3 = abs(magLat - (0.842 + fold3));
+        float rib3 = (exp(-d3 * d3 / (0.0034 * 0.0034)) * 0.65 + exp(-d3 * d3 / (0.0085 * 0.0085)) * 0.35) * 0.68;
 
-        // Azimuthal curtain swells & natural dark breaks along the oval.
-        float arc1 = smoothstep(-0.24, 0.26, noise(vec3(eqDir * 2.5, hemi * 0.5) + uSeed + drift1 * 1.1));
-        float arc2 = smoothstep(-0.20, 0.28, noise(vec3(eqDir * 3.3, hemi * 1.3) + uSeed.yzx - drift2));
-        float arc3 = smoothstep(-0.12, 0.34, noise(vec3(eqDir * 2.8, hemi * 2.1) + uSeed.zxy + drift1));
-        float curtain = rib1 * (0.28 + 0.72 * arc1) + rib2 * (0.22 + 0.78 * arc2) + rib3 * arc3;
+        // Azimuthal curtain swells & natural dark breaks along the magnetic oval.
+        float arc1 = smoothstep(-0.12, 0.26, noise(vec3(eqDir * 2.2, hemi * 0.5) + uSeed + drift1 * 1.1));
+        float arc2 = smoothstep(-0.08, 0.28, noise(vec3(eqDir * 3.1, hemi * 1.3) + uSeed.yzx - drift2));
+        float arc3 = smoothstep(-0.04, 0.32, noise(vec3(eqDir * 2.7, hemi * 2.1) + uSeed.zxy + drift1));
+        float curtain = rib1 * (0.14 + 0.86 * arc1) + rib2 * (0.12 + 0.88 * arc2) + rib3 * arc3;
         if (curtain <= 0.002) continue;
 
-        // Fine vertical field-line striations (shimmering rays running along radial direction).
-        float rayN = noise(vec3(eqDir * 18.0, magLat * 6.0) + uSeed + driftRays)
-                   + 0.48 * noise(vec3(eqDir * 40.0, magLat * 10.0) - driftRays * 1.3);
-        float rays = 0.44 + 0.56 * smoothstep(-0.22, 0.32, rayN);
+        // Crisp, high-contrast vertical magnetic-field-line striations (strictly angular, NO radial blur).
+        vec3 rayCoord = vec3(eqDir * 38.0, magLat * 14.0) + uSeed;
+        float rayA = noise(rayCoord + driftRays);
+        float rayB = noise(vec3(eqDir * 86.0, magLat * 26.0) + uSeed.yzx - driftRays * 1.35);
+        float rayC = noise(vec3(eqDir * 172.0, magLat * 44.0) + uSeed.zxy + driftRays * 1.8);
+        float rayMix = clamp((rayA * 0.48 + rayB * 0.34 + rayC * 0.18) + 0.5, 0.0, 1.0);
+        float rays = 0.10 + 0.90 * pow(smoothstep(0.18, 0.84, rayMix), 1.90);
         curtain *= rays;
 
-        // Vertical altitude profile: sharp luminous lower edge (~100 km), silky tapering upper tips.
-        float vert = smoothstep(0.0, 0.10, h) * exp(-h * 2.65) * smoothstep(1.0, 0.76, h);
-        vert *= 0.90 + 0.10 * sin(h * 8.0 - uTime * 0.75 + bend2 * 25.0);
+        // Vertical altitude profile: sharp luminous 557.7nm lower edge rising into tall, silky
+        // vertically-striated curtains that taper smoothly to zero before uRTop (zero limb clipping).
+        float vert = smoothstep(0.0, 0.050, h) * exp(-h * 1.72) * pow(max(1.0 - h, 0.0), 1.48);
+        vert *= 0.92 + 0.08 * sin(h * 10.0 - uTime * 0.80 + fold2 * 28.0);
 
         float d = curtain * vert * nightMask;
-        if (d <= 0.0005) continue;
+        if (d <= 0.0004) continue;
 
         // Authentic altitude emission spectrum:
-        // Lower energetic fringe (N2+ magenta-pink) -> 557.7nm emerald green -> teal -> 630nm violet/crimson.
-        vec3 cEmerald = vec3(0.11, 0.98, 0.45);
-        vec3 cTeal    = vec3(0.06, 0.80, 0.82);
-        vec3 cViolet  = vec3(0.56, 0.16, 0.86);
-        vec3 cCrimson = vec3(0.76, 0.12, 0.42);
-        vec3 colH = mix(cEmerald, cTeal, smoothstep(0.14, 0.42, h));
-        colH = mix(colH, cViolet, smoothstep(0.38, 0.72, h));
-        colH = mix(colH, cCrimson, smoothstep(0.70, 0.96, h));
-        float fringe = (1.0 - smoothstep(0.0, 0.085, h)) * smoothstep(0.45, 0.95, curtain);
-        colH = mix(colH, vec3(0.90, 0.20, 0.56), fringe * 0.42);
+        // Crisp 557.7nm emerald-green lower curtain -> silky cyan-teal -> faint 630.0nm crimson-violet upper plumes.
+        vec3 cEmerald = vec3(0.12, 1.00, 0.46);
+        vec3 cTeal    = vec3(0.06, 0.84, 0.78);
+        vec3 cViolet  = vec3(0.42, 0.16, 0.64);
+        vec3 cCrimson = vec3(0.60, 0.12, 0.30);
+        vec3 colH = mix(cEmerald, cTeal, smoothstep(0.22, 0.50, h));
+        colH = mix(colH, cViolet, smoothstep(0.48, 0.76, h));
+        colH = mix(colH, cCrimson, smoothstep(0.72, 0.94, h));
+        // Keep upper crimson-violet plumes delicate and translucent (never over-bright neon magenta).
+        float upperAtten = mix(1.0, 0.46, smoothstep(0.40, 0.78, h));
+        colH *= upperAtten;
 
         float w = d * normStep;
         accum += colH * w;
@@ -788,9 +1017,9 @@ void main() {
 
     if (densitySum <= 1e-5) discard;
 
-    // Softly compress grazing limb accumulation so curtains stay lush and translucent, never flat white.
-    float softScale = (1.0 - exp(-densitySum * 1.65)) / max(densitySum, 1e-5);
-    vec3 col = accum * softScale * uAuroraStrength * 1.25;
+    // Softly compress grazing limb accumulation so curtains stay crisp and translucent, never flat white.
+    float softScale = (1.0 - exp(-densitySum * 1.95)) / max(densitySum, 1e-5);
+    vec3 col = accum * softScale * uAuroraStrength * 2.85 * limbSoft;
 
     // Ground view: slightly subtler to preserve the Milky Way, and softly dimmed behind thick clouds.
     float fromSpace = smoothstep(uPlanetR * 0.025, uPlanetR * 0.12, uAlt);
@@ -1711,6 +1940,24 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
         glUniformMatrix3fv(glGetUniformLocation(terrainProgram_, "uSpin"), 1, GL_FALSE, m);
     }
     setAtmosphere(terrainProgram_);
+    // Night moonlight direction: pick the brightest companion planet above the horizon, else opposite the sun.
+    dvec3 moonDir = -sunDir;
+    double bestMoonScore = 0.0;
+    for (size_t j = 0; j < system_.planets.size(); ++j) {
+        if (int(j) == index) continue;
+        const dvec3 relP = system_.planets[j].posKm - planet.posKm;
+        const double dP = length(relP);
+        if (dP < 1.0) continue;
+        const dvec3 dirP = unspin.rotate(relP / dP);
+        const double elev = dot(dirP, up);
+        if (elev <= 0.04) continue;
+        const double score = (system_.planets[j].radiusKm / dP) * (0.3 + 0.7 * std::max(dot(dirP, view.basis.fwd), 0.0));
+        if (score > bestMoonScore) {
+            bestMoonScore = score;
+            moonDir = dirP;
+        }
+    }
+    setVec3(terrainProgram_, "uMoonDir", moonDir);
     glUniform3f(glGetUniformLocation(terrainProgram_, "uSunColor"), 0.6f + 0.4f * sunRgb[0], 0.6f + 0.4f * sunRgb[1], 0.6f + 0.4f * sunRgb[2]);
     setFloat(terrainProgram_, "uEmissive", planet.type == PlanetType::Lava ? 1.0 : 0.0);
     glActiveTexture(GL_TEXTURE0);
@@ -1847,8 +2094,8 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
         const double az = auroraRng.uniform() * 2.0 * kPi;
         const dvec3 magAxis = normalize(dvec3(std::sin(tilt) * std::cos(az), std::cos(tilt), std::sin(tilt) * std::sin(az)));
         const double strength = (0.95 + 0.35 * auroraRng.uniform()) * (planet.type == PlanetType::Ice ? 1.15 : 1.0);
-        const double rBase = radius * 1.0155;
-        const double rTop = radius * 1.049;
+        const double rBase = radius * 1.012;
+        const double rTop = radius * 1.052;
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_GREATER);
         glDepthMask(GL_FALSE);

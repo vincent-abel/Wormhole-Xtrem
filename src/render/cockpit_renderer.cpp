@@ -490,8 +490,9 @@ flat in float vTowers;
 uniform mat3 uShip;
 uniform vec3 uEye;
 uniform vec3 uSunDir, uSunModel, uSunColor, uSkyUp, uSkyAbove, uSkyBelow;
-uniform vec3 uBounce, uCabin;
-uniform float uAccent, uTime, uTowersShare, uScreenGain, uKeysGain;
+uniform vec3 uBounce, uCabin, uRoomGlow;
+uniform float uAccent, uTime, uTowersShare, uScreenGain, uKeysGain, uOutside;
+uniform int uDesign;
 uniform vec4 uPane[35];
 uniform int uStrutCount;
 uniform vec4 uStrut[128];
@@ -499,7 +500,7 @@ uniform vec2 uBubbleEnds;
 uniform int uLightCount;
 uniform vec3 uLightAt[16];
 uniform vec3 uLightColor[16];
-uniform sampler2D uInstruments;
+uniform sampler2D uInstruments, uDirt;
 uniform sampler2D uBaseTex, uMrTex, uNormalTex;
 uniform vec4 uBaseColor;
 uniform float uMetallic, uRoughness, uNormalScale, uEmissiveStrength, uClearcoat;
@@ -575,36 +576,53 @@ void main() {
         return;
     }
 
-    // Roles 3, 4, 5: Subtle emissive accent edge-lighting (cyan / gold / amber)
+    // Roles 3, 4, 5: Luminous recessed accent edge-lighting (cyan / gold / amber) with optical core falloff
     if (uRole >= 3 && uRole <= 5) {
-        vec3 glow = uEmissive * uEmissiveStrength * (0.45 + 0.85 * uAccent);
+        vec3 n = normalize(uShip * gnModel);
+        float ndv = max(dot(n, view), 0.0);
+        float core = 0.62 + 0.58 * pow(ndv, 1.3);
+        vec3 hot = mix(uEmissive, vec3(1.0), 0.24 * pow(ndv, 2.4));
+        vec3 glow = hot * uEmissiveStrength * core * (0.52 + 0.88 * uAccent);
         oCol = vec4(toDisplay(glow), 1.0);
         return;
     }
 
     // Role 6: Overhead cabin lamps
     if (uRole == 6) {
-        vec3 glow = uEmissive * uCabin * 36.0;
+        vec3 glow = uEmissive * uCabin * 38.0;
         oCol = vec4(toDisplay(glow), 1.0);
         return;
     }
 
-    // Role 7: Illuminated status LEDs & guarded pushbutton indicators
+    // Role 7: Illuminated status LEDs & guarded pushbutton indicators with lens core highlight
     if (uRole == 7) {
-        vec3 glow = uEmissive * uEmissiveStrength * (0.65 + 0.45 * uAccent);
+        vec3 n = normalize(uShip * gnModel);
+        float ndv = max(dot(n, view), 0.0);
+        float core = 0.68 + 0.52 * pow(ndv, 1.5);
+        vec3 hot = mix(uEmissive, vec3(1.0), 0.28 * pow(ndv, 2.8));
+        vec3 glow = hot * uEmissiveStrength * core * (0.72 + 0.42 * uAccent);
         oCol = vec4(toDisplay(glow), 1.0);
         return;
     }
 
-    // Role 12: Runic floating cyan-gold crystalline steering focal orb
+    // Role 12: Runic sculpted cyan-gold crystalline steering focal gem with deep sapphire-cyan core & crisp specular facets
     if (uRole == 12) {
         vec3 n = normalize(uShip * gnModel);
         float ndv = max(dot(n, view), 0.0);
-        float fres = pow(1.0 - ndv, 2.4);
-        float pulse = 0.88 + 0.12 * sin(uTime * 2.8 + vModel.y * 18.0);
-        vec3 coreCol = mix(vec3(0.18, 0.78, 1.0), vec3(1.0, 0.78, 0.28), fres * 0.75);
-        vec3 col = coreCol * (0.45 + 1.15 * fres) * pulse;
-        col += pbrLight(vec3(0.95), 0.1, 0.08, n, view, uSunDir, uSunColor * 0.9);
+        float fres = pow(1.0 - ndv, 3.0);
+        float innerCore = pow(ndv, 3.2);
+        float pulse = 0.92 + 0.08 * sin(uTime * 2.4 + vModel.y * 16.0);
+        float caustic = 0.5 + 0.5 * sin(vModel.x * 130.0 + vModel.y * 90.0) * cos(vModel.z * 115.0 - vModel.y * 75.0);
+        vec3 deepSapphire = vec3(0.014, 0.13, 0.28);
+        vec3 midCyan = vec3(0.05, 0.48, 0.74);
+        vec3 brightCore = vec3(0.32, 0.90, 1.0);
+        vec3 goldRim = vec3(1.0, 0.78, 0.28);
+        vec3 col = mix(deepSapphire, midCyan, pow(ndv, 1.1) * (0.78 + 0.22 * caustic));
+        col += brightCore * innerCore * (0.65 + 0.35 * caustic) * pulse;
+        col += mix(vec3(0.28, 0.85, 1.0), goldRim, 0.62) * fres * 1.35 * pulse;
+        vec3 fwdWorld = normalize(uShip * vec3(0.22, 0.46, -0.86));
+        col += pbrLight(vec3(1.0), 0.16, 0.05, n, view, uSunDir, uSunColor * 1.1 + vec3(0.28, 0.36, 0.45));
+        col += pbrLight(vec3(1.0), 0.12, 0.07, n, view, fwdWorld, vec3(0.65, 0.76, 0.88));
         oCol = vec4(toDisplay(col), 1.0);
         return;
     }
@@ -626,28 +644,117 @@ void main() {
 
     vec3 albedo = baseSample.rgb * uBaseColor.rgb;
     albedo *= mix(0.90, 1.10, tone);
-    albedo *= mix(1.0, 1.14, wear * 0.45);
-    albedo *= mix(0.56, 1.0, cavAo);
+    albedo *= mix(1.0, 1.15, wear * 0.48);
+    albedo *= mix(0.44, 1.0, cavAo);
 
-    float metal = clamp(uMetallic * mrSample.b + wear * 0.12 * (1.0 - uMetallic), 0.0, 1.0);
-    float rough = clamp(uRoughness * mrSample.g + 0.06 * (1.0 - cavAo) - 0.05 * wear, 0.08, 0.94);
-    float ao = mix(0.62, 1.0, cavAo) * (0.68 + 0.32 * smoothstep(-1.15, -0.25, vModel.y));
+    float metal = clamp(uMetallic * mrSample.b + wear * 0.10 * (1.0 - uMetallic), 0.0, 1.0);
+    float rough = clamp(uRoughness * mrSample.g + 0.08 * (1.0 - cavAo) - 0.06 * wear, 0.07, 0.94);
+    float ao = mix(0.46, 1.0, cavAo) * (0.62 + 0.38 * smoothstep(-1.15, -0.25, vModel.y));
 
     float sun = dot(uSunColor, vec3(1.0)) > 1e-4 ? sunThrough(vModel) * mix(1.0, vTowers, uTowersShare) : 0.0;
-    vec3 sunLight = uSunColor * (0.92 * sun);
+    vec3 sunLight = uSunColor * (0.95 * sun);
     vec3 col = pbrLight(albedo, metal, rough, n, view, uSunDir, sunLight);
+    // Exterior planet/space key fill coming through the canopy from ahead-above so metals & bevels read crisply in orbit
+    vec3 extKeyDir = normalize(uShip * vec3(0.08, 0.36, -0.93));
+    vec3 extKeyCol = (uDesign == 2 ? vec3(0.28, 0.25, 0.21) : vec3(0.24, 0.26, 0.30)) * (0.55 + 0.45 * cavAo);
+    col += pbrLight(albedo, metal, rough, n, view, extKeyDir, extKeyCol);
     if (uClearcoat > 0.5) {
-        col += 0.45 * pbrLight(vec3(0.0), 0.0, 0.12, gn, view, uSunDir, sunLight);
+        col += 0.48 * pbrLight(vec3(0.0), 0.0, 0.11, gn, view, uSunDir, sunLight);
+        col += 0.35 * pbrLight(vec3(0.0), 0.0, 0.14, gn, view, extKeyDir, extKeyCol);
     }
-    col += pbrAmbient(albedo, metal, rough, n, view, ao, uSkyUp, uSkyAbove, uSkyBelow) * 0.78;
-    vec3 diffuse = albedo * (1.0 - 0.7 * metal) + 0.04 * metal;
-    col += diffuse * ao * (uBounce + uCabin * (0.50 + 0.50 * max(nModel.y * -0.5 + 0.5, 0.0)) + vec3(0.024, 0.028, 0.036));
+    vec3 skyA = max(uSkyAbove, vec3(0.030, 0.036, 0.048));
+    vec3 skyB = max(uSkyBelow, vec3(0.016, 0.018, 0.022));
+    col += pbrAmbient(albedo, metal, rough, n, view, ao, uSkyUp, skyA, skyB) * 0.82;
+    vec3 diffuse = albedo * (1.0 - 0.72 * metal) + 0.04 * metal;
+    col += diffuse * ao * (uBounce + uCabin * (0.50 + 0.50 * max(nModel.y * -0.5 + 0.5, 0.0)) + vec3(0.018, 0.021, 0.028));
+    // Analytic MFD, trim & orb bounce lighting (both GGX specular + soft wrap diffuse)
+    float roughBounce = clamp(rough + 0.08, 0.14, 0.94);
     for (int i = 0; i < uLightCount; ++i) {
-        vec3 l = uLightAt[i] - vModel;
-        float d2 = dot(l, l);
-        col += diffuse * uLightColor[i] * (0.24 + 0.76 * max(dot(nModel, l) * inversesqrt(d2), 0.0)) / (0.04 + d2) * (0.45 + 0.55 * cavAo);
+        vec3 lVec = uLightAt[i] - vModel;
+        float d2 = dot(lVec, lVec);
+        vec3 lModelDir = lVec * inversesqrt(max(d2, 1e-5));
+        vec3 lWorldDir = normalize(uShip * lModelDir);
+        float atten = 1.0 / (0.045 + d2 * 1.45);
+        vec3 lRad = uLightColor[i] * atten * (0.35 + 0.65 * cavAo);
+        col += pbrLight(albedo, metal, roughBounce, n, view, lWorldDir, lRad * 2.5);
+        float wrap = max((dot(nModel, lModelDir) + 0.35) / 1.35, 0.0);
+        col += diffuse * lRad * wrap * 0.52;
     }
     oCol = vec4(toDisplay(col), 1.0);
+})";
+
+const char* kGlbGlassFs = R"(
+void main() {
+    vec3 n = normalize(vModelN);
+    vec3 ray = normalize(vModel - uEye);
+    if (dot(n, -ray) < 0.0) n = -n;
+    float facing = max(dot(-ray, n), 0.0);
+    float fresnel = 0.030 + 0.970 * pow(1.0 - facing, 4.2);
+    float grazing = pow(1.0 - facing, 2.6);
+
+    // Edge distance from canopy framing (vUv.x: left..right, vUv.y: sill..header)
+    float edgeU = min(vUv.x, 1.0 - vUv.x);
+    float edgeV = min(vUv.y, 1.0 - vUv.y);
+    float edge = min(edgeU, edgeV);
+    float rim = 1.0 - smoothstep(0.0, 0.14, edge);
+    float sideRim = 1.0 - smoothstep(0.0, 0.18, edgeU);
+
+    // Delicate micro-roughness, dust specks & faint streaks concentrated near the frame edges
+    vec3 dirt = texture(uDirt, vUv * vec2(2.4, 1.6)).rgb;
+    float fineDust = dirt.g;
+    float smudge = dirt.r * (0.16 + 0.84 * rim);
+    float streak = dirt.b * (0.14 + 0.86 * rim);
+    float grime = 0.26 * smudge + 0.10 * streak + 0.40 * rim * (0.35 + 0.65 * dirt.r);
+
+    // Exterior sun glint & Mie scatter on micro-dust
+    float sunShare = mix(1.0, vTowers, uTowersShare);
+    float toSun = max(dot(ray, uSunModel), 0.0);
+    float through = step(-0.25, dot(-n, uSunModel));
+    float halo = through * (0.014 * pow(toSun, 8.0) + 0.22 * pow(toSun, 72.0));
+    vec3 light = uSunColor * sunShare * (halo * (0.08 + 0.85 * grime + 0.50 * fineDust)
+                 + through * max(dot(-n, uSunModel), 0.0) * 0.016 * (grime + 0.60 * fineDust));
+
+    // Grazing Fresnel sky/planet sheen along curved canopy glass (keeps center ultra-clean!)
+    vec3 extTint = max(uSkyAbove + uSkyBelow, vec3(0.18, 0.22, 0.28));
+    vec3 designTint = uDesign == 0 ? vec3(0.76, 0.93, 1.0)
+                    : (uDesign == 1 ? vec3(1.0, 0.92, 0.82) : vec3(1.0, 0.90, 0.70));
+    light += extTint * designTint * (0.095 * fresnel + 0.060 * grazing * (0.30 + 0.70 * sideRim) + 0.028 * grime);
+    // Subtle micro-dust & fine-scratch catch near edges under exterior planet/sunlight
+    light += extTint * fineDust * (0.014 + 0.095 * rim) * (0.35 + 0.65 * fresnel);
+
+    // Subtle faint MFD screen reflection along the LOWER glass (vFromBottom = 1 - vUv.y due to glTF V flip!)
+    float vFromBottom = 1.0 - vUv.y;
+    float lowerMask = smoothstep(0.34, 0.02, vFromBottom) * smoothstep(0.0, 0.05, vFromBottom);
+    if (lowerMask > 0.001) {
+        float refY = clamp((vFromBottom - 0.02) / 0.30, 0.0, 1.0);
+        vec3 mfdRef = vec3(0.0);
+        if (vUv.x > 0.24 && vUv.x < 0.76) {
+            float mu = (vUv.x - 0.24) / 0.52;
+            float mv = mix(0.73, 0.99, refY);
+            float fade = smoothstep(0.0, 0.12, mu) * smoothstep(1.0, 0.88, mu);
+            mfdRef = textureLod(uInstruments, vec2(mu, mv), 3.8).rgb * fade;
+        } else if (vUv.x <= 0.24 && vUv.x > 0.03) {
+            float mu = (vUv.x - 0.03) / 0.21 * 0.49;
+            float mv = mix(0.41, 0.71, refY);
+            float fade = smoothstep(0.03, 0.07, vUv.x) * smoothstep(0.24, 0.20, vUv.x);
+            mfdRef = textureLod(uInstruments, vec2(mu, mv), 3.8).rgb * fade;
+        } else if (vUv.x >= 0.76 && vUv.x < 0.97) {
+            float mu = 0.505 + (vUv.x - 0.76) / 0.21 * 0.49;
+            float mv = mix(0.41, 0.71, refY);
+            float fade = smoothstep(0.76, 0.80, vUv.x) * smoothstep(0.97, 0.93, vUv.x);
+            mfdRef = textureLod(uInstruments, vec2(mu, mv), 3.8).rgb * fade;
+        }
+        light += mfdRef * lowerMask * (0.20 + 0.80 * fresnel) * mix(0.11, 0.03, uOutside);
+    }
+
+    // Soft interior room/accent glow reflection on grazing angles
+    vec3 mirrored = reflect(ray, n);
+    float low = smoothstep(0.45, -0.65, mirrored.y);
+    light += uRoomGlow * (0.35 + 0.65 * low) * (0.12 + 0.88 * fresnel) * (1.0 + 1.3 * grime) * mix(1.0, 0.25, uOutside);
+
+    // Ultra-clean center alpha (~1.6%), delicate Fresnel + edge dust veil toward the frame
+    float veil = clamp(0.012 + 0.048 * rim + 0.15 * (fresnel - 0.030) + 0.075 * grime + 0.045 * fineDust * rim, 0.0, 0.52);
+    oCol = vec4(toDisplay(light) * (1.0 - 0.35 * uOutside * (1.0 - through * toSun)), veil);
 })";
 
 struct CockpitGlbVertex {
@@ -685,6 +792,7 @@ GLuint uploadCockpitTex(const Image& img, bool srgb) {
 }
 
 int cockpitRoleFromName(const std::string& name) {
+    if (name.find("cockpit_canopy_glass") != std::string::npos) return 30;
     if (name.find("cockpit_screen") != std::string::npos) return 20;
     if (name.find("cockpit_key_legend") != std::string::npos) return 21;
     if (name.find("cockpit_seam_cyan") != std::string::npos) return 3;
@@ -699,7 +807,8 @@ int cockpitRoleFromName(const std::string& name) {
 }
 
 bool cockpitClearcoatFromName(const std::string& name) {
-    return name.find("ceramic") != std::string::npos || name.find("orange") != std::string::npos;
+    return name.find("ceramic") != std::string::npos || name.find("orange") != std::string::npos ||
+           name.find("basalt") != std::string::npos;
 }
 
 }  // namespace
@@ -707,6 +816,7 @@ bool cockpitClearcoatFromName(const std::string& name) {
 CockpitRenderer::CockpitRenderer(const std::string& assetsDirectory) {
     program_ = makeProgram("cockpit", kVs, (std::string(kFsHead) + kPbrGlsl + kRunicGlsl + kFsSolid).c_str());
     glbProgram_ = makeProgram("cockpit glb", kGlbVs, (std::string(kGlbFsHead) + kPbrGlsl + kGlbFsBody).c_str());
+    glbGlassProgram_ = makeProgram("cockpit glb glass", kGlbVs, (std::string(kGlbFsHead) + kGlbGlassFs).c_str());
     glassProgram_ = makeProgram("cockpit glass", kVs, (std::string(kFsHead) + kFsGlass).c_str());
     towersProgram_ = makeProgram("cockpit towers", kTowersVs, (std::string(kTowersFsHead) + kSunShadowGlsl + kCityShadowGlsl + kTowersFs).c_str());
     whiteTex_ = makeSolidTex(255, 255, 255);
@@ -803,6 +913,7 @@ CockpitRenderer::~CockpitRenderer() {
     if (whiteTex_) glDeleteTextures(1, &whiteTex_);
     if (flatNormalTex_) glDeleteTextures(1, &flatNormalTex_);
     if (glbProgram_) glDeleteProgram(glbProgram_);
+    if (glbGlassProgram_) glDeleteProgram(glbGlassProgram_);
     glDeleteFramebuffers(1, &instrumentFbo_);
     glDeleteFramebuffers(1, &towersFbo_);
     glDeleteTextures(1, &towersTex_);
@@ -1359,14 +1470,59 @@ void CockpitRenderer::draw(const CockpitView& view) {
     const Mat4 viewProj = viewProjection(view.camera, view.fovY, view.aspect, 0.00004);
     const float axes[9] = {float(b.right.x), float(b.right.y), float(b.right.z), float(b.up.x), float(b.up.y), float(b.up.z), float(-b.fwd.x), float(-b.fwd.y), float(-b.fwd.z)};
     static const std::vector<float> panes = paneUniforms();
-    // The lamps of the room: the screens, bluish, then the strips of accent light, brighter at night.
-    const double accent = 0.42 + 0.30 * (1.0 - bright);
-    std::vector<float> lightColor;
-    for (int i = 0; i < 3; ++i) lightColor.insert(lightColor.end(), {0.0036f, 0.0085f, 0.0100f});
-    for (size_t i = 0; i < room.accentColor.size(); ++i) lightColor.push_back(float(room.accentColor[i] * 0.013 * accent));
-    const GLsizei lightCount = GLsizei(std::min<size_t>(room.lightAt.size() / 3, 16));
-    const GLsizei strutCount = GLsizei(std::min<size_t>(room.struts.size() / 8, 64));
     const bool useGlb = !room.glbBatches.empty();
+    bool hasGlbGlass = false;
+    for (const GlbBatch& batch : room.glbBatches) {
+        if (batch.role == 30) { hasGlbGlass = true; break; }
+    }
+    const int designIdx = ship.design == ShipDesign::Modern ? 0 : (ship.design == ShipDesign::Classic ? 1 : 2);
+
+    // Analytic MFD, trim & focal-orb bounce lighting (brighter at night/space, tailored per ship design).
+    const double accent = 0.48 + 0.34 * (1.0 - bright);
+    std::vector<float> lightAt;
+    std::vector<float> lightColor;
+    if (useGlb) {
+        auto addLight = [&](float x, float y, float z, float r, float g, float bCol) {
+            lightAt.insert(lightAt.end(), {x, y, z});
+            lightColor.insert(lightColor.end(), {r, g, bCol});
+        };
+        const float aScale = float(accent);
+        if (ship.design == ShipDesign::Modern) {
+            // Crisp cyan-white MFD bounce onto titanium bezels, ceramic bolsters & HOTAS
+            addLight( 0.00f, -0.34f, -0.82f, 0.048f, 0.135f, 0.185f);  // Center main MFD
+            addLight(-0.52f, -0.26f, -0.71f, 0.036f, 0.105f, 0.145f);  // Left flight MFD
+            addLight( 0.52f, -0.26f, -0.71f, 0.036f, 0.105f, 0.145f);  // Right nav MFD
+            addLight( 0.00f, -0.21f, -0.86f, 0.022f * aScale, 0.080f * aScale, 0.105f * aScale);  // Brow cyan strip
+            addLight(-0.55f, -0.36f, -0.52f, 0.022f * aScale, 0.075f * aScale, 0.100f * aScale);  // Left throttle bounce
+            addLight( 0.55f, -0.36f, -0.52f, 0.022f * aScale, 0.075f * aScale, 0.100f * aScale);  // Right stick bounce
+            addLight( 0.00f,  0.56f, -0.52f, 0.055f, 0.064f, 0.078f);  // Overhead cabin fill
+        } else if (ship.design == ShipDesign::Classic) {
+            // Warm amber avionics + cyan MFD bounce onto riveted alloy bezels, yoke & throttle
+            addLight( 0.00f, -0.34f, -0.82f, 0.085f, 0.095f, 0.080f);  // Center main MFD
+            addLight(-0.52f, -0.26f, -0.71f, 0.045f, 0.095f, 0.115f);  // Left flight MFD
+            addLight( 0.52f, -0.26f, -0.71f, 0.045f, 0.095f, 0.115f);  // Right nav MFD
+            addLight( 0.00f, -0.20f, -0.85f, 0.115f * aScale, 0.062f * aScale, 0.018f * aScale);  // Warm amber brow
+            addLight(-0.54f, -0.36f, -0.52f, 0.085f * aScale, 0.048f * aScale, 0.016f * aScale);  // Throttle amber bounce
+            addLight( 0.00f, -0.44f, -0.56f, 0.055f * aScale, 0.045f * aScale, 0.030f * aScale);  // Yoke center fill
+            addLight( 0.00f,  0.56f, -0.52f, 0.072f, 0.062f, 0.050f);  // Overhead warm cabin fill
+        } else {
+            // Runic: warm burnished-gold conduit bounce + luminous cyan-gold crystal orb glow!
+            addLight( 0.00f, -0.34f, -0.82f, 0.095f, 0.088f, 0.055f);  // Center main MFD (warm-tinted)
+            addLight(-0.52f, -0.26f, -0.71f, 0.055f, 0.085f, 0.088f);  // Left flight MFD
+            addLight( 0.52f, -0.26f, -0.71f, 0.055f, 0.085f, 0.088f);  // Right nav MFD
+            addLight( 0.00f, -0.19f, -0.86f, 0.145f * aScale, 0.102f * aScale, 0.032f * aScale);  // Gold brow conduit
+            addLight(-0.48f, -0.35f, -0.54f, 0.115f * aScale, 0.080f * aScale, 0.025f * aScale);  // Left gravitic throttle gold bounce
+            addLight( 0.44f, -0.27f, -0.56f, 0.085f, 0.220f, 0.260f);  // Floating astrolabe crystal orb glow!
+            addLight( 0.44f, -0.38f, -0.58f, 0.135f * aScale, 0.098f * aScale, 0.030f * aScale);  // Astrolabe gold ring warm fill
+            addLight( 0.00f,  0.58f, -0.55f, 0.092f, 0.074f, 0.044f);  // Overhead warm meridian gold fill
+        }
+    } else {
+        lightAt = room.lightAt;
+        for (int i = 0; i < 3; ++i) lightColor.insert(lightColor.end(), {0.0036f, 0.0085f, 0.0100f});
+        for (size_t i = 0; i < room.accentColor.size(); ++i) lightColor.push_back(float(room.accentColor[i] * 0.013 * accent));
+    }
+    const GLsizei lightCount = GLsizei(std::min<size_t>(lightAt.size() / 3, 16));
+    const GLsizei strutCount = GLsizei(std::min<size_t>(room.struts.size() / 8, 64));
     const dvec3 leverHinge = useGlb
         ? (ship.design == ShipDesign::Classic ? dvec3(-0.54, -0.47, -0.54)
            : ship.design == ShipDesign::Runic ? dvec3(-0.46, -0.44, -0.56)
@@ -1378,7 +1534,8 @@ void CockpitRenderer::draw(const CockpitView& view) {
                                               : dvec3(0.56, -0.50, -0.54))
         : dvec3(kStickX, kStickY, kStickZ);
     const GLuint solidProgram = useGlb ? glbProgram_ : program_;
-    for (GLuint program : {solidProgram, glassProgram_}) {
+    const GLuint activeGlassProgram = (useGlb && hasGlbGlass) ? glbGlassProgram_ : glassProgram_;
+    for (GLuint program : {solidProgram, activeGlassProgram}) {
         glUseProgram(program);
         setMat4(program, "uViewProj", viewProj);
         glUniformMatrix3fv(glGetUniformLocation(program, "uShip"), 1, GL_FALSE, axes);
@@ -1397,6 +1554,7 @@ void CockpitRenderer::draw(const CockpitView& view) {
         glUniform3fv(glGetUniformLocation(program, "uCabin"), 1, cabin);
         glUniform3fv(glGetUniformLocation(program, "uRoomGlow"), 1, roomGlow);
         setFloat(program, "uOutside", saturate(2.5 * skyLuma));
+        setInt(program, "uDesign", designIdx);
         setFloat(program, "uTime", std::fmod(ship.time, 3600.0));
         setFloat(program, "uTowersShare", 1.0 - hyper_);
         setFloat(program, "uScreenGain", 1.25);
@@ -1404,7 +1562,7 @@ void CockpitRenderer::draw(const CockpitView& view) {
         glUniform4fv(glGetUniformLocation(program, "uPane"), kPaneCount * 5, panes.data());
         setFloat(program, "uAccent", accent);
         glUniform1i(glGetUniformLocation(program, "uLightCount"), lightCount);
-        glUniform3fv(glGetUniformLocation(program, "uLightAt"), lightCount, room.lightAt.data());
+        glUniform3fv(glGetUniformLocation(program, "uLightAt"), lightCount, lightAt.data());
         glUniform1i(glGetUniformLocation(program, "uStrutCount"), strutCount);
         if (strutCount > 0) {
             glUniform4fv(glGetUniformLocation(program, "uStrut"), 2 * strutCount, room.struts.data());
@@ -1427,6 +1585,7 @@ void CockpitRenderer::draw(const CockpitView& view) {
         setInt(glbProgram_, "uMrTex", 1);
         setInt(glbProgram_, "uNormalTex", 5);
         for (const GlbBatch& batch : room.glbBatches) {
+            if (batch.role == 30) continue;  // Drawn in transparent canopy glass pass
             setInt(glbProgram_, "uRole", batch.role);
             glUniform4fv(glGetUniformLocation(glbProgram_, "uBaseColor"), 1, batch.baseColor);
             setFloat(glbProgram_, "uMetallic", batch.metallic);
@@ -1449,13 +1608,23 @@ void CockpitRenderer::draw(const CockpitView& view) {
         glUseProgram(program_);
         glDrawArrays(GL_TRIANGLES, room.solidFirst, room.solidCount);
     }
-    // The glass: it adds its own light and takes a little of what is behind it.
-    glBindVertexArray(vao_);
-    glUseProgram(glassProgram_);
+    // The canopy glass: delicate curved Fresnel sheen, micro-roughness/dust & faint MFD reflection.
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
-    glDrawArrays(GL_TRIANGLES, room.glassFirst, room.glassCount);
+    if (useGlb && hasGlbGlass) {
+        glUseProgram(glbGlassProgram_);
+        setInt(glbGlassProgram_, "uRole", 30);
+        for (const GlbBatch& batch : room.glbBatches) {
+            if (batch.role != 30) continue;
+            glBindVertexArray(batch.vao);
+            glDrawElements(GL_TRIANGLES, batch.indexCount, GL_UNSIGNED_INT, nullptr);
+        }
+    } else {
+        glBindVertexArray(vao_);
+        glUseProgram(glassProgram_);
+        glDrawArrays(GL_TRIANGLES, room.glassFirst, room.glassCount);
+    }
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glBindVertexArray(0);

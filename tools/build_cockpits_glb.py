@@ -213,30 +213,28 @@ def generate_cockpit_textures(tex_dir):
     riv_h, riv_ao = make_cockpit_seam_map(n, grid_x=4, grid_y=4, seam_px=2, rivet=True)
     riv_n = height_to_normal_f32(riv_h, 2.0)
 
-    # 1. Pearl-White Ceramic (Modern) & Warm Off-White Frontier Composite (Classic)
+    # 1. Pearl-White Ceramic (Modern: clean aerospace pearl-white, zero concrete blotchiness!)
+    #    & Warm Off-White Frontier Composite (Classic secondary trim)
+    cer_sheen = fnoise(n, 1.55, 905)
+    cer_col = mix((0.85, 0.88, 0.92), (0.96, 0.98, 1.00), sstep(0.5 + 0.22 * cer_sheen + 0.08 * subtle, 0.15, 0.85))
+    cer_col *= (0.94 + 0.06 * seam_ao)[..., None]
+    cer_rough = np.clip(0.16 + 0.06 * np.tanh(-cer_sheen) + 0.08 * (1.0 - seam_ao), 0.12, 0.30)
+    cer_nrm = to8(blend_normals_rnm(height_to_normal_f32(micro * 0.02, 0.6), seam_n, 0.72) * 0.5 + 0.5)
+
     ph_cer = fetch_polyhaven_maps("concrete_floor_painted", ("Diffuse", "nor_gl", "arm"), "2k")
     if ph_cer is not None:
         diff = load_img_f32(ph_cer["Diffuse"], n)
         arm = load_img_f32(ph_cer["arm"], n)
         nrm = load_img_f32(ph_cer["nor_gl"], n) * 2.0 - 1.0
         ln = luma_norm(diff)
-        ao_m = np.clip(arm[..., 0], 0.70, 1.0)
-        # Modern pearl ceramic
-        cer_col = mix((0.80, 0.82, 0.86), (0.94, 0.96, 0.98), sstep(ln * 0.45 + 0.55 * (0.5 + 0.18 * subtle), 0.15, 0.85))
-        cer_col *= (0.92 + 0.08 * ao_m)[..., None] * seam_ao[..., None]
-        cer_rough = np.clip(0.20 + 0.14 * arm[..., 1] + 0.06 * (1.0 - seam_ao), 0.16, 0.40)
-        cer_nrm = to8(blend_normals_rnm(nrm * np.array([0.20, 0.20, 1.0], np.float32), seam_n, 0.65) * 0.5 + 0.5)
-        # Classic frontier composite (warmer NASA-punk off-white)
-        fro_col = mix((0.68, 0.68, 0.64), (0.84, 0.82, 0.77), sstep(ln * 0.6 + 0.4 * (0.5 + 0.20 * subtle), 0.15, 0.85))
-        fro_col *= (0.86 + 0.14 * ao_m)[..., None] * riv_ao[..., None]
-        fro_rough = np.clip(0.34 + 0.20 * arm[..., 1] + 0.10 * (1.0 - riv_ao), 0.28, 0.58)
-        fro_nrm = to8(blend_normals_rnm(nrm * np.array([0.38, 0.38, 1.0], np.float32), riv_n, 0.78) * 0.5 + 0.5)
+        ao_m = np.clip(arm[..., 0], 0.76, 1.0)
+        fro_col = mix((0.68, 0.68, 0.65), (0.82, 0.81, 0.77), sstep(ln * 0.35 + 0.65 * (0.5 + 0.18 * subtle), 0.15, 0.85))
+        fro_col *= (0.90 + 0.10 * ao_m)[..., None] * riv_ao[..., None]
+        fro_rough = np.clip(0.32 + 0.14 * arm[..., 1] + 0.10 * (1.0 - riv_ao), 0.24, 0.52)
+        fro_nrm = to8(blend_normals_rnm(nrm * np.array([0.22, 0.22, 1.0], np.float32), riv_n, 0.82) * 0.5 + 0.5)
     else:
-        cer_col = mix((0.82, 0.84, 0.87), (0.95, 0.96, 0.98), sstep(subtle, -1.2, 1.2)) * seam_ao[..., None]
-        cer_rough = np.clip(0.24 + 0.06 * np.tanh(-subtle), 0.16, 0.38)
-        cer_nrm = to8(seam_n * 0.5 + 0.5)
         fro_col = mix((0.70, 0.70, 0.66), (0.84, 0.82, 0.78), sstep(subtle, -1.2, 1.2)) * riv_ao[..., None]
-        fro_rough = np.clip(0.40 + 0.08 * np.tanh(-subtle), 0.30, 0.56)
+        fro_rough = np.clip(0.38 + 0.08 * np.tanh(-subtle), 0.28, 0.54)
         fro_nrm = to8(riv_n * 0.5 + 0.5)
     save_rgb(to8(np.clip(cer_col, 0.0, 1.0)), os.path.join(tex_dir, "ceramic_albedo.jpg"))
     save_gray(cer_rough, os.path.join(tex_dir, "ceramic_rough.png"))
@@ -245,70 +243,95 @@ def generate_cockpit_textures(tex_dir):
     save_gray(fro_rough, os.path.join(tex_dir, "frontier_rough.png"))
     save_rgb(fro_nrm, os.path.join(tex_dir, "frontier_normal.jpg"))
 
-    # 2. Dark Brushed Titanium (Modern) + Dark Slate Armor (Classic) + Bright Brushed Aluminum + Warm Brushed Bronze (Runic)
+    # 2. Satin-Anodized Titanium (Modern), Brushed Riveted Dark Alloy (Classic pillars/frame),
+    #    Dark Slate Console Metal, Bright Brushed Aluminum, Warm Brushed Bronze & Specular Burnished Gold (Runic)
     ph_met = fetch_polyhaven_maps("metal_plate_02", ("Diffuse", "nor_gl", "arm"), "2k")
     if ph_met is not None:
         mdiff = load_img_f32(ph_met["Diffuse"], n)
         marm = load_img_f32(ph_met["arm"], n)
         mnrm = load_img_f32(ph_met["nor_gl"], n) * 2.0 - 1.0
         mln = luma_norm(mdiff)
-        # Dark brushed titanium
-        ti_col = mix((0.14, 0.16, 0.19), (0.28, 0.31, 0.36), sstep(mln * 0.5 + 0.5 * (0.5 + 0.25 * brush), 0.15, 0.85))
+        # Satin-anodized dark titanium (Modern)
+        ti_col = mix((0.16, 0.185, 0.225), (0.33, 0.365, 0.42), sstep(mln * 0.40 + 0.60 * (0.5 + 0.28 * brush), 0.14, 0.86))
         ti_col *= seam_ao[..., None]
-        ti_rough = np.clip(0.24 + 0.18 * marm[..., 1] + 0.06 * np.tanh(-brush), 0.16, 0.48)
-        ti_nrm = to8(blend_normals_rnm(mnrm * np.array([0.32, 0.32, 1.0], np.float32), brush_n, 0.85) * 0.5 + 0.5)
+        ti_rough = np.clip(0.18 + 0.16 * marm[..., 1] + 0.05 * np.tanh(-brush), 0.13, 0.40)
+        ti_nrm = to8(blend_normals_rnm(mnrm * np.array([0.26, 0.26, 1.0], np.float32), brush_n, 0.90) * 0.5 + 0.5)
+        # Crisp brushed riveted dark gunmetal alloy (Classic canopy pillars & structural framing!)
+        ar_col = mix((0.15, 0.168, 0.192), (0.30, 0.325, 0.36), sstep(mln * 0.45 + 0.55 * (0.5 + 0.28 * brush), 0.14, 0.86))
+        ar_col *= riv_ao[..., None]
+        ar_rough = np.clip(0.20 + 0.18 * marm[..., 1] + 0.08 * (1.0 - riv_ao), 0.15, 0.44)
+        ar_nrm = to8(blend_normals_rnm(blend_normals_rnm(mnrm * np.array([0.28, 0.28, 1.0], np.float32), brush_n, 0.85), riv_n, 0.85) * 0.5 + 0.5)
         # Dark slate NASA-punk console metal
-        sl_col = mix((0.10, 0.115, 0.13), (0.20, 0.22, 0.245), sstep(mln * 0.6 + 0.4 * (0.5 + 0.2 * subtle), 0.15, 0.85))
+        sl_col = mix((0.12, 0.138, 0.16), (0.24, 0.265, 0.295), sstep(mln * 0.5 + 0.5 * (0.5 + 0.22 * brush), 0.14, 0.86))
         sl_col *= riv_ao[..., None]
-        sl_rough = np.clip(0.36 + 0.20 * marm[..., 1], 0.26, 0.62)
-        sl_nrm = to8(blend_normals_rnm(mnrm * np.array([0.45, 0.45, 1.0], np.float32), riv_n, 0.72) * 0.5 + 0.5)
+        sl_rough = np.clip(0.28 + 0.18 * marm[..., 1], 0.20, 0.52)
+        sl_nrm = to8(blend_normals_rnm(mnrm * np.array([0.38, 0.38, 1.0], np.float32), riv_n, 0.78) * 0.5 + 0.5)
         # Bright brushed aluminum / steel
-        al_col = mix((0.58, 0.60, 0.63), (0.78, 0.80, 0.83), sstep(0.5 + 0.28 * brush + 0.12 * mln, 0.15, 0.85))
-        al_rough = np.clip(0.20 + 0.14 * marm[..., 1], 0.14, 0.38)
-        al_nrm = to8(blend_normals_rnm(mnrm * np.array([0.22, 0.22, 1.0], np.float32), brush_n, 0.90) * 0.5 + 0.5)
-        # Warm brushed bronze (Runic)
-        br_col = mix((0.46, 0.34, 0.19), (0.72, 0.56, 0.32), sstep(mln * 0.45 + 0.55 * (0.5 + 0.25 * brush), 0.15, 0.85))
+        al_col = mix((0.62, 0.64, 0.68), (0.82, 0.84, 0.88), sstep(0.5 + 0.30 * brush + 0.12 * mln, 0.14, 0.86))
+        al_rough = np.clip(0.18 + 0.12 * marm[..., 1], 0.12, 0.34)
+        al_nrm = to8(blend_normals_rnm(mnrm * np.array([0.20, 0.20, 1.0], np.float32), brush_n, 0.92) * 0.5 + 0.5)
+        # Warm brushed bronze (Runic arch & trim)
+        br_col = mix((0.50, 0.37, 0.20), (0.78, 0.61, 0.34), sstep(mln * 0.40 + 0.60 * (0.5 + 0.26 * brush), 0.14, 0.86))
         br_col *= seam_ao[..., None]
-        br_rough = np.clip(0.22 + 0.16 * marm[..., 1], 0.15, 0.44)
-        br_nrm = to8(blend_normals_rnm(mnrm * np.array([0.28, 0.28, 1.0], np.float32), brush_n, 0.85) * 0.5 + 0.5)
+        br_rough = np.clip(0.18 + 0.14 * marm[..., 1], 0.13, 0.38)
+        br_nrm = to8(blend_normals_rnm(mnrm * np.array([0.24, 0.24, 1.0], np.float32), brush_n, 0.88) * 0.5 + 0.5)
+        # Specular burnished gold (Runic astrolabe rings & hero inlays: metallic 0.92, roughness 0.22!)
+        gd_col = mix((0.76, 0.58, 0.22), (0.97, 0.81, 0.39), sstep(mln * 0.30 + 0.70 * (0.5 + 0.28 * brush), 0.14, 0.86))
+        gd_rough = np.clip(0.16 + 0.10 * marm[..., 1] + 0.04 * np.tanh(-brush), 0.12, 0.30)
+        gd_nrm = to8(blend_normals_rnm(mnrm * np.array([0.16, 0.16, 1.0], np.float32), brush_n, 0.75) * 0.5 + 0.5)
     else:
-        ti_col = mix((0.15, 0.17, 0.20), (0.28, 0.31, 0.36), sstep(brush, -1.2, 1.2))
-        ti_rough = np.clip(0.28 + 0.08 * np.tanh(-brush), 0.18, 0.45)
+        ti_col = mix((0.16, 0.19, 0.23), (0.33, 0.37, 0.42), sstep(brush, -1.2, 1.2))
+        ti_rough = np.clip(0.24 + 0.08 * np.tanh(-brush), 0.15, 0.40)
         ti_nrm = to8(brush_n * 0.5 + 0.5)
-        sl_col = mix((0.10, 0.12, 0.14), (0.20, 0.22, 0.25), sstep(subtle, -1.2, 1.2))
-        sl_rough = np.clip(0.42 + 0.08 * np.tanh(subtle), 0.30, 0.58)
+        ar_col = mix((0.15, 0.17, 0.195), (0.30, 0.325, 0.36), sstep(brush, -1.2, 1.2)) * riv_ao[..., None]
+        ar_rough = np.clip(0.26 + 0.08 * np.tanh(-brush), 0.16, 0.44)
+        ar_nrm = to8(blend_normals_rnm(brush_n, riv_n, 0.85) * 0.5 + 0.5)
+        sl_col = mix((0.12, 0.14, 0.16), (0.24, 0.26, 0.30), sstep(subtle, -1.2, 1.2))
+        sl_rough = np.clip(0.34 + 0.08 * np.tanh(subtle), 0.22, 0.50)
         sl_nrm = to8(riv_n * 0.5 + 0.5)
-        al_col = mix((0.60, 0.62, 0.65), (0.78, 0.80, 0.84), sstep(brush, -1.2, 1.2))
-        al_rough = np.clip(0.22 + 0.06 * np.tanh(-brush), 0.14, 0.36)
+        al_col = mix((0.62, 0.64, 0.68), (0.82, 0.84, 0.88), sstep(brush, -1.2, 1.2))
+        al_rough = np.clip(0.20 + 0.06 * np.tanh(-brush), 0.12, 0.34)
         al_nrm = to8(brush_n * 0.5 + 0.5)
-        br_col = mix((0.48, 0.35, 0.20), (0.72, 0.56, 0.32), sstep(brush, -1.2, 1.2))
-        br_rough = np.clip(0.26 + 0.08 * np.tanh(-brush), 0.16, 0.42)
+        br_col = mix((0.50, 0.37, 0.20), (0.78, 0.61, 0.34), sstep(brush, -1.2, 1.2))
+        br_rough = np.clip(0.22 + 0.08 * np.tanh(-brush), 0.14, 0.38)
         br_nrm = to8(brush_n * 0.5 + 0.5)
+        gd_col = mix((0.76, 0.58, 0.22), (0.97, 0.81, 0.39), sstep(brush, -1.2, 1.2))
+        gd_rough = np.clip(0.20 + 0.05 * np.tanh(-brush), 0.12, 0.30)
+        gd_nrm = to8(brush_n * 0.5 + 0.5)
 
     for pref, c, r, nm in (
         ("titanium", ti_col, ti_rough, ti_nrm),
+        ("alloy_riveted", ar_col, ar_rough, ar_nrm),
         ("slate", sl_col, sl_rough, sl_nrm),
         ("aluminum", al_col, al_rough, al_nrm),
         ("bronze", br_col, br_rough, br_nrm),
+        ("burnished_gold", gd_col, gd_rough, gd_nrm),
     ):
         save_rgb(to8(np.clip(c, 0.0, 1.0)), os.path.join(tex_dir, f"{pref}_albedo.jpg"))
         save_gray(r, os.path.join(tex_dir, f"{pref}_rough.png"))
         save_rgb(nm, os.path.join(tex_dir, f"{pref}_normal.jpg"))
 
-    # 3. Sculpted Dark Basalt (Runic)
+    # 3. Lifted Sculpted Dark Basalt / Carved Dark Marble with Subtle Mineral Veining (Runic)
+    yy_m, xx_m = np.mgrid[0:n, 0:n]
+    vein_warp = fnoise(n, 1.65, 945)
+    vein = np.exp(-((np.sin((xx_m * 0.018 + yy_m * 0.012) + 2.4 * vein_warp)) ** 2) * 18.0)
+    vein2 = np.exp(-((np.sin((xx_m * 0.011 - yy_m * 0.020) + 1.8 * subtle)) ** 2) * 26.0)
     ph_bas = fetch_polyhaven_maps("dark_rock", ("Diffuse", "nor_gl", "arm"), "2k")
     if ph_bas is not None:
         bdiff = load_img_f32(ph_bas["Diffuse"], n)
         barm = load_img_f32(ph_bas["arm"], n)
         bnrm = load_img_f32(ph_bas["nor_gl"], n) * 2.0 - 1.0
         bln = luma_norm(bdiff)
-        bas_col = mix((0.085, 0.095, 0.115), (0.19, 0.205, 0.235), sstep(bln * 0.65 + 0.35 * (0.5 + 0.22 * subtle), 0.12, 0.88))
+        bas_col = mix((0.145, 0.158, 0.188), (0.29, 0.31, 0.35), sstep(bln * 0.55 + 0.45 * (0.5 + 0.24 * subtle), 0.12, 0.88))
+        # Subtle warm-gold & pale-mineral marble veins so dark console never crushes to black!
+        bas_col = mix(bas_col, (0.48, 0.42, 0.31), np.clip(vein * 0.28 + vein2 * 0.16, 0.0, 0.38))
         bas_col *= seam_ao[..., None]
-        bas_rough = np.clip(0.32 + 0.24 * barm[..., 1], 0.22, 0.62)
-        bas_nrm = to8(blend_normals_rnm(bnrm * np.array([0.45, 0.45, 1.0], np.float32), seam_n, 0.60) * 0.5 + 0.5)
+        bas_rough = np.clip(0.22 + 0.22 * barm[..., 1] - 0.06 * vein, 0.15, 0.48)
+        bas_nrm = to8(blend_normals_rnm(bnrm * np.array([0.36, 0.36, 1.0], np.float32), seam_n, 0.65) * 0.5 + 0.5)
     else:
-        bas_col = mix((0.09, 0.10, 0.12), (0.19, 0.21, 0.24), sstep(subtle, -1.2, 1.2))
-        bas_rough = np.clip(0.42 + 0.10 * np.tanh(micro), 0.28, 0.60)
+        bas_col = mix((0.15, 0.165, 0.195), (0.29, 0.31, 0.35), sstep(subtle, -1.2, 1.2))
+        bas_col = mix(bas_col, (0.48, 0.42, 0.31), np.clip(vein * 0.28 + vein2 * 0.16, 0.0, 0.38))
+        bas_rough = np.clip(0.28 + 0.10 * np.tanh(micro), 0.18, 0.46)
         bas_nrm = to8(seam_n * 0.5 + 0.5)
     save_rgb(to8(np.clip(bas_col, 0.0, 1.0)), os.path.join(tex_dir, "basalt_albedo.jpg"))
     save_gray(bas_rough, os.path.join(tex_dir, "basalt_rough.png"))
@@ -389,24 +412,26 @@ def make_pbr_mat(name, tex_dir, prefix=None, base_color=(1, 1, 1, 1), metallic=0
 
 def make_cockpit_materials(tex_dir):
     return {
-        "ceramic": make_pbr_mat("cockpit_dash_ceramic", tex_dir, "ceramic", metallic=0.10, roughness=0.28, normal_strength=0.55),
-        "frontier": make_pbr_mat("cockpit_dash_frontier", tex_dir, "frontier", metallic=0.14, roughness=0.44, normal_strength=0.72),
-        "titanium": make_pbr_mat("cockpit_dash_titanium", tex_dir, "titanium", metallic=0.84, roughness=0.30, normal_strength=0.68),
-        "slate": make_pbr_mat("cockpit_dash_slate", tex_dir, "slate", metallic=0.48, roughness=0.44, normal_strength=0.72),
-        "aluminum": make_pbr_mat("cockpit_trim_aluminum", tex_dir, "aluminum", metallic=0.92, roughness=0.24, normal_strength=0.60),
-        "bronze": make_pbr_mat("cockpit_dash_bronze", tex_dir, "bronze", metallic=0.90, roughness=0.26, normal_strength=0.65),
-        "basalt": make_pbr_mat("cockpit_dash_basalt", tex_dir, "basalt", metallic=0.20, roughness=0.42, normal_strength=0.80),
-        "leather": make_pbr_mat("cockpit_dash_leather", tex_dir, "leather", metallic=0.04, roughness=0.74, normal_strength=0.65),
-        "orange": make_pbr_mat("cockpit_trim_orange", tex_dir, "orange", metallic=0.18, roughness=0.36, normal_strength=0.55),
-        "cable": make_pbr_mat("cockpit_trim_cable", tex_dir, "cable", metallic=0.22, roughness=0.56, normal_strength=0.85),
+        "ceramic": make_pbr_mat("cockpit_dash_ceramic", tex_dir, "ceramic", metallic=0.06, roughness=0.22, normal_strength=0.45),
+        "frontier": make_pbr_mat("cockpit_dash_frontier", tex_dir, "frontier", metallic=0.18, roughness=0.38, normal_strength=0.68),
+        "alloy_riveted": make_pbr_mat("cockpit_dash_alloy_riveted", tex_dir, "alloy_riveted", metallic=0.84, roughness=0.28, normal_strength=0.78),
+        "titanium": make_pbr_mat("cockpit_dash_titanium", tex_dir, "titanium", metallic=0.88, roughness=0.26, normal_strength=0.68),
+        "slate": make_pbr_mat("cockpit_dash_slate", tex_dir, "slate", metallic=0.62, roughness=0.36, normal_strength=0.72),
+        "aluminum": make_pbr_mat("cockpit_trim_aluminum", tex_dir, "aluminum", metallic=0.94, roughness=0.20, normal_strength=0.60),
+        "bronze": make_pbr_mat("cockpit_dash_bronze", tex_dir, "bronze", metallic=0.92, roughness=0.24, normal_strength=0.65),
+        "burnished_gold": make_pbr_mat("cockpit_trim_burnished_gold", tex_dir, "burnished_gold", metallic=0.92, roughness=0.22, normal_strength=0.52),
+        "basalt": make_pbr_mat("cockpit_dash_basalt", tex_dir, "basalt", metallic=0.16, roughness=0.34, normal_strength=0.72),
+        "leather": make_pbr_mat("cockpit_dash_leather", tex_dir, "leather", metallic=0.04, roughness=0.72, normal_strength=0.65),
+        "orange": make_pbr_mat("cockpit_trim_orange", tex_dir, "orange", metallic=0.20, roughness=0.30, normal_strength=0.50),
+        "cable": make_pbr_mat("cockpit_trim_cable", tex_dir, "cable", metallic=0.24, roughness=0.52, normal_strength=0.85),
         # Animated throttle & stick materials (inherit full PBR textures!)
-        "throttle_ti": make_pbr_mat("cockpit_throttle_titanium", tex_dir, "titanium", metallic=0.84, roughness=0.30, normal_strength=0.65),
-        "throttle_grip": make_pbr_mat("cockpit_throttle_leather", tex_dir, "leather", metallic=0.06, roughness=0.68, normal_strength=0.60),
-        "throttle_bronze": make_pbr_mat("cockpit_throttle_bronze", tex_dir, "bronze", metallic=0.90, roughness=0.26, normal_strength=0.65),
-        "stick_ti": make_pbr_mat("cockpit_stick_titanium", tex_dir, "titanium", metallic=0.84, roughness=0.30, normal_strength=0.65),
-        "stick_grip": make_pbr_mat("cockpit_stick_leather", tex_dir, "leather", metallic=0.06, roughness=0.68, normal_strength=0.60),
-        "stick_al": make_pbr_mat("cockpit_stick_aluminum", tex_dir, "aluminum", metallic=0.90, roughness=0.24, normal_strength=0.60),
-        "stick_orange": make_pbr_mat("cockpit_stick_orange", tex_dir, "orange", metallic=0.18, roughness=0.36, normal_strength=0.55),
+        "throttle_ti": make_pbr_mat("cockpit_throttle_titanium", tex_dir, "titanium", metallic=0.88, roughness=0.26, normal_strength=0.65),
+        "throttle_grip": make_pbr_mat("cockpit_throttle_leather", tex_dir, "leather", metallic=0.06, roughness=0.66, normal_strength=0.60),
+        "throttle_bronze": make_pbr_mat("cockpit_throttle_bronze", tex_dir, "bronze", metallic=0.92, roughness=0.24, normal_strength=0.65),
+        "stick_ti": make_pbr_mat("cockpit_stick_titanium", tex_dir, "titanium", metallic=0.88, roughness=0.26, normal_strength=0.65),
+        "stick_grip": make_pbr_mat("cockpit_stick_leather", tex_dir, "leather", metallic=0.06, roughness=0.66, normal_strength=0.60),
+        "stick_al": make_pbr_mat("cockpit_stick_aluminum", tex_dir, "aluminum", metallic=0.94, roughness=0.20, normal_strength=0.60),
+        "stick_orange": make_pbr_mat("cockpit_stick_orange", tex_dir, "orange", metallic=0.20, roughness=0.30, normal_strength=0.50),
         # Emissive accents & lamps
         "seam_cyan": make_pbr_mat("cockpit_seam_cyan", tex_dir, None, base_color=(0.24, 0.88, 1.0, 1.0), emissive=(0.24, 0.88, 1.0), emissive_strength=1.35),
         "seam_gold": make_pbr_mat("cockpit_seam_gold", tex_dir, None, base_color=(1.0, 0.78, 0.26, 1.0), emissive=(1.0, 0.78, 0.26), emissive_strength=1.40),
@@ -420,6 +445,8 @@ def make_cockpit_materials(tex_dir):
         # Live instrument atlas surfaces
         "screen": make_pbr_mat("cockpit_screen", tex_dir, None, base_color=(0.01, 0.015, 0.02, 1.0), metallic=0.0, roughness=0.08),
         "key_legend": make_pbr_mat("cockpit_key_legend", tex_dir, None, base_color=(0.05, 0.055, 0.062, 1.0), metallic=0.0, roughness=0.38),
+        # Curved optical canopy glass (Role 30)
+        "canopy_glass": make_pbr_mat("cockpit_canopy_glass", tex_dir, None, base_color=(0.90, 0.95, 1.0, 0.12), metallic=0.0, roughness=0.04),
     }
 
 
@@ -901,49 +928,149 @@ def add_wrap_dashboard_shell(g, pts, mitres, cowl_key, deck_key, pad_key, lower_
 
 
 def add_hotas_throttle(g, hx, hy, hz, style="modern"):
-    """Detailed animated HOTAS throttle quadrant hinged at (hx, hy, hz)."""
-    # Static base housing & slotted detent rail
+    """Detailed animated ergonomic HOTAS twin-lever throttle quadrant hinged at (hx, hy, hz)."""
     base_k = "titanium" if style == "modern" else ("slate" if style == "classic" else "basalt")
-    trim_k = "aluminum" if style != "runic" else "bronze"
+    trim_k = "aluminum" if style != "runic" else "burnished_gold"
     seam_k = "seam_cyan" if style == "modern" else ("seam_amber" if style == "classic" else "seam_gold")
-    add_box(g[base_k], hx, hy + 0.01, hz, 0.075, 0.035, 0.115, bevel=0.010)
-    add_box(g[trim_k], hx, hy + 0.045, hz, 0.064, 0.008, 0.098, bevel=0.003)
-    # Detent scale ticks along side
-    for k in range(7):
-        zk = hz - 0.072 + k * 0.024
-        add_box(g[seam_k], hx + 0.050, hy + 0.053, zk, 0.008, 0.0015, 0.0025)
+    # Sculpted chamfered base housing, twin slotted detent channels & side friction wheel
+    add_box(g[base_k], hx, hy + 0.010, hz, 0.078, 0.036, 0.120, bevel=0.012)
+    add_box(g[trim_k], hx, hy + 0.046, hz, 0.066, 0.008, 0.102, bevel=0.003)
+    # Recessed dark guide slots
+    for sx in (-0.022, 0.022):
+        add_box(g["leather"], hx + sx, hy + 0.052, hz, 0.007, 0.004, 0.088, bevel=0.001)
+    # Side tension friction dial
+    add_cyl(g[trim_k], (hx - 0.078, hy + 0.016, hz), (hx - 0.092, hy + 0.016, hz), 0.018, 0.016, segs=20, bevel=0.002)
+    # Illuminated detent scale ticks along inner edge
+    for k in range(8):
+        zk = hz - 0.078 + k * 0.022
+        add_box(g[seam_k], hx + 0.052, hy + 0.055, zk, 0.009, 0.0016, 0.0026)
 
-    # Moving throttle arm & ergonomic split grip (uses cockpit_throttle_* materials!)
+    # Moving twin throttle arms & sculpted contoured split grip (uses cockpit_throttle_* materials!)
     arm_k = "throttle_bronze" if style == "runic" else "throttle_ti"
     grip_k = "throttle_grip"
-    for sx in (-0.022, 0.022):
-        add_cyl(g[arm_k], (hx + sx, hy, hz), (hx + sx, hy + 0.115, hz - 0.025), 0.011, 0.009, segs=10)
-    # Ergonomic contoured grip bar across the twin arms
-    add_box(g[grip_k], hx, hy + 0.132, hz - 0.032, 0.068, 0.024, 0.032, bevel=0.010, rot_euler=(-0.18, 0.0, 0.0))
-    add_box(g[arm_k], hx, hy + 0.132, hz - 0.032, 0.012, 0.026, 0.034, bevel=0.004, rot_euler=(-0.18, 0.0, 0.0))
-    # Thumb hat switch & micro-buttons on throttle grip
-    add_cyl(g[arm_k], (hx + 0.048, hy + 0.145, hz - 0.020), (hx + 0.056, hy + 0.158, hz - 0.015), 0.008, 0.009, segs=8)
-    for bx in (-0.036, -0.018, 0.018):
-        add_box(g[arm_k], hx + bx, hy + 0.155, hz - 0.038, 0.006, 0.004, 0.006, bevel=0.0015)
+    for sx in (-0.024, 0.024):
+        add_cyl(g[arm_k], (hx + sx, hy, hz), (hx + sx, hy + 0.118, hz - 0.028), 0.012, 0.0095, segs=16)
+        # Arm reinforcement collar
+        add_cyl(g[arm_k], (hx + sx, hy + 0.055, hz - 0.012), (hx + sx, hy + 0.072, hz - 0.016), 0.015, 0.014, segs=16)
+    # Ergonomic contoured split palm grips (left & right halves joined by machined lock bridge)
+    for sx in (-0.036, 0.036):
+        add_box(g[grip_k], hx + sx, hy + 0.134, hz - 0.034, 0.032, 0.024, 0.034, bevel=0.011, rot_euler=(-0.20, 0.0, 0.0))
+        add_box(g[arm_k], hx + sx, hy + 0.120, hz - 0.044, 0.026, 0.012, 0.016, bevel=0.005, rot_euler=(-0.20, 0.0, 0.0))
+    # Machined center throttle-lock bridge & finger-lift tabs
+    add_box(g[arm_k], hx, hy + 0.135, hz - 0.034, 0.011, 0.026, 0.036, bevel=0.004, rot_euler=(-0.20, 0.0, 0.0))
+    # Thumb 4-way castle hat switch + rotary encoder on outer right grip face
+    add_cyl(g[arm_k], (hx + 0.054, hy + 0.146, hz - 0.022), (hx + 0.068, hy + 0.160, hz - 0.016), 0.0085, 0.0105, segs=14, bevel=0.0015)
+    add_cyl(g[arm_k], (hx + 0.064, hy + 0.126, hz - 0.036), (hx + 0.076, hy + 0.126, hz - 0.036), 0.0095, 0.0095, segs=16, bevel=0.001)
+    # Tactile micro-switches along top brow of throttle grip
+    for bx in (-0.044, -0.024, 0.024, 0.042):
+        add_box(g[arm_k], hx + bx, hy + 0.157, hz - 0.040, 0.0055, 0.0045, 0.0065, bevel=0.0018)
 
 
 def add_hotas_stick(g, hx, hy, hz):
     """Detailed animated ergonomic HOTAS flight stick hinged at (hx, hy, hz)."""
-    # Static gimbal collar & rubber boot
-    add_cyl(g["titanium"], (hx, hy - 0.015, hz), (hx, hy + 0.025, hz), 0.055, 0.046, segs=16, bevel=0.004)
-    add_cyl(g["leather"], (hx, hy + 0.020, hz), (hx, hy + 0.055, hz), 0.042, 0.024, segs=14)
+    # Static machined titanium gimbal collar, illuminated status ring & pleated rubber dust boot
+    add_cyl(g["titanium"], (hx, hy - 0.018, hz), (hx, hy + 0.024, hz), 0.058, 0.048, segs=24, bevel=0.005)
+    add_torus_frame(g["seam_cyan"], frame_at((hx, hy + 0.024, hz), (0, 1, 0), (0, 0, 1)), 0.047, 0.0022, major_segs=32, minor_segs=8)
+    # Pleated bellows boot (4 stepped rings)
+    boot_rings = [
+        (0.022, 0.042), (0.032, 0.033), (0.040, 0.037),
+        (0.048, 0.027), (0.056, 0.030), (0.064, 0.020),
+    ]
+    for k in range(len(boot_rings) - 1):
+        y0, r0 = boot_rings[k]
+        y1, r1 = boot_rings[k + 1]
+        add_cyl(g["leather"], (hx, hy + y0, hz), (hx, hy + y1, hz), r0, r1, segs=20, cap0=False, cap1=False)
+
     # Moving shaft & contoured ergonomic grip (uses cockpit_stick_* materials!)
-    add_cyl(g["stick_ti"], (hx, hy + 0.030, hz), (hx, hy + 0.105, hz - 0.010), 0.014, 0.015, segs=12)
-    # Palm rest flange
-    add_box(g["stick_ti"], hx + 0.010, hy + 0.095, hz - 0.005, 0.036, 0.008, 0.026, bevel=0.004)
-    # Sculpted grip body
-    add_box(g["stick_grip"], hx, hy + 0.148, hz - 0.016, 0.020, 0.054, 0.024, bevel=0.009, rot_euler=(-0.14, 0.0, 0.0))
-    # Flared head with 4-way hat switch, weapon release & dual-stage trigger
-    add_box(g["stick_ti"], hx - 0.004, hy + 0.205, hz - 0.022, 0.026, 0.020, 0.028, bevel=0.007, rot_euler=(-0.22, 0.0, 0.0))
-    add_cyl(g["stick_al"], (hx - 0.012, hy + 0.220, hz - 0.016), (hx - 0.014, hy + 0.236, hz - 0.010), 0.007, 0.010, segs=8)
-    add_cyl(g["stick_orange"], (hx + 0.012, hy + 0.218, hz - 0.024), (hx + 0.014, hy + 0.232, hz - 0.020), 0.0055, 0.0055, segs=8)
-    # Forward trigger & guard
-    add_box(g["stick_al"], hx, hy + 0.172, hz - 0.044, 0.005, 0.018, 0.008, bevel=0.002, rot_euler=(0.30, 0.0, 0.0))
+    add_cyl(g["stick_ti"], (hx, hy + 0.035, hz), (hx, hy + 0.106, hz - 0.010), 0.014, 0.016, segs=18)
+    # Sculpted ergonomic palm-rest flange with aluminum trim
+    add_box(g["stick_ti"], hx + 0.012, hy + 0.096, hz - 0.004, 0.038, 0.0075, 0.028, bevel=0.0045, rot_euler=(-0.08, 0.0, -0.10))
+    add_box(g["stick_al"], hx + 0.012, hy + 0.090, hz - 0.004, 0.030, 0.003, 0.022, bevel=0.001)
+    # Contoured ergonomic grip shaft (3 sculpted tapered sections with palm swell!)
+    add_cyl(g["stick_grip"], (hx, hy + 0.098, hz - 0.010), (hx, hy + 0.135, hz - 0.015), 0.018, 0.023, segs=20)
+    add_cyl(g["stick_grip"], (hx, hy + 0.135, hz - 0.015), (hx, hy + 0.175, hz - 0.021), 0.023, 0.021, segs=20)
+    add_cyl(g["stick_grip"], (hx, hy + 0.175, hz - 0.021), (hx - 0.002, hy + 0.198, hz - 0.024), 0.021, 0.024, segs=20)
+    # Flared tactical head with angled thumb shelf
+    add_box(g["stick_ti"], hx - 0.004, hy + 0.208, hz - 0.024, 0.028, 0.020, 0.030, bevel=0.008, rot_euler=(-0.24, 0.0, 0.0))
+    add_box(g["stick_ti"], hx - 0.026, hy + 0.196, hz - 0.014, 0.014, 0.014, 0.016, bevel=0.005, rot_euler=(-0.18, 0.0, 0.25))
+    # 4-way castle hat switch (left-top) + secondary trim hat (center) + safety-orange weapon release (right)
+    add_cyl(g["stick_al"], (hx - 0.014, hy + 0.222, hz - 0.016), (hx - 0.017, hy + 0.239, hz - 0.009), 0.007, 0.011, segs=16, bevel=0.0015)
+    add_cyl(g["stick_ti"], (hx + 0.002, hy + 0.224, hz - 0.026), (hx + 0.002, hy + 0.237, hz - 0.022), 0.006, 0.0085, segs=12, bevel=0.001)
+    add_cyl(g["stick_orange"], (hx + 0.016, hy + 0.220, hz - 0.024), (hx + 0.018, hy + 0.235, hz - 0.020), 0.006, 0.006, segs=14, bevel=0.0015)
+    # Side thumb slew switch
+    add_cyl(g["stick_al"], (hx - 0.034, hy + 0.196, hz - 0.014), (hx - 0.044, hy + 0.198, hz - 0.014), 0.0065, 0.0075, segs=12)
+    # Dual-stage aluminum forward trigger & sculpted trigger guard + pinky paddle lever
+    add_box(g["stick_al"], hx, hy + 0.174, hz - 0.046, 0.0045, 0.019, 0.007, bevel=0.002, rot_euler=(0.32, 0.0, 0.0))
+    add_tube(g["stick_ti"], [(hx, hy + 0.195, hz - 0.044), (hx, hy + 0.176, hz - 0.058), (hx, hy + 0.150, hz - 0.044)], 0.0032, 0.0032, segs=8)
+    add_box(g["stick_al"], hx, hy + 0.118, hz - 0.036, 0.004, 0.016, 0.006, bevel=0.0015, rot_euler=(-0.35, 0.0, 0.0))
+
+
+def add_canopy_glass_dome(bm, z_front, z_mid, z_back, hw_front, hw_mid, top_y_front, top_y_mid, ht, rounding, sill_y_front, sill_y_mid, segs_u=56, segs_v=24):
+    """Build a smooth curved panoramic canopy glass dome with exact (u,v) in [0,1]x[0,1] and inward normals."""
+    uv_layer = bm.loops.layers.uv.verify()
+    grid = []
+    for iv in range(segs_v + 1):
+        tv = iv / segs_v  # 0 = forward/bottom sill, 1 = aft overhead arch
+        # Smooth longitudinal sweep from nose sill back over the pilot's head
+        z = z_front * (1.0 - tv) ** 2 + 2.0 * z_mid * tv * (1.0 - tv) + z_back * (tv ** 2)
+        dome_rise = math.sin(0.5 * math.pi * tv) ** 0.40
+        hw = hw_front + (hw_mid - hw_front) * dome_rise
+        top_y = top_y_front + (top_y_mid - top_y_front) * dome_rise
+        sill_y = sill_y_front + (sill_y_mid - sill_y_front) * tv
+        row = []
+        for iu in range(segs_u + 1):
+            tu = iu / segs_u  # 0 = left sill, 1 = right sill
+            a = math.pi * (1.0 - tu)  # pi (left) -> 0 (right)
+            ca, sa = math.cos(a), math.sin(a)
+            x = ca * (hw * (1.0 - 0.42 * sa) + ht * 0.42 * sa)
+            y = sill_y + (top_y - sill_y) * (sa ** (0.85 if rounding < 0.45 else 0.78))
+            # Push slightly outward by 6mm so it sits cleanly behind/outside the inner arch trim
+            row.append(bm.verts.new(to_bl(x, y, z)))
+        grid.append(row)
+    for iv in range(segs_v):
+        v0 = iv / segs_v
+        v1 = (iv + 1) / segs_v
+        for iu in range(segs_u):
+            u0 = iu / segs_u
+            u1 = (iu + 1) / segs_u
+            try:
+                f = bm.faces.new((grid[iv][iu], grid[iv][iu + 1], grid[iv + 1][iu + 1], grid[iv + 1][iu]))
+                for loop, uv in zip(f.loops, ((u0, v0), (u1, v0), (u1, v1), (u0, v1))):
+                    loop[uv_layer].uv = uv
+            except ValueError:
+                pass
+
+
+def add_curved_glass_pane(bm, p_bl, p_br, p_tr, p_tl, bulge_fwd=0.05, segs_u=28, segs_v=18):
+    """Build a gently curved rectangular canopy glass pane with exact (u,v) in [0,1]x[0,1]."""
+    uv_layer = bm.loops.layers.uv.verify()
+    p00, p10, p11, p01 = v3(*p_bl), v3(*p_br), v3(*p_tr), v3(*p_tl)
+    # Outward normal approximation for subtle optical curvature
+    n_out = norm3(np.cross(p10 - p00, p01 - p00))
+    if n_out[2] > 0:
+        n_out = -n_out
+    grid = []
+    for iv in range(segs_v + 1):
+        tv = iv / segs_v
+        row = []
+        for iu in range(segs_u + 1):
+            tu = iu / segs_u
+            p = (1 - tu) * (1 - tv) * p00 + tu * (1 - tv) * p10 + tu * tv * p11 + (1 - tu) * tv * p01
+            # Subtle dome curvature (0 at edges so it seals flush into the frame!)
+            b = bulge_fwd * math.sin(math.pi * tu) * math.sin(math.pi * tv)
+            p = p + n_out * b
+            row.append(bm.verts.new(to_bl(p[0], p[1], p[2])))
+        grid.append(row)
+    for iv in range(segs_v):
+        v0, v1 = iv / segs_v, (iv + 1) / segs_v
+        for iu in range(segs_u):
+            u0, u1 = iu / segs_u, (iu + 1) / segs_u
+            try:
+                f = bm.faces.new((grid[iv][iu], grid[iv][iu + 1], grid[iv + 1][iu + 1], grid[iv + 1][iu]))
+                for loop, uv in zip(f.loops, ((u0, v0), (u1, v0), (u1, v1), (u0, v1))):
+                    loop[uv_layer].uv = uv
+            except ValueError:
+                pass
 
 
 def add_classic_yoke(g, hx, hy, hz):
@@ -1045,8 +1172,14 @@ def build_modern_cockpit(tex_dir, out_path):
             ry = -0.048 + r * 0.024
             add_box_frame(g["aluminum"], f_flank, 0.0, ry, 0.009, 0.008, 0.005, 0.003, bevel=0.001)
             add_box_frame(g["seam_cyan"], f_flank, -s * 0.006, ry, 0.011, 0.002, 0.004, 0.001)
+        # Sculpted beveled pearl-white ceramic & satin-anodized titanium side bolsters (lower & upper armrests)
+        add_box(g["ceramic"], s * 0.62, -0.455, -0.46, 0.165, 0.018, 0.35, bevel=0.008)
+        add_box(g["titanium"], s * 0.56, -0.436, -0.46, 0.125, 0.010, 0.30, bevel=0.004)
+        add_box(g["aluminum"], s * 0.435, -0.436, -0.46, 0.008, 0.012, 0.31, bevel=0.002)
+        add_box(g["ceramic"], s * 0.78, -0.34, -0.58, 0.045, 0.11, 0.24, bevel=0.012, rot_euler=(0.0, s * 0.35, s * 0.18))
+        add_box(g["titanium"], s * 0.74, -0.33, -0.58, 0.016, 0.085, 0.20, bevel=0.004, rot_euler=(0.0, s * 0.35, s * 0.18))
         # Side console secondary switch banks & rotary encoders
-        sc_f = frame_at((s * 0.56, -0.43, -0.34), (0.0, 1.0, 0.0), (0.0, 0.0, -1.0))
+        sc_f = frame_at((s * 0.56, -0.422, -0.34), (0.0, 1.0, 0.0), (0.0, 0.0, -1.0))
         for r in range(3):
             for c in range(2):
                 add_rotary_knob(g, sc_f.moved((c - 0.5) * 0.048, -0.08 + r * 0.052, 0.0), r=0.012, h=0.014,
@@ -1060,22 +1193,24 @@ def build_modern_cockpit(tex_dir, out_path):
     add_hotas_stick(g, +0.56, -0.50, -0.54)
 
     # 4. Slender Chamfered Panoramic Canopy Struts & Sill Rails (100% open forward center!)
-    # Sleek forward bow arch at z=-1.32, raised cleanly to top_y=0.70 with smooth 56-segment curvature
-    arch_fwd = add_bubble_arch(g["ceramic"], -1.32, 1.32, 0.70, 0.68, 0.38, -0.58, radius=0.024, segs=56, tube_segs=14)
-    add_bubble_arch(g["titanium"], -1.30, 1.30, 0.68, 0.66, 0.38, -0.58, radius=0.013, segs=48, tube_segs=10)
+    # Sleek forward bow arch at z=-1.32, smooth 96-segment curvature for zero faceting at QHD!
+    arch_fwd = add_bubble_arch(g["ceramic"], -1.32, 1.32, 0.70, 0.68, 0.38, -0.58, radius=0.024, segs=96, tube_segs=24)
+    add_bubble_arch(g["titanium"], -1.30, 1.30, 0.68, 0.66, 0.38, -0.58, radius=0.013, segs=96, tube_segs=18)
     # Subtle cyan edge-lighting along inner side ribs of forward bow (left & right only, clear top)
-    add_tube(g["seam_cyan"], arch_fwd[4:17], 0.0038, 0.0038, segs=6)
-    add_tube(g["seam_cyan"], arch_fwd[39:52], 0.0038, 0.0038, segs=6)
+    add_tube(g["seam_cyan"], arch_fwd[6:30], 0.0038, 0.0038, segs=8)
+    add_tube(g["seam_cyan"], arch_fwd[66:90], 0.0038, 0.0038, segs=8)
     # Mid & aft hoops
-    add_bubble_arch(g["ceramic"], -0.38, 1.36, 0.80, 0.72, 0.42, -0.42, radius=0.036, segs=28, tube_segs=10)
-    add_bubble_arch(g["titanium"], -0.36, 1.33, 0.77, 0.70, 0.42, -0.42, radius=0.016, segs=24, tube_segs=8)
-    add_bubble_arch(g["ceramic"], +0.58, 1.36, 0.78, 0.72, 0.42, -0.42, radius=0.044, segs=28, tube_segs=10)
+    add_bubble_arch(g["ceramic"], -0.38, 1.36, 0.80, 0.72, 0.42, -0.42, radius=0.036, segs=48, tube_segs=16)
+    add_bubble_arch(g["titanium"], -0.36, 1.33, 0.77, 0.70, 0.42, -0.42, radius=0.016, segs=48, tube_segs=12)
+    add_bubble_arch(g["ceramic"], +0.58, 1.36, 0.78, 0.72, 0.42, -0.42, radius=0.044, segs=48, tube_segs=16)
+    # Curved panoramic canopy glass closing smoothly down to the nose sill (zero seam across viewport!)
+    add_canopy_glass_dome(g["canopy_glass"], -2.75, -1.65, -0.38, 1.05, 1.35, -0.68, 0.78, 0.68, 0.38, -0.88, -0.42, segs_u=64, segs_v=32)
     # Sleek lateral canopy sill rails
     for s in (-1.0, 1.0):
         sill_pts = [(s * 0.98, -0.88, -2.75), (s * 1.16, -0.68, -1.75), (s * 1.30, -0.42, -0.55), (s * 1.34, -0.42, 0.60)]
-        add_tube(g["ceramic"], sill_pts, 0.032, 0.036, segs=10)
-        add_tube(g["titanium"], [(p[0] - s * 0.02, p[1] + 0.018, p[2]) for p in sill_pts], 0.014, 0.014, segs=8)
-        add_tube(g["seam_cyan"], [(p[0] - s * 0.032, p[1] + 0.012, p[2]) for p in sill_pts[1:]], 0.0035, 0.0035, segs=6)
+        add_tube(g["ceramic"], sill_pts, 0.032, 0.036, segs=14)
+        add_tube(g["titanium"], [(p[0] - s * 0.02, p[1] + 0.018, p[2]) for p in sill_pts], 0.014, 0.014, segs=10)
+        add_tube(g["seam_cyan"], [(p[0] - s * 0.032, p[1] + 0.012, p[2]) for p in sill_pts[1:]], 0.0035, 0.0035, segs=8)
 
     # 5. Sleek Overhead Switch Console (mounted cleanly at top z=-1.18..-0.42, y=+0.63..+0.78)
     ov_f = frame_at((0.0, 0.68, -0.82), (0.0, -0.94, 0.34), (0.0, 0.34, 0.94))
@@ -1095,21 +1230,22 @@ def build_modern_cockpit(tex_dir, out_path):
 
     # Finalize & export
     specs = [
-        ("ceramic", 1.2, 0.52, 0.98, 0.8, 32.0, False),
-        ("titanium", 0.9, 0.48, 0.94, 1.2, 28.0, False),
-        ("slate", 0.9, 0.46, 0.92, 1.0, 26.0, False),
-        ("aluminum", 0.8, 0.54, 0.96, 1.3, 30.0, False),
-        ("leather", 0.6, 0.46, 0.90, 0.4, 38.0, False),
-        ("throttle_ti", 0.6, 0.50, 0.94, 1.2, 28.0, False),
-        ("throttle_grip", 0.5, 0.46, 0.90, 0.5, 36.0, False),
-        ("stick_ti", 0.6, 0.50, 0.94, 1.2, 28.0, False),
-        ("stick_grip", 0.5, 0.46, 0.90, 0.5, 36.0, False),
-        ("stick_al", 0.5, 0.54, 0.96, 1.2, 30.0, False),
-        ("stick_orange", 0.5, 0.52, 0.96, 0.8, 28.0, False),
+        ("ceramic", 1.2, 0.52, 0.98, 0.8, 55.0, False),
+        ("titanium", 0.9, 0.48, 0.94, 1.2, 50.0, False),
+        ("slate", 0.9, 0.46, 0.92, 1.0, 32.0, False),
+        ("aluminum", 0.8, 0.54, 0.96, 1.3, 40.0, False),
+        ("leather", 0.6, 0.46, 0.90, 0.4, 48.0, False),
+        ("throttle_ti", 0.6, 0.50, 0.94, 1.2, 42.0, False),
+        ("throttle_grip", 0.5, 0.46, 0.90, 0.5, 48.0, False),
+        ("stick_ti", 0.6, 0.50, 0.94, 1.2, 42.0, False),
+        ("stick_grip", 0.5, 0.46, 0.90, 0.5, 52.0, False),
+        ("stick_al", 0.5, 0.54, 0.96, 1.2, 42.0, False),
+        ("stick_orange", 0.5, 0.52, 0.96, 0.8, 40.0, False),
         ("seam_cyan", 1.0, 0.50, 1.0, 0.0, 0.0, False),
         ("lamp_cabin", 1.0, 0.50, 1.0, 0.0, 0.0, False),
         ("screen", 1.0, 0.50, 1.0, 0.0, 0.0, True),
         ("key_legend", 1.0, 0.50, 1.0, 0.0, 0.0, True),
+        ("canopy_glass", 1.0, 0.50, 1.0, 0.0, 80.0, True),
     ]
     for key, tile_m, tone, ao, wear, sm, keep_uv in specs:
         finalize_mesh_obj(f"cockpit_modern_{key}", g[key], mats[key], tile_m=tile_m,
@@ -1130,10 +1266,10 @@ def build_classic_cockpit(tex_dir, out_path):
     g = {k: bmesh.new() for k in mats}
 
     pts, along, facing, lengths, mitres = compute_dash_geometry()
-    # 1. Rugged dark-slate & off-white armored wrap-around console
+    # 1. Rugged brushed riveted dark-alloy & dark-slate armored wrap-around console
     add_wrap_dashboard_shell(g, pts, mitres,
-                             cowl_key="frontier", deck_key="slate",
-                             pad_key="leather", lower_key="slate",
+                             cowl_key="alloy_riveted", deck_key="slate",
+                             pad_key="leather", lower_key="alloy_riveted",
                              trim_key="aluminum", seam_key="seam_amber")
 
     # Low-profile bolted glare-shield defogger vents along the armored brow
@@ -1188,70 +1324,93 @@ def build_classic_cockpit(tex_dir, out_path):
     add_classic_yoke(g, 0.0, -0.565, -0.58)
     add_hotas_throttle(g, -0.54, -0.47, -0.54, style="classic")
 
-    # 5. Heavy Armored Canopy Frame Struts with Bolts, Gussets & Tubular Grab Handles
-    # Exact framed canopy vertices from src/render/ship_design.h (canopy::)
+    # 5. Sleek Outward-Angled Brushed Riveted-Alloy Canopy Framing (100% open center viewport!)
     for s in (-1.0, 1.0):
-        fA = (s * 0.95, -0.89, -2.75)
-        hA = (s * 0.417, 0.64, -1.25)
-        fB = (s * 1.30, -0.42, -0.55)
-        hB = (s * 0.668, 0.64, -0.40)
-        fC = (s * 1.30, -0.42, 0.55)
-        hC = (s * 0.668, 0.64, 0.55)
-        # Heavy armored A, B, C pillars (outer off-white composite + inner dark-slate structural rib)
-        add_beam(g["frontier"], fA, hA, 0.044, 0.048, up_hint=(0, 1, 0), bevel=0.008)
-        add_beam(g["slate"], (fA[0] - s * 0.018, fA[1] + 0.01, fA[2] + 0.02), (hA[0] - s * 0.018, hA[1] - 0.01, hA[2] + 0.02), 0.022, 0.024, bevel=0.004)
-        add_beam(g["frontier"], fB, hB, 0.048, 0.052, up_hint=(0, 0, 1), bevel=0.008)
-        add_beam(g["frontier"], fC, hC, 0.052, 0.056, up_hint=(0, 0, 1), bevel=0.008)
+        # Widened & outward-angled A-pillars framing the periphery cleanly (zero planet obstruction!)
+        fA = (s * 1.22, -0.58, -1.52)
+        hA = (s * 0.92,  0.68, -1.04)
+        fB = (s * 1.32, -0.42, -0.45)
+        hB = (s * 0.84,  0.68, -0.34)
+        fC = (s * 1.32, -0.42,  0.55)
+        hC = (s * 0.78,  0.66,  0.55)
+        # Slim chamfered brushed riveted-alloy A, B, C pillars + inner dark-slate structural channel
+        add_beam(g["alloy_riveted"], fA, hA, 0.024, 0.028, up_hint=(0, 1, 0), bevel=0.005)
+        add_beam(g["slate"], (fA[0] - s * 0.014, fA[1] + 0.008, fA[2] + 0.014),
+                 (hA[0] - s * 0.014, hA[1] - 0.008, hA[2] + 0.014), 0.013, 0.015, bevel=0.003)
+        add_beam(g["alloy_riveted"], fB, hB, 0.032, 0.036, up_hint=(0, 0, 1), bevel=0.006)
+        add_beam(g["alloy_riveted"], fC, hC, 0.038, 0.042, up_hint=(0, 0, 1), bevel=0.006)
         # Sill & roof longitudinal beams
-        add_beam(g["frontier"], fA, fB, 0.042, 0.040, up_hint=(0, 1, 0), bevel=0.006)
-        add_beam(g["frontier"], fB, fC, 0.044, 0.042, up_hint=(0, 1, 0), bevel=0.006)
-        add_beam(g["frontier"], hA, hB, 0.042, 0.040, up_hint=(0, 1, 0), bevel=0.006)
-        add_beam(g["frontier"], hB, hC, 0.046, 0.044, up_hint=(0, 1, 0), bevel=0.006)
-        # Bolt heads studded along the inner A-pillar
-        for k in range(7):
-            t = 0.20 + k * 0.11
-            bp = (fA[0] + (hA[0] - fA[0]) * t - s * 0.038,
+        add_beam(g["alloy_riveted"], fA, fB, 0.032, 0.030, up_hint=(0, 1, 0), bevel=0.005)
+        add_beam(g["alloy_riveted"], fB, fC, 0.034, 0.032, up_hint=(0, 1, 0), bevel=0.005)
+        add_beam(g["alloy_riveted"], hA, hB, 0.030, 0.028, up_hint=(0, 1, 0), bevel=0.005)
+        add_beam(g["alloy_riveted"], hB, hC, 0.034, 0.032, up_hint=(0, 1, 0), bevel=0.005)
+        # Crisp machined aluminum hex-bolt row along inner A-pillar flange
+        for k in range(8):
+            t = 0.16 + k * 0.10
+            bp = (fA[0] + (hA[0] - fA[0]) * t - s * 0.022,
                   fA[1] + (hA[1] - fA[1]) * t,
-                  fA[2] + (hA[2] - fA[2]) * t + 0.025)
-            add_cyl(g["aluminum"], bp, (bp[0] - s * 0.008, bp[1], bp[2] + 0.008), 0.007, 0.006, segs=6)
-        # Heavy tubular steel GRAB HANDLE bolted neatly onto the inner A-pillar
-        gh0 = (fA[0] + (hA[0] - fA[0]) * 0.56 - s * 0.036, fA[1] + (hA[1] - fA[1]) * 0.56, fA[2] + (hA[2] - fA[2]) * 0.56 + 0.022)
-        gh1 = (fA[0] + (hA[0] - fA[0]) * 0.84 - s * 0.036, fA[1] + (hA[1] - fA[1]) * 0.84, fA[2] + (hA[2] - fA[2]) * 0.84 + 0.022)
-        gh0_in = (gh0[0] - s * 0.034, gh0[1], gh0[2] + 0.030)
-        gh1_in = (gh1[0] - s * 0.034, gh1[1], gh1[2] + 0.030)
-        add_box(g["slate"], gh0[0], gh0[1], gh0[2], 0.018, 0.022, 0.018, bevel=0.003)
-        add_box(g["slate"], gh1[0], gh1[1], gh1[2], 0.018, 0.022, 0.018, bevel=0.003)
-        add_tube(g["aluminum"], [gh0, gh0_in, gh1_in, gh1], 0.011, 0.011, segs=10)
-        add_cyl(g["orange"], gh0_in, gh1_in, 0.013, 0.013, segs=10)
+                  fA[2] + (hA[2] - fA[2]) * t + 0.018)
+            add_cyl(g["aluminum"], bp, (bp[0] - s * 0.005, bp[1], bp[2] + 0.005), 0.0045, 0.0040, segs=6)
+        # Ergonomic rounded tubular GRAB HANDLE with bolted machined-aluminum mounting brackets along outer A-pillar
+        gh0 = (fA[0] + (hA[0] - fA[0]) * 0.44 - s * 0.020, fA[1] + (hA[1] - fA[1]) * 0.44, fA[2] + (hA[2] - fA[2]) * 0.44 + 0.016)
+        gh1 = (fA[0] + (hA[0] - fA[0]) * 0.74 - s * 0.020, fA[1] + (hA[1] - fA[1]) * 0.74, fA[2] + (hA[2] - fA[2]) * 0.74 + 0.016)
+        # Smoothly rounded ergonomic bend points
+        p_mid0 = (gh0[0] - s * 0.022, gh0[1] + 0.012, gh0[2] + 0.020)
+        p_in0  = (gh0[0] - s * 0.036, gh0[1] + 0.042, gh0[2] + 0.032)
+        p_in1  = (gh1[0] - s * 0.036, gh1[1] - 0.042, gh1[2] + 0.032)
+        p_mid1 = (gh1[0] - s * 0.022, gh1[1] - 0.012, gh1[2] + 0.020)
+        # Bolted aluminum mounting flanges & collar sleeves
+        for gp in (gh0, gh1):
+            add_box(g["aluminum"], gp[0], gp[1], gp[2], 0.014, 0.022, 0.014, bevel=0.003)
+            add_cyl(g["slate"], (gp[0] - s * 0.004, gp[1] + 0.012, gp[2] + 0.008),
+                    (gp[0] - s * 0.010, gp[1] + 0.012, gp[2] + 0.012), 0.0035, 0.0032, segs=6)
+            add_cyl(g["slate"], (gp[0] - s * 0.004, gp[1] - 0.012, gp[2] + 0.008),
+                    (gp[0] - s * 0.010, gp[1] - 0.012, gp[2] + 0.012), 0.0035, 0.0032, segs=6)
+        # Smooth 16-segment curved tubular handle + ergonomic ribbed safety-orange grip sleeve
+        add_tube(g["aluminum"], [gh0, p_mid0, p_in0, p_in1, p_mid1, gh1], 0.0095, 0.0095, segs=16)
+        add_cyl(g["orange"], p_in0, p_in1, 0.0125, 0.0125, segs=18, bevel=0.003)
+        for rk in range(5):
+            rt = 0.16 + rk * 0.17
+            rp0 = tuple(p_in0[j] + (p_in1[j] - p_in0[j]) * rt for j in range(3))
+            rp1 = tuple(p_in0[j] + (p_in1[j] - p_in0[j]) * (rt + 0.04) for j in range(3))
+            add_cyl(g["leather"], rp0, rp1, 0.0132, 0.0132, segs=18)
         # Braided cable looms visibly snaking along the outer dash corner & A-pillar base with aluminum P-clamps
         loom_pts = [
-            (s * 0.64, -0.18, -0.82),
-            (s * 0.72, -0.17, -0.70),
-            (s * 0.82, -0.19, -0.54),
-            (s * 0.98, -0.28, -0.34),
-            (s * 1.18, -0.42, -0.05),
+            (s * 0.68, -0.18, -0.82),
+            (s * 0.78, -0.17, -0.70),
+            (s * 0.90, -0.20, -0.54),
+            (s * 1.06, -0.29, -0.34),
+            (s * 1.22, -0.42, -0.05),
         ]
-        add_tube(g["cable"], loom_pts, 0.018, 0.016, segs=10)
-        add_tube(g["cable"], [(p[0] - s * 0.018, p[1] - 0.016, p[2] + 0.010) for p in loom_pts], 0.012, 0.011, segs=8)
+        add_tube(g["cable"], loom_pts, 0.017, 0.015, segs=12)
+        add_tube(g["cable"], [(p[0] - s * 0.018, p[1] - 0.016, p[2] + 0.010) for p in loom_pts], 0.011, 0.010, segs=10)
         for lp in loom_pts[1:-1]:
-            add_box(g["aluminum"], lp[0], lp[1], lp[2], 0.022, 0.022, 0.012, bevel=0.003)
+            add_box(g["aluminum"], lp[0], lp[1], lp[2], 0.020, 0.020, 0.011, bevel=0.003)
 
-    # Heavy top windscreen header bar (headA(-1) to headA(+1)) + aft header bar (headB(-1) to headB(+1))
-    add_beam(g["frontier"], (-0.43, 0.64, -1.25), (0.43, 0.64, -1.25), 0.042, 0.046, up_hint=(0, 1, 0), bevel=0.008)
-    add_beam(g["slate"], (-0.40, 0.60, -1.22), (0.40, 0.60, -1.22), 0.018, 0.016, up_hint=(0, 1, 0), bevel=0.003)
-    add_beam(g["seam_amber"], (-0.32, 0.588, -1.20), (0.32, 0.588, -1.20), 0.0035, 0.0035, up_hint=(0, 1, 0))
-    add_beam(g["frontier"], (-0.67, 0.64, -0.40), (0.67, 0.64, -0.40), 0.048, 0.046, up_hint=(0, 1, 0), bevel=0.008)
-    add_beam(g["frontier"], (-0.67, 0.64, 0.55), (0.67, 0.64, 0.55), 0.052, 0.048, up_hint=(0, 1, 0), bevel=0.008)
+    # Sleek top windscreen header bar (widened to ±0.92, raised to y=0.68) + aft header bars
+    add_beam(g["alloy_riveted"], (-0.93, 0.68, -1.04), (0.93, 0.68, -1.04), 0.026, 0.030, up_hint=(0, 1, 0), bevel=0.006)
+    add_beam(g["slate"], (-0.88, 0.648, -1.02), (0.88, 0.648, -1.02), 0.014, 0.012, up_hint=(0, 1, 0), bevel=0.003)
+    add_beam(g["seam_amber"], (-0.42, 0.638, -1.00), (0.42, 0.638, -1.00), 0.0030, 0.0030, up_hint=(0, 1, 0))
+    add_beam(g["alloy_riveted"], (-0.85, 0.68, -0.34), (0.85, 0.68, -0.34), 0.034, 0.034, up_hint=(0, 1, 0), bevel=0.006)
+    add_beam(g["alloy_riveted"], (-0.79, 0.66,  0.55), (0.79, 0.66,  0.55), 0.040, 0.038, up_hint=(0, 1, 0), bevel=0.006)
     # Solid aft ceiling between headB and headC
-    add_box(g["frontier"], 0.0, 0.67, 0.08, 0.68, 0.04, 0.50, bevel=0.01)
+    add_box(g["alloy_riveted"], 0.0, 0.69, 0.10, 0.80, 0.035, 0.48, bevel=0.01)
+
+    # Curved 3-pane armored canopy glass fitted flush to the new widened A-pillars & header!
+    add_curved_glass_pane(g["canopy_glass"], (-1.22, -0.58, -1.52), (+1.22, -0.58, -1.52),
+                          (+0.92, 0.68, -1.04), (-0.92, 0.68, -1.04), bulge_fwd=0.065, segs_u=36, segs_v=22)
+    add_curved_glass_pane(g["canopy_glass"], (-1.32, -0.42, -0.45), (-1.22, -0.58, -1.52),
+                          (-0.92, 0.68, -1.04), (-0.84, 0.68, -0.34), bulge_fwd=0.025, segs_u=18, segs_v=16)
+    add_curved_glass_pane(g["canopy_glass"], (+1.22, -0.58, -1.52), (+1.32, -0.42, -0.45),
+                          (+0.84, 0.68, -0.34), (+0.92, 0.68, -1.04), bulge_fwd=0.025, segs_u=18, segs_v=16)
 
     # Overhead NASA-punk breaker & toggle panel between headA and headB
-    ov_f = frame_at((0.0, 0.64, -0.82), (0.0, -0.96, 0.28), (0.0, 0.28, 0.96))
-    add_box_frame(g["slate"], ov_f, 0.0, 0.0, -0.02, 0.26, 0.34, 0.024, bevel=0.006)
+    ov_f = frame_at((0.0, 0.67, -0.70), (0.0, -0.96, 0.28), (0.0, 0.28, 0.96))
+    add_box_frame(g["slate"], ov_f, 0.0, 0.0, -0.02, 0.26, 0.30, 0.022, bevel=0.006)
     for row in range(2):
         for col in range(6):
             tx = (col - 2.5) * 0.042
-            ty = -0.18 + row * 0.10
+            ty = -0.16 + row * 0.095
             add_toggle_switch(g, ov_f.moved(tx, ty, 0.006), up=((row + col) % 2 == 0), guarded=(row == 0 and col in (0, 5)), base_key="aluminum", guard_key="orange")
     # Pull-out circuit breaker cylinder array on overhead panel
     for row in range(2):
@@ -1259,18 +1418,27 @@ def build_classic_cockpit(tex_dir, out_path):
             bx = (col - 3.5) * 0.028
             by = 0.01 + row * 0.036
             bf = ov_f.moved(bx, by, 0.004)
-            add_cyl(g["aluminum"], bf.at(0, 0, 0.0), bf.at(0, 0, 0.008), 0.007, 0.0065, segs=8)
-            add_cyl(g["titanium"], bf.at(0, 0, 0.008), bf.at(0, 0, 0.016), 0.005, 0.005, segs=8)
-    add_key_bank(g, ov_f.moved(0.0, 0.14, 0.006), 4, 2, 0.036, 0.018, 0.044, 0.026, [36, 37, 38, 39, 44, 45, 46, 47], plate_key="titanium", cap_key="slate")
+            add_cyl(g["aluminum"], bf.at(0, 0, 0.0), bf.at(0, 0, 0.008), 0.007, 0.0065, segs=10)
+            add_cyl(g["titanium"], bf.at(0, 0, 0.008), bf.at(0, 0, 0.016), 0.005, 0.005, segs=10)
+    add_key_bank(g, ov_f.moved(0.0, 0.13, 0.006), 4, 2, 0.036, 0.018, 0.044, 0.026, [36, 37, 38, 39, 44, 45, 46, 47], plate_key="titanium", cap_key="slate")
     for s in (-1.0, 1.0):
-        add_box_frame(g["lamp_cabin"], ov_f, s * 0.28, 0.0, 0.0, 0.016, 0.24, 0.006)
-        # Heavy bolted A-pillar / header corner gusset plates
-        add_box(g["slate"], s * 0.43, 0.59, -1.24, 0.055, 0.048, 0.028, bevel=0.005, rot_euler=(0.0, 0.0, s * 0.35))
-        # Analog backup dial pods mounted on glare-shield shoulders
-        gf = frame_at((s * 0.29, -0.22, -0.92), (-s * 0.22, 0.24, 0.94), (0, 1, 0))
-        add_cyl(g["slate"], gf.at(0, 0, -0.022), gf.at(0, 0, 0.012), 0.032, 0.030, segs=16, bevel=0.003)
-        add_torus_frame(g["aluminum"], gf.moved(0, 0, 0.012), 0.028, 0.0035, major_segs=18, minor_segs=6)
-        add_box_frame(g["seam_amber"], gf, 0.0, 0.006, 0.013, 0.002, 0.014, 0.001)
+        add_box_frame(g["lamp_cabin"], ov_f, s * 0.28, 0.0, 0.0, 0.016, 0.22, 0.006)
+        # Bolted A-pillar / header corner gusset plates at the outer corners
+        add_box(g["slate"], s * 0.90, 0.64, -1.03, 0.045, 0.038, 0.022, bevel=0.004, rot_euler=(0.0, 0.0, s * 0.35))
+        # Recessed beveled avionics instrument pods (replacing low-poly strut-base dials!)
+        gf = frame_at((s * 0.31, -0.222, -0.92), (-s * 0.18, 0.22, 0.96), (0, 1, 0))
+        # Chamfered rectangular outer avionics housing with 4 corner screws
+        add_box_frame(g["alloy_riveted"], gf, 0.0, 0.0, -0.006, 0.036, 0.028, 0.016, bevel=0.004)
+        add_box_frame(g["slate"], gf, 0.0, 0.0, 0.008, 0.030, 0.022, 0.004, bevel=0.0015)
+        for sx in (-1.0, 1.0):
+            for sy in (-1.0, 1.0):
+                add_cyl(g["aluminum"], gf.at(sx * 0.029, sy * 0.021, 0.009), gf.at(sx * 0.029, sy * 0.021, 0.0125), 0.0022, 0.0020, segs=6)
+        # Smooth 32-segment recessed machined aluminum bezel ring + dark dial face + crisp amber indices
+        add_torus_frame(g["aluminum"], gf.moved(0, 0, 0.0115), 0.0175, 0.0024, major_segs=32, minor_segs=10)
+        add_cyl(g["leather"], gf.at(0, 0, 0.009), gf.at(0, 0, 0.011), 0.016, 0.016, segs=28)
+        add_box_frame(g["seam_amber"], gf, 0.0, 0.005, 0.0122, 0.0014, 0.010, 0.0008)
+        for tk in (-1, 0, 1):
+            add_box_frame(g["led_amber"], gf, tk * 0.008, -0.010, 0.0122, 0.0018, 0.0012, 0.0006)
         # Side console heavy toggle & breaker shelf
         sc_f = frame_at((s * 0.56, -0.43, -0.32), (0.0, 1.0, 0.0), (0.0, 0.0, -1.0))
         for k in range(5):
@@ -1279,19 +1447,20 @@ def build_classic_cockpit(tex_dir, out_path):
                            cap_key="led_green" if k % 2 == 0 else "led_amber", guarded=(k == 4), guard_key="orange")
 
     specs = [
-        ("frontier", 1.2, 0.50, 0.96, 1.1, 26.0, False),
-        ("slate", 1.0, 0.46, 0.92, 1.2, 24.0, False),
-        ("titanium", 0.9, 0.48, 0.94, 1.2, 26.0, False),
-        ("aluminum", 0.8, 0.54, 0.96, 1.3, 28.0, False),
-        ("leather", 0.6, 0.46, 0.90, 0.5, 36.0, False),
-        ("orange", 0.8, 0.52, 0.96, 0.9, 26.0, False),
-        ("cable", 0.35, 0.48, 0.92, 0.8, 34.0, False),
-        ("throttle_ti", 0.6, 0.50, 0.94, 1.2, 26.0, False),
-        ("throttle_grip", 0.5, 0.46, 0.90, 0.5, 34.0, False),
-        ("stick_ti", 0.6, 0.50, 0.94, 1.2, 26.0, False),
-        ("stick_grip", 0.5, 0.46, 0.90, 0.5, 34.0, False),
-        ("stick_al", 0.5, 0.54, 0.96, 1.2, 28.0, False),
-        ("stick_orange", 0.5, 0.52, 0.96, 0.9, 26.0, False),
+        ("alloy_riveted", 1.0, 0.48, 0.94, 1.3, 38.0, False),
+        ("frontier", 1.2, 0.50, 0.96, 1.1, 32.0, False),
+        ("slate", 1.0, 0.46, 0.92, 1.2, 32.0, False),
+        ("titanium", 0.9, 0.48, 0.94, 1.2, 34.0, False),
+        ("aluminum", 0.8, 0.54, 0.96, 1.3, 45.0, False),
+        ("leather", 0.6, 0.46, 0.90, 0.5, 45.0, False),
+        ("orange", 0.8, 0.52, 0.96, 0.9, 45.0, False),
+        ("cable", 0.35, 0.48, 0.92, 0.8, 42.0, False),
+        ("throttle_ti", 0.6, 0.50, 0.94, 1.2, 42.0, False),
+        ("throttle_grip", 0.5, 0.46, 0.90, 0.5, 46.0, False),
+        ("stick_ti", 0.6, 0.50, 0.94, 1.2, 42.0, False),
+        ("stick_grip", 0.5, 0.46, 0.90, 0.5, 46.0, False),
+        ("stick_al", 0.5, 0.54, 0.96, 1.2, 42.0, False),
+        ("stick_orange", 0.5, 0.52, 0.96, 0.9, 42.0, False),
         ("seam_amber", 1.0, 0.50, 1.0, 0.0, 0.0, False),
         ("lamp_cabin", 1.0, 0.50, 1.0, 0.0, 0.0, False),
         ("led_green", 1.0, 0.50, 1.0, 0.0, 0.0, False),
@@ -1299,6 +1468,7 @@ def build_classic_cockpit(tex_dir, out_path):
         ("led_amber", 1.0, 0.50, 1.0, 0.0, 0.0, False),
         ("screen", 1.0, 0.50, 1.0, 0.0, 0.0, True),
         ("key_legend", 1.0, 0.50, 1.0, 0.0, 0.0, True),
+        ("canopy_glass", 1.0, 0.50, 1.0, 0.0, 80.0, True),
     ]
     for key, tile_m, tone, ao, wear, sm, keep_uv in specs:
         finalize_mesh_obj(f"cockpit_classic_{key}", g[key], mats[key], tile_m=tile_m,
@@ -1376,88 +1546,100 @@ def build_runic_cockpit(tex_dir, out_path):
         add_torus_frame(g["bronze"], fw.moved(0.0, 0.0, 0.008), 0.024, 0.0045, major_segs=18, minor_segs=8)
         add_box_frame(g["seam_cyan"], fw, 0.0, 0.0, 0.009, 0.009, 0.009, 0.003, bevel=0.002)
 
-    # 3. Floating Cyan-Gold Crystalline Steering Focal Orb & Monolithic Pedestal (visible lower-right foreground!)
+    # 3. High-Subdivision Sculpted Crystalline Gem & Specular Burnished-Gold Astrolabe (visible lower-right foreground!)
     ox, oy, oz = 0.44, -0.30, -0.58
-    # Stepped octagonal dark-basalt & brushed-bronze pedestal rising from inner right console
-    add_cyl(g["basalt"], (ox, -0.62, oz), (ox, oy - 0.085, oz), 0.072, 0.056, segs=8, bevel=0.005)
-    add_cyl(g["bronze"], (ox, oy - 0.090, oz), (ox, oy - 0.055, oz), 0.068, 0.058, segs=8, bevel=0.004)
-    add_torus_frame(g["seam_gold"], frame_at((ox, oy - 0.058, oz), (0, 1, 0), (0, 0, 1)), 0.062, 0.0035, major_segs=28, minor_segs=8)
-    # Concentric tilted bronze meridian rings cradling the floating crystal
-    add_torus_frame(g["bronze"], frame_at((ox, oy, oz), (0.28, 0.92, 0.26), (0, 0, 1)), 0.064, 0.0045, major_segs=32, minor_segs=8)
-    add_torus_frame(g["bronze"], frame_at((ox, oy, oz), (-0.34, 0.88, -0.32), (0, 0, 1)), 0.054, 0.0038, major_segs=28, minor_segs=8)
-    add_torus_frame(g["seam_gold"], frame_at((ox, oy, oz), (0.0, 1.0, 0.0), (0, 0, 1)), 0.070, 0.0028, major_segs=32, minor_segs=6)
-    # Floating faceted cyan-gold crystalline steering focal orb (cockpit_orb_crystal -> Role 12!)
+    # Stepped octagonal carved dark-basalt & brushed-bronze pedestal rising from inner right console
+    add_cyl(g["basalt"], (ox, -0.62, oz), (ox, oy - 0.085, oz), 0.074, 0.058, segs=16, bevel=0.005)
+    add_cyl(g["bronze"], (ox, oy - 0.090, oz), (ox, oy - 0.055, oz), 0.068, 0.058, segs=32, bevel=0.004)
+    add_torus_frame(g["burnished_gold"], frame_at((ox, oy - 0.056, oz), (0, 1, 0), (0, 0, 1)), 0.062, 0.0042, major_segs=96, minor_segs=20)
+    add_torus_frame(g["seam_gold"], frame_at((ox, oy - 0.060, oz), (0, 1, 0), (0, 0, 1)), 0.065, 0.0018, major_segs=64, minor_segs=10)
+    # Smooth high-segment (96x24) SPECULAR BURNISHED-GOLD astrolabe gimbal rings cradling the crystal!
+    add_torus_frame(g["burnished_gold"], frame_at((ox, oy, oz), (0.28, 0.92, 0.26), (0, 0, 1)), 0.066, 0.0048, major_segs=96, minor_segs=24)
+    add_torus_frame(g["burnished_gold"], frame_at((ox, oy, oz), (-0.34, 0.88, -0.32), (0, 0, 1)), 0.055, 0.0040, major_segs=96, minor_segs=24)
+    add_torus_frame(g["burnished_gold"], frame_at((ox, oy, oz), (0.0, 1.0, 0.0), (0, 0, 1)), 0.072, 0.0036, major_segs=96, minor_segs=24)
+    add_torus_frame(g["burnished_gold"], frame_at((ox, oy + 0.004, oz), (0.15, 0.96, 0.22), (0, 0, 1)), 0.044, 0.0034, major_segs=96, minor_segs=22)
+    add_torus_frame(g["bronze"], frame_at((ox, oy + 0.004, oz), (-0.65, 0.70, 0.28), (0, 0, 1)), 0.050, 0.0038, major_segs=96, minor_segs=22)
+    # High-subdivision smooth sculpted crystalline gem (subdivisions=4, smooth-shaded — ZERO low-poly faceting!)
     sub_orb = bmesh.new()
-    bmesh.ops.create_icosphere(sub_orb, subdivisions=2, radius=0.036)
-    bmesh.ops.scale(sub_orb, vec=(1.0, 1.0, 1.32), verts=sub_orb.verts)
+    bmesh.ops.create_icosphere(sub_orb, subdivisions=4, radius=0.035)
+    # Gently sculpt into an elongated teardrop/meridian jewel profile
+    for v in sub_orb.verts:
+        r_xy = math.sqrt(v.co.x * v.co.x + v.co.y * v.co.y)
+        taper = 1.0 - 0.14 * abs(v.co.z / 0.035) ** 1.6
+        v.co.x *= taper
+        v.co.y *= taper
+        v.co.z *= 1.32
     bmesh.ops.translate(sub_orb, vec=to_bl(ox, oy + 0.004, oz), verts=sub_orb.verts)
     merge_into(g["orb_crystal"], sub_orb)
-    # Gold equatorial meridian band + 6 carved bronze astrolabe nodes around the floating orb
-    add_torus_frame(g["seam_gold"], frame_at((ox, oy + 0.004, oz), (0.15, 0.96, 0.22), (0, 0, 1)), 0.042, 0.0032, major_segs=28, minor_segs=8)
-    add_torus_frame(g["bronze"], frame_at((ox, oy + 0.004, oz), (-0.65, 0.70, 0.28), (0, 0, 1)), 0.049, 0.0036, major_segs=28, minor_segs=8)
+    # Delicate burnished-gold polar crown finials & 6 carved bronze astrolabe nodes around the base
+    add_cyl(g["burnished_gold"], (ox, oy + 0.047, oz), (ox, oy + 0.056, oz), 0.008, 0.002, segs=24)
+    add_cyl(g["burnished_gold"], (ox, oy - 0.039, oz), (ox, oy - 0.048, oz), 0.008, 0.002, segs=24)
     for k in range(6):
         a = 2.0 * math.pi * k / 6.0
         px = ox + 0.068 * math.cos(a)
         pz = oz + 0.068 * math.sin(a)
-        add_box(g["bronze"], px, oy - 0.048, pz, 0.010, 0.018, 0.010, bevel=0.002, rot_euler=(0.0, a, 0.0))
-        add_box(g["seam_gold"], px, oy - 0.028, pz, 0.004, 0.004, 0.004, bevel=0.001)
-    # Center glare-shield miniature meridian compass spire (low-profile, unobstructed forward view!)
-    add_cyl(g["bronze"], (0.0, -0.242, -0.94), (0.0, -0.228, -0.94), 0.038, 0.028, segs=8, bevel=0.003)
-    add_torus_frame(g["seam_gold"], frame_at((0.0, -0.226, -0.94), (0, 1, 0), (0, 0, 1)), 0.032, 0.0025, major_segs=24, minor_segs=6)
+        add_box(g["bronze"], px, oy - 0.048, pz, 0.010, 0.018, 0.010, bevel=0.0025, rot_euler=(0.0, a, 0.0))
+        add_box(g["burnished_gold"], px, oy - 0.028, pz, 0.0055, 0.0055, 0.0055, bevel=0.0015)
+        add_box(g["seam_gold"], px, oy - 0.022, pz, 0.0025, 0.0025, 0.0025)
+    # Center glare-shield miniature meridian compass spire (smooth subdivisions=3 crystal + burnished gold ring!)
+    add_cyl(g["bronze"], (0.0, -0.242, -0.94), (0.0, -0.228, -0.94), 0.038, 0.028, segs=24, bevel=0.003)
+    add_torus_frame(g["burnished_gold"], frame_at((0.0, -0.226, -0.94), (0, 1, 0), (0, 0, 1)), 0.032, 0.0028, major_segs=64, minor_segs=16)
     sub_mini = bmesh.new()
-    bmesh.ops.create_icosphere(sub_mini, subdivisions=1, radius=0.014)
-    bmesh.ops.scale(sub_mini, vec=(1.0, 1.0, 1.4), verts=sub_mini.verts)
+    bmesh.ops.create_icosphere(sub_mini, subdivisions=3, radius=0.014)
+    bmesh.ops.scale(sub_mini, vec=(1.0, 1.0, 1.38), verts=sub_mini.verts)
     bmesh.ops.translate(sub_mini, vec=to_bl(0.0, -0.214, -0.94), verts=sub_mini.verts)
     merge_into(g["orb_crystal"], sub_mini)
-    # Carved geometric bronze chevron frieze & monolithic rune obelisks on side consoles
+    # Carved geometric bronze & burnished-gold chevron frieze on side consoles
     for s in (-1.0, 1.0):
         for k in range(6):
             zk = -0.72 + k * 0.11
             add_box(g["bronze"], s * 0.56, -0.435, zk, 0.068, 0.010, 0.028, bevel=0.003, rot_euler=(0.0, s * 0.25, 0.0))
             add_box(g["basalt"], s * 0.56, -0.422, zk, 0.044, 0.008, 0.014, bevel=0.002, rot_euler=(0.0, s * 0.25, 0.0))
-            add_box(g["seam_gold"], s * 0.56, -0.414, zk, 0.026, 0.0025, 0.003, rot_euler=(0.0, s * 0.25, 0.0))
+            add_box(g["burnished_gold"], s * 0.56, -0.413, zk, 0.028, 0.003, 0.004, bevel=0.001, rot_euler=(0.0, s * 0.25, 0.0))
         # Carved bronze ribs fanning across the basalt glare-shield wings
         for k in range(5):
             t = k / 4.0
             rx = s * (0.28 + 0.58 * t)
             rz = -0.95 - 0.35 * (1.0 - t)
             add_box(g["bronze"], rx, -0.25 - 0.12 * (1.0 - t), rz, 0.018, 0.012, 0.11, bevel=0.003, rot_euler=(0.12, -s * 0.35 * t, 0.0))
-            add_box(g["seam_gold"], rx, -0.238 - 0.12 * (1.0 - t), rz, 0.004, 0.003, 0.085, rot_euler=(0.12, -s * 0.35 * t, 0.0))
-        # Monolithic carved bronze arch brackets along the raised forward canopy arch
+            add_box(g["burnished_gold"], rx, -0.238 - 0.12 * (1.0 - t), rz, 0.005, 0.0035, 0.088, bevel=0.001, rot_euler=(0.12, -s * 0.35 * t, 0.0))
+        # Monolithic carved bronze & burnished-gold arch collar clasps along the 96-segment forward arch
         for k in range(5):
             a = math.pi * (0.12 + 0.16 * k) if s > 0 else math.pi * (0.88 - 0.16 * k)
             ca, sa = math.cos(a), math.sin(a)
             ax_p = ca * (1.33 * (1.0 - 0.42 * sa) + 0.56 * 0.42 * sa)
             ay_p = -0.62 + (0.74 + 0.62) * (sa ** 0.78)
-            add_box(g["bronze"], ax_p, ay_p, -1.42, 0.042, 0.016, 0.032, bevel=0.005, rot_euler=(0.0, 0.0, a))
-            add_box(g["seam_gold"], ax_p * 0.98, ay_p - 0.012, -1.39, 0.012, 0.004, 0.014, rot_euler=(0.0, 0.0, a))
+            add_box(g["bronze"], ax_p, ay_p, -1.42, 0.040, 0.015, 0.032, bevel=0.005, rot_euler=(0.0, 0.0, a))
+            add_box(g["burnished_gold"], ax_p * 0.985, ay_p - 0.010, -1.39, 0.014, 0.005, 0.016, bevel=0.0015, rot_euler=(0.0, 0.0, a))
 
     # Sculpted bronze gravitic thrust lever on left inner console
     add_hotas_throttle(g, -0.46, -0.44, -0.56, style="runic")
 
-    # 4. Bronze-Framed Curved Canopy Arches with Inlaid Warm-Gold Conduits
-    # Raised cleanly to top_y=0.74 with smooth 56-segment curvature for 100% open forward planet/space view!
-    r_fwd = add_bubble_arch(g["bronze"], -1.42, 1.33, 0.74, 0.56, 0.50, -0.62, radius=0.030, segs=56, tube_segs=14)
-    add_bubble_arch(g["basalt"], -1.46, 1.35, 0.77, 0.58, 0.50, -0.62, radius=0.024, segs=48, tube_segs=10)
-    # Glowing inlaid warm-gold conduit running along the inner edge of the forward bronze arch!
-    add_tube(g["seam_gold"], [(p[0] * 0.975, p[1] - 0.016, p[2] + 0.020) for p in r_fwd[2:-2]], 0.0045, 0.0045, segs=6)
+    # 4. High-Segment Smooth Curved Bronze Canopy Arch (96x24 — ZERO chord faceting!) with Burnished-Gold Inlay
+    r_fwd = add_bubble_arch(g["bronze"], -1.42, 1.33, 0.74, 0.56, 0.50, -0.62, radius=0.028, segs=96, tube_segs=24)
+    add_bubble_arch(g["basalt"], -1.46, 1.35, 0.77, 0.58, 0.50, -0.62, radius=0.022, segs=96, tube_segs=18)
+    # Specular burnished-gold inner trim rail + thin recessed glowing gold energy filament
+    add_tube(g["burnished_gold"], [(p[0] * 0.980, p[1] - 0.012, p[2] + 0.018) for p in r_fwd[2:-2]], 0.0065, 0.0065, segs=16)
+    add_tube(g["seam_gold"], [(p[0] * 0.972, p[1] - 0.018, p[2] + 0.024) for p in r_fwd[4:-4]], 0.0024, 0.0024, segs=8)
     # Mid & aft monolithic bronze arches
-    r_mid = add_bubble_arch(g["bronze"], -0.42, 1.37, 0.78, 0.52, 0.58, -0.42, radius=0.044, segs=28, tube_segs=10)
-    add_tube(g["seam_gold"], [(p[0] * 0.97, p[1] - 0.022, p[2] + 0.022) for p in r_mid[1:-1]], 0.005, 0.005, segs=6)
-    add_bubble_arch(g["basalt"], +0.58, 1.37, 0.74, 0.50, 0.58, -0.42, radius=0.052, segs=28, tube_segs=10)
+    r_mid = add_bubble_arch(g["bronze"], -0.42, 1.37, 0.78, 0.52, 0.58, -0.42, radius=0.044, segs=48, tube_segs=16)
+    add_tube(g["burnished_gold"], [(p[0] * 0.97, p[1] - 0.022, p[2] + 0.022) for p in r_mid[1:-1]], 0.006, 0.006, segs=12)
+    add_bubble_arch(g["basalt"], +0.58, 1.37, 0.74, 0.50, 0.58, -0.42, radius=0.052, segs=48, tube_segs=16)
+    # Curved meridian canopy glass closing smoothly down to the nose sill (zero seam across viewport!)
+    add_canopy_glass_dome(g["canopy_glass"], -2.75, -1.72, -0.42, 1.05, 1.36, -0.70, 0.80, 0.56, 0.50, -0.88, -0.42, segs_u=64, segs_v=32)
     # Sculpted monolithic sill rails & carved geometric chevron trim
     for s in (-1.0, 1.0):
         sill_pts = [(s * 0.98, -0.88, -2.75), (s * 1.18, -0.68, -1.75), (s * 1.34, -0.42, -0.55), (s * 1.37, -0.42, 0.60)]
-        add_tube(g["basalt"], sill_pts, 0.040, 0.044, segs=8)
-        add_tube(g["bronze"], [(p[0] - s * 0.024, p[1] + 0.020, p[2]) for p in sill_pts], 0.016, 0.016, segs=8)
-        add_tube(g["seam_gold"], [(p[0] - s * 0.036, p[1] + 0.016, p[2]) for p in sill_pts[1:]], 0.0045, 0.0045, segs=6)
+        add_tube(g["basalt"], sill_pts, 0.040, 0.044, segs=12)
+        add_tube(g["bronze"], [(p[0] - s * 0.024, p[1] + 0.020, p[2]) for p in sill_pts], 0.016, 0.016, segs=12)
+        add_tube(g["burnished_gold"], [(p[0] - s * 0.036, p[1] + 0.016, p[2]) for p in sill_pts[1:]], 0.005, 0.005, segs=10)
 
     # 5. Monolithic Overhead Meridian Spine (z=-1.35..-0.42, y=+0.66..+0.78)
     ov_f = frame_at((0.0, 0.69, -0.88), (0.0, -0.94, 0.34), (0.0, 0.34, 0.94))
     add_box_frame(g["basalt"], ov_f, 0.0, 0.0, -0.028, 0.24, 0.42, 0.032, bevel=0.014)
     add_box_frame(g["bronze"], ov_f, 0.0, 0.0, 0.006, 0.16, 0.38, 0.008, bevel=0.004)
     for s in (-1.0, 1.0):
-        add_box_frame(g["seam_gold"], ov_f, s * 0.175, 0.0, 0.006, 0.005, 0.36, 0.004)
+        add_box_frame(g["burnished_gold"], ov_f, s * 0.175, 0.0, 0.006, 0.006, 0.36, 0.004, bevel=0.001)
         add_box_frame(g["lamp_cabin"], ov_f, s * 0.22, 0.0, 0.0, 0.012, 0.24, 0.005)
     for k in range(5):
         yk = -0.24 + k * 0.12
@@ -1465,16 +1647,18 @@ def build_runic_cockpit(tex_dir, out_path):
         add_box_frame(g["seam_cyan"], ov_f, 0.0, yk, 0.020, 0.026, 0.004, 0.002)
 
     specs = [
-        ("basalt", 1.1, 0.48, 0.96, 1.0, 26.0, False),
-        ("bronze", 0.9, 0.52, 0.96, 1.3, 30.0, False),
-        ("throttle_bronze", 0.6, 0.52, 0.96, 1.2, 28.0, False),
-        ("throttle_grip", 0.5, 0.46, 0.90, 0.5, 34.0, False),
-        ("seam_gold", 1.0, 0.50, 1.0, 0.0, 0.0, False),
+        ("basalt", 1.1, 0.50, 0.96, 1.0, 38.0, False),
+        ("bronze", 0.9, 0.52, 0.96, 1.3, 55.0, False),
+        ("burnished_gold", 0.8, 0.54, 0.98, 1.1, 60.0, False),
+        ("throttle_bronze", 0.6, 0.52, 0.96, 1.2, 42.0, False),
+        ("throttle_grip", 0.5, 0.46, 0.90, 0.5, 46.0, False),
+        ("seam_gold", 1.0, 0.50, 1.0, 0.0, 50.0, False),
         ("seam_cyan", 1.0, 0.50, 1.0, 0.0, 0.0, False),
         ("lamp_cabin", 1.0, 0.50, 1.0, 0.0, 0.0, False),
-        ("orb_crystal", 1.0, 0.50, 1.0, 0.0, 0.0, False),
+        ("orb_crystal", 1.0, 0.50, 1.0, 0.0, 68.0, False),
         ("screen", 1.0, 0.50, 1.0, 0.0, 0.0, True),
         ("key_legend", 1.0, 0.50, 1.0, 0.0, 0.0, True),
+        ("canopy_glass", 1.0, 0.50, 1.0, 0.0, 80.0, True),
     ]
     for key, tile_m, tone, ao, wear, sm, keep_uv in specs:
         finalize_mesh_obj(f"cockpit_runic_{key}", g[key], mats[key], tile_m=tile_m,
@@ -1571,7 +1755,7 @@ def finalize_mesh_obj(name, bm, mat, tile_m=1.0, block_tone=0.5, base_ao=1.0,
     bm.to_mesh(mesh)
     bm.free()
     mesh.materials.append(mat)
-    use_smooth = smooth_angle_deg > 0.0 and not preserve_uv
+    use_smooth = smooth_angle_deg > 0.0
     for poly in mesh.polygons:
         poly.use_smooth = use_smooth
     obj = bpy.data.objects.new(name, mesh)

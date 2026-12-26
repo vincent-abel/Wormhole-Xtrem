@@ -94,7 +94,7 @@ private:
     bool loadCockpitGlb(const std::string& path, const char* label, std::vector<GlbBatch>& outBatches);
 
     Room rooms_[kShipDesignCount];
-    GLuint program_ = 0, glbProgram_ = 0, glassProgram_ = 0, towersProgram_ = 0, vao_ = 0, vbo_ = 0;
+    GLuint program_ = 0, glbProgram_ = 0, glbGlassProgram_ = 0, glassProgram_ = 0, towersProgram_ = 0, vao_ = 0, vbo_ = 0;
     GLuint whiteTex_ = 0, flatNormalTex_ = 0;
     std::vector<GLuint> glbTextures_;
     GLuint instrumentFbo_ = 0, instrumentTex_ = 0, dirtTex_ = 0, towersFbo_ = 0, towersTex_ = 0;

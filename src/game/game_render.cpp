@@ -1204,45 +1204,76 @@ void Game::render() {
     // Before the walker steps into the open gate, the picture is kept for the first instants of the tunnel.
     if (onFoot_ && gate_.state() == GateRing::State::Open && !gate_.incoming() && gate_.transit() <= 0 && nearPlanet_ == sitePlanet_) keepGateView();
     if (shipsOver) drawShips(true);
-    // What the ship's motion throws up: exhaust, shimmer, dust, plasma. Also for a ship flying in by itself.
+    // What the ship's motion throws up (exhaust, shimmer, dust, plasma) plus biome atmospheric motes
+    // near a planet's surface (on foot or in low flight).
     const bool shipFlyingIn = parkedInSight && shipArriving_ > 0;
-    if (!inTunnel && ((!onFoot_ && !hole_.falling()) || shipFlyingIn)) {
+    const bool shipEffects = (!onFoot_ && !hole_.falling()) || shipFlyingIn;
+    const bool canMotes = !hole_.falling() && inSystem_ && nearPlanet_ >= 0;
+    if (!inTunnel && (shipEffects || canMotes)) {
         EffectsView ev;
         ev.viewProj = steadyViewProj;
         ev.camera = basis;
-        ev.shipKm = shipFlyingIn ? parked_.posKm - sysKm_ - cameraOffsetKm : -cameraOffsetKm;
-        ev.ship = shipFlyingIn ? basisFromQuat(parked_.rot) : shipBasis;
-        // Where the engines end, in the ship's frame: the exhaust starts there.
-        const ShipMeasures& measures = shipMeasures(shipDesign_);
-        for (int i = 0; i < measures.engineCount; ++i) ev.nozzleM[i] = {measures.engines[i].x, measures.engines[i].y, measures.engines[i].z};
-        ev.nozzles = measures.engineCount;
-        ev.thrust = shipFlyingIn ? 0.75 * smoothstep(0.0, 0.6, shipArriving_) : thrust_;
-        ev.hyperspace = !shipFlyingIn && hyperdrive_.phase() == Drive::Hyper;
-        ev.heat = shipFlyingIn ? 0.0 : shipHeat_;
-        ev.velDir = shipVelDir_;
         ev.time = time_;
         ev.pictureFbo = ldrFbo_;
         ev.width = fbW_;
         ev.height = fbH_;
-        if (inSystem_ && nearPlanet_ >= 0) {
+        if (shipEffects) {
+            ev.shipKm = shipFlyingIn ? parked_.posKm - sysKm_ - cameraOffsetKm : -cameraOffsetKm;
+            ev.ship = shipFlyingIn ? basisFromQuat(parked_.rot) : shipBasis;
+            // Where the engines end, in the ship's frame: the exhaust starts there.
+            const ShipMeasures& measures = shipMeasures(shipDesign_);
+            for (int i = 0; i < measures.engineCount; ++i) ev.nozzleM[i] = {measures.engines[i].x, measures.engines[i].y, measures.engines[i].z};
+            ev.nozzles = measures.engineCount;
+            ev.thrust = shipFlyingIn ? 0.75 * smoothstep(0.0, 0.6, shipArriving_) : thrust_;
+            ev.hyperspace = !shipFlyingIn && hyperdrive_.phase() == Drive::Hyper;
+            ev.heat = shipFlyingIn ? 0.0 : shipHeat_;
+            ev.velDir = shipVelDir_;
+            if (inSystem_ && nearPlanet_ >= 0) {
+                const Planet& p = system_.planets[size_t(nearPlanet_)];
+                const dvec3 shipAt = shipFlyingIn ? parked_.posKm : sysKm_;
+                const double altM = planets_->altitude(nearPlanet_, shipAt) * 1000.0;
+                ev.up = normalize(shipAt - p.posKm);
+                ev.air = p.atmosphere ? std::exp(-std::max(altM, 0.0) / 12000.0) : 0.0;
+                if (isLandable(p.type) && altM < 60.0) {
+                    // The engines blow the ground about when they work close to it, and a little while the ship sinks.
+                    const double push = std::max(ev.thrust, shipFlyingIn ? 0.0 : 0.6 * saturate(sinkMS_ / 6.0));
+                    ev.dust = (1.0 - smoothstep(8.0, 60.0, altM)) * push;
+                    ev.groundKm = ev.shipKm - ev.up * (altM / 1000.0);
+                    static const float dust[8][3] = {{0.20f, 0.14f, 0.12f}, {0.50f, 0.48f, 0.46f}, {0.72f, 0.58f, 0.40f}, {0.60f, 0.56f, 0.50f},
+                                                     {0.80f, 0.84f, 0.86f}, {0.88f, 0.90f, 0.92f}, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}};
+                    const double day = 0.08 + 0.92 * smoothstep(-0.10, 0.25, dot(ev.up, normalize(-p.posKm)));
+                    // Over water it is spray they raise.
+                    static const float spray[3] = {0.70f, 0.76f, 0.80f};
+                    const bool wet = ev.dust > 0.0 && planets_->ground(nearPlanet_)->waterDepth(ev.up) > 0.0;
+                    ev.wet = wet;
+                    for (int i = 0; i < 3; ++i) ev.dustColor[i] = float(std::min(1.0f, (wet ? spray : dust[int(p.type) % 8])[i] * 1.2f) * day);
+                }
+            }
+        }
+        if (canMotes) {
             const Planet& p = system_.planets[size_t(nearPlanet_)];
-            const dvec3 shipAt = shipFlyingIn ? parked_.posKm : sysKm_;
-            const double altM = planets_->altitude(nearPlanet_, shipAt) * 1000.0;
-            ev.up = normalize(shipAt - p.posKm);
-            ev.air = p.atmosphere ? std::exp(-std::max(altM, 0.0) / 12000.0) : 0.0;
-            if (isLandable(p.type) && altM < 60.0) {
-                // The engines blow the ground about when they work close to it, and a little while the ship sinks.
-                const double push = std::max(ev.thrust, shipFlyingIn ? 0.0 : 0.6 * saturate(sinkMS_ / 6.0));
-                ev.dust = (1.0 - smoothstep(8.0, 60.0, altM)) * push;
-                ev.groundKm = ev.shipKm - ev.up * (altM / 1000.0);
-                static const float dust[8][3] = {{0.20f, 0.14f, 0.12f}, {0.50f, 0.48f, 0.46f}, {0.72f, 0.58f, 0.40f}, {0.60f, 0.56f, 0.50f},
-                                                 {0.80f, 0.84f, 0.86f}, {0.88f, 0.90f, 0.92f}, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}};
-                const double day = 0.08 + 0.92 * smoothstep(-0.10, 0.25, dot(ev.up, normalize(-p.posKm)));
-                // Over water it is spray they raise.
-                static const float spray[3] = {0.70f, 0.76f, 0.80f};
-                const bool wet = ev.dust > 0.0 && planets_->ground(nearPlanet_)->waterDepth(ev.up) > 0.0;
-                ev.wet = wet;
-                for (int i = 0; i < 3; ++i) ev.dustColor[i] = float(std::min(1.0f, (wet ? spray : dust[int(p.type) % 8])[i] * 1.2f) * day);
+            if (p.atmosphere && isLandable(p.type)) {
+                const dvec3 camSysKm = sysKm_ + cameraOffsetKm;
+                const double camAltM = planets_->altitude(nearPlanet_, camSysKm) * 1000.0;
+                if (camAltM > -0.2 && camAltM < 220.0) {
+                    switch (p.type) {
+                        case PlanetType::Lava: ev.motes = EffectsView::MoteKind::Embers; break;
+                        case PlanetType::Desert: ev.motes = EffectsView::MoteKind::Dust; break;
+                        case PlanetType::Ice: ev.motes = EffectsView::MoteKind::Snow; break;
+                        case PlanetType::Terran: ev.motes = EffectsView::MoteKind::Pollen; break;
+                        case PlanetType::Ocean: ev.motes = EffectsView::MoteKind::Mist; break;
+                        default: break;
+                    }
+                    if (ev.motes != EffectsView::MoteKind::None) {
+                        ev.moteAmount = 1.0 - smoothstep(45.0, 220.0, camAltM);
+                        ev.camWorldKm = camSysKm - p.posKm;
+                        ev.moteUp = normalize(ev.camWorldKm);
+                        float sunRgb[3];
+                        temperatureToRgb(system_.star.temp, sunRgb);
+                        const double day = 0.22 + 0.78 * smoothstep(-0.12, 0.28, dot(ev.moteUp, normalize(-p.posKm)));
+                        for (int i = 0; i < 3; ++i) ev.moteTint[i] = float((0.65f + 0.35f * sunRgb[i]) * day);
+                    }
+                }
             }
         }
         WX_TRACE("effects");

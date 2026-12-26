@@ -1158,6 +1158,20 @@ private:
     void buyUpgrade(int which);
     void targetActiveContract();
 
+    // Inter-outpost trade & era-based dynamic economy (game_trade.cpp).
+    bool tradeTab_ = false;
+    int tradeSelected_ = 0;
+    TradeState& trade() { return progress_.here().trade; }
+    const TradeState& trade() const { return progress_.here().trade; }
+    bool atPlayerOutpost(int* moduleCount = nullptr, std::string* outpostName = nullptr) const;
+    bool atTradeMarket() const;
+    MarketState* currentMarket();
+    void tradeBuy(int qty);
+    void tradeSell(int qty);
+    bool tradeUiKey(int key);
+    void drawTradeUi();
+    float drawTradeBadge(float x, float y);
+
     // "Find Earth" long-term quest mode (world/quest.h).
     double questCompleteBannerTime_ = -1e9;
     FindEarthQuest& findEarth() { return progress_.here().findEarth; }

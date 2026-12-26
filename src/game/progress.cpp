@@ -112,6 +112,26 @@ bool Progress::save(std::string& error, uint64_t now) {
                 writeKey(out, c.to);
                 out << ' ' << c.distanceLy << ' ' << c.reward << ' ' << oneLine(c.fromName) << " | " << oneLine(c.toName) << " | " << oneLine(c.cargo) << "\n";
             }
+            for (int ci = 0; ci < kCommodityCount; ++ci) {
+                if (u.trade.cargo.units[size_t(ci)] > 0) {
+                    out << "trade_cargo " << ci << ' ' << u.trade.cargo.units[size_t(ci)] << ' ' << u.trade.cargo.costBasis[size_t(ci)] << "\n";
+                }
+            }
+            std::vector<PlanetKey> marketKeys;
+            marketKeys.reserve(u.trade.markets.size());
+            for (const auto& [mk, _] : u.trade.markets) marketKeys.push_back(mk);
+            std::sort(marketKeys.begin(), marketKeys.end(), earlier);
+            for (const PlanetKey& mk : marketKeys) {
+                const MarketState& m = u.trade.markets.at(mk);
+                out << "trade_market";
+                writeKey(out, mk);
+                out << ' ' << int(m.profile) << ' ' << m.outpostModules << ' ' << m.lastUpdateSec;
+                for (int ci = 0; ci < kCommodityCount; ++ci) {
+                    const MarketCommodityState& it = m.items[size_t(ci)];
+                    out << ' ' << it.stock << ' ' << it.targetStock << ' ' << it.priceFactor;
+                }
+                out << ' ' << oneLine(m.name) << "\n";
+            }
             if (u.findEarth.active) {
                 const FindEarthQuest& q = u.findEarth;
                 out << "quest_earth " << (q.active ? 1 : 0) << ' ' << (q.earthFound ? 1 : 0) << ' '
@@ -321,6 +341,30 @@ void Progress::read() {
             for (const EarthClue& ex : u->findEarth.clues)
                 if (ex.source == cl.source) { dup = true; break; }
             if (!dup) u->findEarth.clues.push_back(std::move(cl));
+        } else if (word == "trade_cargo") {
+            int ci = -1, units = 0;
+            int64_t basis = 0;
+            if (!(f >> ci >> units >> basis) || ci < 0 || ci >= kCommodityCount || units <= 0 || basis < 0) continue;
+            u->trade.cargo.units[size_t(ci)] = units;
+            u->trade.cargo.costBasis[size_t(ci)] = basis;
+        } else if (word == "trade_market") {
+            MarketState m;
+            int prof = 0;
+            if (!readKey(f, m.key) || !(f >> prof >> m.outpostModules >> m.lastUpdateSec)) continue;
+            if (prof < 0 || prof >= kMarketProfileCount || m.outpostModules < 0) continue;
+            m.profile = MarketProfile(prof);
+            bool ok = true;
+            for (int ci = 0; ci < kCommodityCount; ++ci) {
+                MarketCommodityState& it = m.items[size_t(ci)];
+                if (!(f >> it.stock >> it.targetStock >> it.priceFactor) || it.stock < 0 || it.targetStock < 0 || !std::isfinite(it.priceFactor)) {
+                    ok = false;
+                    break;
+                }
+                it.priceFactor = std::clamp(it.priceFactor, kMinPriceFactor, kMaxPriceFactor);
+            }
+            if (!ok) continue;
+            m.name = restOf(f);
+            u->trade.markets[m.key] = std::move(m);
         }
     }
 }

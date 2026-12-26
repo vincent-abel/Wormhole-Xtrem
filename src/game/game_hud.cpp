@@ -436,7 +436,8 @@ void Game::drawHud() {
             ui.hints(cx, bar.y + ui.px(10), prompt, Align::Centre);
         }
         drawWading(cx, H - lhSmall - ui.px(20) - ui.px(18) - ui.px(8));
-        drawHold(ui.px(12), ui.px(14));
+        const float holdBottom = drawHold(ui.px(12), ui.px(14));
+        drawTradeBadge(ui.px(12), holdBottom + ui.px(10));
         ui.notice(cx, H * 0.16f, gateMessage_, noticeTone(gateMessage_), noticeVisible(time_ - gateMessageTime_, 4.0));
         drawResourceMarkers();
         // A marker over the parked ship.
@@ -722,6 +723,9 @@ void Game::drawHud() {
     }
 
     status.h = drawHold(status.x, status.y + status.h + ui.px(10)) - status.y - (rulesHold() ? 0.0f : ui.px(10));
+    if (const float tradeTop = status.y + status.h + ui.px(10), tradeBot = drawTradeBadge(status.x, tradeTop); tradeBot > tradeTop) {
+        status.h = tradeBot - status.y;
+    }
     if (findEarth().active) {
         status.h = drawQuestTracker(status.x, status.y + status.h + ui.px(10)) - status.y;
     }

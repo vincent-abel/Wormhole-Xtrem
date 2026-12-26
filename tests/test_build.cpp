@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -11,8 +13,10 @@
 #include "build/prefabs.h"
 #include "galaxy/galaxy.h"
 #include "galaxy/system.h"
+#include "game/progress.h"
 #include "planet/site.h"
 #include "planet/terrain.h"
+#include "test_dirs.h"
 
 using namespace wx;
 using namespace wx::build;
@@ -187,6 +191,14 @@ void testPrefabsAndValidation() {
     CHECK(parseOutpostStyle("monolith", parsed) && parsed == OutpostStyle::Monolith);
     CHECK(!parseOutpostStyle("invalid", parsed));
     CHECK(!parseOutpostStyle(nullptr, parsed));
+    CHECK(std::strcmp(outpostStyleName(OutpostStyle::Orbital), "Orbital Clean") == 0);
+    CHECK(std::strcmp(outpostStyleName(OutpostStyle::Frontier), "Frontier Composite") == 0);
+    CHECK(std::strcmp(outpostStyleName(OutpostStyle::Monolith), "Basalt Monolith") == 0);
+    CHECK(nextOutpostStyle(OutpostStyle::Orbital) == OutpostStyle::Frontier);
+    CHECK(nextOutpostStyle(OutpostStyle::Frontier) == OutpostStyle::Monolith);
+    CHECK(nextOutpostStyle(OutpostStyle::Monolith) == OutpostStyle::Orbital);
+    CHECK(isValidOutpostStyle(0) && isValidOutpostStyle(1) && isValidOutpostStyle(2) && !isValidOutpostStyle(3));
+    CHECK(sanitizeOutpostStyle(99) == OutpostStyle::Orbital);
 
     Planet gatePlanet;
     gatePlanet.type = PlanetType::Terran;
@@ -218,6 +230,10 @@ void testPrefabsAndValidation() {
     const dvec3 ref = std::fabs(tGate.siteDir().y) < 0.9 ? dvec3{0, 1, 0} : dvec3{0, 0, 1};
     const dvec3 safeDir = normalize(cross(ref, tGate.siteDir()));
     cand.anchorDir = safeDir;
+    CHECK(validateParcelClaim(tGate, cand, {}, reason) == ActionError::Ok);
+    cand.style = 99;
+    CHECK(validateParcelClaim(tGate, cand, {}, reason) == ActionError::InvalidArgument);
+    cand.style = uint8_t(OutpostStyle::Monolith);
     CHECK(validateParcelClaim(tGate, cand, {}, reason) == ActionError::Ok);
 
     ParcelRecord overlap = cand;
@@ -351,6 +367,87 @@ void testPlacementRaycastAndSnap() {
     CHECK(!farAway.valid && farAway.error == ActionError::OutOfBounds);
 }
 
+void testParcelStylePersistence() {
+    const std::filesystem::path dir = testDirectory("parcel-style");
+    std::filesystem::create_directories(dir);
+    const std::string path = (dir / "progress.txt").string();
+    const PlanetKey world{{0, 0, 0}, StarId{{2, 1, -1, 3}, 7}, 2};
+
+    {
+        Progress prog;
+        prog.useFile(path);
+        prog.follow(42, world);
+        ParcelRecord pOrbital;
+        pOrbital.id = 1;
+        pOrbital.planet = world;
+        pOrbital.ownerId = 10;
+        pOrbital.ownerName = "Ada";
+        pOrbital.title = "Orbital Spire";
+        pOrbital.anchorDir = {1.0, 0.0, 0.0};
+        pOrbital.anchorHeightKm = 0.1;
+        pOrbital.radiusM = 128.0f;
+        pOrbital.flags = kParcelPublicVisit;
+        pOrbital.style = uint8_t(OutpostStyle::Orbital);
+
+        ParcelRecord pFrontier = pOrbital;
+        pFrontier.id = 2;
+        pFrontier.title = "Frontier Rig";
+        pFrontier.anchorDir = {0.0, 1.0, 0.0};
+        pFrontier.style = uint8_t(OutpostStyle::Frontier);
+
+        ParcelRecord pMonolith = pOrbital;
+        pMonolith.id = 3;
+        pMonolith.title = "Basalt Keep";
+        pMonolith.anchorDir = {0.0, 0.0, 1.0};
+        pMonolith.style = uint8_t(OutpostStyle::Monolith);
+
+        prog.here().bases[world].parcels = {pOrbital, pFrontier, pMonolith};
+        prog.touch();
+        std::string err;
+        CHECK(prog.save(err, 1000));
+    }
+
+    {
+        Progress reloaded;
+        reloaded.useFile(path);
+        reloaded.follow(42, world);
+        const auto it = reloaded.here().bases.find(world);
+        CHECK(it != reloaded.here().bases.end() && it->second.parcels.size() == 3);
+        if (it != reloaded.here().bases.end() && it->second.parcels.size() == 3) {
+            CHECK(it->second.parcels[0].title == "Orbital Spire" && it->second.parcels[0].ownerName == "Ada" &&
+                  it->second.parcels[0].style == uint8_t(OutpostStyle::Orbital));
+            CHECK(it->second.parcels[1].title == "Frontier Rig" && it->second.parcels[1].ownerName == "Ada" &&
+                  it->second.parcels[1].style == uint8_t(OutpostStyle::Frontier));
+            CHECK(it->second.parcels[2].title == "Basalt Keep" && it->second.parcels[2].ownerName == "Ada" &&
+                  it->second.parcels[2].style == uint8_t(OutpostStyle::Monolith));
+        }
+    }
+
+    // Backwards compatibility: legacy save without the third `| <style>` field defaults to Orbital.
+    const std::string legacyPath = (dir / "legacy_progress.txt").string();
+    {
+        std::ofstream out(legacyPath);
+        out << "wormhole-xtrem progress 1\n";
+        out << "universe 42\n";
+        out << "parcel 0 0 0 2 1 -1 3 7 2 11 99 1 0 0 0.25 128 1 12345 Legacy Base | PilotOne\n";
+    }
+    {
+        Progress legacy;
+        legacy.useFile(legacyPath);
+        legacy.follow(42, world);
+        const auto it = legacy.here().bases.find(world);
+        CHECK(it != legacy.here().bases.end() && it->second.parcels.size() == 1);
+        if (it != legacy.here().bases.end() && it->second.parcels.size() == 1) {
+            CHECK(it->second.parcels[0].id == 11);
+            CHECK(it->second.parcels[0].title == "Legacy Base");
+            CHECK(it->second.parcels[0].ownerName == "PilotOne");
+            CHECK(it->second.parcels[0].style == uint8_t(OutpostStyle::Orbital));
+        }
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -363,6 +460,7 @@ int main(int argc, char** argv) {
     testPrefabsAndValidation();
     testCollisionsAndCruiserLanding();
     testPlacementRaycastAndSnap();
+    testParcelStylePersistence();
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;

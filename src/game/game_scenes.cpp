@@ -730,6 +730,7 @@ void Game::placeScene(const std::string& scene) {
         parcel.anchorHeightKm = terrain.body().surfaceHeight(anchorDir);
         parcel.radiusM = 128.0f;
         parcel.flags = kParcelPublicVisit | kParcelCommunityBuild;
+        parcel.style = uint8_t(outpostStyle_);
         std::vector<StructureRecord> structures;
         uint64_t nextSid = 1;
         auto addStruct = [&](uint16_t prefabId, float x, float y, float z, float yaw = 0.0f, float scale = 1.0f, int mat = -1) {

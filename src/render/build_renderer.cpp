@@ -736,6 +736,13 @@ void BuildRenderer::setStructures(const std::vector<StructureRecord>& structures
     rebuildStructures();
 }
 
+void BuildRenderer::setStructures(const std::vector<StructureRecord>& structures, OutpostStyle style) {
+    activeStyle_ = style;
+    ensureStyleLoaded(activeStyle_);
+    structures_ = structures;
+    rebuildStructures();
+}
+
 void BuildRenderer::rebuildStructures() {
     std::array<std::vector<WorldBox>, kArchShapeCount> buckets;
     staticTotal_ = 0;

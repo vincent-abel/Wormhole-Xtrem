@@ -195,12 +195,12 @@ void testProtocolRoundTrip() {
         in.planet = samplePlanet(1);
         in.hasDiscovery = true;
         in.discovery = {in.planet, "New Eden", "Alice", 1000};
-        in.parcels.push_back({10, in.planet, 1, "Alice", "Port Alpha", normalize(dvec3(0.3, 0.4, 0.5)), 1.25, 128.0f, kParcelPublicVisit, 1001});
+        in.parcels.push_back({10, in.planet, 1, "Alice", "Port Alpha", normalize(dvec3(0.3, 0.4, 0.5)), 1.25, 128.0f, kParcelPublicVisit, 1001, 2});
         in.structures.push_back({100, 10, 8, 12.0f, 0.5f, -8.0f, 1.57f, 1.0f, 4, 0xFFAA8844u, 1});
         auto bytes = encodePlanetSnapshot(in);
         CHECK(decodePlanetSnapshot(bytes.data(), bytes.size(), out));
         CHECK(out.hasDiscovery && out.discovery.customName == "New Eden");
-        CHECK(out.parcels.size() == 1 && out.parcels[0].title == "Port Alpha" && out.parcels[0].id == 10);
+        CHECK(out.parcels.size() == 1 && out.parcels[0].title == "Port Alpha" && out.parcels[0].id == 10 && out.parcels[0].style == 2);
         CHECK(out.structures.size() == 1 && out.structures[0].prefabId == 8 && out.structures[0].colorRgba == 0xFFAA8844u);
     }
     {
@@ -214,10 +214,24 @@ void testProtocolRoundTrip() {
         auto bytes = encodeClaimPlanet(in);
         CHECK(decodeClaimPlanet(bytes.data(), bytes.size(), out) && out.requestId == 7 && out.customName == "Aethel");
 
-        ClaimParcelMsg cp{8, samplePlanet(1), "Outpost", {0, 1, 0}, 2.5, 96.0f, kParcelCommunityBuild}, cpOut;
+        CHECK(kProtoVersion >= 7);
+        ClaimParcelMsg cp{8, samplePlanet(1), "Outpost", {0, 1, 0}, 2.5, 96.0f, kParcelCommunityBuild, 1}, cpOut;
         auto cpBytes = encodeClaimParcel(cp);
         CHECK(decodeClaimParcel(cpBytes.data(), cpBytes.size(), cpOut) && cpOut.requestId == 8 && cpOut.radiusM == 96.0f &&
-              cpOut.flags == kParcelCommunityBuild);
+              cpOut.flags == kParcelCommunityBuild && cpOut.style == 1);
+        ClaimParcelMsg cpBad = cp;
+        cpBad.style = 99;
+        auto cpBadBytes = encodeClaimParcel(cpBad);
+        CHECK(!decodeClaimParcel(cpBadBytes.data(), cpBadBytes.size(), cpOut));
+
+        SetParcelStyleMsg sp{11, samplePlanet(1), 42, 2}, spOut;
+        auto spBytes = encodeSetParcelStyle(sp);
+        CHECK(decodeSetParcelStyle(spBytes.data(), spBytes.size(), spOut) && spOut.requestId == 11 &&
+              spOut.planet == sp.planet && spOut.parcelId == 42 && spOut.style == 2);
+        SetParcelStyleMsg spBad = sp;
+        spBad.style = 5;
+        auto spBadBytes = encodeSetParcelStyle(spBad);
+        CHECK(!decodeSetParcelStyle(spBadBytes.data(), spBadBytes.size(), spOut));
 
         PlaceStructureMsg ps{9, samplePlanet(1), {0, 10, 6, 1.0f, 2.0f, 3.0f, 0.5f, 1.0f, 0, 0xFFFFFFFFu, 0}}, psOut;
         auto psBytes = encodePlaceStructure(ps);
@@ -228,16 +242,21 @@ void testProtocolRoundTrip() {
         CHECK(decodeRemoveStructure(rsBytes.data(), rsBytes.size(), rsOut) && rsOut.structureId == 555);
     }
     {
-        for (DeltaKind kind : {DeltaKind::DiscoveryAdded, DeltaKind::ParcelAdded, DeltaKind::StructureAdded, DeltaKind::StructureRemoved}) {
+        for (DeltaKind kind : {DeltaKind::DiscoveryAdded, DeltaKind::ParcelAdded, DeltaKind::StructureAdded, DeltaKind::StructureRemoved,
+                               DeltaKind::ParcelStyleUpdated}) {
             DeltaBroadcastMsg in, out;
             in.planet = samplePlanet(1);
             in.kind = kind;
             in.discovery = {in.planet, "Vega", "Kai", 200};
-            in.parcel = {2, in.planet, 3, "Kai", "Haven", {0, 0, 1}, 0.5, 64.0f, kParcelPublicVisit, 201};
+            in.parcel = {2, in.planet, 3, "Kai", "Haven", {0, 0, 1}, 0.5, 64.0f, kParcelPublicVisit, 201, 1};
             in.structure = {44, 2, 3, 1.0f, 0.0f, 2.0f, 0.0f, 1.0f, 1, 0x11223344u, 3};
             in.removedStructureId = 44;
+            in.styledParcelId = 2;
+            in.parcelStyle = 2;
             auto bytes = encodeDeltaBroadcast(in);
             CHECK(decodeDeltaBroadcast(bytes.data(), bytes.size(), out) && out.kind == kind && out.planet == in.planet);
+            if (kind == DeltaKind::ParcelAdded) CHECK(out.parcel.style == 1);
+            if (kind == DeltaKind::ParcelStyleUpdated) CHECK(out.styledParcelId == 2 && out.parcelStyle == 2);
         }
     }
     {
@@ -1023,6 +1042,165 @@ void testIndexedBroadcastsAndCleanup() {
     server.stop();
 }
 
+void testParcelStylePersistenceAndBroadcast() {
+    const std::filesystem::path dir = testDirectory("parcel-style-net");
+    std::filesystem::create_directories(dir);
+    const std::string dbPath = (dir / "legacy_upgrade.db").string();
+    const PlanetKey hub = WorldStore::findHubPlanet(kOfficialSeed);
+
+    // 1) Legacy DB migration: create old parcels table without `style` column and insert a row.
+    {
+        sqlite3* raw = nullptr;
+        CHECK(sqlite3_open(dbPath.c_str(), &raw) == SQLITE_OK && raw != nullptr);
+        const char* createOld =
+            "CREATE TABLE parcels ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "galaxy_x INTEGER NOT NULL, galaxy_y INTEGER NOT NULL, galaxy_z INTEGER NOT NULL,"
+            "cell_level INTEGER NOT NULL, cell_x INTEGER NOT NULL, cell_y INTEGER NOT NULL, cell_z INTEGER NOT NULL,"
+            "star_idx INTEGER NOT NULL, planet_idx INTEGER NOT NULL,"
+            "owner_id INTEGER NOT NULL, owner_name TEXT NOT NULL, title TEXT NOT NULL,"
+            "dir_x REAL NOT NULL, dir_y REAL NOT NULL, dir_z REAL NOT NULL,"
+            "height_km REAL NOT NULL, radius_m REAL NOT NULL, flags INTEGER NOT NULL, created_at INTEGER NOT NULL);";
+        char* sqlErr = nullptr;
+        CHECK(sqlite3_exec(raw, createOld, nullptr, nullptr, &sqlErr) == SQLITE_OK);
+        if (sqlErr) sqlite3_free(sqlErr);
+
+        sqlite3_stmt* ins = nullptr;
+        CHECK(sqlite3_prepare_v2(
+                  raw,
+                  "INSERT INTO parcels (galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, "
+                  "owner_id, owner_name, title, dir_x, dir_y, dir_z, height_km, radius_m, flags, created_at) "
+                  "VALUES (?,?,?,?,?,?,?,?,?,?, 'LegacyOwner', 'Legacy Outpost', 1.0, 0.0, 0.0, 0.1, 128.0, 1, 1000);",
+                  -1, &ins, nullptr) == SQLITE_OK);
+        sqlite3_bind_int64(ins, 1, hub.galaxy.x);
+        sqlite3_bind_int64(ins, 2, hub.galaxy.y);
+        sqlite3_bind_int64(ins, 3, hub.galaxy.z);
+        sqlite3_bind_int(ins, 4, hub.star.cell.level);
+        sqlite3_bind_int(ins, 5, hub.star.cell.x);
+        sqlite3_bind_int(ins, 6, hub.star.cell.y);
+        sqlite3_bind_int(ins, 7, hub.star.cell.z);
+        sqlite3_bind_int64(ins, 8, hub.star.index);
+        sqlite3_bind_int(ins, 9, hub.planet);
+        sqlite3_bind_int64(ins, 10, 77);
+        CHECK(sqlite3_step(ins) == SQLITE_DONE);
+        sqlite3_finalize(ins);
+        sqlite3_close(raw);
+    }
+
+    // Reopen with WorldStore: migration adds `style` defaulting to 0, and setParcelStyle persists across reopen.
+    ParcelId legacyId = 0;
+    {
+        WorldStore store;
+        std::string err;
+        CHECK(store.open(dbPath, kOfficialSeed, err));
+        PlanetSnapshotMsg snap;
+        CHECK(store.loadPlanetSnapshot(hub, snap, err));
+        CHECK(snap.parcels.size() == 1 && snap.parcels[0].title == "Legacy Outpost" && snap.parcels[0].style == 0);
+        legacyId = snap.parcels[0].id;
+
+        std::string msg;
+        CHECK(store.setParcelStyle(hub, 88, legacyId, 2, msg) == ActionError::PermissionDenied);
+        CHECK(store.setParcelStyle(hub, 77, legacyId, 99, msg) == ActionError::InvalidArgument);
+        CHECK(store.setParcelStyle(hub, 77, 99999, 2, msg) == ActionError::NotFound);
+        CHECK(store.setParcelStyle(hub, 77, legacyId, 2, msg) == ActionError::Ok);
+    }
+    {
+        WorldStore store;
+        std::string err;
+        CHECK(store.open(dbPath, kOfficialSeed, err));
+        PlanetSnapshotMsg snap;
+        CHECK(store.loadPlanetSnapshot(hub, snap, err));
+        CHECK(snap.parcels.size() == 1 && snap.parcels[0].id == legacyId && snap.parcels[0].style == 2);
+    }
+
+    // 2) Live loopback server: claim with Frontier style, non-owner denied, owner switches to Monolith, peer receives delta + new client sees snapshot.
+    GameServer server;
+    std::string err;
+    ServerConfig cfg;
+    cfg.bindHost = "127.0.0.1";
+    cfg.port = 0;
+    cfg.seed = kOfficialSeed;
+    cfg.dbPath = ":memory:";
+    CHECK(server.start(cfg, err));
+
+    NetClient alice, bob, charlie;
+    CHECK(alice.connect("127.0.0.1", server.localPort(), "Alice", 0, err));
+    CHECK(bob.connect("127.0.0.1", server.localPort(), "Bob", 1, err));
+
+    auto pump = [&](auto&& cond, int maxIters = 500) {
+        for (int i = 0; i < maxIters && !cond(); ++i) {
+            server.step(2);
+            alice.poll(0.016);
+            bob.poll(0.016);
+            charlie.poll(0.016);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return cond();
+    };
+
+    CHECK(pump([&] { return alice.state() == ConnectionState::Connected && bob.state() == ConnectionState::Connected; }));
+    CHECK(alice.subscribePlanet(hub) && bob.subscribePlanet(hub));
+    CHECK(pump([&] { return server.planetPeerCount(hub) == 2; }));
+    (void)alice.drainSnapshots();
+    (void)bob.drainSnapshots();
+
+    const PlanetGeometry geom = server.store().resolvePlanet(hub);
+    const dvec3 safeDir = orthogonalUnit(geom.gateSiteDir);
+    CHECK(alice.claimParcel(hub, "Frontier Outpost", safeDir, 0.25, 128.0f, kParcelPublicVisit, 1) != 0);
+
+    std::vector<ActionResultMsg> aRes;
+    std::vector<DeltaBroadcastMsg> bDeltas;
+    CHECK(pump([&] {
+        for (auto& r : alice.drainActionResults()) aRes.push_back(std::move(r));
+        for (auto& d : bob.drainDeltas()) bDeltas.push_back(std::move(d));
+        return !aRes.empty() && !bDeltas.empty();
+    }));
+    CHECK(aRes.back().error == ActionError::Ok);
+    CHECK(bDeltas.back().kind == DeltaKind::ParcelAdded && bDeltas.back().parcel.style == 1);
+    const ParcelId parcelId = aRes.back().createdId;
+
+    // Non-owner Bob cannot change Alice's parcel style.
+    std::vector<ActionResultMsg> bRes;
+    CHECK(bob.setParcelStyle(hub, parcelId, 2) != 0);
+    CHECK(pump([&] {
+        for (auto& r : bob.drainActionResults()) bRes.push_back(std::move(r));
+        return !bRes.empty();
+    }));
+    CHECK(bRes.back().error == ActionError::PermissionDenied);
+
+    // Owner Alice switches parcel style to Monolith (2): Bob receives ParcelStyleUpdated live.
+    aRes.clear();
+    bDeltas.clear();
+    CHECK(alice.setParcelStyle(hub, parcelId, 2) != 0);
+    CHECK(pump([&] {
+        for (auto& r : alice.drainActionResults()) aRes.push_back(std::move(r));
+        for (auto& d : bob.drainDeltas()) bDeltas.push_back(std::move(d));
+        return !aRes.empty() && !bDeltas.empty();
+    }));
+    CHECK(aRes.back().error == ActionError::Ok);
+    CHECK(bDeltas.back().kind == DeltaKind::ParcelStyleUpdated &&
+          bDeltas.back().styledParcelId == parcelId && bDeltas.back().parcelStyle == 2);
+
+    // Newly joining Charlie receives the updated style in PlanetSnapshot.
+    CHECK(charlie.connect("127.0.0.1", server.localPort(), "Charlie", 2, err));
+    CHECK(pump([&] { return charlie.state() == ConnectionState::Connected; }));
+    CHECK(charlie.subscribePlanet(hub));
+    std::vector<PlanetSnapshotMsg> cSnaps;
+    CHECK(pump([&] {
+        for (auto& s : charlie.drainSnapshots()) cSnaps.push_back(std::move(s));
+        return !cSnaps.empty();
+    }));
+    CHECK(cSnaps.back().parcels.size() == 1 && cSnaps.back().parcels[0].id == parcelId && cSnaps.back().parcels[0].style == 2);
+
+    alice.disconnect();
+    bob.disconnect();
+    charlie.disconnect();
+    server.stop();
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -1034,6 +1212,7 @@ int main() {
     testPlanetCacheCap();
     testLoopbackServerAndClients();
     testIndexedBroadcastsAndCleanup();
+    testParcelStylePersistenceAndBroadcast();
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;

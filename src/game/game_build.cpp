@@ -48,7 +48,11 @@ BuildSituation Game::buildSituation() const {
 bool Game::BuildLink::online() const { return game_.net_.online(); }
 
 void Game::BuildLink::requestParcel(const ParcelRecord& c) {
-    game_.net_.claimParcel(c.planet, c.title, c.anchorDir, c.anchorHeightKm, c.radiusM, c.flags);
+    game_.net_.claimParcel(c.planet, c.title, c.anchorDir, c.anchorHeightKm, c.radiusM, c.flags, c.style);
+}
+
+void Game::BuildLink::requestParcelStyle(const PlanetKey& planet, ParcelId parcelId, uint8_t style) {
+    game_.net_.setParcelStyle(planet, parcelId, style);
 }
 
 void Game::BuildLink::requestPlacement(const PlanetKey& planet, const StructureRecord& structure) {

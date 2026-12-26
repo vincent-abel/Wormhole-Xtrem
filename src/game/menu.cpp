@@ -84,7 +84,7 @@ std::vector<GuidePage> guidePages(const Settings& settings) {
         {"7. Claiming land and building",
          {"On foot on solid ground, " + k(Action::ClaimParcel) + " claims a parcel round you, away from the gate.",
           "Inside your parcel, " + k(Action::BuildMode) + " starts building: the wheel, 1 to 0 or - and = choose a piece,",
-          "Q and R turn it, M changes its material.",
+          "Q and R turn it, M changes its material, Y changes the outpost style.",
           "Left click places the piece, right click removes the one you aim at.",
           "",
           k(Action::Chat) + " opens the chat. Near a planet, type /claim and a name to give it that name.",

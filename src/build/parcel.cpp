@@ -87,6 +87,10 @@ ActionError validateParcelClaim(const Terrain& terrain, const ParcelRecord& cand
         reason = "parcel radius out of range";
         return ActionError::InvalidArgument;
     }
+    if (!isValidOutpostStyle(candidate.style)) {
+        reason = "invalid outpost style";
+        return ActionError::InvalidArgument;
+    }
     if (!std::isfinite(candidate.anchorDir.x) || !std::isfinite(candidate.anchorDir.y) ||
         !std::isfinite(candidate.anchorDir.z) || length(candidate.anchorDir) < 1e-9) {
         reason = "invalid anchor direction";

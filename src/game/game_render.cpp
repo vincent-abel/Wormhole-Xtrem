@@ -733,8 +733,9 @@ void Game::render() {
             for (auto [idx, bv] : parcelViews) {
                 const ActiveParcel& ap = builder_.parcels()[idx];
                 const build::PlacementPreview* ghost = builder_.ghost(idx);
-                if (renderedParcelId_ != ap.record.id || renderedParcelVersion_ != builder_.version()) {
-                    buildRenderer_->setStructures(ap.structures);
+                const build::OutpostStyle parcelStyle = build::sanitizeOutpostStyle(ap.record.style);
+                if (renderedParcelId_ != ap.record.id || renderedParcelVersion_ != builder_.version() || buildRenderer_->style() != parcelStyle) {
+                    buildRenderer_->setStructures(ap.structures, parcelStyle);
                     renderedParcelId_ = ap.record.id;
                     renderedParcelVersion_ = builder_.version();
                 }

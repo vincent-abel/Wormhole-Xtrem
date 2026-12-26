@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "build/prefabs.h"
 #include "world/gameplay.h"
 
 namespace wx::net {
@@ -100,6 +101,7 @@ public:
         f32(p.radiusM);
         u32(p.flags);
         u64(p.createdAt);
+        u8(p.style);
     }
     void structure(const StructureRecord& s) {
         u64(s.id);
@@ -257,6 +259,8 @@ public:
         p.radiusM = f32();
         p.flags = u32();
         p.createdAt = u64();
+        p.style = u8();
+        if (!build::isValidOutpostStyle(p.style)) ok_ = false;
         return p;
     }
     StructureRecord structure() {
@@ -603,6 +607,7 @@ std::vector<uint8_t> encodeClaimParcel(const ClaimParcelMsg& m) {
     w.f64(m.anchorHeightKm);
     w.f32(m.radiusM);
     w.u32(m.flags);
+    w.u8(m.style);
     return w.take();
 }
 
@@ -615,6 +620,27 @@ bool decodeClaimParcel(const uint8_t* data, size_t len, ClaimParcelMsg& out) {
     out.anchorHeightKm = r.f64();
     out.radiusM = r.f32();
     out.flags = r.u32();
+    out.style = r.u8();
+    if (!build::isValidOutpostStyle(out.style)) return false;
+    return r.done();
+}
+
+std::vector<uint8_t> encodeSetParcelStyle(const SetParcelStyleMsg& m) {
+    ByteWriter w;
+    w.u32(m.requestId);
+    w.planetKey(m.planet);
+    w.u64(m.parcelId);
+    w.u8(m.style);
+    return w.take();
+}
+
+bool decodeSetParcelStyle(const uint8_t* data, size_t len, SetParcelStyleMsg& out) {
+    ByteReader r(data, len);
+    out.requestId = r.u32();
+    out.planet = r.planetKey();
+    out.parcelId = r.u64();
+    out.style = r.u8();
+    if (!build::isValidOutpostStyle(out.style)) return false;
     return r.done();
 }
 
@@ -659,6 +685,10 @@ std::vector<uint8_t> encodeDeltaBroadcast(const DeltaBroadcastMsg& m) {
         case DeltaKind::ParcelAdded: w.parcel(m.parcel); break;
         case DeltaKind::StructureAdded: w.structure(m.structure); break;
         case DeltaKind::StructureRemoved: w.u64(m.removedStructureId); break;
+        case DeltaKind::ParcelStyleUpdated:
+            w.u64(m.styledParcelId);
+            w.u8(m.parcelStyle);
+            break;
     }
     return w.take();
 }
@@ -668,13 +698,18 @@ bool decodeDeltaBroadcast(const uint8_t* data, size_t len, DeltaBroadcastMsg& ou
     out = DeltaBroadcastMsg{};
     out.planet = r.planetKey();
     const uint8_t rawKind = r.u8();
-    if (!r.ok() || rawKind < uint8_t(DeltaKind::DiscoveryAdded) || rawKind > uint8_t(DeltaKind::StructureRemoved)) return false;
+    if (!r.ok() || rawKind < uint8_t(DeltaKind::DiscoveryAdded) || rawKind > uint8_t(DeltaKind::ParcelStyleUpdated)) return false;
     out.kind = DeltaKind(rawKind);
     switch (out.kind) {
         case DeltaKind::DiscoveryAdded: out.discovery = r.discovery(); break;
         case DeltaKind::ParcelAdded: out.parcel = r.parcel(); break;
         case DeltaKind::StructureAdded: out.structure = r.structure(); break;
         case DeltaKind::StructureRemoved: out.removedStructureId = r.u64(); break;
+        case DeltaKind::ParcelStyleUpdated:
+            out.styledParcelId = r.u64();
+            out.parcelStyle = r.u8();
+            if (!build::isValidOutpostStyle(out.parcelStyle)) return false;
+            break;
     }
     return r.done();
 }

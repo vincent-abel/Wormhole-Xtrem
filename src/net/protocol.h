@@ -18,7 +18,8 @@ constexpr uint16_t kFrameMagic = 0x5758;  // "WX"
 // Version 4: a player on foot tells where the ship he left stands.
 // Version 5: a player tells the design of his ship, so that the others see it as he does.
 // Version 6: and how far each of its legs stretches, so that its feet stand on a slope there too.
-constexpr uint16_t kProtoVersion = 6;
+// Version 7: each parcel carries its architectural outpost style, which its owner can change live.
+constexpr uint16_t kProtoVersion = 7;
 // The legs of a ship travel as one byte each: from kLegShortestM up, in steps of kLegStepM.
 constexpr double kLegShortestM = -0.25, kLegStepM = 0.005;
 constexpr uint32_t kMaxFrameBytes = 1024u * 1024u;
@@ -39,6 +40,7 @@ enum class MsgType : uint16_t {
     RemoveStructure = 35,
     DeltaBroadcast = 36,
     ActionResult = 37,
+    SetParcelStyle = 38,
     DirectoryRequest = 40,
     DirectoryResponse = 41,
     PublishScan = 42,     // client -> server: a world a probe locked at 100 %, for the public directory
@@ -113,6 +115,14 @@ struct ClaimParcelMsg {
     double anchorHeightKm = 0.0;
     float radiusM = kDefaultParcelRadiusM;
     uint32_t flags = kParcelPublicVisit;
+    uint8_t style = 0;
+};
+
+struct SetParcelStyleMsg {
+    uint32_t requestId = 0;
+    PlanetKey planet;
+    ParcelId parcelId = 0;
+    uint8_t style = 0;
 };
 
 struct PlaceStructureMsg {
@@ -132,6 +142,7 @@ enum class DeltaKind : uint8_t {
     ParcelAdded = 2,
     StructureAdded = 3,
     StructureRemoved = 4,
+    ParcelStyleUpdated = 5,
 };
 
 struct DeltaBroadcastMsg {
@@ -141,6 +152,8 @@ struct DeltaBroadcastMsg {
     ParcelRecord parcel;
     StructureRecord structure;
     StructureId removedStructureId = 0;
+    ParcelId styledParcelId = 0;
+    uint8_t parcelStyle = 0;
 };
 
 struct ActionResultMsg {
@@ -233,6 +246,9 @@ bool decodeClaimPlanet(const uint8_t* data, size_t len, ClaimPlanetMsg& out);
 
 std::vector<uint8_t> encodeClaimParcel(const ClaimParcelMsg& m);
 bool decodeClaimParcel(const uint8_t* data, size_t len, ClaimParcelMsg& out);
+
+std::vector<uint8_t> encodeSetParcelStyle(const SetParcelStyleMsg& m);
+bool decodeSetParcelStyle(const uint8_t* data, size_t len, SetParcelStyleMsg& out);
 
 std::vector<uint8_t> encodePlaceStructure(const PlaceStructureMsg& m);
 bool decodePlaceStructure(const uint8_t* data, size_t len, PlaceStructureMsg& out);

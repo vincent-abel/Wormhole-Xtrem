@@ -199,6 +199,7 @@ void Game::onKey(GLFWwindow* w, int key, int, int action, int) {
         if (key == GLFW_KEY_Q) return b.turnPrefab(-1);
         if (key == GLFW_KEY_R) return b.turnPrefab(1);
         if (key == GLFW_KEY_M) return b.nextMaterial();
+        if (key == GLFW_KEY_Y) return b.nextStyle(g->buildSituation());
         if (key == GLFW_KEY_BACKSPACE) return b.removeAimed(g->buildSituation());
     }
     if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9 && !g->onFoot_ && !g->dialUi_) g->targetBody(key - GLFW_KEY_0);

@@ -19,6 +19,16 @@ enum class OutpostStyle : uint8_t {
 
 inline constexpr size_t kOutpostStyleCount = 3;
 
+inline bool isValidOutpostStyle(uint8_t raw) { return raw < kOutpostStyleCount; }
+
+inline OutpostStyle sanitizeOutpostStyle(uint8_t raw) {
+    return raw < kOutpostStyleCount ? OutpostStyle(raw) : OutpostStyle::Orbital;
+}
+
+inline OutpostStyle nextOutpostStyle(OutpostStyle style) {
+    return OutpostStyle((size_t(sanitizeOutpostStyle(uint8_t(style))) + 1) % kOutpostStyleCount);
+}
+
 inline const char* outpostStyleSlug(OutpostStyle style) {
     switch (style) {
         case OutpostStyle::Orbital: return "orbital";
@@ -26,6 +36,15 @@ inline const char* outpostStyleSlug(OutpostStyle style) {
         case OutpostStyle::Monolith: return "monolith";
     }
     return "orbital";
+}
+
+inline const char* outpostStyleName(OutpostStyle style) {
+    switch (style) {
+        case OutpostStyle::Orbital: return "Orbital Clean";
+        case OutpostStyle::Frontier: return "Frontier Composite";
+        case OutpostStyle::Monolith: return "Basalt Monolith";
+    }
+    return "Orbital Clean";
 }
 
 inline bool parseOutpostStyle(const char* name, OutpostStyle& out) {

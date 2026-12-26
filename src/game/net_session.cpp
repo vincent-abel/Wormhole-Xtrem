@@ -197,6 +197,15 @@ bool applyPlanetDelta(const net::DeltaBroadcastMsg& d, std::optional<DiscoveryRe
             return true;
         case net::DeltaKind::StructureRemoved:
             return std::erase_if(structures, [&](const StructureRecord& s) { return s.id == d.removedStructureId; }) != 0;
+        case net::DeltaKind::ParcelStyleUpdated:
+            for (ParcelRecord& p : parcels) {
+                if (p.id == d.styledParcelId) {
+                    if (p.style == d.parcelStyle) return false;
+                    p.style = d.parcelStyle;
+                    return true;
+                }
+            }
+            return false;
     }
     return false;
 }
@@ -207,8 +216,12 @@ bool applyPlanetDelta(const net::DeltaBroadcastMsg& d, std::optional<DiscoveryRe
 // ---- Requests ------------------------------------------------------------------------------------
 
 void NetSession::claimParcel(const PlanetKey& planet, const std::string& title, const dvec3& anchorDir, double anchorHeightKm,
-                             float radiusM, uint32_t flags) {
-    if (online()) client_->claimParcel(planet, title, anchorDir, anchorHeightKm, radiusM, flags);
+                             float radiusM, uint32_t flags, uint8_t style) {
+    if (online()) client_->claimParcel(planet, title, anchorDir, anchorHeightKm, radiusM, flags, style);
+}
+
+void NetSession::setParcelStyle(const PlanetKey& planet, ParcelId parcelId, uint8_t style) {
+    if (online()) client_->setParcelStyle(planet, parcelId, style);
 }
 
 void NetSession::placeStructure(const PlanetKey& planet, const StructureRecord& structure) {

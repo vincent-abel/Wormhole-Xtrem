@@ -151,8 +151,16 @@ void testPlanetDelta() {
     CHECK(!applyPlanetDelta(d, discovery, parcels, structures) && discovery && discovery->customName == "Eden");
     d.kind = net::DeltaKind::ParcelAdded;
     d.parcel.id = 7;
-    CHECK(applyPlanetDelta(d, discovery, parcels, structures) && parcels.size() == 1);
+    d.parcel.style = 1;
+    CHECK(applyPlanetDelta(d, discovery, parcels, structures) && parcels.size() == 1 && parcels[0].style == 1);
     CHECK(!applyPlanetDelta(d, discovery, parcels, structures) && parcels.size() == 1);   // known already
+    d.kind = net::DeltaKind::ParcelStyleUpdated;
+    d.styledParcelId = 7;
+    d.parcelStyle = 2;
+    CHECK(applyPlanetDelta(d, discovery, parcels, structures) && parcels[0].style == 2);
+    CHECK(!applyPlanetDelta(d, discovery, parcels, structures));   // unchanged
+    d.styledParcelId = 999;
+    CHECK(!applyPlanetDelta(d, discovery, parcels, structures));   // unknown parcel
     d.kind = net::DeltaKind::StructureAdded;
     d.structure.id = 9;
     CHECK(applyPlanetDelta(d, discovery, parcels, structures) && structures.size() == 1);

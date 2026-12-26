@@ -163,8 +163,9 @@ std::string Game::footPrompt() const {
         const std::string pName = pd ? pd->name : "?";
         const auto& preview = builder_.preview();
         const std::string status = preview ? (preview->valid ? "OK" : preview->reason) : "Move inside your parcel";
-        return fmt("BUILD [%u:%s | %s%s] (%s)   LMB: place   Backspace: del   Q/R: rot   -/=/Wheel: prefab   M: mat   %s/Esc: exit",
+        return fmt("BUILD [%u:%s | %s | %s%s] (%s)   LMB: place   Backspace: del   Q/R: rot   -/=/Wheel: prefab   M: mat   Y: style   %s/Esc: exit",
                    unsigned(builder_.prefab() + 1), pName.c_str(), builtMaterialName(builder_.material()),
+                   build::outpostStyleName(builder_.activeStyle()),
                    rulesHold() ? fmt(" | %.0f of %.0f materials", moduleCost(builder_.prefab()), std::floor(hold().materials)).c_str() : "", status.c_str(),
                    keyName(settings_.key[int(Action::BuildMode)]).c_str());
     }

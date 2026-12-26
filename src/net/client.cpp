@@ -247,11 +247,19 @@ uint32_t NetClient::claimPlanet(const PlanetKey& planet, const std::string& cust
 }
 
 uint32_t NetClient::claimParcel(const PlanetKey& planet, const std::string& title, const dvec3& anchorDir,
-                                double anchorHeightKm, float radiusM, uint32_t flags) {
+                                double anchorHeightKm, float radiusM, uint32_t flags, uint8_t style) {
     if (state_ != ConnectionState::Connected) return 0;
     const uint32_t id = nextRequestId_++;
-    ClaimParcelMsg m{id, planet, title, anchorDir, anchorHeightKm, radiusM, flags};
+    ClaimParcelMsg m{id, planet, title, anchorDir, anchorHeightKm, radiusM, flags, style};
     if (!socket_.queueFrame(MsgType::ClaimParcel, encodeClaimParcel(m))) return 0;
+    return id;
+}
+
+uint32_t NetClient::setParcelStyle(const PlanetKey& planet, ParcelId parcelId, uint8_t style) {
+    if (state_ != ConnectionState::Connected) return 0;
+    const uint32_t id = nextRequestId_++;
+    SetParcelStyleMsg m{id, planet, parcelId, style};
+    if (!socket_.queueFrame(MsgType::SetParcelStyle, encodeSetParcelStyle(m))) return 0;
     return id;
 }
 

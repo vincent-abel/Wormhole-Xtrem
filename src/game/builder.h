@@ -52,6 +52,7 @@ class BuildHost {
 public:
     virtual bool online() const = 0;
     virtual void requestParcel(const ParcelRecord& candidate) = 0;
+    virtual void requestParcelStyle(const PlanetKey& planet, ParcelId parcelId, uint8_t style) = 0;
     virtual void requestPlacement(const PlanetKey& planet, const StructureRecord& structure) = 0;
     virtual void requestRemoval(const PlanetKey& planet, StructureId structure) = 0;
     virtual std::string keyName(Action action) const = 0;
@@ -78,6 +79,7 @@ public:
     // true when it changed something. The changes are seen once refresh() is called.
     void replace(std::vector<ParcelRecord> parcels, std::vector<StructureRecord> structures, const BuildSituation& at);
     bool addParcel(const ParcelRecord& parcel);
+    bool updateParcelStyle(ParcelId parcelId, uint8_t style);
     bool addStructure(const StructureRecord& structure);
     const StructureRecord* structure(StructureId id) const;   // null when it is not on this world
     bool removeStructure(StructureId id);
@@ -99,6 +101,10 @@ public:
     void stepPrefab(int step);
     void turnPrefab(int steps);                     // in steps of 15 degrees
     void nextMaterial();
+    void nextStyle(const BuildSituation& at);       // cycles architectural style of the active owned parcel
+    void setDefaultStyle(build::OutpostStyle style) { defaultStyle_ = style; }
+    build::OutpostStyle defaultStyle() const { return defaultStyle_; }
+    build::OutpostStyle activeStyle() const;
 
     // What is shown.
     const std::vector<ActiveParcel>& parcels() const { return parcels_; }
@@ -126,6 +132,7 @@ private:
     bool building_ = false;
     uint16_t prefab_ = 0;
     uint8_t material_ = 0;
+    build::OutpostStyle defaultStyle_ = build::OutpostStyle::Orbital;
     float yaw_ = 0.0f;
     int buildParcel_ = -1;                // the parcel the preview is on
     std::optional<build::PlacementPreview> preview_;

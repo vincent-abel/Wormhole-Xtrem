@@ -252,8 +252,9 @@ float heightDetail(float dist) {
     return sum;
 }
 // The faces of bare rock, broken at sizes too small for the mesh: from a pixel or two to some fifteen of
-// them, whatever the distance, by the slope of the noise. Two sizes of it take over from each other.
-vec3 brokenRock(vec3 n, float dist, float share) {
+// them, whatever the distance, by the slope of the noise plus geological strata ledges and vertical crag
+// fractures so steep coastal cliffs and mountain walls look crisply sculpted rather than low-poly.
+vec3 brokenRock(vec3 n, float dist, float share, vec3 dir, float h, float fw) {
     float level = clamp(log2(64.0 * dist * uPixelSize / (4.0 * kDetailBaseKm)), 0.0, 22.0), mixed = smoothstep(0.6, 1.0, fract(level));
     vec3 tilt = vec3(0.0);
     for (int i = 0; i < (mixed > 0.0 ? 2 : 1); ++i) {
@@ -264,8 +265,21 @@ vec3 brokenRock(vec3 n, float dist, float share) {
         vec3 beside = vec3(textureLod(uNoise, p + e.xyy, lod).r, textureLod(uNoise, p + e.yxy, lod).r, textureLod(uNoise, p + e.yyx, lod).r);
         tilt += (i == 0 ? 1.0 - mixed : mixed) * (beside - here) / e.x;
     }
+    // Fine stratified rock ledges along local elevation (tilted slightly by macro noise) + fractured crags.
+    float strataFade = 1.0 - smoothstep(0.0025, 0.016, fw);
+    if (strataFade > 0.001) {
+        vec3 pStrat = vLocal / 0.045 + uTile0 * (kTileKm.x / 0.045);
+        float warp = noise(pStrat * 0.45 + uSeed) * 2.4 + noise(pStrat * 1.3 + uSeed.yzx) * 0.8;
+        float phase1 = h * 92.0 + warp;
+        float phase2 = h * 245.0 + warp * 2.1;
+        // Sharp stepped rock shelves: derivative pushes normal upward/downward along dir at ledge lips.
+        float ledge = cos(phase1) * 0.65 + cos(phase2) * 0.35 * (1.0 - smoothstep(0.0008, 0.005, fw));
+        vec3 upTan = dir - n * dot(dir, n);
+        float upLen = length(upTan);
+        if (upLen > 1e-4) tilt -= (upTan / upLen) * (ledge * 0.58 * strataFade);
+    }
     tilt -= n * dot(tilt, n);
-    return normalize(n - tilt * 0.22 * share);
+    return normalize(n - tilt * 0.32 * share);
 }
 // The thickness of the clouds over a point (q: its direction, scaled and drifting with the wind).
 float cloudField(vec3 q) { return noise(q) * 0.6 + noise(q * 2.7 + 0.4) * 0.3 + noise(q * 7.9 + 0.8) * 0.15 + noise(q * 23.0) * 0.07; }
@@ -312,10 +326,23 @@ vec3 ambientLight(vec3 point, vec3 n, vec3 dir) {
 vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, float above0, float aboveW, float inland, float fw, float lat, float fine, float blotch, vec3 sunColor) {
     float slope = vSlope;
     vec3 albedo = vCol.rgb;
-    // The shore is a band only so high: from far, a pixel spans much more and shows little of it.
-    // Round a lake or along a river, a few metres of it.
-    float shoreKm = mix(uShoreKm, 0.0025, inland);
-    float shore = uShoreKm > 0.0 ? (1.0 - above(above0, 0.0, shoreKm, fw)) * min(shoreKm / fw, 1.0) : 0.0;
+    vec3 p0 = vLocal / kTileKm.x + uTile0, p1 = vLocal / kTileKm.y + uTile1, p2 = vLocal / kTileKm.z + uTile2;
+    // Multi-octave domain-warped world-space noise for organic, variable-width shorelines and riverbanks.
+    // Along rivers, bank width varies from grass/moss right to the water's edge up to wide gravel/sand bars.
+    vec3 bankWarp = vec3(noise(p1 * 1.15 + uSeed),
+                         noise(p1 * 1.15 + uSeed.yzx + 0.31),
+                         noise(p1 * 1.15 + uSeed.zxy + 0.67));
+    vec3 bp = p1 + bankWarp * 0.42;
+    float bankMacro = noise(bp * 0.95 + uSeed.yzx) * 0.55 + noise(bp * 2.35 + uSeed.zxy) * 0.30 + noise(bp * 5.8 + uSeed) * 0.15;
+    float bankFine  = noise(p0 * 0.55 + bankWarp * 0.25) * 0.65 + noise(p0 * 1.65 + uSeed) * 0.35;
+    float riverBar  = smoothstep(-0.20, 0.32, bankMacro + 0.28 * bankFine);
+    float riverShoreKm = mix(0.00018, 0.0046, riverBar * riverBar) * (0.75 + 0.50 * clamp(bankFine + 0.5, 0.0, 1.0));
+    float coastShoreKm = uShoreKm * 0.45 * clamp(0.95 + 0.95 * bankMacro + 0.35 * bankFine, 0.30, 1.65);
+    float shoreKm = mix(coastShoreKm, riverShoreKm, inland);
+    float shoreAbove = above0 + bankFine * mix(coastShoreKm * 0.24, 0.0009, inland);
+    float shore = uShoreKm > 0.0 ? (1.0 - above(shoreAbove, 0.0, shoreKm, max(fw, shoreKm * 0.28))) * min(max(shoreKm, 0.0012) / fw, 1.0) : 0.0;
+    // Steep coastal headlands expose bare rock down to the water; gentle coasts hold smooth sandy beaches.
+    shore *= mix(1.0 - smoothstep(0.12, 0.28, slope), 1.0, inland);
     float rockSteep = smoothstep(uRockSlope.x, uRockSlope.y, slope);
     float rockHigh = uRockHeight.y > 0.0 ? above(h, uRockHeight.x, uRockHeight.y, fw) : 0.0;
     // The snow line falls towards the poles, and lower still on the slopes that face them, where the
@@ -329,7 +356,10 @@ vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, flo
     float snow = uSnowLine.z > 0.0 ? above(h, line, line + uSnowLine.z, fw) * (1.0 - steepSnow) : 0.0;
     float latFw = max(fwidth(lat), 1e-5);
     snow = max(snow, above(lat + fine * 0.03, uPolarSnow - 0.004, uPolarSnow + 0.004, latFw));
-    albedo = mix(albedo, mix(uShore, uShore * (0.6 + 0.4 * uEmissive), inland) * uTint, shore);
+    // Riverbanks mix natural muted river-gravel, damp earth, and warm sand bars rather than uniform beach sand.
+    vec3 riverBankCol = mix(vec3(0.34, 0.31, 0.25), uShore * 0.82, smoothstep(-0.10, 0.35, bankMacro + 0.30 * bankFine));
+    vec3 shoreCol = mix(uShore, mix(riverBankCol, uShore * (0.6 + 0.4 * uEmissive), uEmissive), inland);
+    albedo = mix(albedo, shoreCol * uTint, shore);
     if (uRockColored == 1) albedo = mix(albedo, uRock * uTint, max(rockSteep, rockHigh));
     albedo = mix(albedo, uSnow * uTint, snow);
     // The secondary ground where the region is dry, the rock where it is bare (Terrain::Cover).
@@ -343,12 +373,12 @@ vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, flo
     float wet = (1.0 - smoothstep(0.0004, wetWave, washDist)) * (1.0 - snow) * (1.0 - rock * 0.55);
     if (aboveW < 0.0) wet = (1.0 - snow) * (1.0 - rock * 0.45);
     albedo = mix(albedo, albedo * 0.46 + vec3(0.005), wet);
-    float alt = max(uShoreMaterial == 1 ? shore : 0.0, flats) * (1.0 - snow) * (1.0 - rock);
+    float shoreAlt = uShoreMaterial == 1 ? shore * mix(1.0, 0.38 + 0.62 * riverBar, inland) : 0.0;
+    float alt = max(shoreAlt, flats) * (1.0 - snow) * (1.0 - rock);
     vec4 mat = vec4(max(1.0 - snow - rock - alt, 0.0), rock, alt, snow);
 
     // The two materials with the largest share here are textured at two sizes (8 m and 56 m per
     // repetition), the finer one near the camera; where they meet, the higher one wins.
-    vec3 p0 = vLocal / kTileKm.x + uTile0, p1 = vLocal / kTileKm.y + uTile1, p2 = vLocal / kTileKm.z + uTile2;
     int first = 0, second = 1;
     if (mat[1] > mat[0]) { first = 1; second = 0; }
     for (int i = 2; i < 4; ++i) {
@@ -375,10 +405,27 @@ vec3 shadeLand(vec3 n, float dist, vec3 view, vec3 point, vec3 dir, float h, flo
     vec3 tileRgb = mix(ground.rgb, vec3(0.5), smoothstep(0.08, 0.75, dist) * 0.62);
     albedo *= tileRgb * 2.0 * clamp(1.0 + 0.40 * mid + 0.45 * coarse + 0.55 * macro, 0.4, 1.7);
     if (uStrata > 0.0) {
-        // The layers of the rock in the walls of mesas and canyons, some tens of metres thick, until
-        // they are finer than a pixel.
-        float bands = sin(h * 47.0 + 2.0 * coarse) * 0.5 + sin(h * 113.0 + 3.0 * coarse) * 0.3 + sin(h * 290.0 + 4.0 * mid) * 0.2;
-        albedo *= 1.0 + uStrata * bands * smoothstep(0.12, 0.35, slope) * (1.0 - smoothstep(0.006, 0.018, fw));
+        // Layered geological rock strata & crevice shading in cliffs, mesas, and coastal headlands.
+        float bands = sin(h * 47.0 + 2.0 * coarse) * 0.45 + sin(h * 113.0 + 3.0 * coarse) * 0.35 + sin(h * 290.0 + 4.0 * mid) * 0.20;
+        float strataMask = smoothstep(0.12, 0.36, slope) * (1.0 - smoothstep(0.006, 0.018, fw));
+        albedo *= 1.0 + uStrata * bands * strataMask;
+        // Darken narrow geological bedding crevices so steep rocky cliffs have crisp relief even at night.
+        float crevice = smoothstep(0.55, 0.96, abs(sin(h * 92.0 + 2.4 * mid + 1.5 * coarse)));
+        albedo *= 1.0 - 0.22 * (1.0 - crevice) * rock * strataMask;
+    }
+    // Smooth coastal beach & sandbank normals so gentle sand slopes look organically sculpted rather than
+    // faceted, with subtle wind-rippled sand micro-normals fading out in the wet wave-wash zone.
+    float sandSmooth = shore * (1.0 - rock) * (1.0 - snow) * (1.0 - smoothstep(0.16, 0.44, slope));
+    if (sandSmooth > 0.001) {
+        n = normalize(mix(n, dir, sandSmooth * 0.42));
+        float rippleFade = (1.0 - smoothstep(0.015, 0.14, dist)) * (1.0 - wet) * (1.0 - inland * 0.65);
+        if (rippleFade > 0.001) {
+            vec3 rAxis = normalize(cross(dir, abs(dir.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+            vec3 rOrtho = cross(dir, rAxis);
+            float rPhase = dot(vLocal, rAxis) * 3200.0 + noise(p0 * 1.4 + uSeed) * 6.5 + noise(p0 * 3.8 + uSeed.yzx) * 2.2;
+            float rGrad = cos(rPhase) * 0.09 * rippleFade * sandSmooth;
+            n = normalize(n + rAxis * rGrad + rOrtho * (sin(rPhase * 0.5) * 0.025 * rippleFade * sandSmooth));
+        }
     }
     n = normalize(n + (bump - n * dot(bump, n)) * (1.0 - smoothstep(0.8, 4.5, dist)));
     // Roughness of the six grounds: grass, rock, sand, snow, regolith, basalt; the hollows are duller.
@@ -687,20 +734,78 @@ void main() {
     }
     vec3 col;
     if (uGiant == 1) {
-        // Gas giant: turbulent zonal jet-stream bands with subtle warm/cool belt tinting,
-        // Minnaert atmospheric limb darkening, and softened atmospheric scattering across ring shadows.
-        float turbulence = noise(dir * 1.3 + uSeed) + 0.5 * noise(dir * 3.7 + uSeed.zxy) + 0.25 * noise(dir * 9.1 + uSeed.yzx);
+        // Gas & ice giants: high-contrast zonal atmospheric belts, domain-warped Kelvin-Helmholtz
+        // shear eddies, anticyclonic storm ovals, Minnaert limb darkening, and crisp ring shadows.
         float north = dot(dir, uAxis);
-        float bands = sin(north * 70.0 + turbulence * 9.0) * 0.45 + sin(north * 23.0 + turbulence * 5.0) * 0.38
-                    + sin(north * 140.0 + turbulence * 13.0) * 0.17;
-        vec3 bandTint = mix(vec3(0.86, 0.76, 0.68), vec3(1.06, 1.04, 1.00), clamp(0.5 + 0.5 * bands, 0.0, 1.0));
-        vec3 albedo = vCol.rgb * bandTint * (0.84 + 0.18 * bands + 0.32 * turbulence);
+        vec3 zPos = vec3(dir.x, north * 5.2, dir.z);
+        float shear1 = noise(zPos * 1.8 + uSeed) + 0.50 * noise(zPos * 4.3 + uSeed.zxy) + 0.25 * noise(zPos * 9.5 + uSeed.yzx);
+        vec3 curlPos = vec3(dir.x + shear1 * 0.14, north * 9.2 + shear1 * 0.30, dir.z - shear1 * 0.14);
+        float eddy = noise(curlPos * 3.1 + uSeed.yzx) * 0.58 + noise(curlPos * 8.2 + uSeed.zxy) * 0.28 + noise(curlPos * 19.0 + uSeed) * 0.14;
+        float yBand = north + shear1 * 0.048 + eddy * 0.022;
+
+        float b1 = sin(yBand * 19.5 + uSeed.x * 6.283);
+        float b2 = sin(yBand * 44.0 + uSeed.y * 6.283 + eddy * 2.4);
+        float b3 = sin(yBand * 96.0 + uSeed.z * 6.283 + eddy * 4.0);
+        float beltMix = smoothstep(0.10, 0.90, clamp(0.50 + 0.36 * b1 + 0.24 * b2 + 0.14 * b3, 0.0, 1.0));
+        float slateBand = smoothstep(0.15, 0.72, sin(yBand * 13.0 + uSeed.z * 4.5) * 0.5 + 0.5) * smoothstep(0.18, 0.65, abs(north));
+        float polar = smoothstep(0.68, 0.96, abs(north));
+
+        // Warm ochre/amber/cream/slate palette for GasGiant, deep sapphire/cerulean/cyan for IceGiant.
+        float isWarm = smoothstep(-0.08, 0.08, vCol.r - vCol.b);
+        vec3 warmDark  = vec3(0.28, 0.14, 0.07);
+        vec3 warmOchre = vec3(0.58, 0.36, 0.18);
+        vec3 warmCream = vec3(0.84, 0.76, 0.60);
+        vec3 warmSlate = vec3(0.34, 0.33, 0.37);
+        vec3 warmCol = mix(mix(warmDark, warmOchre, smoothstep(0.0, 0.52, beltMix)), warmCream, smoothstep(0.45, 1.0, beltMix));
+        warmCol = mix(warmCol, warmSlate, slateBand * 0.42);
+        warmCol = mix(warmCol, vec3(0.24, 0.22, 0.24), polar * 0.52);
+
+        vec3 coolDark  = vec3(0.11, 0.22, 0.48);
+        vec3 coolMid   = vec3(0.24, 0.48, 0.72);
+        vec3 coolLight = vec3(0.58, 0.80, 0.90);
+        vec3 coolCol = mix(mix(coolDark, coolMid, smoothstep(0.0, 0.55, beltMix)), coolLight, smoothstep(0.50, 1.0, beltMix));
+        coolCol = mix(coolCol, vec3(0.14, 0.26, 0.44), polar * 0.45);
+
+        vec3 bandCol = mix(coolCol, warmCol, isWarm);
+        // Fine turbulent cloud wisps & storm-belt edge highlights.
+        bandCol *= clamp(0.84 + 0.34 * eddy + 0.14 * b3, 0.62, 1.24);
+
+        // Two deterministic anticyclonic storm ovals at mid-latitudes with swirling internal rings.
+        for (int s = 0; s < 2; ++s) {
+            float sLat = (s == 0 ? -0.28 : 0.36) + (s == 0 ? uSeed.x - 0.5 : uSeed.y - 0.5) * 0.14;
+            float sLon = (s == 0 ? uSeed.y * 6.283 : uSeed.z * 6.283 + 2.4);
+            float sRad = s == 0 ? 0.115 : 0.072;
+            float cosLat = sqrt(max(1.0 - sLat * sLat, 0.04));
+            vec3 sDir = vec3(cosLat * cos(sLon), sLat, cosLat * sin(sLon));
+            vec3 sEast = normalize(cross(uAxis, sDir));
+            vec3 sNorth = cross(sDir, sEast);
+            vec3 dVec = dir - sDir;
+            float dLon = dot(dVec, sEast), dLat = dot(dVec, sNorth);
+            float front = dot(dir, sDir);
+            if (front > 0.75) {
+                float rOval = length(vec2(dLon * 0.56, dLat * 1.18)) / sRad;
+                if (rOval < 1.15) {
+                    float angle = atan(dLat, dLon) + (1.0 - smoothstep(0.0, 1.0, rOval)) * 3.8;
+                    float swirl = 0.5 + 0.5 * sin(rOval * 16.0 - angle * 2.0 + eddy * 4.0);
+                    float core = 1.0 - smoothstep(0.0, 0.92, rOval);
+                    float rim  = smoothstep(0.55, 0.85, rOval) * (1.0 - smoothstep(0.85, 1.12, rOval));
+                    vec3 stormCore = isWarm > 0.5 ? (s == 0 ? vec3(0.68, 0.25, 0.12) : vec3(0.86, 0.80, 0.68))
+                                                  : vec3(0.72, 0.90, 0.96);
+                    vec3 stormRim  = isWarm > 0.5 ? vec3(0.86, 0.78, 0.64) : vec3(0.45, 0.72, 0.88);
+                    bandCol = mix(bandCol, mix(stormCore * 0.78, stormCore * 1.15, swirl), core * 0.82);
+                    bandCol = mix(bandCol, stormRim, rim * 0.45);
+                }
+            }
+        }
+
+        // Preserve each planet's unique seed tint while maintaining strong band contrast.
+        vec3 albedo = mix(bandCol, bandCol * (0.60 + 0.85 * vCol.rgb), 0.30);
         float ndl = max(dot(n, uSunDir), 0.0);
         float ndv = max(dot(dir, -view), 0.05);
         // Minnaert limb darkening gives gas giants real spherical atmospheric depth instead of flat matte paint.
-        float minnaert = pow(ndl, 0.85) * pow(ndv, 0.24);
-        // Soften ring shadow slightly via atmospheric in-scattering in the upper cloud deck.
-        vec3 giantSun = mix(sunTinted * 0.28, sunColor, 0.78);
+        float minnaert = pow(ndl, 0.86) * pow(ndv, 0.28);
+        // Crisp ring shadow with subtle upper-deck atmospheric in-scattering.
+        vec3 giantSun = mix(sunTinted * 0.18, sunColor, 0.86);
         col = albedo * minnaert * giantSun + albedo * ambientLight(point, n, dir);
     } else {
         // The height here, read between the vertices with the relief they are too far apart to hold;
@@ -733,7 +838,7 @@ void main() {
         }
         n = normalize(dir * up + (n - dir * up) * relief);
         float rocky = smoothstep(0.6 * uRockSlope.x, uRockSlope.y, vSlope) * (1.0 - smoothstep(40.0, 120.0, dist));
-        if (rocky > 0.0 && above0 > 0.0) n = brokenRock(n, dist, rocky);
+        if (rocky > 0.0 && above0 > 0.0) n = brokenRock(n, dist, rocky, dir, h, fw);
         col = vec3(0.0);
         float needBed = (sea < 1.0 || (uSea == 1 && aboveW > -0.020 && dist < 8.0)) ? 1.0 : 0.0;
         vec3 landCol = needBed > 0.5 ? shadeLand(n, dist, view, point, dir, h, above0, aboveW, inland, fw, lat, fine, blotch, sunColor) : vec3(0.0);
@@ -763,33 +868,37 @@ void main() {
         }
     }
     if (uAtmStrength > 0.0) {
-        vec2 range = shellRange(dot(view, uPlanetUp));
-        float path = max(min(range.y, dist) - range.x, 0.0);
-        float weight = max(exp(-uAlt * 3.0 / uShell), 0.012);
-        // Most of the haze lies in the first kilometres of air: the heights stand out of it.
-        float ground = max(length(point) - uPlanetR, 0.0);
-        weight *= 0.45 + 0.55 * exp(-ground / 1.5);
-        // Per kilometre of air near the ground: enough that a range three kilometres off takes a
-        // quarter of the sky's colour and one at ten takes most of it, so the depth reads.
-        float fog = 1.0 - exp(-path * weight * uAtmStrength * 0.10);
-        col = mix(col, skyRayColor(point, view), fog);
+        float fromSpace = smoothstep(uShell * 0.5, uShell * 2.2, uAlt);
+        if (uGiant == 0) {
+            vec2 range = shellRange(dot(view, uPlanetUp));
+            float path = max(min(range.y, dist) - range.x, 0.0);
+            float weight = max(exp(-uAlt * 3.0 / uShell), 0.012);
+            // Most of the haze lies in the first kilometres of air: the heights stand out of it.
+            float ground = max(length(point) - uPlanetR, 0.0);
+            weight *= 0.45 + 0.55 * exp(-ground / 1.5);
+            // Per kilometre of air near the ground: enough that a range three kilometres off takes a
+            // quarter of the sky's colour and one at ten takes most of it, so the depth reads.
+            float fog = 1.0 - exp(-path * weight * uAtmStrength * 0.10);
+            col = mix(col, skyRayColor(point, view), fog);
+        }
 
         // From orbit: physical Rayleigh/Mie limb scattering across both terrestrial worlds and gas giants.
-        float fromSpace = smoothstep(uShell * 0.5, uShell * 2.2, uAlt);
+        // Gas giants restrict limb scattering cleanly to grazing angles so sunlit cloud belts stay crisp.
         if (fromSpace > 0.001) {
             float ndv = clamp(dot(dir, -view), 0.0, 1.0);
-            float limb = pow(1.0 - ndv, uGiant == 1 ? 2.6 : 3.0);
-            float limbSoft = pow(1.0 - ndv, 1.5);
+            float limb = pow(1.0 - ndv, uGiant == 1 ? 4.2 : 3.0);
+            float limbSoft = uGiant == 1 ? pow(1.0 - ndv, 2.5) * 0.16 : pow(1.0 - ndv, 1.5);
             float dayL = smoothstep(-0.22, 0.32, sunUp);
             float termL = smoothstep(-0.20, 0.0, sunUp) * (1.0 - smoothstep(0.05, 0.32, sunUp));
             float nightL = 1.0 - smoothstep(-0.35, -0.06, sunUp);
-            vec3 rayleighCol = mix(uAtmColor, vec3(0.48, 0.74, 1.0), uGiant == 1 ? 0.12 : 0.35);
-            vec3 rimCol = rayleighCol * dayL * (0.58 * limb + 0.14 * limbSoft)
-                        + vec3(1.0, 0.48, 0.20) * termL * (0.48 * limb + 0.10 * limbSoft)
-                        + uAtmColor * nightL * (0.09 * limb);
+            vec3 rayleighCol = mix(uAtmColor, vec3(0.48, 0.74, 1.0), uGiant == 1 ? 0.18 : 0.35);
+            float rimGain = uGiant == 1 ? 0.46 : 1.0;
+            vec3 rimCol = rayleighCol * dayL * (0.58 * limb + 0.14 * limbSoft) * rimGain
+                        + vec3(1.0, 0.48, 0.20) * termL * (0.48 * limb + 0.10 * limbSoft) * rimGain
+                        + uAtmColor * nightL * (0.09 * limb) * rimGain;
             float mie = pow(max(dot(view, uSunDir), 0.0), 5.0) * (dayL + termL);
-            rimCol += uSunColor * mie * limb * 0.25;
-            col = col * (1.0 - limb * 0.22 * fromSpace * uAtmStrength) + rimCol * fromSpace * uAtmStrength;
+            rimCol += uSunColor * mie * limb * (uGiant == 1 ? 0.18 : 0.25);
+            col = col * (1.0 - limb * (uGiant == 1 ? 0.14 : 0.22) * fromSpace * uAtmStrength) + rimCol * fromSpace * uAtmStrength;
         }
     }
     oCol = vec4(col, 1.0);

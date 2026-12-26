@@ -60,9 +60,11 @@ void startLostEarthQuest(FindEarthQuest& quest, uint64_t seed);
 bool isClueEligibleWorld(const CivilizationProfile& civ, bool hasGate);
 
 // Deterministically records a triangulation clue for `source` if active, not yet completed,
-// and not already collected from `source`. Returns true if a new clue was added.
+// and not already collected from `source`. `precisionScale` (< 1.0 for pinpoint probe locks)
+// narrows the bearing cone and radial noise. Returns true if a new clue was added.
 bool recordClue(FindEarthQuest& quest, uint64_t seed, const PlanetKey& source,
-                const dvec3& starPos, const std::string& sourceName = {});
+                const dvec3& starPos, const std::string& sourceName = {},
+                double precisionScale = 1.0);
 
 // Computes the current triangulated estimate of Sol's region from `currentGalPos`.
 EarthTriangulation triangulateEarth(const FindEarthQuest& quest, const dvec3& currentGalPos);

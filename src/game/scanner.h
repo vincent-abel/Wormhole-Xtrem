@@ -37,6 +37,7 @@ struct ScanSituation {
     const Galaxy* galaxyModel = nullptr;
     const StarSystem* system = nullptr;    // the system the ship is in; null between the stars
     const std::vector<WorldResources>* resources = nullptr;   // of that system; null when nothing lies there
+    std::vector<int> outpostPlanets;                          // planet indices in this system with player outposts
     dvec3 galLy;                           // where the ship is in its galaxy
     dvec3 sysKm;                           // and in its system
     PlanetKey hub;                         // the world new players start on (scan/probes.h)
@@ -57,6 +58,11 @@ public:
     virtual bool knows(const PlanetKey& place) const = 0;       // a world, or a system when planet is -1
     virtual bool learn(const PlanetKey& place) = 0;              // true when it was not known before
     virtual void discovered(const PlanetKey& place) = 0;         // a probe has just locked this world at 100 %
+    // Called when a probe formation achieves a 100 % lock; defaults to discovered(place).
+    virtual void discoveredPinpoint(const PlanetKey& place, int probeHits) {
+        (void)probeHits;
+        discovered(place);
+    }
     // The locks of the probes, kept from one session to the next for the universe the ship is in.
     virtual const std::vector<ScanLock>& locks(ScanScale scale) const = 0;
     virtual void keepLocks(ScanScale scale, std::vector<ScanLock> locks) = 0;
@@ -103,6 +109,8 @@ public:
     void startScan();
     void changeRadius(int delta);                   // in radius steps; positive tightens
     void centreOnNext();                            // on the next signature found, the best lock first
+    void recenterOnShip(const ScanSituation& at);   // shift deployed probes back to the ship's position
+    void nudgeFormation(const dvec3& delta);        // shift deployed probes by an offset in scale units
     void toggleFormation();
     // What is kept of the locks is no longer what it has: the probes come back and it is read again.
     void startOver();

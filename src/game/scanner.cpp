@@ -125,6 +125,12 @@ std::vector<Signature> Scanner::systemSignaturesHere(const ScanSituation& at) co
         if (planetSignature(p, PlanetKey{at.galaxy, at.system->id, p.index}, host_.civilization(p.index), sig)) out.push_back(sig);
     }
     if (at.system->wormhole) out.push_back(wormholeSignature(*at.system, at.galaxy));
+    for (int planetIdx : at.outpostPlanets) {
+        if (planetIdx < 0 || planetIdx >= int(at.system->planets.size())) continue;
+        const Planet& p = at.system->planets[size_t(planetIdx)];
+        out.push_back(outpostSignature(p, PlanetKey{at.galaxy, at.system->id, planetIdx}));
+    }
+    for (Signature& a : richAnomalySignatures(*at.system, at.galaxy)) out.push_back(std::move(a));
     if (!at.resources) return out;
     for (const WorldResources& r : *at.resources) {
         if (r.planet < 0 || r.planet >= int(at.system->planets.size())) continue;
@@ -252,7 +258,7 @@ void Scanner::finishScan(const ScanSituation& at) {
         ++locked;
         lastLocked = signatureName(r.sig) + "  " + scanResultLabel(r, at.galaxy);
         if (!firstLocked) firstLocked = r.sig;
-        if (world) host_.discovered(r.sig.key);
+        if (world) host_.discoveredPinpoint(r.sig.key, r.hits);
     }
     // A signature whose world was already known is shown as locked.
     for (ScanResult& r : results)
@@ -316,6 +322,18 @@ void Scanner::centreOnNext() {
     const ScanResult& r = probes_.results[size_t(probes_.selected)];
     probes_.f.centre = r.estimate;
     host_.notify(fmt("Probes centred on %s  (%d %%)", signatureName(r.sig).c_str(), r.lockPct));
+}
+
+void Scanner::recenterOnShip(const ScanSituation& at) {
+    if (!probes_.out) return;
+    probes_.f.centre = at.shipPos();
+    probes_.selected = -1;
+    host_.notify("Probes centred on ship");
+}
+
+void Scanner::nudgeFormation(const dvec3& delta) {
+    if (!probes_.out) return;
+    probes_.f.centre += delta;
 }
 
 void Scanner::changeRadius(int delta) {

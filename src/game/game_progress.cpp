@@ -161,16 +161,18 @@ float Game::drawHold(float x, float y) {
     return box.y + box.h;
 }
 
-void Game::recordEarthClue(const PlanetKey& source, const dvec3& starPos, const std::string& sourceName) {
+void Game::recordEarthClue(const PlanetKey& source, const dvec3& starPos, const std::string& sourceName,
+                           double precisionScale) {
     FindEarthQuest& q = findEarth();
-    if (!recordClue(q, universe_.seed(), source, starPos, sourceName)) return;
+    if (!recordClue(q, universe_.seed(), source, starPos, sourceName, precisionScale)) return;
     keepProgress();
     const EarthTriangulation tri = triangulateEarth(q, gal_);
+    const std::string bonus = precisionScale < 0.99 ? " [pinpoint bonus]" : std::string();
     if (tri.valid) {
-        notify(fmt("Earth clue #%zu recorded (%s)  -  %s", q.clues.size(), sourceName.c_str(), tri.sectorHint.c_str()));
+        notify(fmt("Earth clue #%zu recorded (%s)%s  -  %s", q.clues.size(), sourceName.c_str(), bonus.c_str(), tri.sectorHint.c_str()));
     } else {
-        notify(fmt("Earth clue #%zu recorded (%s)  -  %zu / %zu for triangulation",
-                   q.clues.size(), sourceName.c_str(), q.clues.size(), kTriangulationMinClues));
+        notify(fmt("Earth clue #%zu recorded (%s)%s  -  %zu / %zu for triangulation",
+                   q.clues.size(), sourceName.c_str(), bonus.c_str(), q.clues.size(), kTriangulationMinClues));
     }
 }
 

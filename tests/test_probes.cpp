@@ -8,6 +8,8 @@
 #include "galaxy/real_stars.h"
 #include "galaxy/system.h"
 #include "scan/probes.h"
+#include "world/probe_scan.h"
+#include "world/quest.h"
 
 using namespace wx;
 
@@ -276,6 +278,223 @@ void testSignatures() {
     CHECK(lock == 100);
 }
 
+void testCosmicSignatureGeneration() {
+    const Galaxy galaxy(42);
+    const std::vector<Star> solCell = galaxy.generateCell(kSolCell);
+    const StarSystem sol = generateSystem(galaxy, kSolStarId, solCell[0]);
+
+    const std::vector<int> outposts = {kEarthPlanetKey.planet};
+    const std::vector<CosmicSignature> a = generateSystemCosmicSignatures(sol, {0, 0, 0}, kEarthPlanetKey, outposts);
+    const std::vector<CosmicSignature> b = generateSystemCosmicSignatures(sol, {0, 0, 0}, kEarthPlanetKey, outposts);
+    CHECK(!a.empty());
+    CHECK(a.size() == b.size());
+
+    bool sawWorld = false, sawOutpost = false, sawAnomaly = false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        CHECK(a[i].uid == b[i].uid);
+        CHECK(a[i].code == b[i].code);
+        CHECK(a[i].code.size() == 7 && a[i].code.rfind("SIG-", 0) == 0);
+        CHECK(length(a[i].posAU - b[i].posAU) == 0.0);
+        if (a[i].kind == CosmicSignatureKind::InhabitedWorld) {
+            sawWorld = true;
+            CHECK(a[i].clueEligible);
+        }
+        if (a[i].kind == CosmicSignatureKind::PlayerOutpost) {
+            sawOutpost = true;
+            CHECK(!a[i].clueEligible);
+        }
+        if (a[i].kind == CosmicSignatureKind::RichAnomaly) {
+            sawAnomaly = true;
+            CHECK(!a[i].clueEligible);
+        }
+    }
+    CHECK(sawWorld);
+    CHECK(sawOutpost);
+    CHECK(sawAnomaly);
+
+    // Rich anomalies and outpost signatures also appear in scan/probes.h helpers.
+    const std::vector<Signature> anomalies = richAnomalySignatures(sol, {0, 0, 0});
+    CHECK(!anomalies.empty());
+    for (const Signature& s : anomalies) {
+        CHECK(s.category == SignatureCategory::Anomaly);
+        CHECK(s.kind == SignatureKind::RichAnomaly);
+    }
+    const Signature op = outpostSignature(sol.planets[size_t(kEarthPlanetKey.planet)], kEarthPlanetKey);
+    CHECK(op.category == SignatureCategory::Outpost);
+    CHECK(op.kind == SignatureKind::PlayerOutpost);
+}
+
+void testTriangulationProgression1234() {
+    CosmicSignature target;
+    target.uid = 0x123456789ABCDEF0ull;
+    target.code = formatCosmicSignatureCode(target.uid);
+    target.kind = CosmicSignatureKind::InhabitedWorld;
+    target.era = CivilizationEra::SciFi;
+    target.key = kEarthPlanetKey;
+    target.posAU = dvec3(1.5, 0.2, -0.8);
+    target.name = "Kepler Prime";
+    target.baseRadiusAU = 1.1f;
+    target.signalStrength = 0.9f;
+    target.clueEligible = true;
+
+    // 1 probe: Sphere mode, capped <= 35%.
+    {
+        ProbeArray arr;
+        arr.deploy(target.posAU, 0, 1);  // 0.25 AU, 1 probe
+        const std::vector<ProbeContact> c = arr.analyzePulse({target});
+        CHECK(c.size() == 1);
+        CHECK(c[0].lastProbeHits == 1);
+        CHECK(c[0].mode == TriangulationMode::Sphere);
+        CHECK(c[0].lockPct > 0 && c[0].lockPct <= 35);
+        CHECK(!c[0].warpable && !c[0].earthClueBonus);
+    }
+
+    // 2 probes: Ring mode, capped <= 65%.
+    {
+        ProbeArray arr;
+        arr.deploy(target.posAU, 0, 2);  // 0.25 AU, 2 probes
+        const std::vector<ProbeContact> c = arr.analyzePulse({target});
+        CHECK(c.size() == 1);
+        CHECK(c[0].lastProbeHits == 2);
+        CHECK(c[0].mode == TriangulationMode::Ring);
+        CHECK(c[0].lockPct > 35 && c[0].lockPct <= 65);
+        CHECK(!c[0].warpable);
+    }
+
+    // 3 probes: DualPoint mode, capped <= 90%, exposes symmetric mirror candidate.
+    {
+        ProbeArray arr;
+        arr.deploy(target.posAU, 0, 3);  // 0.25 AU, 3 probes
+        const std::vector<ProbeContact> c = arr.analyzePulse({target});
+        CHECK(c.size() == 1);
+        CHECK(c[0].lastProbeHits == 3);
+        CHECK(c[0].mode == TriangulationMode::DualPoint);
+        CHECK(c[0].lockPct > 65 && c[0].lockPct <= 90);
+        CHECK(c[0].hasMirrorCandidate);
+        CHECK(!c[0].warpable);
+    }
+
+    // 4 probes tightly bracketing: Pinpoint mode -> 100% lock + warpable + Find Earth clue bonus!
+    {
+        ProbeArray arr;
+        arr.deploy(target.posAU, 0, 4);  // 0.25 AU, 4 probes
+        const std::vector<ProbeContact> c = arr.analyzePulse({target});
+        CHECK(c.size() == 1);
+        CHECK(c[0].lastProbeHits == 4);
+        CHECK(c[0].mode == TriangulationMode::Pinpoint);
+        CHECK(c[0].lockPct == 100);
+        CHECK(c[0].signalStrength == 1.0f);
+        CHECK(c[0].uncertaintyAU == 0.0);
+        CHECK(length(c[0].estimateAU - target.posAU) < 1e-9);
+        CHECK(c[0].warpable);
+        CHECK(c[0].earthClueBonus);
+        CHECK(!c[0].hasMirrorCandidate);
+    }
+}
+
+void testProgressiveRevealTiers() {
+    CHECK(revealTierForPct(0) == RevealTier::Unresolved);
+    CHECK(revealTierForPct(24) == RevealTier::Unresolved);
+    CHECK(revealTierForPct(25) == RevealTier::Category);
+    CHECK(revealTierForPct(74) == RevealTier::Category);
+    CHECK(revealTierForPct(75) == RevealTier::Identified);
+    CHECK(revealTierForPct(99) == RevealTier::Identified);
+    CHECK(revealTierForPct(100) == RevealTier::Locked);
+
+    ProbeContact c;
+    c.sig.uid = 0xDEADBEEF11223344ull;
+    c.sig.code = formatCosmicSignatureCode(c.sig.uid);
+    c.sig.kind = CosmicSignatureKind::InhabitedWorld;
+    c.sig.era = CivilizationEra::Medieval;
+    c.sig.name = "Avalon IV";
+    c.estimateAU = dvec3(2.4, 0.0, 0.0);
+    const dvec3 ship(0.0, 0.0, 0.0);
+
+    c.tier = RevealTier::Unresolved;
+    CHECK(c.displayLabel(ship).find("Unresolved") != std::string::npos);
+    CHECK(c.displayLabel(ship).find("Avalon") == std::string::npos);
+
+    c.tier = RevealTier::Category;
+    CHECK(c.displayLabel(ship).find("Inhabited World") != std::string::npos);
+    CHECK(c.displayLabel(ship).find("AU") != std::string::npos);
+    CHECK(c.displayLabel(ship).find("Avalon") == std::string::npos);
+
+    c.tier = RevealTier::Identified;
+    CHECK(c.displayLabel(ship).find("Medieval") != std::string::npos);
+    CHECK(c.displayLabel(ship).find("Avalon IV") != std::string::npos);
+
+    c.tier = RevealTier::Locked;
+    CHECK(c.displayLabel(ship).find("[LOCKED]") != std::string::npos);
+    CHECK(c.displayLabel(ship).find("Avalon IV") != std::string::npos);
+}
+
+void testProbeArrayWorkflow() {
+    CosmicSignature sig;
+    sig.uid = 0xCAFEBABE00010002ull;
+    sig.code = formatCosmicSignatureCode(sig.uid);
+    sig.kind = CosmicSignatureKind::AncientRuins;
+    sig.posAU = dvec3(3.2, -0.4, 1.8);
+    sig.name = "Sunken Spire";
+    sig.baseRadiusAU = 0.85f;
+    sig.signalStrength = 0.65f;
+    sig.clueEligible = true;
+
+    ProbeArray arr;
+    CHECK(!arr.deployed() && arr.probeCount() == 0);
+    CHECK(arr.analyzePulse({sig}).empty());
+
+    // Radius steps: 0.25 .. 8.0 AU, clamped at ends.
+    CHECK(probeRadiusAU(-5) == 0.25);
+    CHECK(probeRadiusAU(0) == 0.25);
+    CHECK(probeRadiusAU(5) == 8.0);
+    CHECK(probeRadiusAU(99) == 8.0);
+
+    // Deploy wide (8.0 AU) offset from target, then iteratively center & tighten down to 100% lock.
+    arr.deploy(sig.posAU + dvec3(2.2, -1.1, 1.5), 5, 4);
+    CHECK(arr.deployed() && arr.probeCount() == 4 && arr.radiusAU() == 8.0);
+    CHECK(!arr.widenRadius());
+
+    int bestLock = 0;
+    for (int step = 5; step >= 0; --step) {
+        arr.setRadiusStep(step);
+        for (int tries = 0; tries < 2; ++tries) {
+            const std::vector<ProbeContact> res = arr.analyzePulse({sig});
+            CHECK(res.size() == 1);
+            CHECK(res[0].lockPct >= bestLock);
+            bestLock = res[0].lockPct;
+            arr.centreOn(res[0].estimateAU);
+        }
+    }
+    CHECK(bestLock == 100);
+    CHECK(arr.bestLockPct(sig.uid) == 100);
+    CHECK(!arr.tightenRadius());
+
+    // Shifting far away and pulsing never regresses accumulated lock.
+    arr.shiftCentre(dvec3(500.0, 0.0, 0.0));
+    const std::vector<ProbeContact> miss = arr.analyzePulse({sig});
+    CHECK(miss.size() == 1 && miss[0].lockPct == 100 && miss[0].lastProbeHits == 0);
+
+    // Recall clears deployed probes; redeploy works cleanly; clearHistory resets memory.
+    arr.recall();
+    CHECK(!arr.deployed() && arr.probeCount() == 0);
+    arr.clearHistory();
+    CHECK(arr.bestLockPct(sig.uid) == 0);
+}
+
+void testFindEarthCluePrecisionBonus() {
+    FindEarthQuest qNormal, qPinpoint;
+    startLostEarthQuest(qNormal, 777);
+    startLostEarthQuest(qPinpoint, 777);
+
+    const PlanetKey world{{0, 0, 0}, StarId{CellKey{1, 10, 2, -5}, 0}, 1};
+    const dvec3 starPos = kSolGalacticPos + dvec3(900.0, 40.0, -300.0);
+
+    CHECK(recordClue(qNormal, 777, world, starPos, "Alpha", 1.0));
+    CHECK(recordClue(qPinpoint, 777, world, starPos, "Alpha", kPinpointCluePrecisionScale));
+    CHECK(qNormal.clues.size() == 1 && qPinpoint.clues.size() == 1);
+    CHECK(qPinpoint.clues[0].coneHalfAngleDeg < qNormal.clues[0].coneHalfAngleDeg);
+}
+
 }  // namespace
 
 int main() {
@@ -285,6 +504,11 @@ int main() {
     testTiersAndLabels();
     testScannerKeepsBest();
     testSignatures();
+    testCosmicSignatureGeneration();
+    testTriangulationProgression1234();
+    testProgressiveRevealTiers();
+    testProbeArrayWorkflow();
+    testFindEarthCluePrecisionBonus();
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return 1;

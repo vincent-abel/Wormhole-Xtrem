@@ -46,6 +46,7 @@ ScanSituation Game::scanSituation() const {
     at.galaxyModel = galaxy_.get();
     at.system = inSystem_ ? &system_ : nullptr;
     at.resources = inSystem_ ? &gathering_.left() : nullptr;
+    at.outpostPlanets = systemOutpostPlanets();
     at.galLy = gal_;
     at.sysKm = sysKm_;
     at.hub = hubPlanetKey();
@@ -100,6 +101,7 @@ void Game::ScanLink::lockedFirst(const ScanResult& result) {
         game_.target_ = t;
         return;
     }
+    if (result.sig.category == SignatureCategory::Anomaly) return;
     game_.targetPlace(game_.scanPlace(result));
 }
 

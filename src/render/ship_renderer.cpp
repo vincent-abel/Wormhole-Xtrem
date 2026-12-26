@@ -832,12 +832,16 @@ uniform float uMetallic, uRoughness, uNormalScale, uEmissiveStrength, uClearcoat
 uniform vec3 uEmissive;
 uniform int uRole;
 
+uniform float uCockpitOpen;
 out vec4 oCol;
 )";
 
 const char* kGlbFsBody = R"(
 void main() {
     if (uRole == 7 && uGear < 0.02) discard;
+    // In cockpit view, cut out the exterior canopy ribs & dummy HUD blocks around the pilot's eye
+    // so only the detailed interior cockpit GLB frames the windscreen.
+    if (uCockpitOpen > 0.5 && abs(vModel.x) < 1.55 && vModel.y > 2.40 && vModel.z > -18.25 && vModel.z < -14.15) discard;
 
     vec3 gn = normalize(vN);
     vec3 nModel = normalize(vModelN);
@@ -1250,6 +1254,7 @@ void ShipRenderer::drawGlb(const Look& look, const ShipView& view, const float* 
         setFloat(program, "uTime", std::fmod(view.time, 3600.0));
         setFloat(program, "uHeat", view.heat);
         setFloat(program, "uOverPicture", view.overPicture ? 1.0 : 0.0);
+        setFloat(program, "uCockpitOpen", view.cockpitOpen ? 1.0 : 0.0);
         setFloat(program, "uThrust", !view.enginesOn ? 0.0 : (view.hyperspace ? 1.0 : view.thrust));
         setVec3(program, "uVelDir", view.velDir);
         setVec3(program, "uSkyUp", view.skyUp);

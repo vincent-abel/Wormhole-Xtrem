@@ -45,6 +45,8 @@ const char* bandShortName(SignalBand b) {
 int notability(const Signature& s) {
     switch (s.kind) {
         case SignatureKind::Wormhole: return 0;
+        case SignatureKind::RichAnomaly: return 0;
+        case SignatureKind::PlayerOutpost: return 4;
         case SignatureKind::Gate: return 1;
         case SignatureKind::Ruins: return 2;
         default: return s.state == SettlementState::Metropolis ? 5 : (s.state == SettlementState::Outpost ? 4 : 3);
@@ -141,6 +143,8 @@ const char* signatureKindName(SignatureKind kind) {
         case SignatureKind::Energy: return "Energy signature";
         case SignatureKind::Mineral: return "Mineral signature";
         case SignatureKind::Wormhole: return "Stable wormhole";
+        case SignatureKind::PlayerOutpost: return "Player outpost";
+        case SignatureKind::RichAnomaly: return "Rich anomaly";
     }
     return "Unknown";
 }
@@ -210,6 +214,55 @@ Signature wormholeSignature(const StarSystem& system, const GalaxyCell& galaxyCe
     }
     fillBands(s);
     return s;
+}
+
+Signature outpostSignature(const Planet& planet, const PlanetKey& key) {
+    Signature s;
+    s.key = key;
+    s.category = SignatureCategory::Outpost;
+    s.number = signatureNumber(key, SignatureCategory::Outpost);
+    s.kind = SignatureKind::PlayerOutpost;
+    s.signal.em = 0.85f;
+    s.signal.thermal = 0.40f;
+    s.signal.signatureRadius = 1.2f;
+    s.place = planet.name + " Outpost";
+    s.pos = planet.posKm / kAuKm;
+    fillBands(s);
+    return s;
+}
+
+std::vector<Signature> richAnomalySignatures(const StarSystem& system, const GalaxyCell& galaxyCell) {
+    std::vector<Signature> out;
+    const uint64_t sysSeed = hashCombine(uint64_t(galaxyCell.x), uint64_t(galaxyCell.y),
+                                         uint64_t(galaxyCell.z), uint64_t(system.id.cell.x),
+                                         uint64_t(system.id.cell.y), uint64_t(system.id.cell.z),
+                                         uint64_t(system.id.index), 0x414E4F4D414C59ull);
+    Rng rng(sysSeed);
+    const int count = rng.uniform() < 0.55 ? 2 : 1;
+    static constexpr const char* kNames[] = {
+        "Metallic Debris Field",
+        "Rich Asteroid Pocket",
+        "Drifting Ore Cluster",
+        "Shattered Moon Belt",
+    };
+    for (int i = 0; i < count; ++i) {
+        const double distAU = rng.range(0.65, 6.5);
+        const double angle = rng.range(0.0, 2.0 * kPi);
+        const double incl = rng.range(-0.18, 0.18);
+        Signature s;
+        s.key = PlanetKey{galaxyCell, system.id, -(10 + i)};
+        s.category = SignatureCategory::Anomaly;
+        s.number = signatureNumber(s.key, SignatureCategory::Anomaly);
+        s.kind = SignatureKind::RichAnomaly;
+        s.signal.gravitic = float(rng.range(0.35, 0.65));
+        s.signal.thermal = float(rng.range(0.20, 0.45));
+        s.signal.signatureRadius = float(rng.range(0.80, 1.10));
+        s.place = kNames[rng.next() % 4];
+        s.pos = {distAU * std::cos(angle), distAU * incl, distAU * std::sin(angle)};
+        fillBands(s);
+        out.push_back(std::move(s));
+    }
+    return out;
 }
 
 std::vector<Signature> systemSignatures(const StarSystem& system, const GalaxyCell& galaxyCell, const PlanetKey& hub) {
@@ -337,9 +390,12 @@ std::string scanResultLabel(const ScanResult& r, const GalaxyCell& relativeTo) {
 std::vector<ScanResult> ProbeScanner::scan(const ProbeFormation& f, ScanScale scale, const std::vector<Signature>& sigs) {
     std::vector<ScanResult> out;
     const double radius = scanRadius(scale, f.step);
+    const std::vector<dvec3> probes = probePositions(f, scale);
     for (const Signature& s : sigs) {
         int hits = 0;
         const int lock = scanLock(f, scale, s, &hits);
+        const double effRadius = double(s.signal.signatureRadius) * (0.6 + 0.4 * double(s.strength)) * baseUnit(scale);
+        const TriangulationResult tri = solveTriangulation(probes, radius, f.centre, s.pos, effRadius, signatureHash(s.key, s.category));
         const Id id{s.key, s.category};
         auto it = best_.find(id);
         if (lock > 0) {
@@ -367,8 +423,12 @@ std::vector<ScanResult> ProbeScanner::scan(const ProbeFormation& f, ScanScale sc
         r.sig = s;
         r.lockPct = it->second.lock;
         r.hits = hits;
+        r.mode = tri.mode;
         r.estimate = it->second.estimate;
+        r.hasMirror = tri.hasMirrorCandidate && r.lockPct < 100;
+        r.mirrorEstimate = tri.mirrorEstimate;
         r.uncertainty = it->second.uncertainty;
+        r.suggestTighten = tri.suggestTighten && r.lockPct < 100;
         out.push_back(r);
     }
     std::stable_sort(out.begin(), out.end(), [](const ScanResult& a, const ScanResult& b) { return a.lockPct > b.lockPct; });

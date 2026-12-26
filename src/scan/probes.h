@@ -24,6 +24,7 @@
 #include "galaxy/galaxy.h"
 #include "galaxy/system.h"
 #include "planet/civilization.h"
+#include "world/probe_scan.h"
 #include "world/types.h"
 
 namespace wx {
@@ -67,12 +68,15 @@ enum class SignatureKind : uint8_t {
     Energy,        // energy cores lying on the ground
     Mineral,       // deposits of materials, or the debris of a dead city
     Wormhole,      // a stable orbital wormhole paired to another star
+    PlayerOutpost, // a player-built outpost beacon on a world
+    RichAnomaly,   // a rich ore / debris field drifting in the system
 };
 const char* signatureKindName(SignatureKind kind);
 
 // A world gives at most one signature of each category: its own, with what lives and stands on it, and
-// those of what lies there for a pilot to take. A system may also hold a stable orbital wormhole.
-enum class SignatureCategory : uint8_t { World, Energy, Mineral, Wormhole };
+// those of what lies there for a pilot to take. A system may also hold a stable orbital wormhole,
+// player outposts, and rich orbital anomalies.
+enum class SignatureCategory : uint8_t { World, Energy, Mineral, Wormhole, Outpost, Anomaly };
 
 struct Signature {
     uint32_t number = 0;     // the anonymous number shown before it is identified: SIG-104
@@ -103,6 +107,12 @@ Signature resourceSignature(const Planet& planet, const PlanetKey& key, Signatur
 // The gravitic signature of a stable orbital wormhole inside a system.
 Signature wormholeSignature(const StarSystem& system, const GalaxyCell& galaxyCell);
 
+// The beacon signature of a player outpost on a planet inside a system.
+Signature outpostSignature(const Planet& planet, const PlanetKey& key);
+
+// Deterministic rich ore / debris field anomaly signatures inside a system.
+std::vector<Signature> richAnomalySignatures(const StarSystem& system, const GalaxyCell& galaxyCell);
+
 // The signatures of the galaxy within `rangeLy` of a point: the gate systems (the first star of each
 // 64-light-year cell) whose worlds give a signature, one per system, at the star's position.
 // `hub` names the official hub world, which is a sci-fi metropolis whatever its seed says.
@@ -117,8 +127,12 @@ struct ScanResult {
     Signature sig;
     int lockPct = 0;         // the best lock so far, 0..100
     int hits = 0;            // probes that reached it in the last scan
+    TriangulationMode mode = TriangulationMode::None;
     dvec3 estimate;          // where the scan places it: nearer the truth as the lock grows
+    bool hasMirror = false;  // true in DualPoint (3-probe) mode when a symmetric mirror candidate exists
+    dvec3 mirrorEstimate;    // symmetric mirror candidate for 3-probe intersection
     double uncertainty = 0;  // radius of the sphere it is in, in the scale's unit
+    bool suggestTighten = false;
 };
 
 // The lock one scan gives on a signature, 0..100, and how many probes reach it.

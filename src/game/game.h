@@ -291,6 +291,7 @@ private:
         bool knows(const PlanetKey& place) const override;
         bool learn(const PlanetKey& place) override;
         void discovered(const PlanetKey& place) override;
+        void discoveredPinpoint(const PlanetKey& place, int probeHits) override;
         const std::vector<ScanLock>& locks(ScanScale scale) const override;
         void keepLocks(ScanScale scale, std::vector<ScanLock> locks) override;
         void lockedFirst(const ScanResult& result) override;
@@ -305,6 +306,7 @@ private:
     ScanLink scanLink_{*this};
     Scanner scanner_{scanLink_};
     ScanSituation scanSituation() const;     // where the ship is, for the scanner
+    std::vector<int> systemOutpostPlanets() const;   // planets in current system with player outposts
     // What lies on the ground to be taken (game/gathering.h) and what it asks of the game (game_gather.cpp).
     class GatherLink final : public GatherHost {
     public:
@@ -1163,7 +1165,8 @@ private:
     double questCompleteBannerTime_ = -1e9;
     FindEarthQuest& findEarth() { return progress_.here().findEarth; }
     const FindEarthQuest& findEarth() const { return progress_.here().findEarth; }
-    void recordEarthClue(const PlanetKey& source, const dvec3& starPos, const std::string& sourceName);
+    void recordEarthClue(const PlanetKey& source, const dvec3& starPos, const std::string& sourceName,
+                         double precisionScale = 1.0);
     void checkFindEarthCompletion();
     float drawQuestTracker(float x, float y);
     void drawQuestCompletionBanner();

@@ -64,6 +64,7 @@ add_library(wx_core STATIC
   src/world/resources.cpp
   src/world/contracts.cpp
   src/world/quest.cpp
+  src/world/probe_scan.cpp
   src/world/wormholes.cpp
   src/game/progress.cpp
   src/game/world_naming.cpp
@@ -224,6 +225,7 @@ if(WX_BUILD_GAME)
     src/game/game_bridges.cpp
     src/game/game_net.cpp
     src/game/game_progress.cpp
+    src/game/game_probes.cpp
     src/game/game_render.cpp
     src/game/game_save.cpp
     src/game/game_scan.cpp

@@ -77,7 +77,8 @@ float drawProbePanel(ui::Canvas& ui, const Scanner& scanner, const ScanSituation
     const float height = std::round(headH + barH + float(std::max(shown, 1)) * rowH + hintH + ui.px(4));
     ui.panel({x, y, width, height}, 0.72f);
     const double radius = scanRadius(probes.scale, probes.f.step);
-    ui.text(x + pad, y + ui.px(10), fmt("PROBES  %s", formationName(probes.f.kind)), Type::Label, ui.tone(Tone::Accent));
+    const int totalProbes = formationProbeCount(probes.f.kind);
+    ui.text(x + pad, y + ui.px(10), fmt("PROBES  %s [%dP]", formationName(probes.f.kind), totalProbes), Type::Label, ui.tone(Tone::Accent));
     ui.text(x + width - pad, y + ui.px(10), fmt("radius %g %s", radius, scanUnit(probes.scale)), Type::Small, ui.tone(Tone::Text), Align::Right);
     // The scan under way.
     const float barY = y + headH;
@@ -99,7 +100,11 @@ float drawProbePanel(ui::Canvas& ui, const Scanner& scanner, const ScanSituation
         if (chosen) ui.button({x + ui.px(6), ry, width - ui.px(12), rowH - ui.px(2)}, "", "", true);
         const float ty = ry + ui.px(2);
         ui.text(x + pad, ty, signatureName(r.sig), Type::Body, c);
-        const std::string right = fmt("%d %%   ", r.lockPct) + Scanner::distanceText(ship, r.estimate, at.scale());
+        const std::string triTag = r.lockPct >= 100
+                                       ? std::string("LOCKED")
+                                       : (r.hits > 0 ? fmt("%s %d/%d", triangulationModeTag(r.mode), r.hits, totalProbes)
+                                                     : std::string("OUT"));
+        const std::string right = fmt("%s  %d%%  ", triTag.c_str(), r.lockPct) + Scanner::distanceText(ship, r.estimate, at.scale());
         ui.text(x + width - pad, ty, right, Type::Body, c, Align::Right);
         const float labelX = x + pad + ui.textWidth("SIG-000  ", Type::Body);
         ui.text(labelX, ty, ui.fit(scanResultLabel(r, at.galaxy), x + width - pad - ui.textWidth(right, Type::Body) - ui.px(10) - labelX, Type::Body),
@@ -167,6 +172,12 @@ void addScanSpheres(const Scanner& scanner, const ScanSituation& at, const dvec3
         c.a = i == probes.selected ? 0.85f : 0.45f;
         const double sphere = std::max(r.uncertainty, radius * 0.02);
         add(Scanner::toCameraKm(r.estimate, probes.scale, at, cameraOffsetKm), sphere * unitKm, c, i != probes.selected);
+        // In 3-probe DualPoint mode, show the symmetric ghost mirror candidate for the selected signature.
+        if (i == probes.selected && r.hasMirror && r.lockPct < 100) {
+            Rgba ghost = c;
+            ghost.a = 0.28f;
+            add(Scanner::toCameraKm(r.mirrorEstimate, probes.scale, at, cameraOffsetKm), sphere * unitKm, ghost, true);
+        }
     }
 }
 

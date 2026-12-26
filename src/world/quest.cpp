@@ -80,12 +80,14 @@ bool isClueEligibleWorld(const CivilizationProfile& civ, bool hasGate) {
 }
 
 bool recordClue(FindEarthQuest& quest, uint64_t seed, const PlanetKey& source,
-                const dvec3& starPos, const std::string& sourceName) {
+                const dvec3& starPos, const std::string& sourceName,
+                double precisionScale) {
     if (!quest.active || quest.earthFound) return false;
     for (const EarthClue& existing : quest.clues) {
         if (existing.source == source) return false;
     }
 
+    const double prec = std::clamp(precisionScale, 0.5, 1.0);
     const dvec3 toSol = kSolGalacticPos - starPos;
     const double trueDist = length(toSol);
     const size_t clueIndex = quest.clues.size();
@@ -100,8 +102,9 @@ bool recordClue(FindEarthQuest& quest, uint64_t seed, const PlanetKey& source,
         clue.bearingDir = {1.0, 0.0, 0.0};
         clue.coneHalfAngleDeg = 0.0;
     } else {
-        // Bearing cone narrows progressively with each clue collected.
-        clue.coneHalfAngleDeg = std::max(3.5, 28.0 * std::pow(0.70, double(clueIndex)));
+        // Bearing cone narrows progressively with each clue collected (and with pinpoint probe lock bonus).
+        const double floorDeg = prec < 1.0 ? 2.5 : 3.5;
+        clue.coneHalfAngleDeg = std::max(floorDeg, 28.0 * std::pow(0.70, double(clueIndex)) * prec);
         const double coneRad = clue.coneHalfAngleDeg * kPi / 180.0;
         Rng rng(hashPlanetKey(seed ^ 0x434C5545534F4Cull, source));
         const double theta = rng.range(0.30, 0.85) * coneRad;

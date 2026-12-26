@@ -282,7 +282,7 @@ void Progress::read() {
             ScanLock l;
             if (!(f >> scale) || scale >= u->locks.size() || !readKey(f, l.key)) continue;
             if (!(f >> category >> l.lock >> l.estimate.x >> l.estimate.y >> l.estimate.z >> l.uncertainty)) continue;
-            if (category < 0 || category > int(SignatureCategory::Wormhole) || l.lock < 1 || l.lock > 100) continue;
+            if (category < 0 || category > int(SignatureCategory::Anomaly) || l.lock < 1 || l.lock > 100) continue;
             l.category = SignatureCategory(category);
             u->locks[scale].push_back(l);
         } else if (word == "parcel") {

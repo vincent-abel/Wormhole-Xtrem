@@ -1,4 +1,4 @@
-# Wormhole-Xtrem
+# Relays of Dawn
 
 A 3D space game in OpenGL: an endless procedural universe of galaxies that you can cross with your ship,
 from the void between galaxies down to the ground of a planet, without any loading screen. The home

@@ -48,7 +48,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
         opt_.width = mode->width;
         opt_.height = mode->height;
     }
-    window_ = glfwCreateWindow(opt_.width, opt_.height, "Wormhole Xtrem", monitor, nullptr);
+    window_ = glfwCreateWindow(opt_.width, opt_.height, "Relays of Dawn", monitor, nullptr);
     if (!window_) throw std::runtime_error("could not create an OpenGL 4.5 window");
     windowSystem_.window = window_;
     glfwMakeContextCurrent(window_);

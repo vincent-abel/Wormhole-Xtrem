@@ -49,8 +49,8 @@ void drawMenu(ui::Canvas& ui, const Menu& menu, const MenuSituation& at, int fbW
     const std::vector<MenuRow> rows = menu.rows(at);
     const int count = int(rows.size());
     const MenuBox first = menuBox(ui, menu, at, 0, count, fbW, fbH), last = menuBox(ui, menu, at, count - 1, count, fbW, fbH);
-    const char* titles[] = {"", "WORMHOLE XTREM  -  PAUSED", "AUDIO", "KEY BINDINGS", "NEW GALAXY", "MULTIPLAYER", "TUTORIAL", "BOOKMARKS", "THE GUIDE"};
-    const std::string title = titleMenu ? "WORMHOLE XTREM" : titles[int(menu.page())];
+    const char* titles[] = {"", "RELAYS OF DAWN  -  PAUSED", "AUDIO", "KEY BINDINGS", "NEW GALAXY", "MULTIPLAYER", "TUTORIAL", "BOOKMARKS", "THE GUIDE"};
+    const std::string title = titleMenu ? "RELAYS OF DAWN" : titles[int(menu.page())];
     std::string hint = "Arrows or mouse: choose    Enter or click: select    Esc: back";
     if (menu.page() == MenuPage::Audio) hint = "Left / Right or click on the bar: change the level    Esc: back";
     if (menu.page() == MenuPage::Keys) {

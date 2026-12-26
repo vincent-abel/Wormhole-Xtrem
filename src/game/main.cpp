@@ -18,7 +18,7 @@
 namespace {
 void usage() {
     std::puts(
-        "Wormhole Xtrem - a procedural galaxy to fly through\n"
+        "Relays of Dawn - an infinite procedural universe to explore and rebuild\n"
         "\n"
         "  --seed N            galaxy seed (default 42); the same seed always gives the same galaxy\n"
         "  --size WxH          window size (default 1600x900)\n"

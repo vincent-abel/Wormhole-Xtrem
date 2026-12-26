@@ -27,7 +27,7 @@ std::vector<GuidePage> guidePages(const Settings& settings) {
     const std::string move = k(Action::Forward) + " " + k(Action::Left) + " " + k(Action::Back) + " " + k(Action::Right);
     return {
         {"1. Welcome",
-         {"Wormhole Xtrem is a whole universe to fly through: galaxies, stars, planets,",
+         {"Relays of Dawn is a whole universe to fly through: galaxies, stars, planets,",
           "black holes, and on some worlds a city round a ring gate.",
           "",
           "Play puts you aboard your ship, in your home galaxy. The lessons of the tutorial",

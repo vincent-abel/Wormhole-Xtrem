@@ -713,11 +713,11 @@ void Game::drawHud() {
         const std::string seed = fmt("seed %llu", static_cast<unsigned long long>(universe_.seed()));
         const std::string keys = key(Action::View) + (chaseView_ ? ": chase view    " : ": cockpit view    ") + key(Action::Help) + ": controls    " +
                                  key(Action::Details) + ": details";
-        const float mark = ui.px(18), pad = ui.px(14), nameX = pad + mark + ui.px(8), nameW = ui.textWidth("WORMHOLE XTREM", Type::Label);
+        const float mark = ui.px(18), pad = ui.px(14), nameX = pad + mark + ui.px(8), nameW = ui.textWidth("RELAYS OF DAWN", Type::Label);
         status.w = std::round(std::max(nameX + nameW + ui.px(14) + ui.textWidth(seed, Type::Label), pad + ui.hintsWidth(keys)) + pad);
         ui.panel(status, 0.55f);
         ui.icon(Icon::Gate, status.x + pad + mark / 2, status.y + ui.px(9) + lhLabel / 2, mark, ui.tone(Tone::Accent));
-        ui.text(status.x + nameX, status.y + ui.px(9), "WORMHOLE XTREM", Type::Label, ui.tone(Tone::Accent));
+        ui.text(status.x + nameX, status.y + ui.px(9), "RELAYS OF DAWN", Type::Label, ui.tone(Tone::Accent));
         ui.text(status.x + nameX + nameW + ui.px(14), status.y + ui.px(9), seed, Type::Label, ui.tone(Tone::Dim));
         ui.hints(status.x + pad, status.y + ui.px(9) + lhLabel + ui.px(8), keys);
     }

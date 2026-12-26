@@ -119,7 +119,7 @@ AudioOutput::AudioOutput(Synth& synth) : synth_(synth) {
     // Ask for about 60 ms of buffering, so sounds follow the action closely.
     const BufferAttr attr{uint32_t(-1), uint32_t(synth_.sampleRate() * 4 * 60 / 1000), uint32_t(-1), uint32_t(-1), uint32_t(-1)};
     int error = 0;
-    stream_ = create(nullptr, "Wormhole Xtrem", kStreamPlayback, nullptr, "game", &spec, nullptr, &attr, &error);
+    stream_ = create(nullptr, "Relays of Dawn", kStreamPlayback, nullptr, "game", &spec, nullptr, &attr, &error);
     if (!stream_) {
         std::fprintf(stderr, "sound off: the sound server refused the stream (error %d)\n", error);
         return;

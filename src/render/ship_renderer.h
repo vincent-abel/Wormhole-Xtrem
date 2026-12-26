@@ -6,6 +6,9 @@
 #pragma once
 #include <epoxy/gl.h>
 
+#include <string>
+#include <vector>
+
 #include "core/math.h"
 #include "render/ship_design.h"
 
@@ -48,7 +51,7 @@ struct ShipView {
 
 class ShipRenderer {
 public:
-    ShipRenderer();
+    explicit ShipRenderer(const std::string& assetsDirectory = {});
     ~ShipRenderer();
     ShipRenderer(const ShipRenderer&) = delete;
     ShipRenderer& operator=(const ShipRenderer&) = delete;
@@ -59,6 +62,20 @@ public:
     void draw(const ShipView& view);
 
 private:
+    struct GlbBatch {
+        GLuint vao = 0, vbo = 0, ibo = 0;
+        GLsizei indexCount = 0;
+        GLuint baseTex = 0, mrTex = 0, normalTex = 0;
+        float baseColor[4] = {1, 1, 1, 1};
+        float metallic = 0.0f;
+        float roughness = 0.5f;
+        float normalScale = 1.0f;
+        float emissive[3] = {0, 0, 0};
+        float emissiveStrength = 1.0f;
+        int role = 0;
+        bool clearcoat = false;
+    };
+
     // A design as it is drawn: its program (the livery differs), its meshes and its glows.
     struct Look {
         GLuint program = 0, vao = 0, vbo = 0, lampVao = 0, lampVbo = 0;
@@ -67,12 +84,18 @@ private:
         GLsizei canopyCount = 0;          // the last vertices of the full mesh: the canopy's glass and struts
         float stairs[4] = {0, 0, 0, 0};   // the stairs' hinge (x, y), their slope when down, the turn that folds them
         float moves[3] = {0, 0, 0};       // the sensor's axis (x, z), and how much the folded stairs shorten
+        std::vector<GlbBatch> glbBatches; // AAA PBR GLB mesh batches when assets/models/ship_<design>.glb is present
     };
+    bool loadShipGlb(const std::string& path, const char* label, std::vector<GlbBatch>& outBatches);
+    void drawGlb(const Look& look, const ShipView& view, const float* shipAxes, bool shadow);
     void drawFlames(const ShipView& view, const float* shipAxes, double burn);
     void drawLamps(const Look& look, const ShipView& view, const float* shipAxes, double burn);
 
     Look looks_[kShipDesignCount];
     GLuint depthProgram_ = 0, flameProgram_ = 0, streamProgram_ = 0, lampProgram_ = 0, emptyVao_ = 0;
+    GLuint glbProgram_ = 0, glbDepthProgram_ = 0;
+    GLuint whiteTex_ = 0, flatNormalTex_ = 0;
+    std::vector<GLuint> glbTextures_;
     GLuint noise_ = 0, marks_ = 0;
 };
 

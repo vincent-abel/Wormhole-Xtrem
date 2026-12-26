@@ -206,7 +206,7 @@ void Game::startWorld() {
     far_ = std::make_unique<FarGalaxies>(universe_, *jobs_);
     nebulaRenderer_ = std::make_unique<NebulaRenderer>();
     blackHole_ = std::make_unique<BlackHoleRenderer>();
-    ship_ = std::make_unique<ShipRenderer>();
+    ship_ = std::make_unique<ShipRenderer>(findAssetsDirectory(opt_.assetsDir));
     cockpit_ = std::make_unique<CockpitRenderer>();
     effects_ = std::make_unique<EffectsRenderer>();
     ripplesRenderer_ = std::make_unique<RippleRenderer>();

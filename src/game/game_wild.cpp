@@ -15,6 +15,7 @@ namespace wx {
 namespace {
 constexpr double kWildAltitudeKm = 3.0;   // higher, they are too small to see
 constexpr int kWildBudget = 1500;         // places worked out in one frame
+constexpr int kWildSettleBudget = 1 << 15; // settle near trees & undergrowth on the first frame
 constexpr int kFarTreeBudget = 250;       // places of the far forest worked out in one frame
 constexpr int kFarSettleBudget = 1 << 20; // and all of them on the frame the wild is born: the forest is
                                           // complete as soon as the ground under it is shown, rather than
@@ -29,7 +30,8 @@ constexpr double kLargeHandOver[2] = {760.0, 880.0};
 constexpr double kWalkerReachM = 32.0;    // the animals run from a walker this close
 constexpr double kShipReachM = 90.0;      // and from a ship
 constexpr double kSwardAltitudeKm = 0.06; // higher, the sward is out of reach
-constexpr int kSwardBudget = 3;           // patches of it worked out in one frame
+constexpr int kSwardBudget = 6;           // patches of it worked out in one frame
+constexpr int kSwardSettleBudget = 256;   // settle all sward patches within reach on the first frame
 constexpr double kSwardAnchorM = 60.0;    // the sward is handed over again once the walker is this far from where it was
 
 // What the GPU spends on each part of the wild, for the frame trace (only while it is written): each
@@ -113,12 +115,12 @@ void Game::updateWild() {
     }
     const Quat back = spin(nearPlanet_).conjugate();
     const dvec3 camera = back.rotate(sysKm_ + cameraOffsetKm_ - p.posKm);
-    wild_->update(normalize(camera), kWildBudget);
+    wild_->update(normalize(camera), wildClock_ < 0 ? kWildSettleBudget : kWildBudget);
     // The first list of the far forest is worked out whole on the frame the wild is born, so that the
     // forest stands complete from the first frame the ground is shown (the clock is still unset then).
     if (wildClock_ < 0) wildFar_->update(normalize(camera), kFarSettleBudget);
     wildFar_->update(normalize(camera), kFarTreeBudget);
-    if (altitudeKm_ < kSwardAltitudeKm) sward_->update(normalize(camera), kSwardBudget);
+    if (altitudeKm_ < kSwardAltitudeKm) sward_->update(normalize(camera), wildClock_ < 0 ? kSwardSettleBudget : kSwardBudget);
 
     // What frightens the animals: the walker, the parked ship, the ship in flight (the more, the lower
     // it goes).
@@ -213,9 +215,19 @@ void Game::prepareWild(const dvec3& camKm, const Mat4& viewProj) {
             }
             things.push_back(w);
         } else {
-            // Where the sward grows, it is the grass: the clumps of the cover would only stand out of it.
-            if (t.species == Species::Grass && sward_ && sward_->grows()) return;
+            // Where the sward grows, keep tree-base grass tussocks (tier 1/3) and blend sparse taller
+            // meadow tussocks smoothly through the 20-80 m transition so the sward never ends on a line.
             WildPlant w = plant(t);
+            if (t.species == Species::Grass && sward_ && sward_->grows() && t.tier == 2) {
+                const double distM = length(w.atM - v.cameraM);
+                const double maxM = 64.0 + 18.0 * t.seed;
+                if (distM > maxM) return;
+                const double keepChance = lerp(0.24, 0.80, smoothstep(14.0, 32.0, distM));
+                if (t.seed > keepChance) return;
+                const double scale = lerp(0.80, 1.24, smoothstep(14.0, 32.0, distM)) * smoothstep(maxM, maxM * 0.58, distM);
+                w.sizeM *= float(scale);
+                if (w.sizeM < 0.08f) return;
+            }
             if (t.kind == WildKind::Tree && (t.tier == 1 || t.tier == 3)) {
                 w.shown = float(1.0 - handOver(w.atM, t.tier == 3 ? kGroveHandOver : kLargeHandOver));
                 if (w.shown <= 0.0f) return;

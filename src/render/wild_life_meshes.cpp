@@ -267,14 +267,21 @@ Mesh succulent(int lod) {
 Mesh grass(int lod, bool flowers, bool alien) {
     Mesh m;
     Rng rng(flowers ? 0xF10A : alien ? 0xA11E : 0x6A55);
-    if (alien) blades(m, rng, lod == 0 ? 44 : 16, 0.95, 0.3, 0.75, lod == 0 ? 0.016 : 0.034, 0.4, kPlantAlienBlade, lod == 0 ? 4 : 2, 2.5);
-    else blades(m, rng, lod == 0 ? (flowers ? 44 : 70) : (flowers ? 16 : 24), 1.35, 0.14, flowers ? 0.34 : 0.45, lod == 0 ? 0.011 : 0.03, 0.4, kPlantBlade, lod == 0 ? 3 : 1);
+    if (alien) {
+        blades(m, rng, lod == 0 ? 44 : 16, 0.95, 0.3, 0.75, lod == 0 ? 0.016 : 0.034, 0.4, kPlantAlienBlade, lod == 0 ? 4 : 2, 2.5);
+    } else if (flowers) {
+        blades(m, rng, lod == 0 ? 48 : 18, 1.05, 0.18, 0.42, lod == 0 ? 0.013 : 0.034, 0.48, kPlantBlade, lod == 0 ? 3 : 1);
+    } else {
+        // Organic layered meadow tussock: taller arching inner blades ringed by shorter spreading tufts.
+        blades(m, rng, lod == 0 ? 36 : 14, 0.42, 0.30, 0.62, lod == 0 ? 0.015 : 0.038, 0.65, kPlantBlade, lod == 0 ? 3 : 1);
+        blades(m, rng, lod == 0 ? 36 : 12, 0.95, 0.16, 0.42, lod == 0 ? 0.014 : 0.036, 0.55, kPlantBlade, lod == 0 ? 3 : 1);
+    }
     if (!flowers) return m;
-    const int heads = lod == 0 ? 13 : 8;
+    const int heads = lod == 0 ? 15 : 9;
     for (int k = 0; k < heads; ++k) {
-        const double a = rng.uniform() * 2.0 * kPi, r = 0.9 * std::sqrt(rng.uniform()), h = rng.range(0.28, 0.55);
+        const double a = rng.uniform() * 2.0 * kPi, r = 0.88 * std::sqrt(rng.uniform()), h = rng.range(0.32, 0.60);
         const dvec3 base(r * std::cos(a), 0, r * std::sin(a));
-        const dvec3 lean = heading(rng.uniform() * 2.0 * kPi) * rng.range(0.02, 0.08);
+        const dvec3 lean = heading(rng.uniform() * 2.0 * kPi) * rng.range(0.02, 0.09);
         const Path stem = [=](double t) { return base + kUp * (h * t) + lean * (t * t); };
         if (lod == 0)
             ribbon(m, 2, stem, [=](double t) { return cross(kUp, normalize(lean + dvec3(1e-4, 0, 0))) * (0.006 * (1.0 - 0.5 * t)); },
@@ -283,7 +290,7 @@ Mesh grass(int lod, bool flowers, bool alien) {
         const dvec3 centre = stem(1.0), tilt = normalize(kUp + lean * 4.0);
         dvec3 u, v;
         across(tilt, u, v);
-        const double size = rng.range(0.035, 0.06) * (lod == 0 ? 1.0 : 1.3);
+        const double size = rng.range(0.04, 0.068) * (lod == 0 ? 1.0 : 1.35);
         const float colour = float(rng.uniform() < 0.6 ? 0 : rng.uniform() < 0.6 ? 1 : 2);
         const float sway = float(0.3 * h);
         auto corner = [&](double x, double y) {
@@ -321,15 +328,29 @@ Mesh reeds(int lod) {
 Mesh fern(int lod) {
     Mesh m;
     Rng rng(0xFE2);
-    const int fronds = lod == 0 ? 10 : 6;
-    for (int k = 0; k < fronds; ++k) {
-        const double a = k * 2.0 * kPi / fronds + rng.range(-0.3, 0.3), len = rng.range(0.8, 1.05), rise = rng.range(1.2, 1.7);
+    // Two-tier woodland fern rosette: broad outer arching fronds + shorter upright inner crown fronds.
+    const int outer = lod == 0 ? 9 : 6;
+    for (int k = 0; k < outer; ++k) {
+        const double a = k * 2.0 * kPi / outer + rng.range(-0.28, 0.28), len = rng.range(0.84, 1.12), rise = rng.range(1.45, 1.95);
         const dvec3 dir = heading(a), perp = cross(kUp, dir);
-        const Path centre = [=](double t) { return dir * (len * t * 0.85) + kUp * (len * (rise * t - 1.15 * t * t) * 0.6); };
-        const Path side = [=](double t) { return perp * (0.13 * std::sin(kPi * std::pow(t, 0.75))); };
-        folded(m, lod == 0 ? 6 : 3, centre, side, 0.25, [=](double t, double s) {
+        const Path centre = [=](double t) { return dir * (len * t * 0.84) + kUp * (len * (rise * t - 1.15 * t * t) * 0.68); };
+        const double w = lod == 0 ? 0.15 : 0.19;
+        const Path side = [=](double t) { return perp * (w * std::sin(kPi * std::pow(t, 0.72))); };
+        folded(m, lod == 0 ? 6 : 3, centre, side, 0.28, [=](double t, double s) {
             const dvec3 p = centre(t);
             return std::array<float, 4>{kPlantFrond, float(t), float(s), float(0.08 * t + swayOf(p, 0.05))};
+        });
+    }
+    const int inner = lod == 0 ? 5 : 2;
+    for (int k = 0; k < inner; ++k) {
+        const double a = (k + 0.5) * 2.0 * kPi / inner + rng.range(-0.35, 0.35), len = rng.range(0.52, 0.78), rise = rng.range(1.85, 2.35);
+        const dvec3 dir = heading(a), perp = cross(kUp, dir);
+        const Path centre = [=](double t) { return dir * (len * t * 0.60) + kUp * (len * (rise * t - 0.92 * t * t) * 0.70); };
+        const double w = lod == 0 ? 0.12 : 0.15;
+        const Path side = [=](double t) { return perp * (w * std::sin(kPi * std::pow(t, 0.75))); };
+        folded(m, lod == 0 ? 4 : 2, centre, side, 0.24, [=](double t, double s) {
+            const dvec3 p = centre(t);
+            return std::array<float, 4>{kPlantFrond, float(t), float(s), float(0.06 * t + swayOf(p, 0.04))};
         });
     }
     return m;

@@ -12,7 +12,7 @@ namespace wx {
 
 namespace {
 
-constexpr WildTier kTiers[kWildTiers + 1] = {{6.0, 160.0}, {28.0, 900.0}, {3.0, 72.0}, {11.0, 420.0}, {24.0, 3000.0}};
+constexpr WildTier kTiers[kWildTiers + 1] = {{6.0, 160.0}, {28.0, 900.0}, {3.0, 86.0}, {11.0, 420.0}, {24.0, 3000.0}};
 
 // The tree line at a place: no tree grows above it (km).
 double treeLine(const Terrain::SurfaceLayers& layers, double latitude) {
@@ -59,6 +59,85 @@ void groundAsDrawn(DrawnGround& drawn, WildThing& t) {
     double offsets[kDrawnLevels] = {};
     drawn.offsets(t.up, offsets, from, to);
     for (int k = 0; k < kDrawnLevels; ++k) t.drawnM[k] = float(offsets[std::clamp(k, from, to)] * 1000.0);
+}
+
+// Natural undergrowth clustered around a living tree's trunk base and root flare: grass tussocks,
+// woodland ferns, low leafy shrubs, and small mossy stones that ground every tree into the landscape.
+void populateTreeCluster(const Terrain& terrain, uint64_t planetSeed, int tier, int face, int64_t i, int64_t j, const WildThing& tree,
+                         std::vector<WildThing>& out) {
+    if (tree.kind != WildKind::Tree || tree.arid) return;
+    if (terrain.type() != PlanetType::Terran && terrain.type() != PlanetType::Ocean) return;
+    const double radiusKm = terrain.radiusKm(), radiusM = radiusKm * 1000.0;
+    uint64_t k = hashCombine(planetSeed, 0x554E4445ull, uint64_t(tier), uint64_t(face), uint64_t(i), uint64_t(j));
+    const dvec3 ref = std::fabs(tree.up.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0);
+    const dvec3 east = normalize(cross(ref, tree.up)), north = cross(tree.up, east);
+    const double trunkR = std::max(tree.solidRadiusM(), 0.35);
+    const Terrain::SurfaceLayers layers = terrain.layers();
+    const bool alienTree = speciesAlien(tree.species);
+    const double baseAng = unitOf(k) * 2.0 * kPi;
+
+    auto addItem = [&](WildKind kind, Species species, double distM, double ang, float sizeM) {
+        const dvec3 dir = normalize(tree.up + (east * std::cos(ang) + north * std::sin(ang)) * (distM / radiusM));
+        if (terrain.hasSite() && length(dir - terrain.siteDir()) * radiusKm < terrain.siteFlatKm() + 0.1) return;
+        if (terrain.settlements().under(dir)) return;
+        const SettlementGround claimed = terrain.settlements().groundAt(dir);
+        if (claimed != SettlementGround::Wild && claimed != SettlementGround::Hedge) return;
+        if (claimed == SettlementGround::Hedge && kind == WildKind::Rock) return;
+        if (length(dir - terrain.vista().dir) * radiusKm < 0.06) return;
+        double h, water;
+        const Terrain::Cover cov = terrain.cover(dir, kMaxOctaves, h, water);
+        if (h < water + 0.004 || cov.bare > 0.75) return;
+        const double lat = std::fabs(dir.y);
+        const bool snow = (layers.snowWidthKm > 0 && h > layers.snowLineKm - lat * lat * layers.snowLineLatitude - 0.3) ||
+                          lat > layers.polarSnowLatitude;
+        if (snow && kind != WildKind::Rock) return;
+        WildThing w;
+        w.kind = kind;
+        w.arid = false;
+        w.species = species;
+        w.sizeM = sizeM;
+        w.heading = float(unitOf(k) * 2.0 * kPi);
+        w.seed = float(unitOf(k));
+        w.tier = tree.tier;
+        w.up = dir;
+        const double sinkM = kind == WildKind::Rock ? 0.16 * sizeM : 0.05;
+        w.posKm = dir * (radiusKm + h - sinkM / 1000.0);
+        out.push_back(w);
+    };
+
+    // 3-4 organic grass tussocks hugging the root flare and trunk collar.
+    const int tussocks = 3 + (unitOf(k) < 0.65 ? 1 : 0);
+    for (int n = 0; n < tussocks; ++n) {
+        const double ang = baseAng + n * (2.0 * kPi / tussocks) + (unitOf(k) - 0.5) * 0.8;
+        const double dist = trunkR + 0.25 + 1.95 * unitOf(k);
+        const float sz = float(1.05 + 0.55 * unitOf(k));
+        addItem(WildKind::Cover, alienTree ? Species::AlienGrass : Species::Grass, dist, ang, sz);
+    }
+    // 2-3 lush woodland fern clusters tucked under the canopy base.
+    const int ferns = 2 + (unitOf(k) < 0.65 ? 1 : 0);
+    for (int n = 0; n < ferns; ++n) {
+        const double ang = baseAng + 0.6 + n * (2.0 * kPi / ferns) + (unitOf(k) - 0.5) * 0.7;
+        const double dist = trunkR + 0.60 + 2.65 * unitOf(k);
+        const float sz = float(0.95 + 0.65 * unitOf(k));
+        addItem(WildKind::Cover, Species::Fern, dist, ang, sz);
+    }
+    // 1-2 low leafy undergrowth bushes nestled beside ~85% of trees.
+    if (!alienTree && unitOf(k) < 0.85) {
+        const int bushes = 1 + (unitOf(k) < 0.45 ? 1 : 0);
+        for (int n = 0; n < bushes; ++n) {
+            const double ang = baseAng + 1.8 + n * 2.6 + (unitOf(k) - 0.5) * 1.1;
+            const double dist = trunkR + 0.90 + 2.85 * unitOf(k);
+            const float sz = float(0.75 + 0.70 * unitOf(k));
+            addItem(WildKind::Shrub, Species::Shrub, dist, ang, sz);
+        }
+    }
+    // Small mossy pebble/boulder tucked near the roots of ~65% of trees (non-blocking, sizeM <= 0.58).
+    if (unitOf(k) < 0.65) {
+        const double ang = baseAng + 3.5 + (unitOf(k) - 0.5) * 1.5;
+        const double dist = trunkR + 0.35 + 1.90 * unitOf(k);
+        const float sz = float(0.26 + 0.32 * unitOf(k));
+        addItem(WildKind::Rock, Species::Stone, dist, ang, sz);
+    }
 }
 
 }  // namespace
@@ -115,7 +194,7 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
         const bool s = t == 0, g = t == 2, gr = t == 3;
         switch (terrain.type()) {
             case PlanetType::Terran:
-            case PlanetType::Ocean: return gr ? 0.7 * groveShare : g ? 0.8 : s ? 0.45 : 0.72;
+            case PlanetType::Ocean: return gr ? 0.7 * groveShare : g ? 0.88 : s ? 0.82 : 0.72;
             case PlanetType::Desert: return gr ? 0.13 * groveShare : g ? 0.2 : s ? 0.25 : 0.12;
             case PlanetType::Barren: return gr ? 0.0 : g ? 0.0 : s ? 0.3 : 0.12;
             case PlanetType::Lava: return gr ? 0.0 : g ? (strange ? 0.05 : 0.0) : s ? 0.18 : 0.08;
@@ -170,7 +249,7 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
                 // A grove: of conifers on the slopes of the mountains; a few more trees in the woods.
                 if (grove) tree = (0.12 * forest + 0.8 * alpine) * open * groveShare;
                 else if (ground) grass = (0.25 + 0.55 * living * (1.0 - 0.5 * cover.dry)) * smoothstep(0.85, 0.4, cover.bare);
-                else if (small) { shrub = (0.06 + 0.12 * wood + 0.1 * forest) * open; rock = 0.035 + 0.08 * (cover.bare + 0.5 * cover.dry); }
+                else if (small) { shrub = (0.14 + 0.20 * wood + 0.32 * forest) * open; rock = 0.055 + 0.065 * forest * living + 0.08 * (cover.bare + 0.5 * cover.dry); }
                 else { tree = (0.01 + 0.1 * wood + 0.5 * forest * (0.4 + 0.6 * wood) + 0.25 * alpine) * open; rock = 0.025 + 0.08 * cover.bare; }
                 arid = cover.dry > 0.5;
                 break;
@@ -275,7 +354,7 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
     const double size = unitOf(k);
     switch (out.kind) {
         case WildKind::Rock: out.sizeM = float(small ? 0.25 + 0.85 * size * size : 1.4 + 3.1 * size * size); break;
-        case WildKind::Shrub: out.sizeM = float(0.7 + 1.1 * size); break;
+        case WildKind::Shrub: out.sizeM = float(0.85 + 1.25 * size); break;
         // The trees of a grove are of all ages: many young ones among the old.
         case WildKind::Tree: out.sizeM = float(grove ? 3.0 + 13.0 * std::pow(size, 0.8) : 6.0 + 9.0 * size); break;
         case WildKind::Cover: out.sizeM = float(0.8 + 0.4 * size); break;
@@ -296,7 +375,7 @@ bool wildThingAt(const Terrain& terrain, uint64_t planetSeed, int tier, int face
             break;
         case Species::Spire: out.sizeM *= 0.8f; break;
         case Species::Reeds: out.sizeM *= 1.9f; break;
-        case Species::Fern: out.sizeM *= out.kind == WildKind::Cover ? 0.9f : 0.7f; break;
+        case Species::Fern: out.sizeM *= out.kind == WildKind::Cover ? 1.05f : 0.88f; break;
         case Species::Glowcap: out.sizeM *= out.kind == WildKind::Shrub ? 0.6f : 0.35f; break;
         case Species::Tendril: out.sizeM *= 1.2f; break;
         default: break;
@@ -362,8 +441,10 @@ bool WildCover::update(const dvec3& dir, int budget) {
                     if (p.full && tier == kFarTreeTier) {
                         if (!drawn) drawn.emplace(terrain_);
                         groundAsDrawn(*drawn, p.thing);
+                    } else if (p.full && p.thing.kind == WildKind::Tree) {
+                        populateTreeCluster(terrain_, seed_, tier, face, i, j, p.thing, p.cluster);
                     }
-                    places.emplace(key, p);
+                    places.emplace(key, std::move(p));
                     changed = true;
                 }
             if (!spent) settled.ring = r + 1;
@@ -376,7 +457,10 @@ bool WildCover::update(const dvec3& dir, int budget) {
         full_.clear();
         for (const auto& tier : places_)
             for (const auto& [key, p] : tier)
-                if (p.full) full_.push_back(&p.thing);
+                if (p.full) {
+                    full_.push_back(&p.thing);
+                    for (const WildThing& c : p.cluster) full_.push_back(&c);
+                }
     }
     return done;
 }

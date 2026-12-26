@@ -26,6 +26,7 @@ class FakeGame final : public BuildHost {
 public:
     bool connected = false;
     std::vector<ParcelRecord> parcelRequests;
+    std::vector<std::pair<ParcelId, uint8_t>> styleRequests;
     std::vector<StructureRecord> placementRequests;
     std::vector<StructureId> removalRequests;
     std::vector<std::string> notices;
@@ -38,6 +39,7 @@ public:
     void changed() override { ++changes; }
     bool online() const override { return connected; }
     void requestParcel(const ParcelRecord& candidate) override { parcelRequests.push_back(candidate); }
+    void requestParcelStyle(const PlanetKey&, ParcelId parcelId, uint8_t style) override { styleRequests.emplace_back(parcelId, style); }
     void requestPlacement(const PlanetKey&, const StructureRecord& s) override { placementRequests.push_back(s); }
     void requestRemoval(const PlanetKey&, StructureId id) override { removalRequests.push_back(id); }
     std::string keyName(Action) const override { return "K"; }
@@ -154,6 +156,18 @@ void testClaimAndBuildOffline() {
     CHECK(game.lastTold("Cannot place: outside parcel bounds"));
     CHECK(b.parcels()[0].structures.empty() && game.sounds.size() == clicks);
 
+    // Cycling outpost style updates the parcel immediately and notifies.
+    CHECK(b.activeStyle() == build::OutpostStyle::Orbital);
+    const uint64_t preStyleVer = b.version();
+    b.nextStyle(at);
+    CHECK(b.activeStyle() == build::OutpostStyle::Frontier && b.parcels()[0].record.style == uint8_t(build::OutpostStyle::Frontier));
+    CHECK(b.claimed()[0].style == uint8_t(build::OutpostStyle::Frontier) && b.version() != preStyleVer);
+    CHECK(game.lastTold("Outpost style: Frontier Composite"));
+    b.nextStyle(at);
+    CHECK(b.activeStyle() == build::OutpostStyle::Monolith);
+    b.nextStyle(at);
+    CHECK(b.activeStyle() == build::OutpostStyle::Orbital);
+
     // Leaving build mode hides the ghost.
     b.toggleBuilding(at);
     CHECK(!b.building() && b.ghost(0) == nullptr && !b.preview());
@@ -224,6 +238,16 @@ void testOnline() {
     CHECK(b.parcels()[0].structures.size() == 1);
     CHECK(b.removeStructure(11));
     CHECK(!b.removeStructure(11));
+
+    // Online style change updates locally and sends request; delta updates work too.
+    b.nextStyle(at);
+    CHECK(game.styleRequests.size() == 1 && game.styleRequests[0].first == 5 &&
+          game.styleRequests[0].second == uint8_t(build::OutpostStyle::Frontier));
+    CHECK(b.activeStyle() == build::OutpostStyle::Frontier);
+    CHECK(!b.updateParcelStyle(5, uint8_t(build::OutpostStyle::Frontier)));  // already Frontier
+    CHECK(b.updateParcelStyle(5, uint8_t(build::OutpostStyle::Monolith)));
+    b.refresh(at);
+    CHECK(b.activeStyle() == build::OutpostStyle::Monolith);
 
     // A snapshot replaces everything.
     b.replace({}, {}, at);

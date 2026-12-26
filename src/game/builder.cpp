@@ -44,6 +44,18 @@ bool Builder::addParcel(const ParcelRecord& parcel) {
     return true;
 }
 
+bool Builder::updateParcelStyle(ParcelId parcelId, uint8_t style) {
+    const uint8_t clean = uint8_t(build::sanitizeOutpostStyle(style));
+    for (ParcelRecord& p : records_) {
+        if (p.id == parcelId) {
+            if (p.style == clean) return false;
+            p.style = clean;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool Builder::addStructure(const StructureRecord& structure) {
     if (std::any_of(structures_.begin(), structures_.end(), [&](const StructureRecord& s) { return s.id == structure.id; })) return false;
     structures_.push_back(structure);
@@ -119,6 +131,7 @@ void Builder::claim(const std::string& title, const BuildSituation& at) {
     cand.anchorHeightKm = at.terrain->surfaceHeight(anchorDir);
     cand.radiusM = kDefaultParcelRadiusM;
     cand.flags = kParcelPublicVisit;
+    cand.style = uint8_t(defaultStyle_);
 
     std::string reason;
     if (build::validateParcelClaim(*at.terrain, cand, records_, reason) != ActionError::Ok) {
@@ -261,6 +274,41 @@ void Builder::stepPrefab(int step) { selectPrefab(uint16_t((int(prefab_) + step 
 void Builder::turnPrefab(int steps) { yaw_ += float(steps) * float(kPi / 12.0); }
 
 void Builder::nextMaterial() { material_ = uint8_t((material_ + 1) % kBuiltMaterialCount); }
+
+build::OutpostStyle Builder::activeStyle() const {
+    if (buildParcel_ >= 0 && buildParcel_ < int(parcels_.size())) {
+        return build::sanitizeOutpostStyle(parcels_[size_t(buildParcel_)].record.style);
+    }
+    return defaultStyle_;
+}
+
+void Builder::nextStyle(const BuildSituation& at) {
+    if (!building_ || !at.onFoot || !at.nearWorld) return;
+    if (buildParcel_ < 0 || buildParcel_ >= int(parcels_.size())) return;
+    ActiveParcel& ap = parcels_[size_t(buildParcel_)];
+    if (ap.record.ownerId != at.ownerId) {
+        host_.notify("Only the parcel owner can change its outpost style");
+        return;
+    }
+    const build::OutpostStyle next = build::nextOutpostStyle(build::sanitizeOutpostStyle(ap.record.style));
+    defaultStyle_ = next;
+    const uint8_t nextRaw = uint8_t(next);
+    ap.record.style = nextRaw;
+    for (ParcelRecord& pr : records_) {
+        if (pr.id == ap.record.id) {
+            pr.style = nextRaw;
+            break;
+        }
+    }
+    ++version_;
+    if (host_.online()) {
+        host_.requestParcelStyle(at.planet, ap.record.id, nextRaw);
+    } else {
+        host_.changed();
+    }
+    host_.sound(Sound::Click);
+    host_.notify(std::string("Outpost style: ") + build::outpostStyleName(next));
+}
 
 const build::PlacementPreview* Builder::ghost(size_t parcel) const {
     return building_ && int(parcel) == buildParcel_ && preview_ ? &*preview_ : nullptr;

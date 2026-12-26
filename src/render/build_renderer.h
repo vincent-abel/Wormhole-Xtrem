@@ -45,6 +45,7 @@ public:
     OutpostStyle style() const { return activeStyle_; }
 
     void setStructures(const std::vector<StructureRecord>& structures);
+    void setStructures(const std::vector<StructureRecord>& structures, OutpostStyle style);
     void draw(const BuildView& view, const PlacementPreview* ghost = nullptr);
 
 private:

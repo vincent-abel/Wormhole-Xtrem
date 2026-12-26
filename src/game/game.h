@@ -1071,6 +1071,7 @@ private:
         explicit BuildLink(Game& game) : game_(game) {}
         bool online() const override;
         void requestParcel(const ParcelRecord& candidate) override;
+        void requestParcelStyle(const PlanetKey& planet, ParcelId parcelId, uint8_t style) override;
         void requestPlacement(const PlanetKey& planet, const StructureRecord& structure) override;
         void requestRemoval(const PlanetKey& planet, StructureId structure) override;
         std::string keyName(Action action) const override;

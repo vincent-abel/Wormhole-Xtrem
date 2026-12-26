@@ -326,13 +326,29 @@ void GameServer::handleFrame(Peer& peer, const net::Frame& frame) {
             ParcelRecord rec;
             std::string msg;
             const ActionError err = store_.claimParcel(req.planet, peer.playerId, peer.name, req.title, req.anchorDir,
-                                                       req.anchorHeightKm, req.radiusM, req.flags, nowMs(), rec, msg);
+                                                       req.anchorHeightKm, req.radiusM, req.flags, nowMs(), rec, msg, req.style);
             peer.socket.queueFrame(net::MsgType::ActionResult, net::encodeActionResult({req.requestId, err, rec.id, msg}));
             if (err == ActionError::Ok) {
                 net::DeltaBroadcastMsg delta;
                 delta.planet = req.planet;
                 delta.kind = net::DeltaKind::ParcelAdded;
                 delta.parcel = rec;
+                broadcastDelta(req.planet, delta);
+            }
+            break;
+        }
+        case net::MsgType::SetParcelStyle: {
+            net::SetParcelStyleMsg req;
+            if (!net::decodeSetParcelStyle(p, n, req)) return;
+            std::string msg;
+            const ActionError err = store_.setParcelStyle(req.planet, peer.playerId, req.parcelId, req.style, msg);
+            peer.socket.queueFrame(net::MsgType::ActionResult, net::encodeActionResult({req.requestId, err, req.parcelId, msg}));
+            if (err == ActionError::Ok) {
+                net::DeltaBroadcastMsg delta;
+                delta.planet = req.planet;
+                delta.kind = net::DeltaKind::ParcelStyleUpdated;
+                delta.styledParcelId = req.parcelId;
+                delta.parcelStyle = req.style;
                 broadcastDelta(req.planet, delta);
             }
             break;

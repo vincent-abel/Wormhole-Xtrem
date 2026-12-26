@@ -139,6 +139,9 @@ void Game::NetLink::planetDeltas(const std::vector<net::DeltaBroadcastMsg>& delt
                     game_.buildLink_.useMaterials(-moduleRefund(gone->prefabId));
                 changed |= game_.builder_.removeStructure(d.removedStructureId);
                 break;
+            case net::DeltaKind::ParcelStyleUpdated:
+                changed |= game_.builder_.updateParcelStyle(d.styledParcelId, d.parcelStyle);
+                break;
         }
     }
     if (changed) game_.builder_.refresh(game_.buildSituation());

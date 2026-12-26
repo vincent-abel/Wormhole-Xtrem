@@ -159,6 +159,7 @@ struct ParcelRecord {
     float radiusM = kDefaultParcelRadiusM;
     uint32_t flags = kParcelPublicVisit;
     uint64_t createdAt = 0;
+    uint8_t style = 0;            // build::OutpostStyle (0=Orbital, 1=Frontier, 2=Monolith)
 };
 
 // Coordinates are in local parcel metres (x east, y up, z north).

@@ -101,7 +101,8 @@ public:
 
     // What the game asks of the server, while online. The requests answer through notices.
     void claimParcel(const PlanetKey& planet, const std::string& title, const dvec3& anchorDir, double anchorHeightKm,
-                     float radiusM, uint32_t flags);
+                     float radiusM, uint32_t flags, uint8_t style = 0);
+    void setParcelStyle(const PlanetKey& planet, ParcelId parcelId, uint8_t style);
     void placeStructure(const PlanetKey& planet, const StructureRecord& structure);
     void removeStructure(const PlanetKey& planet, StructureId id);
     void sendGateEvent(const net::GateEventMsg& event);

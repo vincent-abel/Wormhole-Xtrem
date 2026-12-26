@@ -9,6 +9,7 @@
 #include <sstream>
 #include <tuple>
 
+#include "build/prefabs.h"
 #include "core/paths.h"
 #include "game/savegame.h"
 #include "world/gameplay.h"
@@ -185,7 +186,8 @@ bool Progress::save(std::string& error, uint64_t now) {
                     writeKey(out, key);
                     out.precision(17);
                     out << ' ' << p.id << ' ' << p.ownerId << ' ' << p.anchorDir.x << ' ' << p.anchorDir.y << ' ' << p.anchorDir.z << ' ' << p.anchorHeightKm
-                        << ' ' << p.radiusM << ' ' << p.flags << ' ' << p.createdAt << ' ' << oneLine(p.title) << " | " << oneLine(p.ownerName) << "\n";
+                        << ' ' << p.radiusM << ' ' << p.flags << ' ' << p.createdAt << ' ' << oneLine(p.title) << " | " << oneLine(p.ownerName)
+                        << " | " << build::outpostStyleSlug(build::sanitizeOutpostStyle(p.style)) << "\n";
                     out.precision(9);
                 }
                 for (const StructureRecord& s : base.structures) {
@@ -290,7 +292,16 @@ void Progress::read() {
             const std::string rest = restOf(f);
             const size_t bar = rest.find(" | ");
             p.title = rest.substr(0, bar);
-            if (bar != std::string::npos) p.ownerName = rest.substr(bar + 3);
+            if (bar != std::string::npos) {
+                const size_t bar2 = rest.find(" | ", bar + 3);
+                if (bar2 == std::string::npos) {
+                    p.ownerName = rest.substr(bar + 3);
+                } else {
+                    p.ownerName = rest.substr(bar + 3, bar2 - (bar + 3));
+                    build::OutpostStyle st = build::OutpostStyle::Orbital;
+                    if (build::parseOutpostStyle(rest.substr(bar2 + 3).c_str(), st)) p.style = uint8_t(st);
+                }
+            }
             u->bases[p.planet].parcels.push_back(p);
         } else if (word == "built") {
             PlanetKey key;

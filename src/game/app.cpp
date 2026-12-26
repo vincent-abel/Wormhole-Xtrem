@@ -100,6 +100,7 @@ Game::Game(const Options& options) : opt_(options), universe_(options.seed) {
     shipDesign_ = settings_.ship;
     if (!opt_.ship.empty()) parseShipDesign(opt_.ship, shipDesign_);      // for this run only: the settings keep theirs
     if (!opt_.outpostStyle.empty()) build::parseOutpostStyle(opt_.outpostStyle.c_str(), outpostStyle_);
+    builder_.setDefaultStyle(outpostStyle_);
     if (!settingsPath.empty() && wantedSamples() != samples_) createTargets(fbW_, fbH_);
     bookmarks_.useFile(!opt_.bookmarksFile.empty() ? opt_.bookmarksFile : (opt_.hidden ? std::string() : defaultBookmarksPath()));
     knownPath_ = !opt_.knownFile.empty() ? opt_.knownFile : (opt_.hidden ? std::string() : defaultKnownPath());

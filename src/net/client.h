@@ -39,7 +39,8 @@ public:
     bool sendGateEvent(const GateEventMsg& event);
     uint32_t claimPlanet(const PlanetKey& planet, const std::string& customName);
     uint32_t claimParcel(const PlanetKey& planet, const std::string& title, const dvec3& anchorDir,
-                         double anchorHeightKm, float radiusM, uint32_t flags = kParcelPublicVisit);
+                         double anchorHeightKm, float radiusM, uint32_t flags = kParcelPublicVisit, uint8_t style = 0);
+    uint32_t setParcelStyle(const PlanetKey& planet, ParcelId parcelId, uint8_t style);
     uint32_t placeStructure(const PlanetKey& planet, const StructureRecord& structure);
     uint32_t removeStructure(const PlanetKey& planet, StructureId structureId);
     bool requestDirectory(uint32_t maxEntries = 32);

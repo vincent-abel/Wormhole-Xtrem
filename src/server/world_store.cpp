@@ -7,6 +7,7 @@
 #include <cmath>
 #include <utility>
 
+#include "build/prefabs.h"
 #include "galaxy/galaxy.h"
 #include "galaxy/real_stars.h"
 #include "galaxy/system.h"
@@ -191,7 +192,8 @@ bool WorldStore::initSchema(std::string& error) {
             height_km REAL NOT NULL,
             radius_m REAL NOT NULL,
             flags INTEGER NOT NULL,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            style INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_parcels_planet
             ON parcels(galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx);
@@ -257,7 +259,24 @@ bool WorldStore::initSchema(std::string& error) {
             PRIMARY KEY (galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, resource_id)
         );
     )";
-    return execSql(db_, kSchemaSql, error);
+    if (!execSql(db_, kSchemaSql, error)) return false;
+
+    // Backwards-compatible migration for existing DBs created before parcels.style existed.
+    bool hasStyleCol = false;
+    {
+        Stmt info;
+        if (!info.prepare(db_, "PRAGMA table_info(parcels);", error)) return false;
+        while (sqlite3_step(info.get()) == SQLITE_ROW) {
+            if (colText(info.get(), 1) == "style") {
+                hasStyleCol = true;
+                break;
+            }
+        }
+    }
+    if (!hasStyleCol) {
+        if (!execSql(db_, "ALTER TABLE parcels ADD COLUMN style INTEGER NOT NULL DEFAULT 0;", error)) return false;
+    }
+    return true;
 }
 
 PlanetKey WorldStore::findHubPlanet(uint64_t seed) {
@@ -379,7 +398,7 @@ bool WorldStore::loadPlanetSnapshot(const PlanetKey& planet, net::PlanetSnapshot
     {
         Stmt st;
         if (!st.prepare(db_,
-                        "SELECT id, owner_id, owner_name, title, dir_x, dir_y, dir_z, height_km, radius_m, flags, created_at "
+                        "SELECT id, owner_id, owner_name, title, dir_x, dir_y, dir_z, height_km, radius_m, flags, created_at, style "
                         "FROM parcels "
                         "WHERE galaxy_x=? AND galaxy_y=? AND galaxy_z=? AND cell_level=? "
                         "AND cell_x=? AND cell_y=? AND cell_z=? AND star_idx=? AND planet_idx=? "
@@ -401,6 +420,8 @@ bool WorldStore::loadPlanetSnapshot(const PlanetKey& planet, net::PlanetSnapshot
             pr.radiusM = float(sqlite3_column_double(st.get(), 8));
             pr.flags = uint32_t(sqlite3_column_int64(st.get(), 9));
             pr.createdAt = toUnsigned64(sqlite3_column_int64(st.get(), 10));
+            const int rawStyle = sqlite3_column_int(st.get(), 11);
+            pr.style = (rawStyle >= 0 && size_t(rawStyle) < build::kOutpostStyleCount) ? uint8_t(rawStyle) : 0;
             out.parcels.push_back(std::move(pr));
         }
         if (rc != SQLITE_DONE) {
@@ -504,10 +525,14 @@ ActionError WorldStore::claimPlanet(const PlanetKey& planet, const std::string& 
 
 ActionError WorldStore::claimParcel(const PlanetKey& planet, uint64_t ownerId, const std::string& ownerName, const std::string& title,
                                     const dvec3& anchorDir, double anchorHeightKm, float radiusM, uint32_t flags, uint64_t nowMs,
-                                    ParcelRecord& outRecord, std::string& outMsg) {
+                                    ParcelRecord& outRecord, std::string& outMsg, uint8_t style) {
     if (!db_) {
         outMsg = "database unavailable";
         return ActionError::InternalError;
+    }
+    if (!build::isValidOutpostStyle(style)) {
+        outMsg = "invalid outpost style";
+        return ActionError::InvalidArgument;
     }
     if (title.empty() || title.size() > kMaxTitleLen) {
         outMsg = "invalid parcel title";
@@ -576,8 +601,8 @@ ActionError WorldStore::claimParcel(const PlanetKey& planet, uint64_t ownerId, c
         if (!ins.prepare(db_,
                          "INSERT INTO parcels "
                          "(galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, "
-                         "owner_id, owner_name, title, dir_x, dir_y, dir_z, height_km, radius_m, flags, created_at) "
-                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);",
+                         "owner_id, owner_name, title, dir_x, dir_y, dir_z, height_km, radius_m, flags, created_at, style) "
+                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);",
                          sqlErr)) {
             outMsg = sqlErr;
             return ActionError::InternalError;
@@ -593,6 +618,7 @@ ActionError WorldStore::claimParcel(const PlanetKey& planet, uint64_t ownerId, c
         sqlite3_bind_double(ins.get(), 17, double(radiusM));
         sqlite3_bind_int64(ins.get(), 18, int64_t(flags));
         sqlite3_bind_int64(ins.get(), 19, toSigned64(nowMs));
+        sqlite3_bind_int(ins.get(), 20, int(style));
         if (sqlite3_step(ins.get()) != SQLITE_DONE) {
             outMsg = sqlite3_errmsg(db_);
             return ActionError::InternalError;
@@ -616,8 +642,73 @@ ActionError WorldStore::claimParcel(const PlanetKey& planet, uint64_t ownerId, c
         }
     }
 
-    outRecord = {parcelId, planet, ownerId, ownerName.substr(0, kMaxPlayerNameLen), title, dir, anchorHeightKm, radiusM, flags, nowMs};
+    outRecord = {parcelId, planet, ownerId, ownerName.substr(0, kMaxPlayerNameLen), title, dir, anchorHeightKm, radiusM, flags, nowMs, style};
     outMsg = "parcel claimed";
+    return ActionError::Ok;
+}
+
+ActionError WorldStore::setParcelStyle(const PlanetKey& planet, uint64_t requesterId, ParcelId parcelId, uint8_t style,
+                                       std::string& outMsg) {
+    if (!db_) {
+        outMsg = "database unavailable";
+        return ActionError::InternalError;
+    }
+    if (!build::isValidOutpostStyle(style)) {
+        outMsg = "invalid outpost style";
+        return ActionError::InvalidArgument;
+    }
+
+    std::string sqlErr;
+    uint64_t parcelOwner = 0;
+    {
+        Stmt q;
+        if (!q.prepare(db_,
+                       "SELECT owner_id, galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx "
+                       "FROM parcels WHERE id=?;",
+                       sqlErr)) {
+            outMsg = sqlErr;
+            return ActionError::InternalError;
+        }
+        sqlite3_bind_int64(q.get(), 1, toSigned64(parcelId));
+        const int rc = sqlite3_step(q.get());
+        if (rc == SQLITE_DONE) {
+            outMsg = "parcel not found";
+            return ActionError::NotFound;
+        }
+        if (rc != SQLITE_ROW) {
+            outMsg = sqlite3_errmsg(db_);
+            return ActionError::InternalError;
+        }
+        parcelOwner = toUnsigned64(sqlite3_column_int64(q.get(), 0));
+        PlanetKey parcelPlanet;
+        parcelPlanet.galaxy = {sqlite3_column_int64(q.get(), 1), sqlite3_column_int64(q.get(), 2), sqlite3_column_int64(q.get(), 3)};
+        parcelPlanet.star.cell = {sqlite3_column_int(q.get(), 4), sqlite3_column_int(q.get(), 5), sqlite3_column_int(q.get(), 6),
+                                  sqlite3_column_int(q.get(), 7)};
+        parcelPlanet.star.index = uint32_t(sqlite3_column_int64(q.get(), 8));
+        parcelPlanet.planet = sqlite3_column_int(q.get(), 9);
+        if (parcelPlanet != planet) {
+            outMsg = "parcel is on a different planet";
+            return ActionError::InvalidArgument;
+        }
+    }
+
+    if (parcelOwner != requesterId) {
+        outMsg = "only the parcel owner can change its style";
+        return ActionError::PermissionDenied;
+    }
+
+    Stmt upd;
+    if (!upd.prepare(db_, "UPDATE parcels SET style=? WHERE id=?;", sqlErr)) {
+        outMsg = sqlErr;
+        return ActionError::InternalError;
+    }
+    sqlite3_bind_int(upd.get(), 1, int(style));
+    sqlite3_bind_int64(upd.get(), 2, toSigned64(parcelId));
+    if (sqlite3_step(upd.get()) != SQLITE_DONE) {
+        outMsg = sqlite3_errmsg(db_);
+        return ActionError::InternalError;
+    }
+    outMsg.clear();
     return ActionError::Ok;
 }
 

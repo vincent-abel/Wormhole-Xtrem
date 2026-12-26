@@ -151,35 +151,58 @@ void blades(Mesh& out, Rng& rng, int count, double spread, double lo, double hi,
 Mesh conifer(int lod) {
     Mesh m;
     Rng rng(0xC0F1);
-    tube(m, byLod(lod, 6, 3, 1), byLod(lod, 8, 5, 3), [](double t) { return kUp * t; }, [](double t, double) { return 0.030 * (1.0 - t) + 0.003; },
-         [](double t, double) { return std::array<float, 4>{kPlantBark, float(t), 0, swayOf(kUp * t, 0.02)}; });
-    // From far off, fewer and broader whorls of drooping branches: two segments so that they bend, and
-    // turned up a little so that they are seen from the side and not edge-on.
-    // The whorls of a tree at the level the eye reads its crown at (a few tens of metres): as many as
-    // the fine level's, or the small and mid-size ones read spindly beside the large ones, which are
-    // nearer and so still at the fine level.
-    const int whorls = byLod(lod, 14, 10, 6), branches = byLod(lod, 7, 6, 3), segs = byLod(lod, 3, 2, 2);
+    const Path trunk = [](double t) { return dvec3(0.008 * std::sin(t * kPi), t, 0.005 * std::sin(t * 2.0 * kPi)); };
+    auto trunkR = [lod](double t, double a) {
+        const double taper = 0.032 * std::pow(1.0 - t, 0.85) + 0.003;
+        const double flare = 0.024 * std::pow(std::max(0.0, 1.0 - t * 8.0), 2.0) * (1.0 + (lod == 0 ? 0.22 * std::cos(4.0 * a + 0.7) : 0.0));
+        return taper + flare;
+    };
+    tube(m, byLod(lod, 7, 3, 1), byLod(lod, 8, 5, 3), trunk, trunkR,
+         [&](double t, double) { return std::array<float, 4>{kPlantBark, float(t), 0, swayOf(trunk(t), 0.02)}; });
+    // Sculpted natural conifer boughs: vertically staggered, asymmetrically varied lengths, heavy
+    // drooping lower boughs with gently upturned tips, upward-sweeping upper crown, and tilted
+    // cross-ribbons so every pine/spruce breaks up any rigid stacked-cone silhouette.
+    const int whorls = byLod(lod, 14, 10, 5), branches = byLod(lod, 7, 6, 3), segs = byLod(lod, 3, 2, 2);
     for (int w = 0; w < whorls; ++w) {
-        const double f = double(w) / (whorls - 1), y = 0.10 + 0.86 * std::pow(f, 0.9);
-        const double length = (0.36 * std::pow(1.0 - (y - 0.1) / 0.9, 0.85) + 0.05) * (lod == 0 ? 1.0 : lod == 1 ? 1.12 : 1.16);
+        const double f = double(w) / (whorls - 1);
+        const double yBase = 0.11 + 0.84 * std::pow(f, 0.88);
         for (int b = 0; b < branches; ++b) {
-            const double a = w * 0.77 + b * 2.0 * kPi / branches + rng.range(-0.25, 0.25);
+            const double y = std::clamp(yBase + rng.range(-0.038, 0.038) * (1.0 - 0.5 * f), 0.07, 0.96);
+            const double a = w * 2.39996 + b * 2.0 * kPi / branches + rng.range(-0.32, 0.32);
             const dvec3 dir = heading(a), perp = cross(kUp, dir);
-            const double droop = rng.range(0.10, 0.22);
-            const dvec3 root = kUp * y;
-            const Path centre = [=](double t) { return root + dir * (0.01 + length * t) + kUp * (length * (0.06 * t - droop * t * t)); };
-            const double width = length * (lod == 0 ? 0.24 : lod == 1 ? 0.32 : 0.44);
+            const double env = std::pow(1.0 - std::max(0.0, (y - 0.08) / 0.92), 0.78) * (0.85 + 0.25 * std::sin(std::clamp((y - 0.08) * 3.4, 0.0, kPi)));
+            const double asym = 1.0 + 0.14 * std::cos(a - 0.9) + 0.08 * std::sin(2.0 * a + 1.3);
+            const double length = (0.38 * env + 0.055) * rng.range(0.72, 1.24) * asym * (lod == 0 ? 1.0 : lod == 1 ? 1.18 : 1.32);
+            const double lower = 1.0 - f;
+            const double rise = (-0.04 + 0.32 * f * f) + rng.range(-0.05, 0.06);
+            const double droop = (0.14 + 0.22 * lower) * rng.range(0.75, 1.25);
+            const double tipLift = 0.11 * lower * rng.range(0.6, 1.3);
+            const double curveSide = rng.range(-0.12, 0.12);
+            const dvec3 root = trunk(y);
+            const Path centre = [=](double t) {
+                return root + dir * (0.012 + length * t) + perp * (length * curveSide * t * t) +
+                       kUp * (length * (rise * t - droop * t * t + tipLift * t * t * t));
+            };
+            const double width = length * (lod == 0 ? 0.27 : lod == 1 ? 0.42 : 0.56);
+            const double roll = rng.range(-0.35, 0.35);
+            const double tiltUp = (lod == 2 ? 0.36 : 0.18) + 0.16 * std::fabs(roll);
             auto data = [=](double t, double s) {
                 const dvec3 p = centre(t);
                 return std::array<float, 4>{kPlantNeedles, float(t), float(s), float(swayOf(p, 0.02) + 0.012 * t)};
             };
-            ribbon(m, segs, centre, [=](double t) { return (perp * (1.0 - 0.3 * t) + kUp * (lod == 2 ? 0.30 : 0.12)) * width; }, data, 0.5);
-            if (lod == 0) ribbon(m, segs, centre, [=](double t) { return (kUp * 0.8 + perp * 0.25) * (width * 0.55 * (1.0 - 0.4 * t)); }, data, 0.5);
+            ribbon(m, segs, centre, [=](double t) { return (perp * (1.0 - 0.28 * t) + kUp * (tiltUp + roll * 0.45)) * width; }, data, 0.45);
+            if (lod == 0) {
+                const double crossRoll = rng.range(0.55, 0.95) * (b % 2 == 0 ? 1.0 : -1.0);
+                ribbon(m, segs, centre, [=](double t) { return (kUp * 0.82 + perp * (0.35 * crossRoll)) * (width * 0.62 * (1.0 - 0.35 * t)); }, data, 0.35);
+            }
         }
     }
-    // The leader at the top.
-    ribbon(m, lod == 2 ? 1 : 2, [](double t) { return kUp * (0.9 + 0.12 * t); }, [](double t) { return dvec3(0.05 * (1.0 - t), 0, 0); },
-           [](double t, double s) { return std::array<float, 4>{kPlantNeedles, float(1.0 - 0.5 * t), float(s), 0.02f}; });
+    // Crossed leader tuft at the top so the crown tip has full volume from every angle.
+    for (int k = 0; k < 2; ++k) {
+        const dvec3 svec = k == 0 ? dvec3(0.055, 0, 0) : dvec3(0, 0, 0.055);
+        ribbon(m, lod == 2 ? 1 : 2, [=](double t) { return trunk(0.90) + kUp * (0.14 * t); }, [=](double t) { return svec * (1.0 - 0.85 * t); },
+               [](double t, double s) { return std::array<float, 4>{kPlantNeedles, float(1.0 - 0.5 * t), float(s), 0.02f}; });
+    }
     return m;
 }
 
@@ -196,8 +219,8 @@ Mesh palm(int lod) {
         const double len = rng.range(0.42, 0.55);
         const dvec3 dir = heading(a), perp = cross(kUp, dir);
         const Path centre = [=](double t) { return top + dir * (len * t) + kUp * (len * (rise * t - 0.75 * t * t)); };
-        const Path side = [=](double t) { return perp * (0.085 * std::sin(kPi * std::min(0.15 + t, 1.0))); };
-        folded(m, byLod(lod, 6, 3, 2), centre, [=](double t) { return side(t) * (lod == 2 ? 1.25 : 1.0); }, 0.45, [=](double t, double s) {
+        const Path side = [=](double t) { return perp * (0.095 * std::sin(kPi * std::min(0.15 + t, 1.0))); };
+        folded(m, byLod(lod, 6, 3, 2), centre, [=](double t) { return side(t) * (lod == 2 ? 1.55 : 1.0); }, 0.45, [=](double t, double s) {
             return std::array<float, 4>{kPlantFrond, float(t), float(s), float(0.03 + 0.06 * t)};
         });
     }

@@ -5,10 +5,15 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "core/paths.h"
+#include "image/image_decode.h"
+#include "model/gltf.h"
+#include "model/tangents.h"
 #include "render/gl_util.h"
 #include "render/site_common.h"
 #include "render/ground_textures.h"
@@ -751,13 +756,260 @@ const EngineTest& engineTest() {
     return test;
 }
 
+// ---- GLB PBR Ship Shaders ----
+
+const char* kGlbVs = R"(#version 450 core
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec4 aTangent;
+layout(location=3) in vec2 aUv;
+layout(location=4) in vec4 aColor;
+
+uniform mat4 uViewProj;
+uniform mat3 uShip;
+uniform vec3 uPosition;
+uniform float uGear;
+uniform float uGroundY;
+uniform vec4 uLegs[4];
+uniform int uRole;
+
+out vec3 vRel;
+out vec3 vModel;
+out vec3 vModelN;
+out vec3 vN;
+out vec4 vT;
+out vec2 vUv;
+out vec4 vCol;
+
+void main() {
+    vec3 p = aPos;
+    if (uRole == 7) {
+        // Landing gear: adapt foot extension to terrain slope, and retract into belly bays in flight.
+        float stretch = 0.0, nearest = 1e9;
+        for (int i = 0; i < 4; ++i) {
+            vec2 d = p.xz - uLegs[i].xy;
+            float d2 = dot(d, d);
+            if (d2 < nearest) { nearest = d2; stretch = uLegs[i].z; }
+        }
+        float lower = clamp((-0.25 - p.y) / max(-0.25 - (uGroundY + 0.35), 0.1), 0.0, 1.0);
+        p.y -= stretch * smoothstep(0.9, 1.0, uGear) * lower;
+        p.y += (1.0 - uGear) * 2.35;
+    }
+    vModel = p;
+    vModelN = aNormal;
+    vRel = uShip * (p * 0.001) + uPosition;
+    vN = normalize(uShip * aNormal);
+    vT = vec4(normalize(uShip * aTangent.xyz), aTangent.w);
+    vUv = aUv;
+    vCol = aColor;
+    gl_Position = uViewProj * vec4(vRel, 1.0);
+})";
+
+const char* kGlbDepthFs = R"(#version 450 core
+uniform float uGear;
+uniform int uRole;
+void main() {
+    if (uRole == 7 && uGear < 0.02) discard;
+})";
+
+const char* kGlbFsHead = R"(
+in vec3 vRel;
+in vec3 vModel;
+in vec3 vModelN;
+in vec3 vN;
+in vec4 vT;
+in vec2 vUv;
+in vec4 vCol;
+
+uniform mat3 uShip;
+uniform vec3 uSunDir, uSunColor, uEngine, uVelDir, uSkyUp, uSkyAbove, uSkyBelow;
+uniform float uGear, uTime, uHeat, uThrust, uOverPicture;
+uniform vec3 uSiteOrigin;
+uniform mat3 uSiteAxes;
+uniform sampler2D uBaseTex, uMrTex, uNormalTex;
+uniform vec4 uBaseColor;
+uniform float uMetallic, uRoughness, uNormalScale, uEmissiveStrength, uClearcoat;
+uniform vec3 uEmissive;
+uniform int uRole;
+
+out vec4 oCol;
+)";
+
+const char* kGlbFsBody = R"(
+void main() {
+    if (uRole == 7 && uGear < 0.02) discard;
+
+    vec3 gn = normalize(vN);
+    vec3 nModel = normalize(vModelN);
+    vec3 view = normalize(-vRel);
+    mat3 toSite = transpose(uSiteAxes);
+    vec3 upSite = toSite * uSkyUp;
+    vec3 viewSite = toSite * view;
+
+    // Roles 3/4/5: crisp emissive accent seams (cyan, gold, amber)
+    if (uRole == 3 || uRole == 4 || uRole == 5) {
+        float ndv = max(dot(view, gn), 0.0);
+        float pulse = 0.94 + 0.06 * sin(uTime * 2.6 + vModel.z * 0.35);
+        vec3 fallbackCol = uRole == 3 ? vec3(0.18, 0.86, 1.00)
+                         : (uRole == 4 ? vec3(1.00, 0.78, 0.28) : vec3(1.00, 0.50, 0.12));
+        vec3 baseEmis = length(uEmissive) > 0.02 ? uEmissive : fallbackCol;
+        vec3 col = baseEmis * clamp(uEmissiveStrength, 0.9, 1.65) * (0.88 + 0.22 * (1.0 - ndv)) * pulse;
+        if (uOverPicture > 0.5) col = pow(1.0 - exp(-col * 1.15), vec3(1.0 / 2.2));
+        oCol = vec4(col, 1.0);
+        return;
+    }
+
+    // Role 6: dynamic engine throat / gravitic core glow
+    if (uRole == 6) {
+        float ndv = max(dot(view, gn), 0.0);
+        float fres = pow(1.0 - ndv, 2.0);
+        float flicker = 0.92 + 0.08 * sin(uTime * 31.0 + vModel.x * 7.0) * sin(uTime * 19.0 + vModel.y * 5.0);
+        vec3 baseCol = length(uEmissive) > 0.02 ? uEmissive : vec3(0.32, 0.76, 1.00);
+        vec3 driveCol = mix(baseCol * 0.75, max(baseCol, uEngine), clamp(uThrust + 0.20, 0.0, 1.0));
+        vec3 col = driveCol * (0.85 + 1.45 * uThrust + 0.55 * fres) * flicker;
+        if (uOverPicture > 0.5) col = pow(1.0 - exp(-col * 1.15), vec3(1.0 / 2.2));
+        oCol = vec4(col, 1.0);
+        return;
+    }
+
+    // Role 8: navigation light emitter lenses
+    if (uRole == 8) {
+        vec3 baseEmis = length(uEmissive) > 0.02 ? uEmissive : uBaseColor.rgb;
+        vec3 col = baseEmis * 2.2 + vec3(0.25) * pow(max(dot(gn, normalize(view + uSunDir)), 0.0), 36.0);
+        if (uOverPicture > 0.5) col = pow(1.0 - exp(-col * 1.15), vec3(1.0 / 2.2));
+        oCol = vec4(col, 1.0);
+        return;
+    }
+
+    // Role 1: dark-tinted reflective spacecraft canopy glass (drawn blended over opaque hull/interior)
+    if (uRole == 1) {
+        float ndv = max(dot(view, gn), 0.0);
+        float fres = 0.14 + 0.86 * pow(1.0 - ndv, 3.2);
+        vec3 gSite = toSite * gn;
+        vec3 R = reflect(-viewSite, gSite);
+        vec3 envRefl = pbrSky(R, upSite, uSkyAbove * 1.85, uSkyBelow * 0.60, 0.03);
+        vec3 horiz = (uSkyAbove + vec3(0.18, 0.22, 0.28)) * exp(-abs(dot(R, upSite)) * 9.0) * 0.45;
+        vec3 tint = vec3(0.014, 0.028, 0.044);
+        vec3 col = mix(tint, envRefl + horiz, fres);
+        vec3 sunLight = uSunColor * cityShadow(toSite * (vRel - uSiteOrigin) * 1000.0 + gSite * 0.15);
+        col += pbrLight(vec3(0.0), 0.0, 0.032, gn, view, uSunDir, sunLight * 2.1);
+        col += pbrLight(vec3(0.0), 0.0, 0.12, gn, view, uSunDir, sunLight * 0.55);
+        float alpha = clamp(0.46 + 0.50 * fres, 0.46, 0.96);
+        if (uOverPicture > 0.5) col = pow(1.0 - exp(-col * 1.15), vec3(1.0 / 2.2));
+        oCol = vec4(col, alpha);
+        return;
+    }
+
+    // Role 0, 2, 7: Full PBR textured hull / interior / landing gear with COLOR_0 curvature wear & cavity AO
+    vec3 T = normalize(vT.xyz - gn * dot(vT.xyz, gn));
+    vec3 B = cross(gn, T) * (vT.w < 0.0 ? -1.0 : 1.0);
+    vec3 nmap = texture(uNormalTex, vUv).rgb * 2.0 - 1.0;
+    float dist = length(vRel) * 1000.0;
+    float fade = 1.0 - smoothstep(60.0, 320.0, dist);
+    nmap.xy *= uNormalScale * fade;
+    vec3 n = normalize(T * nmap.x + B * nmap.y + gn * max(nmap.z, 0.12));
+
+    vec4 baseSample = texture(uBaseTex, vUv);
+    vec4 mrSample = texture(uMrTex, vUv);
+    float wear = vCol.r;
+    float cavAo = vCol.g;
+    float tone = vCol.b;
+
+    vec3 albedo = baseSample.rgb * uBaseColor.rgb;
+    albedo *= mix(0.88, 1.12, tone);
+    albedo *= mix(1.0, 1.14, wear * 0.52);
+    albedo *= mix(0.54, 1.0, cavAo);
+
+    float metal = clamp(uMetallic * mrSample.b + wear * 0.14 * (1.0 - uMetallic), 0.0, 1.0);
+    float rough = clamp(uRoughness * mrSample.g + 0.06 * (1.0 - cavAo) - 0.06 * wear, 0.08, 0.95);
+    float ao = mix(0.62, 1.0, cavAo);
+
+    vec3 nSite = toSite * n;
+    vec3 sunLight = uSunColor * cityShadow(toSite * (vRel - uSiteOrigin) * 1000.0 + nSite * 0.15);
+    vec3 col = pbrLight(albedo, metal, rough, n, view, uSunDir, sunLight);
+    col += pbrAmbient(albedo, metal, rough, nSite, viewSite, ao, upSite, uSkyAbove, uSkyBelow);
+    // Subtle space rim-fill so dark basalt/titanium hulls always read crisply in orbit
+    col += albedo * (0.035 + 0.075 * max(dot(n, -uSunDir), 0.0)) * ao;
+
+    if (uClearcoat > 0.5) {
+        float fres = 0.04 + 0.96 * pow(1.0 - max(dot(gn, view), 0.0), 5.0);
+        vec3 gSite = toSite * gn;
+        col += 0.72 * fres * ao * pbrSky(reflect(-viewSite, gSite), upSite, uSkyAbove, uSkyBelow, 0.10);
+        col += 0.65 * pbrLight(vec3(0.0), 0.0, 0.14, gn, view, uSunDir, sunLight);
+    }
+
+    // Stern engine bounce light
+    col += albedo * uEngine * 0.10 * smoothstep(11.0, 19.5, vModel.z) * (0.25 + 0.75 * max(nModel.z, 0.0));
+    // Reentry air friction heat glow
+    float facing = max(dot(n, uVelDir), 0.0);
+    float heat = uHeat * (0.25 + 0.75 * facing * facing);
+    col += vec3(2.6, 0.9, 0.25) * heat + vec3(1.5, 1.4, 1.2) * max(heat - 0.6, 0.0);
+
+    if (uOverPicture > 0.5) col = pow(1.0 - exp(-col * 1.15), vec3(1.0 / 2.2));
+    oCol = vec4(col, 1.0);
+})";
+
+struct ShipGlbVertex {
+    float px, py, pz;
+    float nx, ny, nz;
+    float tx, ty, tz, tw;
+    float u, v;
+    float cr, cg, cb, ca;
+};
+
+GLuint makeSolidPixelTex(uint8_t r, uint8_t g, uint8_t b) {
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    const uint8_t px[4] = {r, g, b, 255};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    return t;
+}
+
+GLuint uploadGlbTexture(const Image& img, bool srgb) {
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, img.width, img.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.rgba.data());
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    return t;
+}
+
+int shipRoleFromName(const std::string& name) {
+    if (name.find("ship_canopy_glass") != std::string::npos) return 1;
+    if (name.find("ship_canopy_interior") != std::string::npos) return 2;
+    if (name.find("ship_seam_cyan") != std::string::npos) return 3;
+    if (name.find("ship_seam_gold") != std::string::npos) return 4;
+    if (name.find("ship_seam_amber") != std::string::npos) return 5;
+    if (name.find("ship_engine_core") != std::string::npos) return 6;
+    if (name.find("ship_gear") != std::string::npos) return 7;
+    if (name.find("ship_nav_") != std::string::npos) return 8;
+    return 0;
+}
+
+bool shipClearcoatFromName(const std::string& name) {
+    return name.find("ceramic") != std::string::npos || name.find("accent") != std::string::npos;
+}
+
 }  // namespace
 
-ShipRenderer::ShipRenderer() {
+ShipRenderer::ShipRenderer(const std::string& assetsDirectory) {
     depthProgram_ = makeProgram("ship shadow", kVs, kDepthFs);
     flameProgram_ = makeProgram("ship flames", kFlameVs, (std::string(kFlameFsHead) + kGas + kFlameFsMain).c_str());
     streamProgram_ = makeProgram("ship streams", kFlameVs, (std::string(kFlameFsHead) + kStream + kFlameFsMain).c_str());
     lampProgram_ = makeProgram("ship lamps", kLampVs, kLampFs);
+    const std::string glbFs = std::string("#version 450 core\n") + kGlbFsHead + kSunShadowGlsl + kCityShadowGlsl + kPbrGlsl + kGlbFsBody;
+    glbProgram_ = makeProgram("ship glb", kGlbVs, glbFs.c_str());
+    glbDepthProgram_ = makeProgram("ship glb shadow", kGlbVs, kGlbDepthFs);
+    whiteTex_ = makeSolidPixelTex(255, 255, 255);
+    flatNormalTex_ = makeSolidPixelTex(128, 128, 255);
     noise_ = makeNoiseTexture3D();
     marks_ = makeMarks();
     glGenVertexArrays(1, &emptyVao_);
@@ -821,20 +1073,36 @@ ShipRenderer::ShipRenderer() {
         glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Lamp), reinterpret_cast<void*>(offsetof(Lamp, r)));
         glEnableVertexAttribArray(2);
         glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(Lamp), reinterpret_cast<void*>(offsetof(Lamp, size)));
+
+        if (!assetsDirectory.empty()) {
+            const std::string file = std::string("ship_") + shipDesignId(design) + ".glb";
+            loadShipGlb(assetsDirectory + "/models/" + file, file.c_str(), look.glbBatches);
+        }
         if (!environment("WORMHOLE_SHIP_STATS").empty())
-            std::printf("ship (%s): %d triangles, %d seen from far, %d glows\n", shipDesignId(design), int(look.count[0] / 3), int(look.count[1] / 3), int(lamps.size()));
+            std::printf("ship (%s): %d triangles, %d seen from far, %d glows, %zu glb batches\n", shipDesignId(design), int(look.count[0] / 3),
+                        int(look.count[1] / 3), int(lamps.size()), look.glbBatches.size());
     }
     glBindVertexArray(0);
 }
 
 ShipRenderer::~ShipRenderer() {
     for (Look& look : looks_) {
+        for (const GlbBatch& b : look.glbBatches) {
+            glDeleteBuffers(1, &b.vbo);
+            glDeleteBuffers(1, &b.ibo);
+            glDeleteVertexArrays(1, &b.vao);
+        }
         glDeleteBuffers(1, &look.vbo);
         glDeleteBuffers(1, &look.lampVbo);
         glDeleteVertexArrays(1, &look.vao);
         glDeleteVertexArrays(1, &look.lampVao);
         glDeleteProgram(look.program);
     }
+    for (GLuint t : glbTextures_) glDeleteTextures(1, &t);
+    if (whiteTex_) glDeleteTextures(1, &whiteTex_);
+    if (flatNormalTex_) glDeleteTextures(1, &flatNormalTex_);
+    if (glbProgram_) glDeleteProgram(glbProgram_);
+    if (glbDepthProgram_) glDeleteProgram(glbDepthProgram_);
     glDeleteVertexArrays(1, &emptyVao_);
     glDeleteTextures(1, &noise_);
     glDeleteTextures(1, &marks_);
@@ -844,39 +1112,119 @@ ShipRenderer::~ShipRenderer() {
     glDeleteProgram(lampProgram_);
 }
 
-void ShipRenderer::draw(const ShipView& shown) {
-    ShipView view = shown;
-    if (const EngineTest& test = engineTest(); test.on) {
-        view.thrust = test.thrust;
-        view.air = test.air;
-        view.hyperspace = test.hyper;
-        view.enginesOn = true;
+bool ShipRenderer::loadShipGlb(const std::string& path, const char* label, std::vector<GlbBatch>& outBatches) {
+    model::GltfFile file;
+    std::string error;
+    std::vector<std::string> warnings;
+    if (!model::readGltf(path, file, error, warnings)) return false;
+
+    std::unordered_map<int, GLuint> uploaded;
+    auto getTex = [&](int imgIdx, bool srgb, GLuint fallback) -> GLuint {
+        if (imgIdx < 0 || size_t(imgIdx) >= file.images.size()) return fallback;
+        const int key = imgIdx * 2 + (srgb ? 1 : 0);
+        if (auto it = uploaded.find(key); it != uploaded.end()) return it->second;
+        Image decoded;
+        std::string decErr;
+        if (!decodeImage(file.images[size_t(imgIdx)].bytes, file.images[size_t(imgIdx)].mime, decoded, decErr)) {
+            uploaded[key] = fallback;
+            return fallback;
+        }
+        const GLuint tex = uploadGlbTexture(decoded, srgb);
+        glbTextures_.push_back(tex);
+        uploaded[key] = tex;
+        return tex;
+    };
+
+    std::vector<GlbBatch> batches;
+    for (const model::GltfNode& node : file.nodes) {
+        if (node.mesh < 0 || size_t(node.mesh) >= file.meshes.size()) continue;
+        for (const model::GltfPrimitive& srcPrim : file.meshes[size_t(node.mesh)]) {
+            if (srcPrim.pos.empty() || srcPrim.idx.empty()) continue;
+            model::GltfPrimitive prim = srcPrim;
+            if (prim.tan.empty() && !prim.nrm.empty() && !prim.uv0.empty()) model::generateTangents(prim);
+            const size_t nVerts = prim.vertexCount();
+            std::vector<ShipGlbVertex> verts(nVerts);
+            for (size_t i = 0; i < nVerts; ++i) {
+                float p[3], n[3] = {0, 1, 0}, t[3] = {1, 0, 0};
+                model::matPoint(node.world, &prim.pos[i * 3], p);
+                if (prim.nrm.size() >= (i + 1) * 3) model::matVector(node.world, &prim.nrm[i * 3], n);
+                const float nLen = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                if (nLen > 1e-6f) { n[0] /= nLen; n[1] /= nLen; n[2] /= nLen; }
+                float tw = 1.0f;
+                if (prim.tan.size() >= (i + 1) * 4) {
+                    model::matVector(node.world, &prim.tan[i * 4], t);
+                    const float tLen = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+                    if (tLen > 1e-6f) { t[0] /= tLen; t[1] /= tLen; t[2] /= tLen; }
+                    tw = prim.tan[i * 4 + 3];
+                }
+                const float u = prim.uv0.size() >= (i + 1) * 2 ? prim.uv0[i * 2] : 0.0f;
+                const float v = prim.uv0.size() >= (i + 1) * 2 ? prim.uv0[i * 2 + 1] : 0.0f;
+                float cr = 0.0f, cg = 1.0f, cb = 0.5f, ca = 1.0f;
+                if (prim.col.size() >= (i + 1) * 4) {
+                    cr = float(prim.col[i * 4 + 0]) / 255.0f;
+                    cg = float(prim.col[i * 4 + 1]) / 255.0f;
+                    cb = float(prim.col[i * 4 + 2]) / 255.0f;
+                    ca = float(prim.col[i * 4 + 3]) / 255.0f;
+                }
+                verts[i] = {p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1], t[2], tw, u, v, cr, cg, cb, ca};
+            }
+
+            GlbBatch batch;
+            batch.indexCount = GLsizei(prim.idx.size());
+            batch.baseTex = whiteTex_;
+            batch.mrTex = whiteTex_;
+            batch.normalTex = flatNormalTex_;
+            if (prim.material >= 0 && size_t(prim.material) < file.materials.size()) {
+                const model::ModelMaterial& m = file.materials[size_t(prim.material)];
+                std::memcpy(batch.baseColor, m.baseColor, sizeof(batch.baseColor));
+                batch.metallic = m.metallic;
+                batch.roughness = m.roughness;
+                batch.normalScale = m.normalScale;
+                std::memcpy(batch.emissive, m.emissive, sizeof(batch.emissive));
+                batch.emissiveStrength = m.emissiveStrength;
+                batch.role = shipRoleFromName(m.name);
+                batch.clearcoat = shipClearcoatFromName(m.name);
+                if (m.base.present()) batch.baseTex = getTex(m.base.image, true, whiteTex_);
+                if (m.metalRough.present()) batch.mrTex = getTex(m.metalRough.image, false, whiteTex_);
+                if (m.normal.present()) batch.normalTex = getTex(m.normal.image, false, flatNormalTex_);
+            }
+
+            glGenVertexArrays(1, &batch.vao);
+            glGenBuffers(1, &batch.vbo);
+            glGenBuffers(1, &batch.ibo);
+            glBindVertexArray(batch.vao);
+            glBindBuffer(GL_ARRAY_BUFFER, batch.vbo);
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(verts.size() * sizeof(ShipGlbVertex)), verts.data(), GL_STATIC_DRAW);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, batch.ibo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(prim.idx.size() * sizeof(uint32_t)), prim.idx.data(), GL_STATIC_DRAW);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(ShipGlbVertex), reinterpret_cast<void*>(offsetof(ShipGlbVertex, px)));
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(ShipGlbVertex), reinterpret_cast<void*>(offsetof(ShipGlbVertex, nx)));
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(ShipGlbVertex), reinterpret_cast<void*>(offsetof(ShipGlbVertex, tx)));
+            glEnableVertexAttribArray(3);
+            glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(ShipGlbVertex), reinterpret_cast<void*>(offsetof(ShipGlbVertex, u)));
+            glEnableVertexAttribArray(4);
+            glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, sizeof(ShipGlbVertex), reinterpret_cast<void*>(offsetof(ShipGlbVertex, cr)));
+            batches.push_back(batch);
+        }
     }
-    const bool shadow = sunShadowState().drawing;
-    const Look& look = looks_[int(view.design)];
-    // The light mesh for the shadow maps and for a ship that is small on the screen; between the two
-    // distances both are drawn, each in a share of the pixels that changes smoothly with the distance,
-    // so that the full one dissolves into the light one rather than being swapped for it at once.
-    const double far = view.cockpitOpen ? 0.0 : shadow ? 1.0 : smoothstep(kLightFromKm, kLightAtKm, length(view.positionKm));
-    const GLuint program = shadow ? depthProgram_ : look.program;
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_GREATER);
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
+    glBindVertexArray(0);
+    if (batches.empty()) return false;
+    std::fprintf(stderr, "ship: loaded %s (%zu batches)\n", label, batches.size());
+    outBatches = std::move(batches);
+    return true;
+}
+
+void ShipRenderer::drawGlb(const Look& look, const ShipView& view, const float* shipAxes, bool shadow) {
+    const GLuint program = shadow ? glbDepthProgram_ : glbProgram_;
     glUseProgram(program);
     setMat4(program, "uViewProj", view.viewProj);
-    // Ship frame axes in world space: x = right, y = up, -z = forward.
-    const Basis& b = view.ship;
-    const float axes[9] = {float(b.right.x), float(b.right.y), float(b.right.z), float(b.up.x), float(b.up.y), float(b.up.z),
-                           float(-b.fwd.x),  float(-b.fwd.y),  float(-b.fwd.z)};
-    glUniformMatrix3fv(glGetUniformLocation(program, "uShip"), 1, GL_FALSE, axes);
+    glUniformMatrix3fv(glGetUniformLocation(program, "uShip"), 1, GL_FALSE, shipAxes);
     setVec3(program, "uPosition", view.positionKm);
     setFloat(program, "uGear", view.gear);
-    setFloat(program, "uRamp", view.ramp);
-    setFloat(program, "uSpin", std::fmod(view.time * 0.9, 2.0 * kPi));
-    glUniform4fv(glGetUniformLocation(program, "uStairs"), 1, look.stairs);
-    glUniform3fv(glGetUniformLocation(program, "uMoves"), 1, look.moves);
+    setFloat(program, "uGroundY", shipmesh::kGroundY);
     {
         const ShipFeet feet = shipFeet(view.design);
         float legs[16] = {};
@@ -886,15 +1234,14 @@ void ShipRenderer::draw(const ShipView& shown) {
             legs[4 * i + 2] = i < feet.count ? float(view.legM[i]) : 0.0f;
         }
         glUniform4fv(glGetUniformLocation(program, "uLegs"), 4, legs);
-        setFloat(program, "uGroundY", shipmesh::kGroundY);
     }
+
     const double burn = !view.enginesOn ? 0.0 : (view.hyperspace ? 1.0 : 0.06 + 0.94 * view.thrust);
     if (!shadow) {
         setVec3(program, "uSunDir", view.sunDir);
         glUniform3f(glGetUniformLocation(program, "uSunColor"), view.sunColor[0], view.sunColor[1], view.sunColor[2]);
         if (view.hyperspace && view.enginesOn) glUniform3f(glGetUniformLocation(program, "uEngine"), 3.0f, 3.5f, 5.0f);
         else {
-            // Idling, only a faint warm glow deep in the throat; the blue fire comes with the push.
             const double push = view.enginesOn ? smoothstep(0.0, 0.25, view.thrust) : 0.0;
             const double idle = view.enginesOn ? 0.02 * (1.0 - push) : 0.0;
             glUniform3f(glGetUniformLocation(program, "uEngine"), float(0.5 * burn * push + 0.9 * idle), float(1.1 * burn * push + 0.35 * idle),
@@ -908,38 +1255,164 @@ void ShipRenderer::draw(const ShipView& shown) {
         setVec3(program, "uSkyUp", view.skyUp);
         glUniform3f(glGetUniformLocation(program, "uSkyAbove"), view.skyAbove[0], view.skyAbove[1], view.skyAbove[2]);
         glUniform3f(glGetUniformLocation(program, "uSkyBelow"), view.skyBelow[0], view.skyBelow[1], view.skyBelow[2]);
-        // The city's shadows, when there is one under the ship.
         const float site[9] = {float(view.siteEast.x), float(view.siteEast.y), float(view.siteEast.z), float(view.siteUp.x),    float(view.siteUp.y),
                                float(view.siteUp.z),   float(view.siteNorth.x), float(view.siteNorth.y), float(view.siteNorth.z)};
         glUniformMatrix3fv(glGetUniformLocation(program, "uSiteAxes"), 1, GL_FALSE, site);
         setVec3(program, "uSiteOrigin", view.siteOriginKm);
         bindSunShadows(program, view.siteOriginKm, view.siteEast, view.siteUp, view.siteNorth);
         setVec3(program, "uSunSite", dvec3(dot(view.sunDir, view.siteEast), dot(view.sunDir, view.siteUp), dot(view.sunDir, view.siteNorth)));
-        // Without a city the map is not read, and the sun always reaches the hull.
         setFloat(program, "uCityMap", view.cityHeightTex ? 1.0 : 0.0);
         if (!view.cityHeightTex) setVec3(program, "uSunSite", dvec3(0, 1, 0));
         glActiveTexture(GL_TEXTURE5);
         glBindTexture(GL_TEXTURE_2D, view.cityHeightTex);
         setInt(program, "uCityHeight", 5);
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, marks_);
-        setInt(program, "uMarks", 2);
-        const GroundTextures& built = builtTextures();
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, built.normal);
-        setInt(program, "uNormalMap", 1);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, built.albedo);
-        setInt(program, "uAlbedo", 0);
+        setInt(program, "uBaseTex", 0);
+        setInt(program, "uMrTex", 1);
+        setInt(program, "uNormalTex", 2);
     }
-    glBindVertexArray(look.vao);
-    if (far < 1.0) {
-        if (!shadow) glUniform2f(glGetUniformLocation(program, "uKeep"), float(far), 1.0f);
-        glDrawArrays(GL_TRIANGLES, look.first[0], look.count[0] - (view.cockpitOpen ? look.canopyCount : 0));
+
+    auto drawBatch = [&](const GlbBatch& b) {
+        setInt(program, "uRole", b.role);
+        if (!shadow) {
+            glUniform4fv(glGetUniformLocation(program, "uBaseColor"), 1, b.baseColor);
+            setFloat(program, "uMetallic", b.metallic);
+            setFloat(program, "uRoughness", b.roughness);
+            setFloat(program, "uNormalScale", b.normalScale);
+            glUniform3fv(glGetUniformLocation(program, "uEmissive"), 1, b.emissive);
+            setFloat(program, "uEmissiveStrength", b.emissiveStrength);
+            setFloat(program, "uClearcoat", b.clearcoat ? 1.0 : 0.0);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, b.baseTex);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, b.mrTex);
+            glActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D, b.normalTex);
+        }
+        glBindVertexArray(b.vao);
+        glDrawElements(GL_TRIANGLES, b.indexCount, GL_UNSIGNED_INT, nullptr);
+    };
+
+    // Pass 1: all opaque batches (skipping canopy glass and interior when in cockpit view)
+    for (const GlbBatch& b : look.glbBatches) {
+        if (b.role == 1 && !shadow) continue;
+        if (view.cockpitOpen && (b.role == 1 || b.role == 2)) continue;
+        if (b.role == 7 && view.gear < 0.02) continue;
+        drawBatch(b);
     }
-    if (far > 0.0) {
-        if (!shadow) glUniform2f(glGetUniformLocation(program, "uKeep"), 0.0f, float(far));
-        glDrawArrays(GL_TRIANGLES, look.first[1], look.count[1]);
+    // Pass 2: semi-transparent reflective canopy glass over interior pilot seat & console
+    if (!shadow && !view.cockpitOpen) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        for (const GlbBatch& b : look.glbBatches) {
+            if (b.role != 1) continue;
+            drawBatch(b);
+        }
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
+}
+
+void ShipRenderer::draw(const ShipView& shown) {
+    ShipView view = shown;
+    if (const EngineTest& test = engineTest(); test.on) {
+        view.thrust = test.thrust;
+        view.air = test.air;
+        view.hyperspace = test.hyper;
+        view.enginesOn = true;
+    }
+    const bool shadow = sunShadowState().drawing;
+    const Look& look = looks_[int(view.design)];
+    // Ship frame axes in world space: x = right, y = up, -z = forward.
+    const Basis& b = view.ship;
+    const float axes[9] = {float(b.right.x), float(b.right.y), float(b.right.z), float(b.up.x), float(b.up.y), float(b.up.z),
+                           float(-b.fwd.x),  float(-b.fwd.y),  float(-b.fwd.z)};
+    const double burn = !view.enginesOn ? 0.0 : (view.hyperspace ? 1.0 : 0.06 + 0.94 * view.thrust);
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_GREATER);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+
+    if (!look.glbBatches.empty()) {
+        drawGlb(look, view, axes, shadow);
+    } else {
+        // Procedural fallback when GLB asset is absent.
+        const double far = view.cockpitOpen ? 0.0 : shadow ? 1.0 : smoothstep(kLightFromKm, kLightAtKm, length(view.positionKm));
+        const GLuint program = shadow ? depthProgram_ : look.program;
+        glUseProgram(program);
+        setMat4(program, "uViewProj", view.viewProj);
+        glUniformMatrix3fv(glGetUniformLocation(program, "uShip"), 1, GL_FALSE, axes);
+        setVec3(program, "uPosition", view.positionKm);
+        setFloat(program, "uGear", view.gear);
+        setFloat(program, "uRamp", view.ramp);
+        setFloat(program, "uSpin", std::fmod(view.time * 0.9, 2.0 * kPi));
+        glUniform4fv(glGetUniformLocation(program, "uStairs"), 1, look.stairs);
+        glUniform3fv(glGetUniformLocation(program, "uMoves"), 1, look.moves);
+        {
+            const ShipFeet feet = shipFeet(view.design);
+            float legs[16] = {};
+            for (int i = 0; i < 4; ++i) {
+                legs[4 * i + 0] = i < feet.count ? float(feet.foot[i].x) : 1e6f;
+                legs[4 * i + 1] = i < feet.count ? float(feet.foot[i].z) : 1e6f;
+                legs[4 * i + 2] = i < feet.count ? float(view.legM[i]) : 0.0f;
+            }
+            glUniform4fv(glGetUniformLocation(program, "uLegs"), 4, legs);
+            setFloat(program, "uGroundY", shipmesh::kGroundY);
+        }
+        if (!shadow) {
+            setVec3(program, "uSunDir", view.sunDir);
+            glUniform3f(glGetUniformLocation(program, "uSunColor"), view.sunColor[0], view.sunColor[1], view.sunColor[2]);
+            if (view.hyperspace && view.enginesOn) glUniform3f(glGetUniformLocation(program, "uEngine"), 3.0f, 3.5f, 5.0f);
+            else {
+                // Idling, only a faint warm glow deep in the throat; the blue fire comes with the push.
+                const double push = view.enginesOn ? smoothstep(0.0, 0.25, view.thrust) : 0.0;
+                const double idle = view.enginesOn ? 0.02 * (1.0 - push) : 0.0;
+                glUniform3f(glGetUniformLocation(program, "uEngine"), float(0.5 * burn * push + 0.9 * idle), float(1.1 * burn * push + 0.35 * idle),
+                            float(2.6 * burn * push + 0.10 * idle));
+            }
+            setFloat(program, "uTime", std::fmod(view.time, 3600.0));
+            setFloat(program, "uHeat", view.heat);
+            setFloat(program, "uOverPicture", view.overPicture ? 1.0 : 0.0);
+            setFloat(program, "uThrust", !view.enginesOn ? 0.0 : (view.hyperspace ? 1.0 : view.thrust));
+            setVec3(program, "uVelDir", view.velDir);
+            setVec3(program, "uSkyUp", view.skyUp);
+            glUniform3f(glGetUniformLocation(program, "uSkyAbove"), view.skyAbove[0], view.skyAbove[1], view.skyAbove[2]);
+            glUniform3f(glGetUniformLocation(program, "uSkyBelow"), view.skyBelow[0], view.skyBelow[1], view.skyBelow[2]);
+            // The city's shadows, when there is one under the ship.
+            const float site[9] = {float(view.siteEast.x), float(view.siteEast.y), float(view.siteEast.z), float(view.siteUp.x),    float(view.siteUp.y),
+                                   float(view.siteUp.z),   float(view.siteNorth.x), float(view.siteNorth.y), float(view.siteNorth.z)};
+            glUniformMatrix3fv(glGetUniformLocation(program, "uSiteAxes"), 1, GL_FALSE, site);
+            setVec3(program, "uSiteOrigin", view.siteOriginKm);
+            bindSunShadows(program, view.siteOriginKm, view.siteEast, view.siteUp, view.siteNorth);
+            setVec3(program, "uSunSite", dvec3(dot(view.sunDir, view.siteEast), dot(view.sunDir, view.siteUp), dot(view.sunDir, view.siteNorth)));
+            // Without a city the map is not read, and the sun always reaches the hull.
+            setFloat(program, "uCityMap", view.cityHeightTex ? 1.0 : 0.0);
+            if (!view.cityHeightTex) setVec3(program, "uSunSite", dvec3(0, 1, 0));
+            glActiveTexture(GL_TEXTURE5);
+            glBindTexture(GL_TEXTURE_2D, view.cityHeightTex);
+            setInt(program, "uCityHeight", 5);
+            glActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D, marks_);
+            setInt(program, "uMarks", 2);
+            const GroundTextures& built = builtTextures();
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, built.normal);
+            setInt(program, "uNormalMap", 1);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, built.albedo);
+            setInt(program, "uAlbedo", 0);
+        }
+        glBindVertexArray(look.vao);
+        if (far < 1.0) {
+            if (!shadow) glUniform2f(glGetUniformLocation(program, "uKeep"), float(far), 1.0f);
+            glDrawArrays(GL_TRIANGLES, look.first[0], look.count[0] - (view.cockpitOpen ? look.canopyCount : 0));
+        }
+        if (far > 0.0) {
+            if (!shadow) glUniform2f(glGetUniformLocation(program, "uKeep"), 0.0f, float(far));
+            glDrawArrays(GL_TRIANGLES, look.first[1], look.count[1]);
+        }
     }
     if (!shadow) {
         // Flames and glows are light, not matter: added to the picture, without hiding anything (over

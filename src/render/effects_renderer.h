@@ -32,6 +32,14 @@ struct EffectsView {
     double air = 0;           // 0 in vacuum .. 1 in thick air: hot gas only shimmers in air
     GLuint pictureFbo = 0;    // the framebuffer being drawn into, whose colour the shimmer bends
     int width = 0, height = 0;
+
+    // Camera-local biome atmospheric weather motes near a planet's surface (on foot / low flight).
+    enum class MoteKind : uint8_t { None, Embers, Dust, Snow, Pollen, Mist };
+    MoteKind motes = MoteKind::None;
+    double moteAmount = 0;    // 0..1 (fades smoothly with altitude)
+    dvec3 camWorldKm;         // camera position in planet-centred frame (km), for world-anchored wrapping
+    dvec3 moteUp{0, 1, 0};    // local vertical away from the planet
+    float moteTint[3] = {1.0f, 1.0f, 1.0f};   // sunlit/ambient colour tint for non-emissive motes
 };
 
 class EffectsRenderer {
@@ -46,8 +54,9 @@ public:
 
 private:
     void particles(const EffectsView& view, int kind, int count, const dvec3& originKm, const dvec3 axes[3], const float color[3], double amount, double extent);
+    void drawMotes(const EffectsView& view);
 
-    GLuint particleProgram_ = 0, shimmerProgram_ = 0, noise_ = 0, vao_ = 0;
+    GLuint particleProgram_ = 0, shimmerProgram_ = 0, moteProgram_ = 0, noise_ = 0, vao_ = 0;
     GLuint copyFbo_ = 0, copyTexture_ = 0;
     int copyW_ = 0, copyH_ = 0;
 };

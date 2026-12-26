@@ -496,12 +496,22 @@ void main() {
     float sunFade;
     float sunShare = sunShadowAt(uSpin * (vRel + vNormal * 0.0002), sunFade);
     vec3 sunColor = sunTinted * (sunShare < 0.0 ? 1.0 : mix(sunShare, 1.0, sunFade)) * ringShadow(point);
-    // The clouds, a layer some kilometres up, and their shadows on the ground: what tells them from snow.
+    // The clouds, a layer some kilometres up, and their soft drifting shadows on sunlit terrain:
+    // macro weather bands from orbit plus drifting cumulus puffs near the ground, modulating direct
+    // sunlight while preserving crisp sky ambient illumination.
     vec3 cloudQ = dir * 2.3 + uSeed + vec3(uTime * 0.0006, 0.0, 0.0);
-    if (uClouds > 0.0 && uGiant == 0) {
-        vec3 toCloud = (uSunDir - dir * sunUp) * (8.0 / (uPlanetR * max(sunUp, 0.15)));
-        float shade = smoothstep(0.03, 0.16, cloudField(cloudQ + toCloud * 2.3)) * uClouds;
-        sunColor *= 1.0 - 0.55 * shade;
+    if (uClouds > 0.0 && uGiant == 0 && sunUp > 0.01) {
+        vec3 toCloud = (uSunDir - dir * sunUp) * (6.0 / (uPlanetR * max(sunUp, 0.16)));
+        vec3 qShadow = (dir + toCloud) * 2.3 + uSeed + vec3(uTime * 0.0006, 0.0, 0.0);
+        float cMacro = cloudField(qShadow);
+        float nearDetail = exp(-dist / 65.0);
+        float cPuffs = (noise(qShadow * 61.0 + 0.3 + vec3(uTime * 0.004, 0.0, uTime * 0.0015)) * 0.55
+                      + noise(qShadow * 190.0 - vec3(uTime * 0.008, 0.0, -uTime * 0.003)) * 0.30
+                      + noise(qShadow * 520.0 + vec3(uTime * 0.016, 0.0, uTime * 0.006)) * 0.15) * nearDetail;
+        float cDensity = max(cMacro, cPuffs * 0.88 - 0.015);
+        float penumbra = mix(0.14, 0.08, smoothstep(0.08, 0.55, sunUp));
+        float shade = smoothstep(0.025, 0.025 + penumbra, cDensity) * uClouds * smoothstep(0.01, 0.16, sunUp);
+        sunColor *= 1.0 - 0.60 * shade;
     }
     vec3 col;
     if (uGiant == 1) {
@@ -626,6 +636,179 @@ void main() {
         alpha = max(alpha, amount * smoothstep(-0.2, 0.1, dot(at, uSunDir)));
     }
     oCol = vec4(col, alpha);
+})";
+
+// Volumetric Polar Auroras (Aurora Borealis & Australis): sinuous vertical plasma curtains standing
+// along magnetic field lines in the upper atmosphere, visible both as glowing polar ovals from low
+// orbit and as shimmering curtains arching across the starry night sky from the ground.
+const char* kAuroraFs = R"(#version 450 core
+in vec2 vNdc;
+uniform vec3 uRight, uUp, uFwd;
+uniform vec2 uTan;
+uniform vec3 uPlanetUp, uSunDir, uMagAxis, uSeed;
+uniform float uCamR, uPlanetR, uRBase, uRTop, uCBase, uCTop, uCPlanet;
+uniform float uNearKm, uTime, uAuroraStrength, uClouds, uAlt;
+uniform sampler3D uNoise;
+out vec4 oCol;
+
+float noise(vec3 p) { return texture(uNoise, p).r - 0.5; }
+// Spatial-only interleaved gradient noise for banding-free raymarching with zero temporal flicker.
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+void main() {
+    vec3 dir = normalize(uRight * (vNdc.x * uTan.x) + uUp * (vNdc.y * uTan.y) + uFwd);
+    float mu = dot(dir, uPlanetUp);
+    float b = uCamR * mu;
+    float discTop = b * b - uCTop;
+    float discBase = b * b - uCBase;
+    float discPlanet = b * b - uCPlanet;
+
+    float t0, t1;
+    if (uCTop > 0.0) {
+        if (b >= 0.0 || discTop <= 0.0) discard;
+        float sTop = sqrt(discTop);
+        t0 = uCTop / (sTop - b);
+        t1 = sTop - b;
+        if (discPlanet >= 0.0) {
+            float tPlanet = uCPlanet / (sqrt(discPlanet) - b);
+            t1 = min(t1, tPlanet);
+        }
+    } else if (uCBase < 0.0) {
+        if (b < 0.0 && discPlanet >= 0.0) discard;
+        float sBase = sqrt(max(discBase, 0.0));
+        float sTop = sqrt(max(discTop, 0.0));
+        t0 = b > 0.0 ? -uCBase / (b + sBase) : sBase - b;
+        t1 = b > 0.0 ? -uCTop / (b + sTop) : sTop - b;
+    } else {
+        t0 = 0.0;
+        float sTop = sqrt(max(discTop, 0.0));
+        t1 = b > 0.0 ? -uCTop / (b + sTop) : sTop - b;
+        if (b < 0.0 && discPlanet >= 0.0) {
+            float tPlanet = uCPlanet / (sqrt(discPlanet) - b);
+            t1 = min(t1, tPlanet);
+        }
+    }
+    if (t1 <= t0) discard;
+
+    // Limit extreme horizon path lengths so grazing rays remain crisp and fast.
+    float shellThick = uRTop - uRBase;
+    float maxSpan = shellThick * 16.0;
+    t1 = min(t1, t0 + maxSpan);
+
+    const int kSteps = 40;
+    float dt = (t1 - t0) / float(kSteps);
+    float jitter = ign(gl_FragCoord.xy);
+    vec3 camRel = uPlanetUp * uCamR;
+
+    // Orthonormal magnetic dipole frame so ribbons flow naturally around the magnetic oval.
+    vec3 magRef = abs(uMagAxis.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
+    vec3 magX = normalize(cross(uMagAxis, magRef));
+    vec3 magZ = cross(uMagAxis, magX);
+
+    // Gentle, continuous drift speeds for smooth hypnotic motion across back-to-back frames.
+    vec3 drift1 = vec3(uTime * 0.010, -uTime * 0.004, uTime * 0.007);
+    vec3 drift2 = vec3(-uTime * 0.015, uTime * 0.006, uTime * 0.011);
+    vec3 driftRays = vec3(uTime * 0.022, 0.0, -uTime * 0.018);
+
+    vec3 accum = vec3(0.0);
+    float densitySum = 0.0;
+    float normStep = dt / max(shellThick, 1e-4);
+
+    for (int i = 0; i < kSteps; ++i) {
+        float t = t0 + (float(i) + jitter) * dt;
+        vec3 p = camRel + dir * t;
+        float r = length(p);
+        if (r < uRBase || r > uRTop) continue;
+
+        float h = (r - uRBase) / shellThick;
+        vec3 u = p / r;
+
+        // Visible on night side and deep twilight; fades cleanly into daylight.
+        float sunUp = dot(u, uSunDir);
+        float nightMask = 1.0 - smoothstep(-0.20, 0.05, sunUp);
+        if (nightMask <= 0.001) continue;
+
+        // Magnetic latitude and seamless azimuthal direction around the magnetic pole.
+        float signedLat = dot(u, uMagAxis);
+        float magLat = abs(signedLat);
+        if (magLat < 0.70) continue;
+        float hemi = signedLat >= 0.0 ? 1.0 : -1.0;
+        vec2 eq = vec2(dot(u, magX), dot(u, magZ));
+        vec2 eqDir = eq / max(length(eq), 1e-4);
+
+        // Sinuous, folded concentric auroral ribbons leaving a dark polar cap inside the oval.
+        vec3 qOval = vec3(eqDir * 1.9, hemi * 0.7) + uSeed;
+        float bend1 = noise(qOval + drift1) * 0.058 + noise(qOval * 2.6 - drift2) * 0.026;
+        float bend2 = noise(qOval * 1.65 + 0.41 - drift1 * 0.8) * 0.052 + noise(qOval * 3.3 + drift2) * 0.022;
+        float bend3 = noise(qOval * 2.2 + 0.77 + drift2 * 0.7) * 0.042;
+
+        float d1 = abs(magLat - (0.916 + bend1));
+        float rib1 = exp(-d1 * d1 / (0.011 * 0.011)) + 0.26 * exp(-d1 * d1 / (0.032 * 0.032));
+        float d2 = abs(magLat - (0.870 + bend2));
+        float rib2 = (exp(-d2 * d2 / (0.0095 * 0.0095)) + 0.22 * exp(-d2 * d2 / (0.028 * 0.028))) * 0.84;
+        float d3 = abs(magLat - (0.828 + bend3));
+        float rib3 = exp(-d3 * d3 / (0.015 * 0.015)) * 0.45;
+
+        // Azimuthal curtain swells & natural dark breaks along the oval.
+        float arc1 = smoothstep(-0.24, 0.26, noise(vec3(eqDir * 2.5, hemi * 0.5) + uSeed + drift1 * 1.1));
+        float arc2 = smoothstep(-0.20, 0.28, noise(vec3(eqDir * 3.3, hemi * 1.3) + uSeed.yzx - drift2));
+        float arc3 = smoothstep(-0.12, 0.34, noise(vec3(eqDir * 2.8, hemi * 2.1) + uSeed.zxy + drift1));
+        float curtain = rib1 * (0.28 + 0.72 * arc1) + rib2 * (0.22 + 0.78 * arc2) + rib3 * arc3;
+        if (curtain <= 0.002) continue;
+
+        // Fine vertical field-line striations (shimmering rays running along radial direction).
+        float rayN = noise(vec3(eqDir * 18.0, magLat * 6.0) + uSeed + driftRays)
+                   + 0.48 * noise(vec3(eqDir * 40.0, magLat * 10.0) - driftRays * 1.3);
+        float rays = 0.44 + 0.56 * smoothstep(-0.22, 0.32, rayN);
+        curtain *= rays;
+
+        // Vertical altitude profile: sharp luminous lower edge (~100 km), silky tapering upper tips.
+        float vert = smoothstep(0.0, 0.10, h) * exp(-h * 2.65) * smoothstep(1.0, 0.76, h);
+        vert *= 0.90 + 0.10 * sin(h * 8.0 - uTime * 0.75 + bend2 * 25.0);
+
+        float d = curtain * vert * nightMask;
+        if (d <= 0.0005) continue;
+
+        // Authentic altitude emission spectrum:
+        // Lower energetic fringe (N2+ magenta-pink) -> 557.7nm emerald green -> teal -> 630nm violet/crimson.
+        vec3 cEmerald = vec3(0.11, 0.98, 0.45);
+        vec3 cTeal    = vec3(0.06, 0.80, 0.82);
+        vec3 cViolet  = vec3(0.56, 0.16, 0.86);
+        vec3 cCrimson = vec3(0.76, 0.12, 0.42);
+        vec3 colH = mix(cEmerald, cTeal, smoothstep(0.14, 0.42, h));
+        colH = mix(colH, cViolet, smoothstep(0.38, 0.72, h));
+        colH = mix(colH, cCrimson, smoothstep(0.70, 0.96, h));
+        float fringe = (1.0 - smoothstep(0.0, 0.085, h)) * smoothstep(0.45, 0.95, curtain);
+        colH = mix(colH, vec3(0.90, 0.20, 0.56), fringe * 0.42);
+
+        float w = d * normStep;
+        accum += colH * w;
+        densitySum += w;
+    }
+
+    if (densitySum <= 1e-5) discard;
+
+    // Softly compress grazing limb accumulation so curtains stay lush and translucent, never flat white.
+    float softScale = (1.0 - exp(-densitySum * 1.65)) / max(densitySum, 1e-5);
+    vec3 col = accum * softScale * uAuroraStrength * 1.25;
+
+    // Ground view: slightly subtler to preserve the Milky Way, and softly dimmed behind thick clouds.
+    float fromSpace = smoothstep(uPlanetR * 0.025, uPlanetR * 0.12, uAlt);
+    col *= mix(0.68, 1.05, fromSpace);
+    if (uClouds > 0.0 && uAlt < 6.0 && mu > 0.0) {
+        float rc = uPlanetR + 6.0;
+        float c = (uCamR - rc) * (uCamR + rc);
+        float tc = -c / (b + sqrt(max(b * b - c, 0.0)));
+        vec3 at = normalize(camRel + dir * tc);
+        vec3 qc = at * 2.3 + uSeed + vec3(uTime * 0.0006, 0.0, 0.0);
+        float cd = noise(qc) * 0.6 + noise(qc * 2.7 + 0.4) * 0.3 + noise(qc * 7.9 + 0.8) * 0.15;
+        float cover = smoothstep(0.02, 0.12, cd) * uClouds * exp(-tc / 95.0);
+        col *= 1.0 - 0.65 * cover;
+    }
+
+    float tDepth = max(t0, 0.001);
+    gl_FragDepth = uNearKm / max(tDepth * dot(dir, uFwd), uNearKm);
+    oCol = vec4(col, 1.0);
 })";
 
 // The smoke of a volcano: a sheet that faces the camera, standing on the floor of the crater, on which a
@@ -1028,6 +1211,7 @@ PlanetRenderer::PlanetRenderer(JobSystem& jobs) : jobs_(jobs) {
     const std::string skyFs = std::string(kSkyFsHead) + kAtmosphereGlsl + kSkyFsBody;
     terrainProgram_ = makeProgram("terrain", kTerrainVs, terrainFs.c_str());
     skyProgram_ = makeProgram("sky", kSkyVs, skyFs.c_str());
+    auroraProgram_ = makeProgram("aurora", kSkyVs, kAuroraFs);
     starProgram_ = makeProgram("star", kSkyVs, kStarFs);
     dotProgram_ = makeProgram("dot", kDotVs, kDotFs);
     ringProgram_ = makeProgram("ring", kRingVs, kRingFs);
@@ -1088,6 +1272,7 @@ PlanetRenderer::~PlanetRenderer() {
     glDeleteVertexArrays(1, &emptyVao_);
     glDeleteProgram(terrainProgram_);
     glDeleteProgram(skyProgram_);
+    glDeleteProgram(auroraProgram_);
     glDeleteProgram(starProgram_);
     glDeleteProgram(dotProgram_);
     glDeleteProgram(ringProgram_);
@@ -1651,6 +1836,54 @@ void PlanetRenderer::drawPlanet(int index, const FrameView& systemView) {
         glDrawElements(GL_TRIANGLES, chunkIndexCount_, GL_UNSIGNED_INT, nullptr);
     }
     glBindVertexArray(0);
+
+    // Polar Auroras (Aurora Borealis / Australis): volumetric plasma curtains hugging the upper
+    // atmosphere around the magnetic poles of magnetized Terran, Ocean, and Ice worlds.
+    const bool hasAurora = atm.strength > 0.0f && pixels > 18.0 &&
+                           (planet.type == PlanetType::Terran || planet.type == PlanetType::Ocean || planet.type == PlanetType::Ice);
+    if (hasAurora) {
+        Rng auroraRng(planet.seed ^ 0x4155524F5241ull);
+        const double tilt = (10.0 + 6.0 * auroraRng.uniform()) * (kPi / 180.0);
+        const double az = auroraRng.uniform() * 2.0 * kPi;
+        const dvec3 magAxis = normalize(dvec3(std::sin(tilt) * std::cos(az), std::cos(tilt), std::sin(tilt) * std::sin(az)));
+        const double strength = (0.95 + 0.35 * auroraRng.uniform()) * (planet.type == PlanetType::Ice ? 1.15 : 1.0);
+        const double rBase = radius * 1.0155;
+        const double rTop = radius * 1.049;
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_GREATER);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        glUseProgram(auroraProgram_);
+        setVec3(auroraProgram_, "uRight", view.basis.right);
+        setVec3(auroraProgram_, "uUp", view.basis.up);
+        setVec3(auroraProgram_, "uFwd", view.basis.fwd);
+        glUniform2f(glGetUniformLocation(auroraProgram_, "uTan"), float(view.tanHalfFovY * view.aspect), float(view.tanHalfFovY));
+        setVec3(auroraProgram_, "uPlanetUp", up);
+        setVec3(auroraProgram_, "uSunDir", sunDir);
+        setVec3(auroraProgram_, "uMagAxis", magAxis);
+        glUniform3f(glGetUniformLocation(auroraProgram_, "uSeed"), seed[0], seed[1], seed[2]);
+        setFloat(auroraProgram_, "uCamR", camR);
+        setFloat(auroraProgram_, "uPlanetR", radius);
+        setFloat(auroraProgram_, "uRBase", rBase);
+        setFloat(auroraProgram_, "uRTop", rTop);
+        setFloat(auroraProgram_, "uCBase", (camR - rBase) * (camR + rBase));
+        setFloat(auroraProgram_, "uCTop", (camR - rTop) * (camR + rTop));
+        setFloat(auroraProgram_, "uCPlanet", std::max((camR - ground) * (camR + ground), 1e-6));
+        setFloat(auroraProgram_, "uNearKm", double(view.viewProj.m[14]));
+        setFloat(auroraProgram_, "uTime", view.time);
+        setFloat(auroraProgram_, "uAuroraStrength", strength);
+        setFloat(auroraProgram_, "uClouds", clouds);
+        setFloat(auroraProgram_, "uAlt", std::max(camR - radius, 0.0));
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_3D, noise_);
+        setInt(auroraProgram_, "uNoise", 0);
+        glBindVertexArray(emptyVao_);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
 
     // The smoke of the volcanoes of a lava world that has air to hold it, far to near.
     constexpr double kPlumesWithinKm = 300.0;

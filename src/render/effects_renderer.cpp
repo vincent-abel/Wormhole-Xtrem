@@ -141,6 +141,125 @@ void main() {
     oCol = vec4(texture(uPicture, moved).rgb, clamp(mask * 4.0, 0.0, 1.0));
 })";
 
+// Camera-local biome atmospheric weather motes (lava embers, desert dust, ice snow, terran pollen,
+// ocean mist) wrapped in a world-anchored 3D box around the camera for zero-CPU, zero-pop drift.
+const char* kMoteVs = R"(#version 450 core
+uniform mat4 uViewProj;
+uniform vec3 uCamRight, uCamUp;
+uniform mat3 uAxes;          // local planet frame: east, up, north
+uniform vec3 uCamWrap;       // camera position in local frame modulo uBoxM (metres)
+uniform float uTime, uAmount, uBoxM;
+uniform int uMoteKind;       // 1 Embers, 2 Dust, 3 Snow, 4 Pollen, 5 Mist
+out vec2 vCorner; out float vFade; out float vSeed;
+float hash1(float x) { return fract(sin(x * 91.3458) * 47453.5453); }
+void main() {
+    int id = gl_VertexID / 6, corner = gl_VertexID % 6;
+    vec2 q = vec2(corner == 1 || corner == 2 || corner == 4 ? 1.0 : -1.0,
+                  corner == 2 || corner == 4 || corner == 5 ? 1.0 : -1.0);
+    float k = float(id);
+    float h1 = hash1(k * 1.37 + 0.11);
+    float h2 = hash1(k * 2.71 + 0.37);
+    float h3 = hash1(k * 4.19 + 0.73);
+    float h4 = hash1(k * 6.13 + 0.29);
+    float h5 = hash1(k * 8.53 + 0.61);
+
+    vec3 base = vec3(h1, h2, h3) * uBoxM;
+    vec3 drift = vec3(0.0);
+    float size = 0.03;
+    float stretchX = 1.0, stretchY = 1.0;
+
+    if (uMoteKind == 1) {
+        // Lava embers: rising warm thermal sparks with swirling buoyancy.
+        float rise = 0.95 + 1.25 * h4;
+        float ph = h5 * 6.2832;
+        drift = vec3(0.35 * uTime + 1.3 * sin(uTime * 0.45 + ph),
+                     rise * uTime,
+                     0.25 * uTime + 1.1 * cos(uTime * 0.38 + ph * 1.3));
+        size = 0.022 + 0.042 * h4 * h5;
+        stretchY = 1.45;
+    } else if (uMoteKind == 2) {
+        // Desert dust: steady golden wind-drifted motes with gentle undulation.
+        float wind = 1.8 + 1.5 * h4;
+        float ph = h5 * 6.2832;
+        drift = vec3(wind * uTime,
+                     0.35 * sin(uTime * 0.55 + ph),
+                     wind * 0.38 * uTime + 0.5 * cos(uTime * 0.42 + ph));
+        size = 0.020 + 0.034 * h4;
+        stretchX = 1.35;
+    } else if (uMoteKind == 3) {
+        // Ice snow: gentle drifting snow crystals swaying down in a light breeze.
+        float fall = 0.55 + 0.60 * h4;
+        float ph = h5 * 6.2832;
+        drift = vec3(0.45 * uTime + 0.85 * sin(uTime * 0.52 + ph),
+                     -fall * uTime,
+                     0.30 * uTime + 0.75 * cos(uTime * 0.44 + ph * 1.2));
+        size = 0.022 + 0.030 * h4;
+    } else if (uMoteKind == 4) {
+        // Terran pollen: delicate sunlit motes floating lazily in warm air.
+        float ph = h5 * 6.2832;
+        drift = vec3((0.20 + 0.25 * h4) * uTime + 0.65 * sin(uTime * 0.32 + ph),
+                     0.28 * sin(uTime * 0.27 + ph * 1.4),
+                     (0.12 + 0.18 * h4) * uTime + 0.55 * cos(uTime * 0.29 + ph));
+        size = 0.016 + 0.022 * h4;
+    } else {
+        // Ocean coastal mist: subtle fine spray/mist motes drifting on sea air.
+        float ph = h5 * 6.2832;
+        drift = vec3((0.55 + 0.45 * h4) * uTime + 0.55 * sin(uTime * 0.35 + ph),
+                     0.18 * sin(uTime * 0.30 + ph * 1.2),
+                     (0.30 + 0.25 * h4) * uTime + 0.45 * cos(uTime * 0.31 + ph));
+        size = 0.022 + 0.030 * h4;
+    }
+
+    vec3 rel = mod(base + drift - uCamWrap + 0.5 * uBoxM, uBoxM) - 0.5 * uBoxM;
+    float d = length(rel);
+    float fade = uAmount * smoothstep(0.9, 2.8, d) * smoothstep(0.5 * uBoxM, 0.30 * uBoxM, d);
+    vec3 centreKm = (uAxes * rel) * 0.001;
+    vec3 pos = centreKm + (uCamRight * (q.x * size * stretchX) + uCamUp * (q.y * size * stretchY)) * 0.001;
+
+    vCorner = q;
+    vFade = fade;
+    vSeed = h5;
+    gl_Position = uViewProj * vec4(pos, 1.0);
+})";
+
+const char* kMoteFs = R"(#version 450 core
+in vec2 vCorner; in float vFade; in float vSeed;
+uniform vec3 uTint;
+uniform float uTime;
+uniform int uMoteKind;
+out vec4 oCol;
+void main() {
+    float r2 = dot(vCorner, vCorner);
+    if (r2 > 1.0 || vFade <= 0.002) discard;
+    float soft = exp(-r2 * 3.4) * (1.0 - r2);
+    if (uMoteKind == 1) {
+        // Glowing lava embers: bright golden core -> warm orange -> deep ember red.
+        float pulse = 0.72 + 0.28 * sin(uTime * 2.1 + vSeed * 25.13);
+        float core = exp(-r2 * 7.5);
+        vec3 col = mix(vec3(1.0, 0.22, 0.03), vec3(1.0, 0.68, 0.16), smoothstep(0.0, 0.65, soft));
+        col = mix(col, vec3(1.0, 0.94, 0.65), core * 0.65);
+        oCol = vec4(col * (soft * 0.95 + core * 0.55) * vFade * pulse, 1.0);
+    } else if (uMoteKind == 2) {
+        // Golden desert dust motes.
+        vec3 col = vec3(0.96, 0.78, 0.48) * uTint;
+        oCol = vec4(col, soft * vFade * 0.34);
+    } else if (uMoteKind == 3) {
+        // Crisp crystalline snow flakes.
+        float glint = 0.85 + 0.15 * sin(uTime * 1.8 + vSeed * 19.0);
+        float core = exp(-r2 * 6.5);
+        vec3 col = vec3(0.93, 0.97, 1.0) * uTint * glint;
+        oCol = vec4(col, (soft * 0.48 + core * 0.22) * vFade);
+    } else if (uMoteKind == 4) {
+        // Subtle sunlit Terran pollen motes.
+        vec3 col = vec3(1.0, 0.95, 0.78) * uTint;
+        oCol = vec4(col, soft * vFade * 0.28);
+    } else {
+        // Subtle cool coastal mist motes.
+        vec3 col = vec3(0.86, 0.94, 1.0) * uTint;
+        oCol = vec4(col, soft * vFade * 0.24);
+    }
+})";
+
 void setAxes(GLuint prog, const char* name, const dvec3 axes[3]) {
     const float m[9] = {float(axes[0].x), float(axes[0].y), float(axes[0].z), float(axes[1].x), float(axes[1].y),
                         float(axes[1].z), float(axes[2].x), float(axes[2].y), float(axes[2].z)};
@@ -152,6 +271,7 @@ void setAxes(GLuint prog, const char* name, const dvec3 axes[3]) {
 EffectsRenderer::EffectsRenderer() {
     particleProgram_ = makeProgram("effect particles", kParticleVs, kParticleFs);
     shimmerProgram_ = makeProgram("heat shimmer", kShimmerVs, kShimmerFs);
+    moteProgram_ = makeProgram("atmospheric motes", kMoteVs, kMoteFs);
     noise_ = makeNoiseTexture3D();
     glGenVertexArrays(1, &vao_);
 }
@@ -159,6 +279,7 @@ EffectsRenderer::EffectsRenderer() {
 EffectsRenderer::~EffectsRenderer() {
     glDeleteProgram(particleProgram_);
     glDeleteProgram(shimmerProgram_);
+    glDeleteProgram(moteProgram_);
     glDeleteTextures(1, &noise_);
     glDeleteVertexArrays(1, &vao_);
     if (copyFbo_) {
@@ -187,15 +308,54 @@ void EffectsRenderer::particles(const EffectsView& view, int kind, int count, co
     glDrawArrays(GL_TRIANGLES, 0, count * 6);
 }
 
+void EffectsRenderer::drawMotes(const EffectsView& view) {
+    if (view.motes == EffectsView::MoteKind::None || view.moteAmount <= 0.01) return;
+    const int kind = int(view.motes);
+    const double boxM = view.motes == EffectsView::MoteKind::Snow ? 34.0 : 26.0;
+    const int count = view.motes == EffectsView::MoteKind::Embers ? 480
+                    : view.motes == EffectsView::MoteKind::Snow   ? 380
+                    : view.motes == EffectsView::MoteKind::Dust   ? 300
+                                                                  : 260;
+    const dvec3 up = normalize(view.moteUp);
+    const dvec3 east = normalize(cross(up, std::fabs(up.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0)));
+    const dvec3 north = cross(east, up);
+    const dvec3 axes[3] = {east, up, north};
+    auto wrapM = [&](double km) {
+        const double m = km * 1000.0;
+        return float(m - std::floor(m / boxM) * boxM);
+    };
+    const float camWrap[3] = {wrapM(dot(view.camWorldKm, east)), wrapM(dot(view.camWorldKm, up)), wrapM(dot(view.camWorldKm, north))};
+
+    if (view.motes == EffectsView::MoteKind::Embers) glBlendFunc(GL_ONE, GL_ONE);
+    else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    glUseProgram(moteProgram_);
+    setMat4(moteProgram_, "uViewProj", view.viewProj);
+    setVec3(moteProgram_, "uCamRight", view.camera.right);
+    setVec3(moteProgram_, "uCamUp", view.camera.up);
+    setAxes(moteProgram_, "uAxes", axes);
+    glUniform3fv(glGetUniformLocation(moteProgram_, "uCamWrap"), 1, camWrap);
+    setFloat(moteProgram_, "uTime", std::fmod(view.time, 3600.0));
+    setFloat(moteProgram_, "uAmount", view.moteAmount);
+    setFloat(moteProgram_, "uBoxM", boxM);
+    setInt(moteProgram_, "uMoteKind", kind);
+    glUniform3fv(glGetUniformLocation(moteProgram_, "uTint"), 1, view.moteTint);
+    glDrawArrays(GL_TRIANGLES, 0, count * 6);
+}
+
 void EffectsRenderer::draw(const EffectsView& view) {
     const double burn = view.hyperspace ? 1.0 : view.thrust;
-    if (burn < 0.01 && view.dust < 0.01 && view.heat < 0.01) return;
+    const bool hasMotes = view.motes != EffectsView::MoteKind::None && view.moteAmount > 0.01;
+    if (burn < 0.01 && view.dust < 0.01 && view.heat < 0.01 && !hasMotes) return;
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_GREATER);
     glDepthMask(GL_FALSE);
     glDisable(GL_CULL_FACE);
     glEnable(GL_BLEND);
     glBindVertexArray(vao_);
+
+    // Ambient biome weather motes near a planet's surface.
+    if (hasMotes) drawMotes(view);
 
     // Dust, under everything else.
     if (view.dust > 0.01) {

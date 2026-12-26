@@ -131,7 +131,7 @@ private:
         int planet = -1, face = 0;
         double u = 0, v = 0;     // on the face, -1 .. 1
     } nadir_;                    // the ground under the camera, of the planet being drawn
-    GLuint terrainProgram_ = 0, skyProgram_ = 0, starProgram_ = 0, dotProgram_ = 0, ringProgram_ = 0;
+    GLuint terrainProgram_ = 0, skyProgram_ = 0, auroraProgram_ = 0, starProgram_ = 0, dotProgram_ = 0, ringProgram_ = 0;
     GLuint ringVao_ = 0, ringVbo_ = 0;
     GLuint plumeProgram_ = 0;     // the smoke of volcanoes
     GLuint ringDotProgram_ = 0, rockProgram_ = 0, rockVao_ = 0, rockVbo_ = 0;

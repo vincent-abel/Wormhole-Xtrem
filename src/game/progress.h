@@ -20,6 +20,7 @@
 #include "world/gate_state.h"
 #include "world/quest.h"
 #include "world/resources.h"
+#include "world/trade.h"
 #include "world/types.h"
 
 namespace wx {
@@ -42,6 +43,7 @@ struct UniverseProgress {
     NodeNotes notes;                         // of what lies on the ground
     std::array<std::vector<ScanLock>, 2> locks;   // of the probes, by ScanScale
     FindEarthQuest findEarth;                // "Find Earth" long-term quest state
+    TradeState trade;                        // trade cargo hold & visited market states
 };
 
 class Progress {

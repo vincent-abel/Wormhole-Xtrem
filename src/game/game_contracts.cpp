@@ -35,6 +35,8 @@ void Game::toggleContractUi() {
     contractUi_ = !contractUi_;
     if (contractUi_) {
         if (atLivingSettlement()) refreshContracts();
+        if (atTradeMarket()) currentMarket();
+        if (atPlayerOutpost() && !atLivingSettlement()) tradeTab_ = true;
         if (mouseLook_) setMouseLook(false);
     }
 }
@@ -146,6 +148,12 @@ bool Game::contractUiKey(int key) {
         contractUi_ = false;
         return true;
     }
+    if (tradeTab_) return tradeUiKey(key);
+    if (key == GLFW_KEY_TAB) {
+        tradeTab_ = true;
+        if (atTradeMarket()) currentMarket();
+        return true;
+    }
     if (key >= GLFW_KEY_1 && key <= GLFW_KEY_3) {
         acceptContract(key - GLFW_KEY_1);
         return true;
@@ -171,6 +179,10 @@ bool Game::contractUiKey(int key) {
 
 void Game::drawContractUi() {
     if (!contractUi_) return;
+    if (tradeTab_) {
+        drawTradeUi();
+        return;
+    }
     TextRenderer& t = *text_;
     ui::Canvas& ui = *ui_;
     using ui::Tone;
@@ -182,7 +194,7 @@ void Game::drawContractUi() {
     const ui::Rect inside = ui.window(
         {std::round(cx - w / 2), std::round(std::max(ui.px(60), (H - h) / 2)), w, h},
         "Courier Contracts & Settlement Market",
-        keyName(settings_.key[int(Action::Contracts)]) + " or Esc closes");
+        "Tab: Trade Market   " + keyName(settings_.key[int(Action::Contracts)]) + " or Esc closes");
 
     float y = inside.y;
     const float step = lh + ui.px(8);

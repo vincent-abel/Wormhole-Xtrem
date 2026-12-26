@@ -63,6 +63,7 @@ add_library(wx_core STATIC
   src/world/gate_state.cpp
   src/world/resources.cpp
   src/world/contracts.cpp
+  src/world/trade.cpp
   src/world/quest.cpp
   src/world/probe_scan.cpp
   src/world/wormholes.cpp
@@ -208,6 +209,7 @@ if(WX_BUILD_GAME)
     src/game/game_bookmarks.cpp
     src/game/game_build.cpp
     src/game/game_contracts.cpp
+    src/game/game_trade.cpp
     src/game/game_drive.cpp
     src/game/game_flight.cpp
     src/game/game_foot.cpp
@@ -418,6 +420,9 @@ add_test(NAME settlements COMMAND test_settlements)
 add_executable(test_contracts tests/test_contracts.cpp)
 target_link_libraries(test_contracts PRIVATE wx_core)
 add_test(NAME contracts COMMAND test_contracts)
+add_executable(test_trade tests/test_trade.cpp)
+target_link_libraries(test_trade PRIVATE wx_core)
+add_test(NAME trade COMMAND test_trade)
 add_executable(test_quest tests/test_quest.cpp)
 target_link_libraries(test_quest PRIVATE wx_core)
 add_test(NAME quest COMMAND test_quest)

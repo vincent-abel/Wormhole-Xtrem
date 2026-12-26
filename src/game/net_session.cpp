@@ -77,6 +77,7 @@ void NetSession::update(double dt, const NetSituation& at) {
     if (const std::optional<PlanetKey> cur = at.planet()) {
         if (!subscribed_ || subscribedPlanet_ != *cur) {
             client_->subscribePlanet(*cur);
+            client_->queryMarket(*cur);
             subscribed_ = true;
             subscribedPlanet_ = *cur;
         }
@@ -141,6 +142,8 @@ void NetSession::receive(const NetSituation& at) {
     }
     auto boards = client_->drainLeaderboards();
     if (!boards.empty()) leaderboard_ = std::move(boards.back().rows);
+    for (const net::MarketSnapshotMsg& snap : client_->drainMarketSnapshots()) host_.marketSnapshot(snap);
+    for (const net::MarketUpdateMsg& upd : client_->drainMarketUpdates()) host_.marketUpdate(upd);
 }
 
 bool NetSession::answered(const net::ActionResultMsg& r) {
@@ -170,6 +173,14 @@ bool NetSession::answered(const net::ActionResultMsg& r) {
         host_.notify(ok ? r.message : "Not named: " + r.message);
         return true;
     }
+    for (auto it = marketTradeRequests_.begin(); it != marketTradeRequests_.end(); ++it) {
+        if (it->id != r.requestId) continue;
+        const MarketTradeRequest req = *it;
+        marketTradeRequests_.erase(it);
+        host_.marketTradeAnswered(req.planet, req.commodity, req.quantity, req.isBuy, ok,
+                                  int64_t(r.createdId), r.message);
+        return true;
+    }
     return false;
 }
 
@@ -178,6 +189,9 @@ void NetSession::dropRequests() {
     // Taken out first: the game may ask for something else while it is told.
     for (const auto& [id, gate] : std::exchange(coreRequests_, {})) host_.coreAnswered(gate, false, why);
     for (const TakeRequest& t : std::exchange(takeRequests_, {})) host_.takeRefused(t.planet, t.resource, why);
+    for (const MarketTradeRequest& m : std::exchange(marketTradeRequests_, {})) {
+        host_.marketTradeAnswered(m.planet, m.commodity, m.quantity, m.isBuy, false, 0, why);
+    }
     nameRequests_.clear();
 }
 
@@ -250,6 +264,16 @@ bool NetSession::installCore(const PlanetKey& gate) {
 bool NetSession::takeResource(const PlanetKey& planet, uint32_t resource) {
     const uint32_t id = online() ? client_->takeResource(planet, resource) : 0;
     if (id) takeRequests_.push_back({id, planet, resource});
+    return id != 0;
+}
+
+void NetSession::queryMarket(const PlanetKey& planet) {
+    if (online()) client_->queryMarket(planet);
+}
+
+bool NetSession::marketTrade(const PlanetKey& planet, Commodity commodity, int quantity, bool isBuy) {
+    const uint32_t id = online() ? client_->marketTrade(planet, uint8_t(commodity), int32_t(quantity), isBuy) : 0;
+    if (id) marketTradeRequests_.push_back({id, planet, commodity, quantity, isBuy});
     return id != 0;
 }
 

@@ -104,12 +104,13 @@ double midPriceDouble(const MarketState& market, uint64_t universeSeed, int idx)
     return base * prof * jitter * dyn;
 }
 
-double priceShiftStep(int targetStock, int qty) {
+}  // namespace
+
+double marketPriceShiftStep(int targetStock, int qty) {
+    if (qty <= 0) return 0.0;
     const double depth = std::max(10.0, double(targetStock));
     return 0.35 * double(qty) / depth;
 }
-
-}  // namespace
 
 const CommoditySpec& commoditySpec(Commodity c) { return kSpecs[size_t(commodityIndex(c))]; }
 
@@ -183,24 +184,29 @@ void updateOutpostModules(MarketState& market, uint64_t universeSeed, int newMod
     }
 }
 
+void recoverCommodity(MarketCommodityState& item, uint64_t lastUpdateSec, uint64_t nowSec) {
+    if (nowSec <= lastUpdateSec) return;
+    const double dt = double(nowSec - lastUpdateSec);
+    const double alpha = 1.0 - std::exp(-dt / kMarketRecoveryTauSec);
+    item.priceFactor = std::clamp(item.priceFactor + (1.0 - item.priceFactor) * alpha,
+                                  kMinPriceFactor, kMaxPriceFactor);
+    if (std::fabs(item.priceFactor - 1.0) < 1e-4) item.priceFactor = 1.0;
+
+    if (item.stock != item.targetStock) {
+        const int diff = item.targetStock - item.stock;
+        int step = int(std::llround(double(diff) * alpha));
+        if (step == 0 && dt >= 120.0) step = diff > 0 ? 1 : -1;
+        item.stock = std::clamp(item.stock + step, 0, std::max(item.targetStock * 3, 1));
+    }
+}
+
 void recoverMarket(MarketState& market, uint64_t nowSec) {
     if (nowSec <= market.lastUpdateSec) {
         if (market.lastUpdateSec == 0) market.lastUpdateSec = nowSec;
         return;
     }
-    const double dt = double(nowSec - market.lastUpdateSec);
-    const double alpha = 1.0 - std::exp(-dt / kMarketRecoveryTauSec);
     for (MarketCommodityState& item : market.items) {
-        item.priceFactor = std::clamp(item.priceFactor + (1.0 - item.priceFactor) * alpha,
-                                      kMinPriceFactor, kMaxPriceFactor);
-        if (std::fabs(item.priceFactor - 1.0) < 1e-4) item.priceFactor = 1.0;
-
-        if (item.stock != item.targetStock) {
-            const int diff = item.targetStock - item.stock;
-            int step = int(std::llround(double(diff) * alpha));
-            if (step == 0 && dt >= 120.0) step = diff > 0 ? 1 : -1;
-            item.stock = std::clamp(item.stock + step, 0, std::max(item.targetStock * 3, 1));
-        }
+        recoverCommodity(item, market.lastUpdateSec, nowSec);
     }
     market.lastUpdateSec = nowSec;
 }
@@ -296,7 +302,7 @@ TradeResult buyCommodity(MarketState& market, uint64_t universeSeed, Commodity c
     cargo.units[size_t(idx)] += qty;
     cargo.costBasis[size_t(idx)] += totalCost;
     item.stock -= qty;
-    item.priceFactor = std::clamp(item.priceFactor + priceShiftStep(item.targetStock, qty),
+    item.priceFactor = std::clamp(item.priceFactor + marketPriceShiftStep(item.targetStock, qty),
                                   kMinPriceFactor, kMaxPriceFactor);
     if (nowSec > 0) market.lastUpdateSec = nowSec;
 
@@ -336,7 +342,7 @@ TradeResult sellCommodity(MarketState& market, uint64_t universeSeed, Commodity 
     MarketCommodityState& item = market.items[size_t(idx)];
     const int maxStock = std::max(item.targetStock * 3, 10);
     item.stock = std::min(maxStock, item.stock + qty);
-    item.priceFactor = std::clamp(item.priceFactor - priceShiftStep(item.targetStock, qty),
+    item.priceFactor = std::clamp(item.priceFactor - marketPriceShiftStep(item.targetStock, qty),
                                   kMinPriceFactor, kMaxPriceFactor);
     if (nowSec > 0) market.lastUpdateSec = nowSec;
 

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "world/gate_state.h"
+#include "world/trade.h"
 #include "world/types.h"
 
 namespace wx::net {
@@ -19,7 +20,8 @@ constexpr uint16_t kFrameMagic = 0x5758;  // "WX"
 // Version 5: a player tells the design of his ship, so that the others see it as he does.
 // Version 6: and how far each of its legs stretches, so that its feet stand on a slope there too.
 // Version 7: each parcel carries its architectural outpost style, which its owner can change live.
-constexpr uint16_t kProtoVersion = 7;
+// Version 8: shared planet/outpost commodity markets, with live trade updates across peers.
+constexpr uint16_t kProtoVersion = 8;
 // The legs of a ship travel as one byte each: from kLegShortestM up, in steps of kLegStepM.
 constexpr double kLegShortestM = -0.25, kLegStepM = 0.005;
 constexpr uint32_t kMaxFrameBytes = 1024u * 1024u;
@@ -51,6 +53,10 @@ enum class MsgType : uint16_t {
     TakeResource = 62,    // client -> server: a core picked up, or a deposit emptied
     LeaderboardRequest = 63,
     LeaderboardResponse = 64,
+    MarketQuery = 70,          // client -> server: fetch shared market snapshot for a planet
+    MarketSnapshot = 71,       // server -> client: full shared commodity stock & price multipliers
+    MarketTrade = 72,          // client -> server: execute a buy/sell trade on a planet's shared market
+    MarketUpdate = 73,         // server -> peers on planet: live commodity stock & price multiplier delta
 };
 
 enum class FrameStatus : uint8_t { Ok, NeedMoreData, Invalid };
@@ -207,6 +213,44 @@ struct LeaderboardResponseMsg {
     std::vector<DiscovererRecord> rows;    // the first one first
 };
 
+struct MarketItemWire {
+    uint8_t commodityId = 0;   // Commodity enum value (0..kCommodityCount-1)
+    int32_t stock = 0;
+    int32_t targetStock = 0;
+    double priceFactor = 1.0;  // dynamic supply/demand multiplier in [kMinPriceFactor, kMaxPriceFactor]
+};
+
+struct MarketQueryMsg {
+    PlanetKey planet;
+};
+
+struct MarketSnapshotMsg {
+    PlanetKey planet;
+    uint8_t profile = uint8_t(MarketProfile::PlayerOutpost);
+    int32_t outpostModules = 0;
+    std::string marketName;
+    uint64_t updatedAt = 0;    // unix seconds
+    std::vector<MarketItemWire> items;
+};
+
+struct MarketTradeMsg {
+    uint32_t requestId = 0;
+    PlanetKey planet;
+    uint8_t commodityId = 0;   // Commodity enum value (0..kCommodityCount-1)
+    int32_t quantity = 0;      // positive quantity to buy or sell
+    bool isBuy = true;         // true = buy from market, false = sell to market
+};
+
+struct MarketUpdateMsg {
+    PlanetKey planet;
+    uint8_t commodityId = 0;
+    int32_t stock = 0;
+    int32_t targetStock = 0;
+    double priceFactor = 1.0;
+    uint64_t updatedAt = 0;    // unix seconds
+    std::string traderName;
+};
+
 // Frame codec: 8-byte header [magic:u16][type:u16][len:u32] + payload.
 std::vector<uint8_t> encodeFrame(MsgType type, const std::vector<uint8_t>& payload);
 void encodeFrameInto(MsgType type, const uint8_t* payload, size_t payloadLen, std::vector<uint8_t>& out);
@@ -285,5 +329,17 @@ bool decodeLeaderboardRequest(const uint8_t* data, size_t len, LeaderboardReques
 
 std::vector<uint8_t> encodeLeaderboardResponse(const LeaderboardResponseMsg& m);
 bool decodeLeaderboardResponse(const uint8_t* data, size_t len, LeaderboardResponseMsg& out);
+
+std::vector<uint8_t> encodeMarketQuery(const MarketQueryMsg& m);
+bool decodeMarketQuery(const uint8_t* data, size_t len, MarketQueryMsg& out);
+
+std::vector<uint8_t> encodeMarketSnapshot(const MarketSnapshotMsg& m);
+bool decodeMarketSnapshot(const uint8_t* data, size_t len, MarketSnapshotMsg& out);
+
+std::vector<uint8_t> encodeMarketTrade(const MarketTradeMsg& m);
+bool decodeMarketTrade(const uint8_t* data, size_t len, MarketTradeMsg& out);
+
+std::vector<uint8_t> encodeMarketUpdate(const MarketUpdateMsg& m);
+bool decodeMarketUpdate(const uint8_t* data, size_t len, MarketUpdateMsg& out);
 
 }  // namespace wx::net

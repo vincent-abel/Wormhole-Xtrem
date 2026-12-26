@@ -866,4 +866,113 @@ bool decodeLeaderboardResponse(const uint8_t* data, size_t len, LeaderboardRespo
     return r.done();
 }
 
+std::vector<uint8_t> encodeMarketQuery(const MarketQueryMsg& m) {
+    ByteWriter w;
+    w.planetKey(m.planet);
+    return w.take();
+}
+
+bool decodeMarketQuery(const uint8_t* data, size_t len, MarketQueryMsg& out) {
+    ByteReader r(data, len);
+    out.planet = r.planetKey();
+    return r.done();
+}
+
+std::vector<uint8_t> encodeMarketSnapshot(const MarketSnapshotMsg& m) {
+    ByteWriter w;
+    w.planetKey(m.planet);
+    w.u8(m.profile);
+    w.i32(m.outpostModules);
+    w.str(m.marketName, kMaxTitleLen);
+    w.u64(m.updatedAt);
+    const uint32_t count = uint32_t(std::min(m.items.size(), size_t(kCommodityCount)));
+    w.u32(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        const MarketItemWire& it = m.items[i];
+        w.u8(it.commodityId);
+        w.i32(it.stock);
+        w.i32(it.targetStock);
+        w.f64(it.priceFactor);
+    }
+    return w.take();
+}
+
+bool decodeMarketSnapshot(const uint8_t* data, size_t len, MarketSnapshotMsg& out) {
+    ByteReader r(data, len);
+    out = MarketSnapshotMsg{};
+    out.planet = r.planetKey();
+    out.profile = r.u8();
+    out.outpostModules = r.i32();
+    out.marketName = r.str(kMaxTitleLen);
+    out.updatedAt = r.u64();
+    const uint32_t count = r.u32();
+    if (!r.ok() || !isValidMarketProfile(out.profile) || out.outpostModules < 0 || count > uint32_t(kCommodityCount)) {
+        return false;
+    }
+    out.items.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        MarketItemWire it;
+        it.commodityId = r.u8();
+        it.stock = r.i32();
+        it.targetStock = r.i32();
+        it.priceFactor = r.f64();
+        if (!r.ok() || !isValidCommodityId(it.commodityId) || it.stock < 0 || it.targetStock < 0 ||
+            it.priceFactor < kMinPriceFactor || it.priceFactor > kMaxPriceFactor) {
+            return false;
+        }
+        out.items.push_back(it);
+    }
+    return r.done();
+}
+
+std::vector<uint8_t> encodeMarketTrade(const MarketTradeMsg& m) {
+    ByteWriter w;
+    w.u32(m.requestId);
+    w.planetKey(m.planet);
+    w.u8(m.commodityId);
+    w.i32(m.quantity);
+    w.bool8(m.isBuy);
+    return w.take();
+}
+
+bool decodeMarketTrade(const uint8_t* data, size_t len, MarketTradeMsg& out) {
+    ByteReader r(data, len);
+    out = MarketTradeMsg{};
+    out.requestId = r.u32();
+    out.planet = r.planetKey();
+    out.commodityId = r.u8();
+    out.quantity = r.i32();
+    out.isBuy = r.bool8();
+    return r.done();
+}
+
+std::vector<uint8_t> encodeMarketUpdate(const MarketUpdateMsg& m) {
+    ByteWriter w;
+    w.planetKey(m.planet);
+    w.u8(m.commodityId);
+    w.i32(m.stock);
+    w.i32(m.targetStock);
+    w.f64(m.priceFactor);
+    w.u64(m.updatedAt);
+    w.str(m.traderName, kMaxPlayerNameLen);
+    return w.take();
+}
+
+bool decodeMarketUpdate(const uint8_t* data, size_t len, MarketUpdateMsg& out) {
+    ByteReader r(data, len);
+    out = MarketUpdateMsg{};
+    out.planet = r.planetKey();
+    out.commodityId = r.u8();
+    out.stock = r.i32();
+    out.targetStock = r.i32();
+    out.priceFactor = r.f64();
+    out.updatedAt = r.u64();
+    out.traderName = r.str(kMaxPlayerNameLen);
+    if (!r.ok() || !isValidCommodityId(out.commodityId) || out.stock < 0 || out.targetStock < 0 ||
+        out.priceFactor < kMinPriceFactor || out.priceFactor > kMaxPriceFactor) {
+        return false;
+    }
+    return r.done();
+}
+
 }  // namespace wx::net

@@ -35,7 +35,10 @@ void Game::toggleContractUi() {
     contractUi_ = !contractUi_;
     if (contractUi_) {
         if (atLivingSettlement()) refreshContracts();
-        if (atTradeMarket()) currentMarket();
+        if (atTradeMarket()) {
+            currentMarket();
+            requestOnlineMarket();
+        }
         if (atPlayerOutpost() && !atLivingSettlement()) tradeTab_ = true;
         if (mouseLook_) setMouseLook(false);
     }
@@ -151,7 +154,10 @@ bool Game::contractUiKey(int key) {
     if (tradeTab_) return tradeUiKey(key);
     if (key == GLFW_KEY_TAB) {
         tradeTab_ = true;
-        if (atTradeMarket()) currentMarket();
+        if (atTradeMarket()) {
+            currentMarket();
+            requestOnlineMarket();
+        }
         return true;
     }
     if (key >= GLFW_KEY_1 && key <= GLFW_KEY_3) {

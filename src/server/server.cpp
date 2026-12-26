@@ -430,6 +430,39 @@ void GameServer::handleFrame(Peer& peer, const net::Frame& frame) {
             sendDirectory(peer, req.maxEntries);
             break;
         }
+        case net::MsgType::MarketQuery: {
+            net::MarketQueryMsg req;
+            if (!net::decodeMarketQuery(p, n, req)) return;
+            net::MarketSnapshotMsg snap;
+            std::string msg;
+            if (store_.loadMarketSnapshot(req.planet, unixNow(), snap, msg) == ActionError::Ok) {
+                peer.socket.queueFrame(net::MsgType::MarketSnapshot, net::encodeMarketSnapshot(snap));
+            }
+            break;
+        }
+        case net::MsgType::MarketTrade: {
+            net::MarketTradeMsg req;
+            if (!net::decodeMarketTrade(p, n, req)) return;
+            net::MarketUpdateMsg upd;
+            int64_t unitPrice = 0;
+            std::string msg;
+            const uint64_t now = unixNow();
+            const ActionError err =
+                store_.executeMarketTrade(req.planet, req.commodityId, req.quantity, req.isBuy, peer.name, now, upd,
+                                          unitPrice, msg);
+            if (err == ActionError::Ok) {
+                broadcastMarketUpdate(req.planet, upd, &peer);
+            } else if (err == ActionError::OutOfBounds) {
+                net::MarketSnapshotMsg snap;
+                std::string snapMsg;
+                if (store_.loadMarketSnapshot(req.planet, now, snap, snapMsg) == ActionError::Ok) {
+                    peer.socket.queueFrame(net::MsgType::MarketSnapshot, net::encodeMarketSnapshot(snap));
+                }
+            }
+            peer.socket.queueFrame(net::MsgType::ActionResult,
+                                   net::encodeActionResult({req.requestId, err, uint64_t(std::max<int64_t>(0, unitPrice)), msg}));
+            break;
+        }
         default: break;
     }
 }
@@ -459,6 +492,23 @@ void GameServer::broadcastDelta(const PlanetKey& planet, const net::DeltaBroadca
         if (!other->dead && other->handshaked) {
             other->socket.queueRawFrame(frameBuf_.data(), frameBuf_.size());
         }
+    }
+}
+
+void GameServer::broadcastMarketUpdate(const PlanetKey& planet, const net::MarketUpdateMsg& update, Peer* ensurePeer) {
+    const std::vector<uint8_t> payload = net::encodeMarketUpdate(update);
+    net::encodeFrameInto(net::MsgType::MarketUpdate, payload.data(), payload.size(), frameBuf_);
+    bool sentToEnsure = false;
+    if (const auto it = planetPeers_.find(planet); it != planetPeers_.end()) {
+        for (Peer* other : it->second) {
+            if (!other->dead && other->handshaked) {
+                other->socket.queueRawFrame(frameBuf_.data(), frameBuf_.size());
+                if (other == ensurePeer) sentToEnsure = true;
+            }
+        }
+    }
+    if (ensurePeer && !sentToEnsure && !ensurePeer->dead && ensurePeer->handshaked) {
+        ensurePeer->socket.queueRawFrame(frameBuf_.data(), frameBuf_.size());
     }
 }
 

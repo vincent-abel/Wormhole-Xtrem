@@ -1111,6 +1111,10 @@ private:
         void takeRefused(const PlanetKey& planet, uint32_t resource, const std::string& why) override;
         void namePlanet(const DiscoveryRecord& discovery) override;
         void claimParcel(const std::string& title) override;
+        void marketSnapshot(const net::MarketSnapshotMsg& snapshot) override;
+        void marketUpdate(const net::MarketUpdateMsg& update) override;
+        void marketTradeAnswered(const PlanetKey& planet, Commodity commodity, int quantity, bool isBuy,
+                                 bool accepted, int64_t unitPrice, const std::string& why) override;
 
     private:
         Game& game_;
@@ -1169,6 +1173,11 @@ private:
     bool atPlayerOutpost(int* moduleCount = nullptr, std::string* outpostName = nullptr) const;
     bool atTradeMarket() const;
     MarketState* currentMarket();
+    void requestOnlineMarket();
+    void applyOnlineMarketSnapshot(const net::MarketSnapshotMsg& snapshot);
+    void applyOnlineMarketUpdate(const net::MarketUpdateMsg& update);
+    void onOnlineTradeAnswered(const PlanetKey& planet, Commodity commodity, int quantity, bool isBuy,
+                               bool accepted, int64_t unitPrice, const std::string& why);
     void tradeBuy(int qty);
     void tradeSell(int qty);
     bool tradeUiKey(int key);

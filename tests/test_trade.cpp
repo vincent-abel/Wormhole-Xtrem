@@ -348,6 +348,39 @@ void testProgressPersistenceRoundTrip() {
     std::filesystem::remove_all(dir);
 }
 
+void testSharedMarketHelpersAndBounds() {
+    for (uint8_t i = 0; i < uint8_t(kCommodityCount); ++i) {
+        CHECK(isValidCommodityId(i));
+    }
+    CHECK(!isValidCommodityId(uint8_t(kCommodityCount)));
+    CHECK(!isValidCommodityId(255));
+
+    for (uint8_t i = 0; i < uint8_t(kMarketProfileCount); ++i) {
+        CHECK(isValidMarketProfile(i));
+    }
+    CHECK(!isValidMarketProfile(uint8_t(kMarketProfileCount)));
+    CHECK(!isValidMarketProfile(255));
+
+    CHECK(kMaxTradeQuantityPerTx >= 100);
+    CHECK(marketPriceShiftStep(20, 0) == 0.0);
+    CHECK(marketPriceShiftStep(20, -5) == 0.0);
+    CHECK(marketPriceShiftStep(20, 5) > 0.0);
+    CHECK(marketPriceShiftStep(10, 5) > marketPriceShiftStep(40, 5));
+
+    // Single-commodity recovery pulls both depleted stock and elevated priceFactor back to equilibrium
+    MarketCommodityState item{5, 30, 1.80};
+    recoverCommodity(item, 1000, 1000);   // zero dt -> no change
+    CHECK(item.stock == 5 && std::fabs(item.priceFactor - 1.80) < 1e-9);
+
+    recoverCommodity(item, 1000, 1000 + 1800);
+    CHECK(item.stock > 5 && item.stock < 30);
+    CHECK(item.priceFactor < 1.80 && item.priceFactor > 1.0);
+
+    recoverCommodity(item, 2800, 2800 + 36000);
+    CHECK(item.stock == 30);
+    CHECK(std::fabs(item.priceFactor - 1.0) < 1e-3);
+}
+
 }  // namespace
 
 int main() {
@@ -358,6 +391,7 @@ int main() {
     testOutpostDepotScaling();
     testBestTradeRoutes();
     testProgressPersistenceRoundTrip();
+    testSharedMarketHelpersAndBounds();
     if (failures > 0) {
         std::printf("test_trade: %d failure(s)\n", failures);
         return 1;

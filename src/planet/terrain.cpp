@@ -225,7 +225,7 @@ Terrain::Terrain(const Planet& planet)
         default: break;
     }
     shape_ = landShape(type_, hashCombine(planet.seed, 0x5EA1F0ull));
-    // Stop subdividing when a chunk edge is about 64 m, i.e. 2 m between vertices.
+    // Stop subdividing when a chunk edge is about 64 m (~1 m between vertices at kChunkQuads = 64).
     maxLevel_ = solid() ? std::clamp(int(std::ceil(std::log2(2.0 * radius_ / 0.064))), 4, kMaxOctaves - 5) : 6;
 
     if (planet.gate && solid()) {
@@ -640,7 +640,20 @@ void Terrain::naturalHeights(const dvec3& dir, Regions& r, const int* octaves, i
     // same sizes of every part.
     double continents[7], fine[kMaxOctaves + 1], ridges[17], steps[7], valleys[7];
     fbm(q, std::min(most, 6), 0.5, continents);
-    if (most > 6) fbm(q * 64.0, most - 6, 0.62, fine);
+    if (most > 6) {
+        // Keep macro hill octaves (0..7, >= ~230 m) identical, then roll off high-frequency gain
+        // (< 200 m) so near-camera beaches, sandbanks, and coastal ridges stay smoothly sculpted
+        // rather than aliasing into spiky sawtooth pyramids.
+        dvec3 fp = q * 64.0;
+        double amp = 1.0;
+        fine[0] = 0.0;
+        const int fineOcts = most - 6;
+        for (int k = 0; k < fineOcts; ++k) {
+            fine[k + 1] = fine[k] + amp * noise(fp);
+            fp = fp * 2.0 + dvec3(17.3, 9.1, 5.7);
+            amp *= (k < 7 ? 0.62 : 0.42);
+        }
+    }
     // Features of a given size in km, shown once the mesh has a few vertices across them.
     const double coarsest = 5.0 + std::log2(radius_ / 4.0);
     auto weight = [&](int o, double km) { return saturate(double(o) - coarsest + std::log2(km)); };
@@ -747,7 +760,13 @@ void Terrain::naturalHeights(const dvec3& dir, Regions& r, const int* octaves, i
             // The tops of the mesas are level, the hills worn off them.
             const double level = s.canyonFloor ? 1.0 - 0.85 * plateau : 1.0;
             const double rough = (s.plainKm + s.hillKm * r.hills * (1.0 - mountains)) * level + 0.04 * s.mountainKm * mountains;
-            h += fine[o - 6] * rough * (s.glacierKm > 0 ? 1.0 - 0.6 * r.special : 1.0);
+            double fVal = fine[o - 6];
+            if (sea_ && type_ != PlanetType::Lava && o > 14) {
+                // Wave action smoothly grades sandy coastal beaches near sea level.
+                const double coast = (1.0 - smoothstep(0.0, 0.09, std::fabs(base))) * (1.0 - mountains);
+                fVal = lerp(fVal, fine[8], 0.68 * coast);
+            }
+            h += fVal * rough * (s.glacierKm > 0 ? 1.0 - 0.6 * r.special : 1.0);
         }
         // Plateaus and mesas: steps of the noise with flat tops and steep risers.
         if (plateau > 0 && o > 4) {
@@ -1083,8 +1102,8 @@ void Terrain::colorAt(const dvec3& dir, const Regions& r, double rawH, double sl
         double swirl = fbm(dir * 3.0 + offset_, 4, 0.5) * 0.12;
         double band = std::sin((north + swirl) * 22.0 + offset_.x) * 0.5 + 0.5;
         double band2 = std::sin((north + swirl * 0.5) * 61.0 + offset_.y) * 0.5 + 0.5;
-        const float gasA[3] = {0.80f, 0.62f, 0.42f}, gasB[3] = {0.55f, 0.36f, 0.24f}, gasC[3] = {0.93f, 0.86f, 0.72f};
-        const float iceA[3] = {0.35f, 0.62f, 0.80f}, iceB[3] = {0.22f, 0.42f, 0.72f}, iceC[3] = {0.62f, 0.85f, 0.90f};
+        const float gasA[3] = {0.56f, 0.38f, 0.22f}, gasB[3] = {0.26f, 0.15f, 0.09f}, gasC[3] = {0.78f, 0.70f, 0.54f};
+        const float iceA[3] = {0.26f, 0.50f, 0.72f}, iceB[3] = {0.14f, 0.30f, 0.58f}, iceC[3] = {0.52f, 0.76f, 0.86f};
         const bool gas = type_ == PlanetType::GasGiant;
         float tmp[3];
         mixRgb(tmp, gas ? gasA : iceA, gas ? gasB : iceB, band);
@@ -1665,13 +1684,15 @@ ChunkMesh buildChunk(const Terrain& terrain, int face, int level, int ci, int cj
     auto unorm8 = [](double v) { return uint8_t(saturate(v) * 255.0 + 0.5); };
     auto snorm10 = [](double v) { return uint32_t(int(std::lround(std::clamp(v, -1.0, 1.0) * 511.0)) & 0x3FF); };
 
+    // Compute continuous land normals from the unclamped terrain surface so coastal beaches and
+    // shorelines transition smoothly across the waterline without low-poly clamping creases.
+    auto rawPos = [&](size_t k) { return dirs[k] * (radius + raw[k]); };
     for (int b = 1; b < g - 1; ++b) {
         for (int a = 1; a < g - 1; ++a) {
             size_t i = size_t(b * g + a);
-            dvec3 n = cross(pos[i + 1] - pos[i - 1], pos[i + size_t(g)] - pos[i - size_t(g)]);
+            dvec3 n = cross(rawPos(i + 1) - rawPos(i - 1), rawPos(i + size_t(g)) - rawPos(i - size_t(g)));
             n = normalize(n);
             if (dot(n, dirs[i]) < 0) n = -n;
-            if (raw[i] < water[i]) n = dirs[i];      // water is flat
             const double slope = slopeOf(smooth, i);
             float rgb[3];
             Terrain::Cover cover;

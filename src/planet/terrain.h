@@ -13,7 +13,7 @@
 
 namespace wx {
 
-constexpr int kChunkQuads = 32;                 // quads along one chunk edge
+constexpr int kChunkQuads = 64;                 // quads along one chunk edge
 constexpr int kChunkGrid = kChunkQuads + 3;     // vertices per side, including the skirt ring
 constexpr int kMaxOctaves = 24;
 

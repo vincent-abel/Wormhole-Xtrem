@@ -39,6 +39,18 @@ struct FakeGame final : NetHost {
     int begun = 0;
     std::vector<std::pair<bool, std::string>> coreAnswers;
     std::vector<uint32_t> refusedTakes;
+    std::vector<net::MarketSnapshotMsg> marketSnapshots;
+    std::vector<net::MarketUpdateMsg> marketUpdates;
+    struct TradeAnswer {
+        PlanetKey planet;
+        Commodity commodity;
+        int quantity;
+        bool isBuy;
+        bool accepted;
+        int64_t unitPrice;
+        std::string why;
+    };
+    std::vector<TradeAnswer> tradeAnswers;
 
     void notify(const std::string& text) override { notices.push_back(text); }
     void learn(const PlanetKey& place) override { learnt.push_back(place); }
@@ -55,6 +67,12 @@ struct FakeGame final : NetHost {
     void takeRefused(const PlanetKey&, uint32_t resource, const std::string&) override { refusedTakes.push_back(resource); }
     void namePlanet(const DiscoveryRecord& d) override { named.push_back(d); }
     void claimParcel(const std::string& title) override { parcels.push_back(title); }
+    void marketSnapshot(const net::MarketSnapshotMsg& s) override { marketSnapshots.push_back(s); }
+    void marketUpdate(const net::MarketUpdateMsg& u) override { marketUpdates.push_back(u); }
+    void marketTradeAnswered(const PlanetKey& p, Commodity c, int qty, bool isBuy, bool accepted, int64_t unitPrice,
+                             const std::string& why) override {
+        tradeAnswers.push_back({p, c, qty, isBuy, accepted, unitPrice, why});
+    }
 
     bool noticed(const std::string& start) const {
         for (const std::string& n : notices)
@@ -341,6 +359,39 @@ void testGateRelit() {
         return false;
     };
     CHECK(pump(listed));
+
+    // Shared online commodity market via NetSession: Ada buys on hub -> Bo receives live MarketUpdate,
+    // and Ada receives the authoritative unitPrice confirmation.
+    const PlanetKey hub = server.hubPlanet();
+    NetSession mAda(adaGame), mBo(boGame);
+    CHECK(mAda.connect("127.0.0.1", server.localPort(), "MarketAda"));
+    CHECK(mBo.connect("127.0.0.1", server.localPort(), "MarketBo"));
+    auto pumpMarket = [&](auto done) {
+        const NetSituation atAda = nearPlanet(hub, "MarketAda"), atBo = nearPlanet(hub, "MarketBo");
+        for (int i = 0; i < 400; ++i) {
+            server.step(4);
+            mAda.update(1.0 / 60.0, atAda);
+            mBo.update(1.0 / 60.0, atBo);
+            if (done()) return true;
+        }
+        return false;
+    };
+    CHECK(pumpMarket([&] {
+        return mAda.online() && mBo.online() && !adaGame.marketSnapshots.empty() && !boGame.marketSnapshots.empty();
+    }));
+    const int hubInitStock = adaGame.marketSnapshots.back().items[size_t(Commodity::Electronics)].stock;
+    CHECK(hubInitStock == boGame.marketSnapshots.back().items[size_t(Commodity::Electronics)].stock);
+    CHECK(mAda.marketTrade(hub, Commodity::Electronics, 2, true));
+    CHECK(pumpMarket([&] { return !adaGame.tradeAnswers.empty() && !boGame.marketUpdates.empty(); }));
+    CHECK(adaGame.tradeAnswers.back().accepted && adaGame.tradeAnswers.back().unitPrice > 0);
+    CHECK(boGame.marketUpdates.back().stock == hubInitStock - 2);
+
+    // An unanswered marketTrade is refused when the connection drops.
+    const size_t tradeAnswersBefore = adaGame.tradeAnswers.size();
+    CHECK(mAda.marketTrade(hub, Commodity::Electronics, 1, true));
+    mAda.disconnect();
+    CHECK(adaGame.tradeAnswers.size() == tradeAnswersBefore + 1 && !adaGame.tradeAnswers.back().accepted);
+    mBo.disconnect();
 
     // A request the connection did not live to see answered is refused.
     const size_t before = adaGame.coreAnswers.size();

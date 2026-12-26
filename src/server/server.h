@@ -70,6 +70,7 @@ private:
     void broadcastToSystem(const ZoneKey& zone, net::MsgType type, const uint8_t* payload, size_t payloadLen, PlayerId excludeId = 0);
     void broadcastToSystem(const ZoneKey& zone, net::MsgType type, const std::vector<uint8_t>& payload, PlayerId excludeId = 0);
     void broadcastDelta(const PlanetKey& planet, const net::DeltaBroadcastMsg& delta);
+    void broadcastMarketUpdate(const PlanetKey& planet, const net::MarketUpdateMsg& update, Peer* ensurePeer = nullptr);
     void sendDirectory(Peer& peer, uint32_t maxEntries);
     void sendWorld(Peer& peer);                                  // all that was changed, to someone who joins
     void broadcastWorld(const net::WorldUpdateMsg& update);      // a change, to everyone

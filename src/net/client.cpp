@@ -60,6 +60,8 @@ void NetClient::disconnect() {
     gateEvents_.clear();
     worldUpdates_.clear();
     leaderboards_.clear();
+    marketSnapshots_.clear();
+    marketUpdates_.clear();
 }
 
 double NetClient::worldClock() const {
@@ -215,6 +217,16 @@ void NetClient::handleFrame(const Frame& f) {
             if (decodeLeaderboardResponse(p, n, m)) leaderboards_.push_back(std::move(m));
             break;
         }
+        case MsgType::MarketSnapshot: {
+            MarketSnapshotMsg m;
+            if (decodeMarketSnapshot(p, n, m)) marketSnapshots_.push_back(std::move(m));
+            break;
+        }
+        case MsgType::MarketUpdate: {
+            MarketUpdateMsg m;
+            if (decodeMarketUpdate(p, n, m)) marketUpdates_.push_back(std::move(m));
+            break;
+        }
         default: break;
     }
 }
@@ -308,6 +320,19 @@ bool NetClient::requestDirectory(uint32_t maxEntries) {
     return socket_.queueFrame(MsgType::DirectoryRequest, encodeDirectoryRequest({maxEntries}));
 }
 
+bool NetClient::queryMarket(const PlanetKey& planet) {
+    if (state_ != ConnectionState::Connected) return false;
+    return socket_.queueFrame(MsgType::MarketQuery, encodeMarketQuery({planet}));
+}
+
+uint32_t NetClient::marketTrade(const PlanetKey& planet, uint8_t commodityId, int32_t quantity, bool isBuy) {
+    if (state_ != ConnectionState::Connected) return 0;
+    const uint32_t id = nextRequestId_++;
+    MarketTradeMsg m{id, planet, commodityId, quantity, isBuy};
+    if (!socket_.queueFrame(MsgType::MarketTrade, encodeMarketTrade(m))) return 0;
+    return id;
+}
+
 std::vector<ChatMessage> NetClient::drainChat() { return takeQueue(chat_); }
 std::vector<GateEventMsg> NetClient::drainGateEvents() { return takeQueue(gateEvents_); }
 std::vector<PlanetSnapshotMsg> NetClient::drainSnapshots() { return takeQueue(snapshots_); }
@@ -316,5 +341,7 @@ std::vector<ActionResultMsg> NetClient::drainActionResults() { return takeQueue(
 std::vector<DirectoryResponseMsg> NetClient::drainDirectory() { return takeQueue(directory_); }
 std::vector<WorldUpdateMsg> NetClient::drainWorldUpdates() { return takeQueue(worldUpdates_); }
 std::vector<LeaderboardResponseMsg> NetClient::drainLeaderboards() { return takeQueue(leaderboards_); }
+std::vector<MarketSnapshotMsg> NetClient::drainMarketSnapshots() { return takeQueue(marketSnapshots_); }
+std::vector<MarketUpdateMsg> NetClient::drainMarketUpdates() { return takeQueue(marketUpdates_); }
 
 }  // namespace wx::net

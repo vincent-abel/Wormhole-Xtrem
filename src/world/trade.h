@@ -28,6 +28,9 @@ enum class Commodity : uint8_t {
 };
 
 inline constexpr int kCommodityCount = int(Commodity::Count);
+inline constexpr int kMaxTradeQuantityPerTx = 1000;
+
+inline bool isValidCommodityId(uint8_t id) { return id < uint8_t(Commodity::Count); }
 
 struct CommoditySpec {
     Commodity id = Commodity::RawOre;
@@ -51,6 +54,8 @@ enum class MarketProfile : uint8_t {
 };
 
 inline constexpr int kMarketProfileCount = 5;
+
+inline bool isValidMarketProfile(uint8_t id) { return id < uint8_t(kMarketProfileCount); }
 
 const char* marketProfileName(MarketProfile profile);
 MarketProfile marketProfileFor(CivilizationEra era, SettlementState state, bool isPlayerOutpost = false);
@@ -88,8 +93,14 @@ MarketState generateMarket(uint64_t universeSeed, const PlanetKey& key, const st
 // preserving existing dynamic supply/demand shifts.
 void updateOutpostModules(MarketState& market, uint64_t universeSeed, int newModules);
 
+// Advances a single commodity's dynamic stock & priceFactor toward equilibrium based on elapsed time.
+void recoverCommodity(MarketCommodityState& item, uint64_t lastUpdateSec, uint64_t nowSec);
+
 // Advances dynamic stock & priceFactor toward equilibrium based on elapsed time.
 void recoverMarket(MarketState& market, uint64_t nowSec);
+
+// Bounded dynamic priceFactor delta for a trade of `qty` units against `targetStock`.
+double marketPriceShiftStep(int targetStock, int qty);
 
 // Current unit prices (credits) for buying from or selling to `market`.
 int64_t marketBuyPrice(const MarketState& market, uint64_t universeSeed, Commodity c);

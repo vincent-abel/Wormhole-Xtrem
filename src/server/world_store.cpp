@@ -11,6 +11,7 @@
 #include "galaxy/galaxy.h"
 #include "galaxy/real_stars.h"
 #include "galaxy/system.h"
+#include "planet/civilization.h"
 #include "planet/site.h"
 #include "planet/terrain.h"
 #include "scan/probes.h"
@@ -257,6 +258,22 @@ bool WorldStore::initSchema(std::string& error) {
             taken_by TEXT NOT NULL,
             taken_at INTEGER NOT NULL,
             PRIMARY KEY (galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, resource_id)
+        );
+        CREATE TABLE IF NOT EXISTS market_states (
+            galaxy_x INTEGER NOT NULL,
+            galaxy_y INTEGER NOT NULL,
+            galaxy_z INTEGER NOT NULL,
+            cell_level INTEGER NOT NULL,
+            cell_x INTEGER NOT NULL,
+            cell_y INTEGER NOT NULL,
+            cell_z INTEGER NOT NULL,
+            star_idx INTEGER NOT NULL,
+            planet_idx INTEGER NOT NULL,
+            commodity_id INTEGER NOT NULL,
+            stock INTEGER NOT NULL,
+            price_mult REAL NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, commodity_id)
         );
     )";
     if (!execSql(db_, kSchemaSql, error)) return false;
@@ -1135,6 +1152,222 @@ std::vector<DiscovererRecord> WorldStore::leaderboard(uint32_t maxEntries) {
     while (sqlite3_step(q.get()) == SQLITE_ROW)
         out.push_back({colText(q.get(), 0), uint32_t(sqlite3_column_int64(q.get(), 1)), uint32_t(sqlite3_column_int64(q.get(), 2))});
     return out;
+}
+
+bool WorldStore::resolvePlanetMarket(const PlanetKey& planet, MarketProfile& outProfile, int& outModules,
+                                     std::string& outName, std::string& error) {
+    if (!db_ || !universe_) {
+        error = "database unavailable";
+        return false;
+    }
+    StarSystem sys;
+    if (!systemOf(planet, sys)) {
+        error = "Planet not found";
+        return false;
+    }
+    const Planet& p = sys.planets[size_t(planet.planet)];
+    const CivilizationProfile civ = classifyPlanet(p, planet == hub_);
+    const bool hasLiving = civ.state == SettlementState::Outpost || civ.state == SettlementState::Metropolis;
+
+    std::optional<DiscoveryRecord> disc;
+    std::string discErr;
+    const bool gotDisc = findDiscovery(planet, disc, discErr);
+    const std::string planetName = (gotDisc && disc && !disc->customName.empty()) ? disc->customName : p.name;
+
+    if (hasLiving) {
+        outProfile = marketProfileFor(civ.era, civ.state, false);
+        outModules = 0;
+        outName = planetName.substr(0, kMaxTitleLen);
+        return true;
+    }
+
+    int parcelCount = 0;
+    std::string firstParcelTitle;
+    {
+        Stmt st;
+        if (!st.prepare(db_,
+                        "SELECT title FROM parcels "
+                        "WHERE galaxy_x=? AND galaxy_y=? AND galaxy_z=? AND cell_level=? "
+                        "AND cell_x=? AND cell_y=? AND cell_z=? AND star_idx=? AND planet_idx=? "
+                        "ORDER BY id ASC;",
+                        error)) {
+            return false;
+        }
+        bindPlanet(st.get(), 1, planet);
+        int rc = SQLITE_OK;
+        while ((rc = sqlite3_step(st.get())) == SQLITE_ROW) {
+            ++parcelCount;
+            if (firstParcelTitle.empty()) firstParcelTitle = colText(st.get(), 0);
+        }
+        if (rc != SQLITE_DONE) {
+            error = sqlite3_errmsg(db_);
+            return false;
+        }
+    }
+
+    if (parcelCount <= 0) {
+        error = "No trade market on this planet";
+        return false;
+    }
+
+    int structureCount = 0;
+    {
+        Stmt st;
+        if (!st.prepare(db_,
+                        "SELECT COUNT(*) FROM structures s JOIN parcels p ON s.parcel_id = p.id "
+                        "WHERE p.galaxy_x=? AND p.galaxy_y=? AND p.galaxy_z=? AND p.cell_level=? "
+                        "AND p.cell_x=? AND p.cell_y=? AND p.cell_z=? AND p.star_idx=? AND p.planet_idx=?;",
+                        error)) {
+            return false;
+        }
+        bindPlanet(st.get(), 1, planet);
+        if (sqlite3_step(st.get()) == SQLITE_ROW) {
+            structureCount = std::max(0, sqlite3_column_int(st.get(), 0));
+        }
+    }
+
+    outProfile = MarketProfile::PlayerOutpost;
+    outModules = structureCount;
+    outName = (!firstParcelTitle.empty() ? firstParcelTitle : (planetName + " Outpost")).substr(0, kMaxTitleLen);
+    return true;
+}
+
+ActionError WorldStore::loadMarketState(const PlanetKey& planet, uint64_t nowSec, MarketState& out,
+                                        std::string& outMsg) {
+    if (!db_) {
+        outMsg = "database unavailable";
+        return ActionError::InternalError;
+    }
+    MarketProfile profile = MarketProfile::PlayerOutpost;
+    int modules = 0;
+    std::string name;
+    if (!resolvePlanetMarket(planet, profile, modules, name, outMsg)) {
+        return ActionError::NotFound;
+    }
+
+    out = generateMarket(seed_, planet, name, profile, modules, nowSec);
+
+    Stmt st;
+    if (!st.prepare(db_,
+                    "SELECT commodity_id, stock, price_mult, updated_at FROM market_states "
+                    "WHERE galaxy_x=? AND galaxy_y=? AND galaxy_z=? AND cell_level=? "
+                    "AND cell_x=? AND cell_y=? AND cell_z=? AND star_idx=? AND planet_idx=?;",
+                    outMsg)) {
+        return ActionError::InternalError;
+    }
+    bindPlanet(st.get(), 1, planet);
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(st.get())) == SQLITE_ROW) {
+        const int cid = sqlite3_column_int(st.get(), 0);
+        if (cid < 0 || cid >= kCommodityCount) continue;
+        MarketCommodityState& item = out.items[size_t(cid)];
+        const int maxStock = std::max(item.targetStock * 3, 10);
+        const int savedStock = sqlite3_column_int(st.get(), 1);
+        const double savedMult = sqlite3_column_double(st.get(), 2);
+        const uint64_t updatedAt = toUnsigned64(sqlite3_column_int64(st.get(), 3));
+
+        item.stock = std::clamp(savedStock, 0, maxStock);
+        item.priceFactor = std::isfinite(savedMult) ? std::clamp(savedMult, kMinPriceFactor, kMaxPriceFactor) : 1.0;
+        recoverCommodity(item, updatedAt, nowSec);
+    }
+    if (rc != SQLITE_DONE) {
+        outMsg = sqlite3_errmsg(db_);
+        return ActionError::InternalError;
+    }
+    out.lastUpdateSec = nowSec;
+    outMsg.clear();
+    return ActionError::Ok;
+}
+
+ActionError WorldStore::loadMarketSnapshot(const PlanetKey& planet, uint64_t nowSec, net::MarketSnapshotMsg& out,
+                                           std::string& outMsg) {
+    out = net::MarketSnapshotMsg{};
+    MarketState market;
+    const ActionError err = loadMarketState(planet, nowSec, market, outMsg);
+    if (err != ActionError::Ok) return err;
+
+    out.planet = planet;
+    out.profile = uint8_t(market.profile);
+    out.outpostModules = market.outpostModules;
+    out.marketName = market.name;
+    out.updatedAt = nowSec;
+    out.items.reserve(size_t(kCommodityCount));
+    for (int i = 0; i < kCommodityCount; ++i) {
+        const MarketCommodityState& item = market.items[size_t(i)];
+        out.items.push_back({uint8_t(i), item.stock, item.targetStock, item.priceFactor});
+    }
+    return ActionError::Ok;
+}
+
+ActionError WorldStore::executeMarketTrade(const PlanetKey& planet, uint8_t commodityId, int32_t quantity, bool isBuy,
+                                           const std::string& traderName, uint64_t nowSec,
+                                           net::MarketUpdateMsg& outUpdate, int64_t& outUnitPrice,
+                                           std::string& outMsg) {
+    outUpdate = net::MarketUpdateMsg{};
+    outUnitPrice = 0;
+    if (!db_) {
+        outMsg = "database unavailable";
+        return ActionError::InternalError;
+    }
+    if (!isValidCommodityId(commodityId)) {
+        outMsg = "Invalid commodity";
+        return ActionError::InvalidArgument;
+    }
+    if (quantity <= 0 || quantity > kMaxTradeQuantityPerTx) {
+        outMsg = "Invalid trade quantity";
+        return ActionError::InvalidArgument;
+    }
+
+    MarketState market;
+    const ActionError loadErr = loadMarketState(planet, nowSec, market, outMsg);
+    if (loadErr != ActionError::Ok) return loadErr;
+
+    const Commodity com = Commodity(commodityId);
+    MarketCommodityState& item = market.items[size_t(commodityId)];
+    if (isBuy) {
+        if (quantity > item.stock) {
+            outMsg = "Insufficient market stock";
+            return ActionError::OutOfBounds;
+        }
+        outUnitPrice = marketBuyPrice(market, seed_, com);
+        item.stock -= quantity;
+        item.priceFactor = std::clamp(item.priceFactor + marketPriceShiftStep(item.targetStock, quantity),
+                                      kMinPriceFactor, kMaxPriceFactor);
+    } else {
+        outUnitPrice = marketSellPrice(market, seed_, com);
+        const int maxStock = std::max(item.targetStock * 3, 10);
+        item.stock = std::min(maxStock, item.stock + quantity);
+        item.priceFactor = std::clamp(item.priceFactor - marketPriceShiftStep(item.targetStock, quantity),
+                                      kMinPriceFactor, kMaxPriceFactor);
+    }
+
+    Stmt ins;
+    if (!ins.prepare(db_,
+                     "INSERT OR REPLACE INTO market_states "
+                     "(galaxy_x, galaxy_y, galaxy_z, cell_level, cell_x, cell_y, cell_z, star_idx, planet_idx, "
+                     "commodity_id, stock, price_mult, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?);",
+                     outMsg)) {
+        return ActionError::InternalError;
+    }
+    bindPlanet(ins.get(), 1, planet);
+    sqlite3_bind_int(ins.get(), 10, int(commodityId));
+    sqlite3_bind_int(ins.get(), 11, item.stock);
+    sqlite3_bind_double(ins.get(), 12, item.priceFactor);
+    sqlite3_bind_int64(ins.get(), 13, toSigned64(nowSec));
+    if (sqlite3_step(ins.get()) != SQLITE_DONE) {
+        outMsg = sqlite3_errmsg(db_);
+        return ActionError::InternalError;
+    }
+
+    outUpdate.planet = planet;
+    outUpdate.commodityId = commodityId;
+    outUpdate.stock = item.stock;
+    outUpdate.targetStock = item.targetStock;
+    outUpdate.priceFactor = item.priceFactor;
+    outUpdate.updatedAt = nowSec;
+    outUpdate.traderName = traderName.substr(0, kMaxPlayerNameLen);
+    outMsg = isBuy ? "Purchase completed" : "Sale completed";
+    return ActionError::Ok;
 }
 
 }  // namespace wx::server

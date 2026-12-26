@@ -57,6 +57,11 @@ public:
     // Offline, the chat's commands act on the game alone: a planet named (/claim), a parcel claimed (/parcel).
     virtual void namePlanet(const DiscoveryRecord& discovery) = 0;
     virtual void claimParcel(const std::string& title) = 0;
+    // Shared online commodity market: live snapshot, peer trade deltas, and trade confirmations.
+    virtual void marketSnapshot(const net::MarketSnapshotMsg& snapshot) = 0;
+    virtual void marketUpdate(const net::MarketUpdateMsg& update) = 0;
+    virtual void marketTradeAnswered(const PlanetKey& planet, Commodity commodity, int quantity, bool isBuy,
+                                     bool accepted, int64_t unitPrice, const std::string& why) = 0;
 
 protected:
     ~NetHost() = default;
@@ -113,6 +118,9 @@ public:
     // A resource picked up (ResourceNode::id). Someone else may have been quicker: NetHost::takeRefused
     // says so, and no answer is good news. False when nothing was sent (not online).
     bool takeResource(const PlanetKey& planet, uint32_t resource);
+    // Shared online commodity market: fetch snapshot, or execute a buy/sell trade (answered by marketTradeAnswered).
+    void queryMarket(const PlanetKey& planet);
+    bool marketTrade(const PlanetKey& planet, Commodity commodity, int quantity, bool isBuy);
 
     // The names of the worlds, the first given to each staying. nameOf(): what the server has said of
     // it so far (the worlds flown near, locked by a probe or in the directory); null when it has none.
@@ -172,9 +180,17 @@ private:
         PlanetKey planet;
         uint32_t resource;
     };
+    struct MarketTradeRequest {
+        uint32_t id;
+        PlanetKey planet;
+        Commodity commodity;
+        int quantity;
+        bool isBuy;
+    };
     std::vector<std::pair<uint32_t, PlanetKey>> coreRequests_;
     std::vector<TakeRequest> takeRequests_;
     std::vector<NameRequest> nameRequests_;
+    std::vector<MarketTradeRequest> marketTradeRequests_;
     std::unordered_map<PlanetKey, DiscoveryRecord, PlanetKeyHash> names_;
     bool directoryOpen_ = false;
     DirectoryTab directoryTab_ = DirectoryTab::Worlds;

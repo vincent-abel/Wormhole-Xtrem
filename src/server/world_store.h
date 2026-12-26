@@ -14,6 +14,7 @@
 #include "galaxy/universe.h"
 #include "net/protocol.h"
 #include "world/gate_state.h"
+#include "world/trade.h"
 #include "world/types.h"
 
 struct sqlite3;
@@ -89,12 +90,23 @@ public:
     // Who named the most worlds and lit the most gates, the first one first.
     std::vector<DiscovererRecord> leaderboard(uint32_t maxEntries);
 
+    // Shared multiplayer commodity market for a planet's living settlement or player outpost.
+    // Applies time-based mean reversion on read and persists bounded supply/demand shifts on trade.
+    ActionError loadMarketSnapshot(const PlanetKey& planet, uint64_t nowSec, net::MarketSnapshotMsg& out,
+                                   std::string& outMsg);
+    ActionError executeMarketTrade(const PlanetKey& planet, uint8_t commodityId, int32_t quantity, bool isBuy,
+                                   const std::string& traderName, uint64_t nowSec, net::MarketUpdateMsg& outUpdate,
+                                   int64_t& outUnitPrice, std::string& outMsg);
+
 private:
     bool initSchema(std::string& error);
     bool loadLedger(std::string& error);
     // The system of a world, made again from the seed; false when there is none or it has no such planet.
     bool systemOf(const PlanetKey& planet, StarSystem& out);
     bool resourceExists(const PlanetKey& planet, uint32_t resource);
+    bool resolvePlanetMarket(const PlanetKey& planet, MarketProfile& outProfile, int& outModules,
+                             std::string& outName, std::string& error);
+    ActionError loadMarketState(const PlanetKey& planet, uint64_t nowSec, MarketState& out, std::string& outMsg);
 
     sqlite3* db_ = nullptr;
     uint64_t seed_ = kOfficialSeed;

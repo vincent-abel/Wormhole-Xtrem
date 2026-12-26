@@ -71,6 +71,96 @@ MarketState* Game::currentMarket() {
     return &m;
 }
 
+void Game::requestOnlineMarket() {
+    if (!net_.online() || !inSystem_ || nearPlanet_ < 0 || nearPlanet_ >= int(system_.planets.size())) return;
+    net_.queryMarket({frame_.cell, system_.id, nearPlanet_});
+}
+
+void Game::applyOnlineMarketSnapshot(const net::MarketSnapshotMsg& snap) {
+    if (!isValidMarketProfile(snap.profile)) return;
+    const MarketProfile prof = MarketProfile(snap.profile);
+    auto& markets = trade().markets;
+    auto it = markets.find(snap.planet);
+    if (it == markets.end()) {
+        MarketState m = generateMarket(universe_.seed(), snap.planet, snap.marketName, prof, snap.outpostModules,
+                                       snap.updatedAt);
+        it = markets.emplace(snap.planet, std::move(m)).first;
+    }
+    MarketState& m = it->second;
+    m.profile = prof;
+    m.outpostModules = std::max(0, snap.outpostModules);
+    if (!snap.marketName.empty()) m.name = snap.marketName;
+    m.lastUpdateSec = snap.updatedAt;
+    for (const net::MarketItemWire& wi : snap.items) {
+        if (!isValidCommodityId(wi.commodityId)) continue;
+        MarketCommodityState& dst = m.items[size_t(wi.commodityId)];
+        dst.stock = std::max(0, wi.stock);
+        dst.targetStock = std::max(1, wi.targetStock);
+        dst.priceFactor = std::clamp(wi.priceFactor, kMinPriceFactor, kMaxPriceFactor);
+    }
+}
+
+void Game::applyOnlineMarketUpdate(const net::MarketUpdateMsg& upd) {
+    if (!isValidCommodityId(upd.commodityId)) return;
+    auto& markets = trade().markets;
+    auto it = markets.find(upd.planet);
+    if (it == markets.end()) {
+        if (inSystem_ && nearPlanet_ >= 0 &&
+            PlanetKey{frame_.cell, system_.id, nearPlanet_} == upd.planet) {
+            currentMarket();
+            it = markets.find(upd.planet);
+        }
+    }
+    if (it == markets.end()) return;
+    MarketState& m = it->second;
+    MarketCommodityState& dst = m.items[size_t(upd.commodityId)];
+    dst.stock = std::max(0, upd.stock);
+    if (upd.targetStock > 0) dst.targetStock = upd.targetStock;
+    dst.priceFactor = std::clamp(upd.priceFactor, kMinPriceFactor, kMaxPriceFactor);
+    if (upd.updatedAt >= m.lastUpdateSec) m.lastUpdateSec = upd.updatedAt;
+}
+
+void Game::onOnlineTradeAnswered(const PlanetKey&, Commodity c, int qty, bool isBuy,
+                                 bool accepted, int64_t unitPrice, const std::string& why) {
+    if (!accepted) {
+        notify("Trade failed: " + (why.empty() ? std::string("rejected by server") : why));
+        return;
+    }
+    const int idx = std::clamp(int(c), 0, kCommodityCount - 1);
+    TradeCargo& cargo = trade().cargo;
+    if (isBuy) {
+        const int64_t totalCost = std::max<int64_t>(0, unitPrice) * int64_t(qty);
+        progress_.here().credits = std::max<int64_t>(0, progress_.here().credits - totalCost);
+        cargo.units[size_t(idx)] += qty;
+        cargo.costBasis[size_t(idx)] += totalCost;
+        keepProgress();
+        synth_->trigger(Sound::Click);
+        notify(fmt("Bought %dx %s (-%lld cr)", qty, commoditySpec(c).name,
+                   static_cast<long long>(totalCost)));
+    } else {
+        const int held = cargo.units[size_t(idx)];
+        const int soldQty = std::min(qty, held);
+        if (soldQty <= 0) return;
+        const int64_t totalEarned = std::max<int64_t>(0, unitPrice) * int64_t(soldQty);
+        const int64_t basisRemoved = (soldQty == held)
+                                         ? cargo.costBasis[size_t(idx)]
+                                         : (cargo.costBasis[size_t(idx)] * int64_t(soldQty)) / int64_t(held);
+        progress_.here().credits += totalEarned;
+        cargo.units[size_t(idx)] -= soldQty;
+        cargo.costBasis[size_t(idx)] = std::max<int64_t>(0, cargo.costBasis[size_t(idx)] - basisRemoved);
+        const int64_t profit = totalEarned - basisRemoved;
+        keepProgress();
+        synth_->trigger(Sound::Ping);
+        if (profit >= 0) {
+            notify(fmt("Sold %dx %s (+%lld cr, profit +%lld)", soldQty, commoditySpec(c).name,
+                       static_cast<long long>(totalEarned), static_cast<long long>(profit)));
+        } else {
+            notify(fmt("Sold %dx %s (+%lld cr, loss %lld)", soldQty, commoditySpec(c).name,
+                       static_cast<long long>(totalEarned), static_cast<long long>(profit)));
+        }
+    }
+}
+
 void Game::tradeBuy(int qty) {
     MarketState* m = currentMarket();
     if (!m) {
@@ -78,6 +168,29 @@ void Game::tradeBuy(int qty) {
         return;
     }
     const Commodity c = Commodity(std::clamp(tradeSelected_, 0, kCommodityCount - 1));
+    if (net_.online()) {
+        if (qty <= 0) {
+            notify(tradeStatusMessage(TradeStatus::InvalidQuantity));
+            return;
+        }
+        const int idx = int(c);
+        if (m->items[size_t(idx)].stock < qty) {
+            notify(tradeStatusMessage(TradeStatus::InsufficientStock));
+            return;
+        }
+        const double neededVol = commoditySpec(c).unitVolume * double(qty);
+        if (trade().cargo.usedVolume() + neededVol > maxTradeCargoVolume(upgrades()) + 1e-6) {
+            notify(tradeStatusMessage(TradeStatus::InsufficientCargoSpace));
+            return;
+        }
+        const int64_t estCost = marketBuyPrice(*m, universe_.seed(), c) * int64_t(qty);
+        if (progress_.here().credits < estCost) {
+            notify(tradeStatusMessage(TradeStatus::InsufficientFunds));
+            return;
+        }
+        net_.marketTrade(m->key, c, qty, true);
+        return;
+    }
     const TradeResult res = buyCommodity(*m, universe_.seed(), c, qty, progress_.here().credits,
                                          trade().cargo, upgrades(), unixNow());
     if (res.status != TradeStatus::Ok) {
@@ -97,6 +210,18 @@ void Game::tradeSell(int qty) {
         return;
     }
     const Commodity c = Commodity(std::clamp(tradeSelected_, 0, kCommodityCount - 1));
+    if (net_.online()) {
+        if (qty <= 0) {
+            notify(tradeStatusMessage(TradeStatus::InvalidQuantity));
+            return;
+        }
+        if (trade().cargo.units[size_t(c)] < qty) {
+            notify(tradeStatusMessage(TradeStatus::InsufficientCargoOwned));
+            return;
+        }
+        net_.marketTrade(m->key, c, qty, false);
+        return;
+    }
     const TradeResult res = sellCommodity(*m, universe_.seed(), c, qty, progress_.here().credits,
                                           trade().cargo, unixNow());
     if (res.status != TradeStatus::Ok) {
@@ -158,11 +283,12 @@ void Game::drawTradeUi() {
 
     const float W = float(fbW_), H = float(fbH_), cx = std::round(W / 2.0f);
     const float lh = ui.lineHeight(), lhSmall = ui.lineHeight(Type::Small);
+    const bool online = net_.online();
     const float w = std::min(W - ui.px(40), ui.px(760));
-    const float h = ui.px(520);
+    const float h = ui.px(online ? 560 : 520);
     const ui::Rect inside = ui.window(
         {std::round(cx - w / 2), std::round(std::max(ui.px(50), (H - h) / 2)), w, h},
-        "Galactic Commodities Market",
+        online ? "Galactic Commodities Market   [ONLINE SHARED MARKET]" : "Galactic Commodities Market",
         "Tab: Contracts   " + keyName(settings_.key[int(Action::Contracts)]) + " or Esc closes");
 
     MarketState* market = currentMarket();
@@ -288,6 +414,34 @@ void Game::drawTradeUi() {
                                                 static_cast<long long>(r.sellPrice)),
                     Type::Small, ui.tone(Tone::Accent), ui::Align::Right);
             y += lhSmall + ui.px(4);
+        }
+    }
+
+    // Active multiplayer trade hubs & player outposts when connected
+    if (online) {
+        std::vector<std::string> hubs;
+        for (const BeaconRecord& b : net_.directory()) {
+            const bool isHub = (b.code == "HUB");
+            const bool isOutpost = (b.code.rfind("P-", 0) == 0);
+            if (!isHub && !isOutpost) continue;
+            std::string label = !b.title.empty() ? b.title : (!b.worldName.empty() ? b.worldName : b.code);
+            if (isOutpost && !b.ownerName.empty()) label += " (" + b.ownerName + ")";
+            if (b.onlineCount > 0) label += fmt(" [%u]", unsigned(b.onlineCount));
+            hubs.push_back(std::move(label));
+            if (hubs.size() >= 3) break;
+        }
+        y += ui.px(4);
+        if (!hubs.empty()) {
+            std::string line = "Active Online Trade Hubs: ";
+            for (size_t i = 0; i < hubs.size(); ++i) {
+                if (i > 0) line += "  |  ";
+                line += hubs[i];
+            }
+            ui.text(inside.x, y, line, Type::Small, ui.tone(Tone::Accent));
+        } else {
+            ui.text(inside.x, y, "Active Online Trade Hubs: press " + keyName(settings_.key[int(Action::Directory)]) +
+                                     " to refresh galactic directory",
+                    Type::Small, ui.tone(Tone::Dim));
         }
     }
 

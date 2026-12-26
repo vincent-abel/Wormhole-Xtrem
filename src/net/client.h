@@ -50,6 +50,9 @@ public:
     uint32_t installCore(const PlanetKey& gate);
     uint32_t takeResource(const PlanetKey& planet, uint32_t resource);
     bool requestLeaderboard(uint32_t maxEntries = 32);
+    // Shared planet/outpost commodity market: query live snapshot, or execute a buy/sell trade (0 when offline).
+    bool queryMarket(const PlanetKey& planet);
+    uint32_t marketTrade(const PlanetKey& planet, uint8_t commodityId, int32_t quantity, bool isBuy);
 
     std::vector<ChatMessage> drainChat();
     std::vector<PlanetSnapshotMsg> drainSnapshots();
@@ -59,6 +62,8 @@ public:
     std::vector<GateEventMsg> drainGateEvents();     // calls coming in to a gate of this system
     std::vector<WorldUpdateMsg> drainWorldUpdates();
     std::vector<LeaderboardResponseMsg> drainLeaderboards();
+    std::vector<MarketSnapshotMsg> drainMarketSnapshots();
+    std::vector<MarketUpdateMsg> drainMarketUpdates();
 
 private:
     bool sendHello();
@@ -87,6 +92,8 @@ private:
     std::vector<GateEventMsg> gateEvents_;
     std::vector<WorldUpdateMsg> worldUpdates_;
     std::vector<LeaderboardResponseMsg> leaderboards_;
+    std::vector<MarketSnapshotMsg> marketSnapshots_;
+    std::vector<MarketUpdateMsg> marketUpdates_;
 };
 
 }  // namespace wx::net

@@ -192,6 +192,19 @@ void Game::NetLink::takeRefused(const PlanetKey&, uint32_t resource, const std::
 
 void Game::NetLink::claimParcel(const std::string& title) { game_.builder_.claim(title, game_.buildSituation()); }
 
+void Game::NetLink::marketSnapshot(const net::MarketSnapshotMsg& snapshot) {
+    game_.applyOnlineMarketSnapshot(snapshot);
+}
+
+void Game::NetLink::marketUpdate(const net::MarketUpdateMsg& update) {
+    game_.applyOnlineMarketUpdate(update);
+}
+
+void Game::NetLink::marketTradeAnswered(const PlanetKey& planet, Commodity commodity, int quantity, bool isBuy,
+                                        bool accepted, int64_t unitPrice, const std::string& why) {
+    game_.onOnlineTradeAnswered(planet, commodity, quantity, isBuy, accepted, unitPrice, why);
+}
+
 std::vector<Game::OtherPlayer> Game::otherPlayers() const {
     std::vector<OtherPlayer> out;
     if (!net_.online() || !inSystem_) return out;
@@ -341,8 +354,8 @@ DirectoryView Game::directoryView() const {
             DirectoryView::World w;
             const bool parcel = b.code.rfind("P-", 0) == 0;
             w.name = formatDisplayAddress(b.worldName.empty() ? b.title : b.worldName, codeOf(b.planet));
-            if (parcel) w.about = (b.worldName.empty() ? "parcel" : b.title) + " of " + b.ownerName;
-            else if (b.code == "HUB") w.about = "where every pilot starts";
+            if (parcel) w.about = (b.worldName.empty() ? "trade outpost" : b.title) + " of " + b.ownerName;
+            else if (b.code == "HUB") w.about = "shared trade hub & starting world";
             else if (!b.worldName.empty()) w.about = b.title;
             w.discoveredBy = b.discoveredBy;
             w.relitBy = relitBy(b.planet);

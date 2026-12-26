@@ -1201,18 +1201,330 @@ void testParcelStylePersistenceAndBroadcast() {
     std::filesystem::remove_all(dir, ec);
 }
 
+void testMarketProtocolRoundTrip() {
+    CHECK(kProtoVersion >= 8);
+
+    // MarketQuery round-trip & malformed rejection
+    {
+        MarketQueryMsg in{samplePlanet(3)}, out;
+        auto bytes = encodeMarketQuery(in);
+        CHECK(decodeMarketQuery(bytes.data(), bytes.size(), out));
+        CHECK(out.planet == in.planet);
+        bytes.pop_back();
+        CHECK(!decodeMarketQuery(bytes.data(), bytes.size(), out));
+    }
+
+    // MarketSnapshot round-trip & bounds validation
+    {
+        MarketSnapshotMsg in;
+        in.planet = samplePlanet(2);
+        in.profile = uint8_t(MarketProfile::SciFiMetropolis);
+        in.outpostModules = 4;
+        in.marketName = "Neo Earth";
+        in.updatedAt = 1700000123ULL;
+        in.items.push_back({uint8_t(Commodity::Electronics), 42, 48, 1.15});
+        in.items.push_back({uint8_t(Commodity::EnergyCores), 19, 32, 0.88});
+
+        MarketSnapshotMsg out;
+        auto bytes = encodeMarketSnapshot(in);
+        CHECK(decodeMarketSnapshot(bytes.data(), bytes.size(), out));
+        CHECK(out.planet == in.planet && out.profile == in.profile && out.outpostModules == 4);
+        CHECK(out.marketName == "Neo Earth" && out.updatedAt == 1700000123ULL);
+        CHECK(out.items.size() == 2);
+        CHECK(out.items[0].commodityId == uint8_t(Commodity::Electronics) && out.items[0].stock == 42 &&
+              out.items[0].targetStock == 48 && std::fabs(out.items[0].priceFactor - 1.15) < 1e-9);
+        CHECK(out.items[1].commodityId == uint8_t(Commodity::EnergyCores) && out.items[1].stock == 19);
+
+        // Invalid profile rejected
+        MarketSnapshotMsg badProf = in;
+        badProf.profile = 99;
+        auto badBytes = encodeMarketSnapshot(badProf);
+        CHECK(!decodeMarketSnapshot(badBytes.data(), badBytes.size(), out));
+
+        // Out-of-bounds priceFactor rejected
+        MarketSnapshotMsg badPrice = in;
+        badPrice.items[0].priceFactor = 9.99;
+        auto badPriceBytes = encodeMarketSnapshot(badPrice);
+        CHECK(!decodeMarketSnapshot(badPriceBytes.data(), badPriceBytes.size(), out));
+
+        // Invalid commodityId rejected
+        MarketSnapshotMsg badCom = in;
+        badCom.items[0].commodityId = uint8_t(kCommodityCount);
+        auto badComBytes = encodeMarketSnapshot(badCom);
+        CHECK(!decodeMarketSnapshot(badComBytes.data(), badComBytes.size(), out));
+    }
+
+    // MarketTrade round-trip
+    {
+        MarketTradeMsg in{77, samplePlanet(1), uint8_t(Commodity::RawOre), 12, true}, out;
+        auto bytes = encodeMarketTrade(in);
+        CHECK(decodeMarketTrade(bytes.data(), bytes.size(), out));
+        CHECK(out.requestId == 77 && out.planet == in.planet && out.commodityId == uint8_t(Commodity::RawOre));
+        CHECK(out.quantity == 12 && out.isBuy);
+        bytes.push_back(0x01);
+        CHECK(!decodeMarketTrade(bytes.data(), bytes.size(), out));
+    }
+
+    // MarketUpdate round-trip & bounds validation
+    {
+        MarketUpdateMsg in{samplePlanet(2), uint8_t(Commodity::CulturalRelics), 11, 22, 1.32, 1700000456ULL, "Alice"}, out;
+        auto bytes = encodeMarketUpdate(in);
+        CHECK(decodeMarketUpdate(bytes.data(), bytes.size(), out));
+        CHECK(out.planet == in.planet && out.commodityId == uint8_t(Commodity::CulturalRelics));
+        CHECK(out.stock == 11 && out.targetStock == 22 && std::fabs(out.priceFactor - 1.32) < 1e-9);
+        CHECK(out.updatedAt == 1700000456ULL && out.traderName == "Alice");
+
+        // Negative stock rejected on decode
+        MarketUpdateMsg badStock = in;
+        badStock.stock = -1;
+        auto badBytes = encodeMarketUpdate(badStock);
+        CHECK(!decodeMarketUpdate(badBytes.data(), badBytes.size(), out));
+    }
+}
+
+void testWorldStoreMarketPersistenceAndValidation() {
+    const std::filesystem::path dir = testDirectory("market-store");
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::string dbPath = (dir / "world.db").string();
+
+    const uint64_t t0 = 1700000000ULL;
+    PlanetKey hub;
+    int stockAfterBuy = 0;
+    double factorAfterBuy = 1.0;
+
+    {
+        WorldStore store;
+        std::string err;
+        CHECK(store.open(dbPath, kOfficialSeed, err));
+        hub = store.hub();
+
+        // Living settlement market (Hub / Earth -> SciFiMetropolis)
+        MarketSnapshotMsg snap;
+        CHECK(store.loadMarketSnapshot(hub, t0, snap, err) == ActionError::Ok);
+        CHECK(snap.planet == hub);
+        CHECK(snap.profile == uint8_t(MarketProfile::SciFiMetropolis));
+        CHECK(int(snap.items.size()) == kCommodityCount);
+        const int initElecStock = snap.items[size_t(Commodity::Electronics)].stock;
+        CHECK(initElecStock >= 10);
+
+        // Anti-exploit rejections
+        MarketUpdateMsg upd;
+        int64_t unitPrice = 0;
+        CHECK(store.executeMarketTrade(hub, uint8_t(kCommodityCount), 1, true, "Mallory", t0, upd, unitPrice, err) ==
+              ActionError::InvalidArgument);
+        CHECK(store.executeMarketTrade(hub, uint8_t(Commodity::Electronics), 0, true, "Mallory", t0, upd, unitPrice, err) ==
+              ActionError::InvalidArgument);
+        CHECK(store.executeMarketTrade(hub, uint8_t(Commodity::Electronics), -5, true, "Mallory", t0, upd, unitPrice, err) ==
+              ActionError::InvalidArgument);
+        CHECK(store.executeMarketTrade(hub, uint8_t(Commodity::Electronics), kMaxTradeQuantityPerTx + 1, true, "Mallory",
+                                       t0, upd, unitPrice, err) == ActionError::InvalidArgument);
+        CHECK(store.executeMarketTrade(hub, uint8_t(Commodity::Electronics), initElecStock + 1, true, "Mallory", t0, upd,
+                                       unitPrice, err) == ActionError::OutOfBounds);
+
+        // Non-existent planet rejected
+        const PlanetKey bogus{{999, 999, 999}, {{1, 0, 0, 0}, 0}, 99};
+        CHECK(store.loadMarketSnapshot(bogus, t0, snap, err) == ActionError::NotFound);
+        CHECK(store.executeMarketTrade(bogus, 0, 1, true, "Alice", t0, upd, unitPrice, err) == ActionError::NotFound);
+
+        // Valid buy updates stock & priceFactor
+        CHECK(store.executeMarketTrade(hub, uint8_t(Commodity::Electronics), 6, true, "Alice", t0, upd, unitPrice, err) ==
+              ActionError::Ok);
+        CHECK(unitPrice > 0);
+        CHECK(upd.stock == initElecStock - 6);
+        CHECK(upd.priceFactor > 1.0 && upd.priceFactor <= kMaxPriceFactor);
+        CHECK(upd.traderName == "Alice");
+        stockAfterBuy = upd.stock;
+        factorAfterBuy = upd.priceFactor;
+    }
+
+    // Reopen SQLite DB from disk: market state persisted and mean-reverts over time
+    {
+        WorldStore store;
+        std::string err;
+        CHECK(store.open(dbPath, kOfficialSeed, err));
+
+        MarketSnapshotMsg snap;
+        CHECK(store.loadMarketSnapshot(hub, t0, snap, err) == ActionError::Ok);
+        CHECK(snap.items[size_t(Commodity::Electronics)].stock == stockAfterBuy);
+        CHECK(std::fabs(snap.items[size_t(Commodity::Electronics)].priceFactor - factorAfterBuy) < 1e-6);
+
+        // Partial mean reversion after 30 minutes
+        MarketSnapshotMsg snapLater;
+        CHECK(store.loadMarketSnapshot(hub, t0 + 1800, snapLater, err) == ActionError::Ok);
+        CHECK(snapLater.items[size_t(Commodity::Electronics)].stock > stockAfterBuy);
+        CHECK(snapLater.items[size_t(Commodity::Electronics)].priceFactor < factorAfterBuy);
+        CHECK(snapLater.items[size_t(Commodity::Electronics)].priceFactor >= 1.0);
+
+        // Full mean reversion after 10 hours
+        MarketSnapshotMsg snapEq;
+        CHECK(store.loadMarketSnapshot(hub, t0 + 36000, snapEq, err) == ActionError::Ok);
+        CHECK(snapEq.items[size_t(Commodity::Electronics)].stock ==
+              snapEq.items[size_t(Commodity::Electronics)].targetStock);
+        CHECK(std::fabs(snapEq.items[size_t(Commodity::Electronics)].priceFactor - 1.0) < 1e-3);
+
+        // Player outpost market on Mars (uninhabited landable planet in Sol)
+        const PlanetKey mars{kEarthPlanetKey.galaxy, kEarthPlanetKey.star, 3};
+        const PlanetGeometry marsGeom = store.resolvePlanet(mars);
+        if (marsGeom.valid && marsGeom.landable) {
+            CHECK(store.loadMarketSnapshot(mars, t0, snap, err) == ActionError::NotFound);
+            ParcelRecord pr;
+            const dvec3 anchor = marsGeom.hasGateSite ? orthogonalUnit(marsGeom.gateSiteDir) : dvec3{0, 1, 0};
+            CHECK(store.claimParcel(mars, 1, "Alice", "Ares Depot", anchor, 0.0, 96.0f, kParcelPublicVisit, t0 * 1000,
+                                    pr, err) == ActionError::Ok);
+            StructureRecord sReq;
+            sReq.parcelId = pr.id;
+            sReq.prefabId = 0;
+            sReq.scale = 1.0f;
+            StructureRecord sOut;
+            CHECK(store.placeStructure(mars, 1, sReq, sOut, err) == ActionError::Ok);
+            CHECK(store.loadMarketSnapshot(mars, t0, snap, err) == ActionError::Ok);
+            CHECK(snap.profile == uint8_t(MarketProfile::PlayerOutpost));
+            CHECK(snap.outpostModules == 1);
+            CHECK(snap.marketName == "Ares Depot");
+        }
+    }
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+void testLiveMultiplayerMarketSync() {
+    const std::filesystem::path dir = testDirectory("market-live");
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    GameServer server;
+    ServerConfig cfg;
+    cfg.bindHost = "127.0.0.1";
+    cfg.port = 0;
+    cfg.seed = kOfficialSeed;
+    cfg.dbPath = (dir / "server.db").string();
+    std::string err;
+    CHECK(server.start(cfg, err));
+
+    NetClient alice, bob, charlie;
+    CHECK(alice.connect("127.0.0.1", server.localPort(), "Alice", 0, err));
+    CHECK(bob.connect("127.0.0.1", server.localPort(), "Bob", 1, err));
+
+    auto pump = [&](auto pred, int maxIters = 150) {
+        for (int i = 0; i < maxIters; ++i) {
+            server.step(5);
+            alice.poll(0.01);
+            bob.poll(0.01);
+            if (charlie.state() != ConnectionState::Disconnected) charlie.poll(0.01);
+            if (pred()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return pred();
+    };
+
+    CHECK(pump([&] { return alice.state() == ConnectionState::Connected && bob.state() == ConnectionState::Connected; }));
+    const PlanetKey hub = server.hubPlanet();
+
+    CHECK(alice.subscribePlanet(hub));
+    CHECK(bob.subscribePlanet(hub));
+    CHECK(alice.queryMarket(hub));
+    CHECK(bob.queryMarket(hub));
+
+    std::vector<MarketSnapshotMsg> aSnaps, bSnaps;
+    CHECK(pump([&] {
+        for (auto& s : alice.drainMarketSnapshots()) aSnaps.push_back(std::move(s));
+        for (auto& s : bob.drainMarketSnapshots()) bSnaps.push_back(std::move(s));
+        return !aSnaps.empty() && !bSnaps.empty();
+    }));
+    CHECK(aSnaps.back().planet == hub && int(aSnaps.back().items.size()) == kCommodityCount);
+    const int initStock = aSnaps.back().items[size_t(Commodity::Electronics)].stock;
+    CHECK(initStock == bSnaps.back().items[size_t(Commodity::Electronics)].stock);
+    CHECK(initStock >= 10);
+
+    // Alice buys 5 Electronics -> Bob receives live MarketUpdate broadcast
+    const uint32_t buyReqId = alice.marketTrade(hub, uint8_t(Commodity::Electronics), 5, true);
+    CHECK(buyReqId != 0);
+
+    std::vector<ActionResultMsg> aRes;
+    std::vector<MarketUpdateMsg> aUpd, bUpd;
+    CHECK(pump([&] {
+        for (auto& r : alice.drainActionResults()) aRes.push_back(std::move(r));
+        for (auto& u : alice.drainMarketUpdates()) aUpd.push_back(std::move(u));
+        for (auto& u : bob.drainMarketUpdates()) bUpd.push_back(std::move(u));
+        return !aRes.empty() && !aUpd.empty() && !bUpd.empty();
+    }));
+    CHECK(aRes.back().requestId == buyReqId && aRes.back().error == ActionError::Ok && aRes.back().createdId > 0);
+    CHECK(bUpd.back().planet == hub && bUpd.back().commodityId == uint8_t(Commodity::Electronics));
+    CHECK(bUpd.back().stock == initStock - 5);
+    CHECK(bUpd.back().priceFactor > 1.0);
+    CHECK(bUpd.back().traderName == "Alice");
+    CHECK(aUpd.back().stock == bUpd.back().stock);
+
+    const int stockAfterAlice = bUpd.back().stock;
+
+    // Bob tries to buy more than remaining stock -> rejected with OutOfBounds + fresh snapshot sent
+    std::vector<ActionResultMsg> bRes;
+    bSnaps.clear();
+    const uint32_t badReqId = bob.marketTrade(hub, uint8_t(Commodity::Electronics), stockAfterAlice + 5, true);
+    CHECK(badReqId != 0);
+    CHECK(pump([&] {
+        for (auto& r : bob.drainActionResults()) bRes.push_back(std::move(r));
+        for (auto& s : bob.drainMarketSnapshots()) bSnaps.push_back(std::move(s));
+        return !bRes.empty() && !bSnaps.empty();
+    }));
+    CHECK(bRes.back().requestId == badReqId && bRes.back().error == ActionError::OutOfBounds);
+    CHECK(bSnaps.back().items[size_t(Commodity::Electronics)].stock == stockAfterAlice);
+
+    // Bob sells 3 Electronics -> Alice receives live MarketUpdate
+    aUpd.clear();
+    bRes.clear();
+    const uint32_t sellReqId = bob.marketTrade(hub, uint8_t(Commodity::Electronics), 3, false);
+    CHECK(sellReqId != 0);
+    CHECK(pump([&] {
+        for (auto& r : bob.drainActionResults()) bRes.push_back(std::move(r));
+        for (auto& u : alice.drainMarketUpdates()) aUpd.push_back(std::move(u));
+        return !bRes.empty() && !aUpd.empty();
+    }));
+    CHECK(bRes.back().requestId == sellReqId && bRes.back().error == ActionError::Ok && bRes.back().createdId > 0);
+    CHECK(aUpd.back().stock == stockAfterAlice + 3);
+    CHECK(aUpd.back().traderName == "Bob");
+
+    const int finalStock = aUpd.back().stock;
+    const double finalFactor = aUpd.back().priceFactor;
+
+    // Charlie joins later and queries market -> sees persisted live state
+    CHECK(charlie.connect("127.0.0.1", server.localPort(), "Charlie", 2, err));
+    CHECK(pump([&] { return charlie.state() == ConnectionState::Connected; }));
+    CHECK(charlie.queryMarket(hub));
+    std::vector<MarketSnapshotMsg> cSnaps;
+    CHECK(pump([&] {
+        for (auto& s : charlie.drainMarketSnapshots()) cSnaps.push_back(std::move(s));
+        return !cSnaps.empty();
+    }));
+    CHECK(cSnaps.back().items[size_t(Commodity::Electronics)].stock == finalStock);
+    CHECK(std::fabs(cSnaps.back().items[size_t(Commodity::Electronics)].priceFactor - finalFactor) < 1e-6);
+
+    alice.disconnect();
+    bob.disconnect();
+    charlie.disconnect();
+    server.stop();
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
     testProtocolRoundTrip();
+    testMarketProtocolRoundTrip();
     testInterpolator();
     testWorldStore();
     testWorldStoreFile();
     testWorldStoreLedger();
+    testWorldStoreMarketPersistenceAndValidation();
     testPlanetCacheCap();
     testLoopbackServerAndClients();
     testIndexedBroadcastsAndCleanup();
     testParcelStylePersistenceAndBroadcast();
+    testLiveMultiplayerMarketSync();
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;
